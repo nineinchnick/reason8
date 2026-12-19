@@ -1338,24 +1338,67 @@ answers to threats are off in this mode; the pings to the team are not.
 
 ### Placing the army by class
 
-With `bot build --army-general MODEL` and `army_control=general`, the network
-predicts where each class will stand in 60 seconds. Eight-class models leave
-scouts alone. With `pack --placed-classes 9`, the network also places scouts
-once the player holds at least one non-scout army unit. Both layouts count
-scouts separately from the player's army in the inputs and the combined army
-score. The retreat trees do not rate scouts. Every 30 seconds and after events
-such as a ping, a sighting or a loss, it divides each class's metal among
-1024-unit cells. It reads the team's units, allies, recent events and visible
-or radar contacts. What a general's file holds and what the library reads from
-it is in [`army-general-file.md`](army-general-file.md).
+With `bot build --army-general MODEL` and `army_control=general`, a general
+places the army by class. One of format 3, a share network, predicts where
+each class will stand in 60 seconds; one of format 4 decides at steps, as
+[below](#giving-the-army-orders-at-steps). Eight-class models leave scouts
+alone. With `pack --placed-classes 9`, the network also places scouts once the
+player holds at least one non-scout army unit. Both layouts count scouts
+separately from the player's army in the inputs and the combined army score.
+The retreat trees do not rate scouts. A share network, every 30 seconds and
+after events such as a ping, a sighting or a loss, divides each class's metal
+among 1024-unit cells. It reads the team's units, allies, recent events and
+visible or radar contacts. What a general's file holds and what the library
+reads from it is in [`army-general-file.md`](army-general-file.md).
+
+#### Giving the army orders at steps
+
+A general of format 4 decides at steps instead: at every 150th state frame (5
+s) while the player has an army, and at no other time. Each step reads the
+events of the 5 s before it; an event the library learns of late counts in the
+first step after it learned of it. A threat is big when the enemy army in the
+team's sight within 1,200 of its first event is worth 2,000 metal at the first
+step at or after that event, and its big fight is dated by that step, as the
+samples have it.
+
+Here the samples know a little earlier than a player can. A threat's first
+event can become known a few seconds late: a health drop shows at the next 5 s
+snapshot, dated back to the first second of the damage. The samples open and
+size the threat at that earlier event. The library has already opened it at a
+later event and sized it from what the team saw then, at the step or, for a
+general of format 3, when it opened. It moves the threat to the earlier event
+and keeps that size, as a player cannot look again at a moment already past.
+
+The library runs the body at every step. The player gives the army new orders
+when the network's chance of a reorder is above one half. At a reorder the
+player draws the main target from the plan: a cell with the probability the
+network gives it. The target changes when the drawn cell lies more than 1,500
+map units from the previous one, and the first target counts as a change. The
+library then runs the destinations at that target and assigns each placed
+class's units to cells as for format 3, with one difference. The network
+learned where the player had sent each unit: the last place in its queue while
+the unit is more than 300 map units from it, else where it stands. The player
+reads its answer the same way, with places written as the state export writes
+them. It measures a unit's travel from where the unit is headed. When the
+shares of a class round to whole units, a cell that more of its units are
+headed for than it holds rounded down gets the leftover unit first, so
+rounding alone does not turn a unit back. It leaves a unit alone whose
+destination lies in the cell it is placed in, even while it marches there,
+unless the last order the player sent it went elsewhere: the governor may
+still hold that order. Without a reorder the units keep their orders. The
+draw's seed comes from the start script and the team, so a game repeats its
+draws. Each decision in the event file records the reorder's chance, whether
+the player reordered, the main target and whether it changed (`reorder_p`,
+`reorder`, `main_target`, `target_change`). Code: `ai/native/OrdersSteps.h`.
 
 `reason8 bot check --state STATE --general FOLDER` compares the live inputs
 with those the training queries make from the game's state export, channel by
-channel, for the channels the folder's network reads. A mobile unit's health
-comes from the export's position lines, every second, as the training reads
-it. When an enemy enters sight, the general starts with the entry position and
-full health until it has a reading from this stretch of sight. The frame when
-a commander leaves sight determines the age of its last sighting. The position
+channel, for the channels the folder's network reads, at the moments of a
+format 3 general or the steps of a format 4 one. A mobile unit's health comes
+from the export's position lines, every second, as the training reads it. When
+an enemy enters sight, the general starts with the entry position and full
+health until it has a reading from this stretch of sight. The frame when a
+commander leaves sight determines the age of its last sighting. The position
 on that frame is already hidden.
 
 The check fails when a channel differs beyond its group's limit, in metal or

@@ -434,6 +434,37 @@ def test_assemble_with_army_general(tmp_path):
     assert not any(name.startswith("reason8/army_general/") for name in files)
 
 
+def test_assemble_with_army_orders(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    exported = REPO_ROOT / "tests" / "models" / "army_orders"
+    files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), army_general=exported)
+    installed = {
+        name.removeprefix("reason8/army_general/")
+        for name in files
+        if name.startswith("reason8/army_general/")
+    }
+    assert installed == {
+        "manifest.json",
+        "orders_body.onnx",
+        "orders_destinations.onnx",
+        "unit_classes.json",
+        "maps.json",
+    }
+    assert facts["army_general"]["format"] == build.ARMY_ORDERS_FORMAT
+
+
+def test_army_orders_need_both_networks(tmp_path):
+    exported = tmp_path / "army_orders"
+    exported.mkdir()
+    for path in (REPO_ROOT / "tests" / "models" / "army_orders").iterdir():
+        (exported / path.name).write_bytes(path.read_bytes())
+    manifest = json.loads((exported / "manifest.json").read_text())
+    del manifest["networks"]["destinations"]
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="missing required section networks.destinations"):
+        build.army_general_files(exported)
+
+
 def test_general_files_must_match_their_manifest(tmp_path):
     exported = tmp_path / "army_general_v2"
     exported.mkdir()

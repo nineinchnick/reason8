@@ -261,7 +261,13 @@ def compare_game(
     game = GameTables(state, data, map_name, bundle_kinds(bundle) if bundle else None)
     read = bundle_channels(bundle) if bundle else list(general.CHANNELS)
     with TemporaryDirectory() as temporary:
-        built = game.run(Path(temporary), decisions, pings, unclamped)
+        built = game.run(
+            Path(temporary),
+            decisions,
+            pings,
+            unclamped,
+            bundle_step_frames(bundle) if bundle else 0,
+        )
     cells = (
         int(game.teams["map_x"][0]) // training.CELL,
         int(game.teams["map_z"][0]) // training.CELL,
@@ -316,8 +322,23 @@ def bundle_channels(bundle: Path) -> list[str]:
     return [*channels["cells"], *channels["static"], *channels["global"]]
 
 
+def bundle_step_frames(bundle: Path) -> int:
+    """The step the bundle's network decides at, in frames: 0 for a network that decides
+    at ticks and events."""
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    return int(manifest.get("settings", {}).get("step_frames", 0))
+
+
 def live_settings(span: int) -> dict:
-    return {**training.SETTINGS, "end_frame": span, "last_frame": span}
+    """The settings the training gives its queries (tools/army_general_data.py), for a game
+    that ends at `span`: a step's threat sizes read `threat_reach` of the answers' settings."""
+    return {
+        **training.SETTINGS,
+        **training.KNOWLEDGE_SETTINGS,
+        **training.ANSWER_SETTINGS,
+        "end_frame": span,
+        "last_frame": span,
+    }
 
 
 def clamp_times(packed: general.Packed, unclamped: set[int]) -> None:
@@ -438,9 +459,11 @@ class GameTables:
         decisions: Mapping[int, Sequence[Event]],
         pings: list[dict],
         unclamped: set[int],
+        step_frames: int = 0,
     ) -> dict[str, Any]:
         """The queries' moments (``queried``) and the inputs at
-        the library's moments (``inputs``, by team and frame of ``frames``)."""
+        the library's moments (``inputs``, by team and frame of ``frames``). With
+        `step_frames`, the moments are the steps of an orders network."""
         files = {
             **{
                 f"{name}_file": self.timelines[name]
@@ -468,7 +491,7 @@ class GameTables:
         rows = int(self.teams["map_z"][0]) // training.CELL
         variables |= {
             **live_settings(self.span),
-            **training.KNOWLEDGE_SETTINGS,
+            "step_frames": step_frames,
             "game": MATCH,
             "game_end_frame": self.span,
             "horizons": list(training.HORIZONS),

@@ -4,6 +4,7 @@
 
 #include "ArmyAnswers.h"
 #include "ArmyControl.h"
+#include "ArmyOrders.h"
 #include "ArmyTrees.h"
 #include "ControlInputs.h"
 #include "ControlSetup.h"
@@ -14,6 +15,7 @@
 #include "Governor.h"
 #include "Model.h"
 #include "OnnxModel.h"
+#include "OrdersSteps.h"
 #include "RetreatInputs.h"
 #include "RetreatOrders.h"
 #include "Sha256.h"
@@ -47,6 +49,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -174,6 +177,16 @@ std::vector<Start> ScriptStarts(const char* script)
 	return starts;
 }
 
+/* A seed of the main targets' draws: the same game and team draw alike. */
+std::uint64_t DrawSeed(const char* script, int team)
+{
+	std::uint64_t hash = 14695981039346656037ull;  // FNV-1a
+	for (const char* at = script == nullptr ? "" : script; *at != '\0'; ++at) {
+		hash = (hash ^ static_cast<unsigned char>(*at)) * 1099511628211ull;
+	}
+	return hash ^ static_cast<std::uint64_t>(team);
+}
+
 class GeneralController final : public ArmyController {
 public:
 	explicit GeneralController(CCircuitAI* circuit) : circuit(circuit)
@@ -193,6 +206,7 @@ public:
 		const char* map = engine->Map_getName(Id());
 		mapName = map == nullptr ? "" : map;
 		starts = ScriptStarts(script);
+		draws.seed(DrawSeed(script, Team()));
 		neutralListed = AlliancesAreMutual(engine, Id());
 		if (!neutralListed) {
 			Log("an alliance goes one way: the general sees no neutral enemy units");
@@ -246,7 +260,8 @@ public:
 		}
 		bool tick = false;
 		unsigned kinds = 0;
-		if (stateFrame > 0 && moments.Due(stateFrame, tick, kinds)) {
+		const auto due = [&] { return orders ? steps.Due(stateFrame, kinds) : moments.Due(stateFrame, tick, kinds); };
+		if (stateFrame > 0 && due()) {
 			Decide(frame, stateFrame, tick, kinds, control);
 		}
 	}
@@ -524,10 +539,16 @@ private:
 		// bundles made before the general learned the map's start spots have no rule
 		const bool namesStartRule = manifest.isMember("starts");
 		startsFromSpots = namesStartRule && manifest["starts"].isString() && manifest["starts"].asString() == "map_spots";
-		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
-			&& (startsFromSpots || !namesStartRule)
-			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
-			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
+		const std::string format = manifest["format"].asString();
+		orders = format == ArmyOrders::FORMAT;
+		// a share network places the army at a horizon; an orders network decides at steps
+		const Json::Value& step = settings["step_frames"];
+		const bool answers = orders ? step.isInt() && step.asInt() == general::STEP_FRAMES
+									: format == MANIFEST_FORMAT && manifest["played_horizon"].asInt() == 60 * SECOND
+				&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND;
+		// an unknown channel leaves `channelIndex` empty: the library computes every one it passes
+		const bool layout = answers && manifest["cell"].asInt() == CELL && (startsFromSpots || !namesStartRule)
+			&& manifest["side"].asInt() == SIDE
 			&& (SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES))
 			&& !channelIndex.empty() && std::ranges::find(staticNames, "on_map") != staticNames.end()
 			&& SameNames(manifest["moment_kinds"], MOMENT_KIND_NAMES) && settings["tick_frames"].asInt() == TICK_FRAMES
@@ -546,6 +567,9 @@ private:
 			return false;
 		}
 		for (const char* key : {"general", "unit_classes", "maps"}) {
+			if (orders && std::strcmp(key, "general") == 0) {
+				continue;  // ArmyOrders checks the bytes of its two graphs
+			}
 			const std::string file = manifest[key]["file"].asString();
 			if (HashOf(folder + "/" + file).sha256 != manifest[key]["sha256"].asString()) {
 				Notice("general_unreadable", "the army general's " + file + " is not the one its manifest names");
@@ -555,7 +579,8 @@ private:
 		Json::Value classes, maps;
 		if (!ReadJson(folder + "/" + manifest["unit_classes"]["file"].asString(), classes, error)
 			|| !ReadJson(folder + "/" + manifest["maps"]["file"].asString(), maps, error)
-			|| !network.Load(folder + "/" + manifest["general"]["file"].asString(), error)) {
+			|| !(orders ? ordersNetwork.Load(folder, manifest, error)
+						: network.Load(folder + "/" + manifest["general"]["file"].asString(), error))) {
 			Notice("general_unreadable", "cannot read the army general: " + error);
 			return false;
 		}
@@ -714,7 +739,12 @@ private:
 		const std::vector<std::uint8_t> onMap(CELLS, 1);
 		std::vector<float> shares;
 		std::string error;
-		if (!RunNetwork(inputs, onMap, shares, error)) {
+		ArmyOrders::Reading reading;
+		const std::vector<std::int64_t> anyCell{0};
+		const bool answered = orders ? ordersNetwork.Read(inputs, onMap, 1, reading, error)
+				&& ordersNetwork.Destinations(reading, anyCell, onMap, shares, error)
+									 : RunNetwork(inputs, onMap, shares, error);
+		if (!answered) {
 			Notice("general_unreadable", "the army general does not answer a grid of its manifest's inputs: " + error);
 			return false;
 		}
@@ -746,13 +776,71 @@ private:
 		return true;
 	}
 
+	/* A share network's map of every placed class at the horizon the library plays. */
+	bool Place(const Grid& inputs, const std::vector<std::uint8_t>& onMap, std::vector<std::array<float, CELLS>>& acted,
+		std::string& error)
+	{
+		std::vector<float> shares;
+		if (!RunNetwork(inputs, onMap, shares, error)) {
+			return false;
+		}
+		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
+			// the class's second horizon: 60 s
+			const float* played = shares.data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
+			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
+		}
+		return true;
+	}
+
+	/* An orders network's step (OrdersSteps.h): the body at every step, and at a
+	 * reorder the main target drawn from the plan and every placed class's map of
+	 * the destinations given it. */
+	bool Step(const Grid& inputs, const std::vector<std::uint8_t>& onMap, OrdersStep& step,
+		std::vector<std::array<float, CELLS>>& acted, std::string& error)
+	{
+		ArmyOrders::Reading reading;
+		if (!ordersNetwork.Read(inputs, onMap, 1, reading, error)) {
+			return false;
+		}
+		step = ChooseStep(reading.When()[0], reading.Plan(), mainTarget, UnitInterval(draws()));
+		mainTarget = step.mainTarget;
+		if (!step.reorder) {
+			return true;
+		}
+		std::vector<float> destinations;
+		const std::vector<std::int64_t> target{step.mainTarget};
+		if (!ordersNetwork.Destinations(reading, target, onMap, destinations, error)) {
+			return false;
+		}
+		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
+			const float* given = destinations.data() + static_cast<std::ptrdiff_t>(armyClass) * CELLS;
+			acted[static_cast<std::size_t>(armyClass)] = Shares(given, mapPlanes);
+		}
+		return true;
+	}
+
+	/* The decision fields of the missions contract: the reorder's chance, the main
+	 * target and whether it changed. */
+	void LogStep(events::Event& decision, const OrdersStep& step) const
+	{
+		decision.Num("reorder_p", step.reorderChance).Bool("reorder", step.reorder).Bool("target_change", step.targetChange);
+		if (step.mainTarget < 0) {
+			decision.Null("main_target");
+			return;
+		}
+		float x = 0.f, z = 0.f;
+		layout.Centre(step.mainTarget, x, z);
+		decision.Object("main_target").Int("cell", step.mainTarget).Num("x", x).Num("z", z).End();
+	}
+
 	void LogModels()
 	{
 		const std::string folder = Folder();
 		Event(events::Kind::general_models)
 			.Str("folder", MODELS_DIR)
 			.Str("manifest_sha256", HashOf(folder + "/" + MANIFEST_FILE).sha256)
-			.Str("general_sha256", manifest["general"]["sha256"].asString())
+			.Str("answers", orders ? "orders" : "shares")
+			.Str("general_sha256", (orders ? manifest["networks"]["body"] : manifest["general"])["sha256"].asString())
 			.Str("starts", startsFromSpots ? "map_spots" : "script")
 			.Int("across_team", acrossTeam)
 			.Int("across_spot", acrossSpot)
@@ -962,8 +1050,18 @@ private:
 	void Happened(int kind, int frame, float x, float z, int known, long news = -1)
 	{
 		happenings.push_back({frame, kind, x, z, news});
-		moments.Heard(MomentKindOf(kind), frame, known);
+		Hear(kind, frame, known);
 		++eventCounts[kind];
+	}
+
+	/* The event's kind to the clock of the network's decisions. */
+	void Hear(int kind, int frame, int known)
+	{
+		if (orders) {
+			steps.Heard(MomentKindOf(kind), frame, known);
+			return;
+		}
+		moments.Heard(MomentKindOf(kind), frame, known);
 	}
 
 	/* The team's news posted since the last read: the player's threats and its
@@ -984,15 +1082,28 @@ private:
 			} else if (MoveThreat(happenings, opened, threat.frame, threat.x, threat.z)) {
 				// heard again at its first event, as the training has it; a decision the
 				// opening made or queued stays
-				moments.Heard(MomentKindOf(kind), threat.frame, stateFrame);
-				const bool big = std::ranges::any_of(happenings, [opened](const Happening& happening) {
-					return happening.news == opened && happening.kind == BIG;
-				});
+				Hear(kind, threat.frame, stateFrame);
+				const int bigFrame = orders ? StepAt(threat.frame) : threat.frame;
+				bool big = false;
+				for (Happening& happening : happenings) {
+					if (happening.news == opened && happening.kind == BIG) {
+						happening.frame = bigFrame;
+						big = true;
+					}
+				}
 				if (big) {
-					moments.Heard(MomentKindOf(BIG), threat.frame, stateFrame);
+					Hear(BIG, bigFrame, stateFrame);
 				}
 			} else {
 				continue;  // already forgotten: nothing is read or logged
+			}
+			if (orders) {
+				if (!moved) {
+					sizes.Opened({.news = opened, .frame = threat.frame, .x = threat.x, .z = threat.z, .own = own});
+				} else {
+					sizes.Moved(opened, threat.frame, threat.x, threat.z);
+				}
+				continue;  // sized at its step (SizeAtStep)
 			}
 			if (moved && !logInputs) {
 				continue;  // a moved threat keeps its opening's size: measured only for the log
@@ -1029,8 +1140,34 @@ private:
 			}
 		}
 		newsRead = board.Next();
+		for (const StepSizes::Due& threat : sizes.Take(stateFrame)) {
+			SizeAtStep(threat, stateFrame);
+		}
 		std::erase_if(happenings,
 			[stateFrame](const Happening& happening) { return stateFrame - happening.frame >= EVENT_FRAMES; });
+	}
+
+	/* An orders network's threat, sized at the step `stateFrame` from the enemy army in
+	 * the team's sight then, as the training sizes it at its first event's step. */
+	void SizeAtStep(const StepSizes::Due& threat, int stateFrame)
+	{
+		const ArmyNear around = EnemyArmyNear(ListedEnemies(), threat.x, threat.z, logInputs);
+		if (around.metal >= BIG_METAL) {
+			Happened(BIG, StepAt(threat.frame), threat.x, threat.z, stateFrame, threat.news);
+		}
+		if (!logInputs) {
+			return;
+		}
+		events::Event line = Event(events::Kind::general_threat);
+		events::WriteGeneralThreat(line, {
+			.moment = stateFrame,
+			.threatFrame = threat.frame,
+			.own = threat.own,
+			.x = threat.x,
+			.z = threat.z,
+			.metal = around.metal,
+			.enemies = around.units,
+		});
 	}
 
 	/* Gaia's units, which the training's queries leave out with every unit of
@@ -1406,22 +1543,26 @@ private:
 		for (int cell = 0; cell < CELLS; ++cell) {
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
 		}
-		std::vector<float> shares;
+		std::vector<std::array<float, CELLS>> acted(placedClasses);
+		OrdersStep step;
 		std::string error;
-		if (!RunNetwork(inputs, onMap, shares, error)) {
+		if (!(orders ? Step(inputs, onMap, step, acted, error) : Place(inputs, onMap, acted, error))) {
 			ready = false;
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
 			return;
 		}
-		std::vector<std::array<float, CELLS>> acted(placedClasses);
-		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
-			// the class's second horizon: 60 s
-			const float* played = shares.data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
-			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
-		}
+		// an orders network gives no orders at a step without a reorder: units keep theirs
+		const bool gives = !orders || step.reorder;
 		std::vector<ArmyUnit> army = Army(control);
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
-		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
+		// an orders network's answers count each unit where its orders send it
+		if (orders && gives) {
+			for (ArmyUnit& unit : army) {
+				unit.destination = Destination(unit.x, unit.z, Heading(unit.id));
+			}
+		}
+		const std::unordered_map<int, int> cells
+			= gives ? Assign(army, acted, assigned, layout) : std::unordered_map<int, int>();
 		events::Event decision = Event(events::Kind::general_decision, frame);
 		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
 		for (int kind = 0; kind < static_cast<int>(MOMENT_KIND_NAMES.size()); ++kind) {
@@ -1432,8 +1573,11 @@ private:
 		decision.End()
 			.Bool("clamped", view.timeFrame != stateFrame)
 			.Num("army_metal", view.armyMetal)
-			.Int("army_units", view.armyUnits)
-			.Array("classes");
+			.Int("army_units", view.armyUnits);
+		if (orders) {
+			LogStep(decision, step);
+		}
+		decision.Array("classes");
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			long units = 0;
 			double metal = 0.;
@@ -1441,17 +1585,24 @@ private:
 				units += unit.armyClass == armyClass;
 				metal += unit.armyClass == armyClass ? unit.metal : 0.f;
 			}
-			if (units > 0) {
-				decision.Object(nullptr)
-					.Str("class", PLACED_CLASS_NAMES[static_cast<std::size_t>(armyClass)])
-					.Int("units", units)
-					.Num("metal", metal)
-					.Items("acted", acted[static_cast<std::size_t>(armyClass)])
-					.End();
+			if (units == 0) {
+				continue;
 			}
+			decision.Object(nullptr)
+				.Str("class", PLACED_CLASS_NAMES[static_cast<std::size_t>(armyClass)])
+				.Int("units", units)
+				.Num("metal", metal);
+			if (gives) {
+				decision.Items("acted", acted[static_cast<std::size_t>(armyClass)]);
+			}
+			decision.End();
 		}
 		decision.End();
-		Order(frame, ++decisions, army, cells, control, decision);
+		// every logged decision is numbered, so that its gestures name the one that gave them
+		++decisions;
+		if (gives) {
+			Order(frame, decisions, army, cells, control, decision);
+		}
 		const double ms = Timed(started);
 		decision.Num("ms", ms);
 		++minute.decisions;
@@ -1867,7 +2018,8 @@ private:
 
 	/* Every unit to the middle of its cell (`cells`), as attack-moves in one
 	 * gesture: one action through the governor. A unit in its cell gets none,
-	 * nor one with the order to its cell still going. */
+	 * nor one with the order to its cell still going, nor, for an orders
+	 * network, one whose orders already send it to the cell (PlacingOf). */
 	void Order(int frame, int decided, const std::vector<ArmyUnit>& army, const std::unordered_map<int, int>& cells,
 		ArmyControl& control, events::Event& decision)
 	{
@@ -1885,8 +2037,11 @@ private:
 			reassigned += before != assigned.end() && before->second != cell;
 			assigned[unit.id] = cell;
 			const auto last = sentTo.find(unit.id);
+			const std::optional<int> destinationCell = unit.destination
+				? std::optional<int>(layout.CellOf(ExportPlace((*unit.destination)[0]), ExportPlace((*unit.destination)[1])))
+				: std::nullopt;
 			const Placing placing = PlacingOf(cell, layout.CellOf(ExportPlace(unit.x), ExportPlace(unit.z)), unit.idle,
-				last == sentTo.end() ? nullptr : &last->second);
+				last == sentTo.end() ? nullptr : &last->second, destinationCell);
 			kept += placing == Placing::KEPT;
 			onTheWay += placing == Placing::ON_THE_WAY;
 			if (placing != Placing::ORDER) {
@@ -2098,6 +2253,12 @@ private:
 	std::vector<int> channelIndex;  // the channels the network reads, among every channel
 	bool wholeGames = false;
 	OnnxModel network;
+	bool orders = false;  // an orders network (format 4), not a share network
+	ArmyOrders ordersNetwork;
+	StepClock steps;
+	StepSizes sizes;  // an orders network's threats to size at their step
+	int mainTarget = -1;  // the orders network's last main target, -1 for none yet
+	std::mt19937_64 draws;  // the main targets' draws
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
 	std::vector<Start> starts;

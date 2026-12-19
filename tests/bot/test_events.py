@@ -86,6 +86,28 @@ def test_records_round_trip_through_a_file(tmp_path):
         assert list(json.loads(line))[:5] == ["v", "frame", "team", "ai", "kind"]
 
 
+def test_an_orders_generals_step_keeps_its_reorder_and_main_target(tmp_path):
+    decision = events.make(
+        "general_decision",
+        2401,
+        5,
+        5,
+        moment=2400,
+        reorder_p=0.64,
+        reorder=True,
+        target_change=False,
+        main_target={"cell": 66, "x": 6656.0, "z": 6656.0},
+    )
+    models = events.make("general_models", 1, 5, 5, answers="orders", general_sha256="03b9")
+    path = tmp_path / "steps.jsonl"
+    events.write_file(path, [models, decision])
+    again = events.read_file(path).events
+    assert again == [models, decision]
+    assert again[0].answers == "orders"
+    assert (again[1].reorder_p, again[1].reorder, again[1].target_change) == (0.64, True, False)
+    assert again[1].main_target["cell"] == 66
+
+
 def test_make_leaves_out_fields_its_kind_has_not():
     event = events.make("order_wait", 10, 2, 0, unit=5, frames=300, colour="red")
     assert event.fields() == {"unit": 5, "unit_def": None, "builder_kind": None, "frames": 300}

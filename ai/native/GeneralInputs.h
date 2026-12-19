@@ -1396,7 +1396,37 @@ struct ArmyUnit {
 	float metal = 0.f;
 	int armyClass = -1;  // among PLACED_CLASS_NAMES
 	bool idle = false;
+	// where the player's orders send it (Destination), for an orders network, whose
+	// answers are these places; none for a share network, whose answers are where
+	// the units stand: the matching measures from where the unit stands then
+	std::optional<std::array<float, 2>> destination = std::nullopt;
 };
+
+/* A unit at most this far from the last place of its queue is where it was sent:
+ * reason8.army.general_data.ANSWER_SETTINGS["arrived_distance"], which
+ * reason8/army/sql/general/10_answers.sql reads; tests/models/army_destinations.json
+ * holds examples both must give alike. */
+constexpr float ARRIVED_DISTANCE = 300.f;
+
+/* Where a unit at (x, z) is headed as the orders network's answers count it
+ * (10_answers.sql): the last place in its queue (`end`, LastPlace) while it is
+ * more than ARRIVED_DISTANCE from it, else where it stands, which counts a unit
+ * with no order and one that got there as held where it is. Both are first
+ * written as the state export writes them, the place truncated (`%d`) and the
+ * order's params rounded (`%.0f`, ties to even), so that a unit near the
+ * distance or a cell's edge is read as the training read it. */
+inline std::array<float, 2> Destination(float x, float z, const std::optional<std::array<float, 2>>& end)
+{
+	const std::array<float, 2> standing{std::trunc(x), std::trunc(z)};  // as control::ExportPlace
+	if (!end) {
+		return standing;
+	}
+	const std::array<float, 2> queued{std::nearbyint((*end)[0]), std::nearbyint((*end)[1])};
+	if (std::hypot(queued[0] - standing[0], queued[1] - standing[1]) > ARRIVED_DISTANCE) {
+		return queued;
+	}
+	return standing;
+}
 
 using Places = std::array<int, CELLS>;
 
@@ -1412,9 +1442,19 @@ enum class Placing { KEPT, ON_THE_WAY, ORDER };
 /* Whether a unit assigned to `cell`, standing in `unitCell`, needs an order. It
  * needs none when it stands in the cell, idle or sent there (a unit crossing the
  * cell on its way elsewhere does), when it is on its way there, or when it
- * stopped where its order to the cell could take it. */
-inline Placing PlacingOf(int cell, int unitCell, bool idle, const SentTo* last)
+ * stopped where its order to the cell could take it. For an orders network,
+ * `destinationCell` is the cell of its Destination: it needs none when that is
+ * the cell, unless the last order sent to it, which the governor may still
+ * hold, goes elsewhere. */
+inline Placing PlacingOf(int cell, int unitCell, bool idle, const SentTo* last,
+	std::optional<int> destinationCell = std::nullopt)
 {
+	// an orders network's answers count a unit where its orders send it: one headed
+	// for its cell, by whichever order, needs none, and one held there is kept
+	const bool sentToDestination = last == nullptr || last->cell == destinationCell || last->reachable == destinationCell;
+	if (destinationCell && *destinationCell == cell && sentToDestination) {
+		return unitCell == cell ? Placing::KEPT : Placing::ON_THE_WAY;
+	}
 	const bool sentHere = last != nullptr && last->cell == cell;
 	if (unitCell == cell && (idle || sentHere)) {
 		return Placing::KEPT;
@@ -1433,8 +1473,13 @@ inline Placing PlacingOf(int cell, int unitCell, bool idle, const SentTo* last)
  * times the count, rounded down, and the units left over to the cells with the
  * largest remainders. Among equal remainders the cell that held more of the
  * class's units at the last decision (`before`) comes first, then the lower
- * cell. A cell with no share gets none. */
-inline Places PlacesOf(const std::array<float, CELLS>& shares, int count, const Places& before)
+ * cell. A cell with no share gets none. With `headed`, the units the player's
+ * orders send to each cell, a cell that more units are headed for than it
+ * holds rounded down gets its leftover unit first: rounding alone does not
+ * take a unit off a place the answer still holds, which would be an order to
+ * turn back. */
+inline Places PlacesOf(
+	const std::array<float, CELLS>& shares, int count, const Places& before, const Places& headed = Places{})
 {
 	Places places{};
 	if (count <= 0) {
@@ -1455,7 +1500,12 @@ inline Places PlacesOf(const std::array<float, CELLS>& shares, int count, const 
 	for (int cell = 0; cell < CELLS; ++cell) {
 		const float raw = shares[static_cast<std::size_t>(cell)];
 		const double share = std::isfinite(raw) && raw > 0.f ? static_cast<double>(raw) / total : 0.;
-		const double wanted = share * count;
+		double wanted = share * count;
+		// a whole number the division misses by a rounding error is that number, or
+		// the units headed elsewhere would take its last unit
+		if (const double whole = std::round(wanted); std::abs(wanted - whole) < 1e-9 * std::max<double>(1, whole)) {
+			wanted = whole;
+		}
 		places[static_cast<std::size_t>(cell)] = static_cast<int>(std::floor(wanted));
 		remainders[static_cast<std::size_t>(cell)] = wanted - std::floor(wanted);
 		given += places[static_cast<std::size_t>(cell)];
@@ -1471,10 +1521,19 @@ inline Places PlacesOf(const std::array<float, CELLS>& shares, int count, const 
 		}
 		return one < other;
 	});
+	std::array<bool, CELLS> raised{};
+	for (const int cell : order) {
+		const auto at = static_cast<std::size_t>(cell);
+		if (given < count && remainders[at] > 0. && headed[at] > places[at]) {
+			++places[at];
+			raised[at] = true;
+			++given;
+		}
+	}
 	for (int index = 0; given < count && index < CELLS; ++index) {
 		const int cell = order[static_cast<std::size_t>(index)];
 		const float raw = shares[static_cast<std::size_t>(cell)];
-		if (std::isfinite(raw) && raw > 0.f) {  // never a cell off the map
+		if (!raised[static_cast<std::size_t>(cell)] && std::isfinite(raw) && raw > 0.f) {  // never a cell off the map
 			++places[static_cast<std::size_t>(cell)];
 			++given;
 		}
@@ -1498,10 +1557,11 @@ inline float TravelInto(const Layout& layout, int cell, float x, float z)
 constexpr float KEEP_PLACE = 1e-3f;
 
 /* The cell of each of `units` (in their order): every unit gets one of the
- * places, and the units' travel into their cells adds up to the least it can.
- * Successive shortest paths, the Hungarian method with all places of a cell as
- * one column: each unit joins by the cheapest chain of moves of units placed
- * before it, found by Dijkstra's method over the K cells with places. A unit
+ * places, and the units' travel into their cells adds up to the least it can,
+ * from where each stands or, when it has one, from its destination. Successive
+ * shortest paths, the Hungarian method with all places of a cell as one column:
+ * each unit joins by the cheapest chain of moves of units placed before it,
+ * found by Dijkstra's method over the K cells with places. A unit
  * costs O(K^2) plus O(m K) for the m units of each full cell the search passes
  * whose members changed since it was last passed, so O(n^2 K) at worst for n
  * units and far less when the places near each unit are free. `previous` holds
@@ -1533,7 +1593,8 @@ inline std::vector<int> Match(const std::vector<const ArmyUnit*>& units, const P
 		const int previousCell = found == previous.end() ? -1 : found->second;
 		for (int column = 0; column < columns; ++column) {
 			const int cell = cellOf[static_cast<std::size_t>(column)];
-			travel[at(unit, column)] = TravelInto(layout, cell, placed.x, placed.z) - (cell == previousCell ? KEEP_PLACE : 0.f);
+			const auto [fromX, fromZ] = placed.destination.value_or(std::array<float, 2>{placed.x, placed.z});
+			travel[at(unit, column)] = TravelInto(layout, cell, fromX, fromZ) - (cell == previousCell ? KEEP_PLACE : 0.f);
 		}
 	}
 	// A unit's reduced cost for a cell is its travel less the cell's potential;
@@ -1638,11 +1699,16 @@ inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
 {
 	std::vector<std::vector<const ArmyUnit*>> byClass(shares.size());
 	std::vector<Places> before(shares.size());
+	std::vector<Places> headed(shares.size());
 	for (const ArmyUnit& unit : units) {
 		if (unit.armyClass < 0 || unit.armyClass >= std::ssize(shares)) {
 			continue;
 		}
 		byClass[static_cast<std::size_t>(unit.armyClass)].push_back(&unit);
+		if (unit.destination) {
+			const auto [x, z] = *unit.destination;
+			++headed[static_cast<std::size_t>(unit.armyClass)][static_cast<std::size_t>(layout.CellOf(x, z))];
+		}
 		const auto found = previous.find(unit.id);
 		if (found != previous.end() && found->second >= 0 && found->second < CELLS) {
 			++before[static_cast<std::size_t>(unit.armyClass)][static_cast<std::size_t>(found->second)];
@@ -1652,7 +1718,7 @@ inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
 	for (int armyClass = 0; armyClass < std::ssize(shares); ++armyClass) {
 		const std::vector<const ArmyUnit*>& members = byClass[static_cast<std::size_t>(armyClass)];
 		const Places places = PlacesOf(shares[static_cast<std::size_t>(armyClass)], static_cast<int>(members.size()),
-			before[static_cast<std::size_t>(armyClass)]);
+			before[static_cast<std::size_t>(armyClass)], headed[static_cast<std::size_t>(armyClass)]);
 		const std::vector<int> cells = Match(members, places, previous, layout);
 		for (std::size_t index = 0; index < cells.size(); ++index) {
 			assigned[members[index]->id] = cells[index];

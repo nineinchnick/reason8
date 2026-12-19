@@ -57,4 +57,7 @@ names, and graphs with other inputs or outputs than it names. It refuses
 inputs that are not whole moments and a main target off its moment's map.
 `ai/native/test_army_general.cpp` runs the body on the vectors' inputs and the
 destinations on the body's own features, as the player will, at both targets.
-The army's controller does not play this format yet.
+The army's controller (`ai/native/GeneralController.cpp`) plays this format as
+[`in-game.md`](in-game.md#giving-the-army-orders-at-steps) describes. When it
+loads the manifest it refuses a channel the library does not compute, with
+`general_unknown` in the event file.

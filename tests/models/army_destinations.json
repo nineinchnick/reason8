@@ -1,0 +1,307 @@
+{
+  "about": "Where an army unit is headed, as the orders network's answers count it: reason8/army/sql/general/10_answers.sql over reason8.army.general_data.queue_ends, and the library's Destination (ai/native/GeneralInputs.h). Positions and params are the engine's; the state export writes positions truncated and params rounded, ties to even. Both tests read these examples.",
+  "arrived_distance": 300,
+  "examples": [
+    {
+      "name": "no order: where it stands",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [],
+      "destination": [
+        1000,
+        1000
+      ]
+    },
+    {
+      "name": "a move that ends within the distance: there already",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            1200,
+            40,
+            1100
+          ]
+        }
+      ],
+      "destination": [
+        1000,
+        1000
+      ]
+    },
+    {
+      "name": "exactly the distance away: there already",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            1300,
+            40,
+            1000
+          ]
+        }
+      ],
+      "destination": [
+        1000,
+        1000
+      ]
+    },
+    {
+      "name": "a far move: its end",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            5000,
+            40,
+            6000
+          ]
+        }
+      ],
+      "destination": [
+        5000,
+        6000
+      ]
+    },
+    {
+      "name": "a far fight with the engine's start point added: its end",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 16,
+          "params": [
+            4000,
+            40,
+            2000,
+            1000,
+            40,
+            1000
+          ]
+        }
+      ],
+      "destination": [
+        4000,
+        2000
+      ]
+    },
+    {
+      "name": "several places: the last",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            2000,
+            40,
+            2000
+          ]
+        },
+        {
+          "command": 16,
+          "params": [
+            7000,
+            40,
+            3000
+          ]
+        },
+        {
+          "command": 15,
+          "params": [
+            7100,
+            40,
+            3100
+          ]
+        }
+      ],
+      "destination": [
+        7100,
+        3100
+      ]
+    },
+    {
+      "name": "an attack on a unit after a far move: the move's end",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            6000,
+            40,
+            6000
+          ]
+        },
+        {
+          "command": 20,
+          "params": [
+            1234
+          ]
+        }
+      ],
+      "destination": [
+        6000,
+        6000
+      ]
+    },
+    {
+      "name": "an attack on the ground far away: its place",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 21,
+          "params": [
+            3000,
+            40,
+            3000,
+            200
+          ]
+        }
+      ],
+      "destination": [
+        3000,
+        3000
+      ]
+    },
+    {
+      "name": "only orders without a place: where it stands",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 5,
+          "params": []
+        },
+        {
+          "command": 20,
+          "params": [
+            1234
+          ]
+        }
+      ],
+      "destination": [
+        1000,
+        1000
+      ]
+    },
+    {
+      "name": "a far move to a place between whole units: its end as the export rounds it",
+      "position": [
+        1000.5,
+        1000.5
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            2047.75,
+            40,
+            6000.5
+          ]
+        }
+      ],
+      "destination": [
+        2048,
+        6000
+      ]
+    },
+    {
+      "name": "under the distance in the engine, over it as the export writes it: its end",
+      "position": [
+        900.75,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            1200.6,
+            40,
+            1000
+          ]
+        }
+      ],
+      "destination": [
+        1201,
+        1000
+      ]
+    },
+    {
+      "name": "an attack on the ground with three params: its place",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 20,
+          "params": [
+            4000,
+            40,
+            5000
+          ]
+        }
+      ],
+      "destination": [
+        4000,
+        5000
+      ]
+    },
+    {
+      "name": "an area reclaim after a far move: the move's end",
+      "position": [
+        1000,
+        1000
+      ],
+      "queue": [
+        {
+          "command": 10,
+          "params": [
+            6000,
+            40,
+            6000
+          ]
+        },
+        {
+          "command": 90,
+          "params": [
+            3000,
+            40,
+            3000,
+            300
+          ]
+        }
+      ],
+      "destination": [
+        6000,
+        6000
+      ]
+    }
+  ]
+}

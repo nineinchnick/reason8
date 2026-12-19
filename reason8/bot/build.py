@@ -34,9 +34,10 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      to reason8/army.r8army: our library answers threats with it (ADR 0006),
      its reaction delays from army_reactions.json (`reason8 army reactions`).
      With --army-general, the army's general (a folder
-     of `tools.export_army_general`) to reason8/army_general/: the network that
-     says how much of the army each area of the map holds, its unit classes
-     and the maps' metal spots.
+     of `tools.export_army_general` or `tools.export_army_orders`) to
+     reason8/army_general/: the networks that say how much of the army each
+     area of the map holds, or when the player reorders the army and where,
+     its unit classes and the maps' metal spots.
   6. the neural policy (--policy: a file of `reason8 policy export`, or its
      name in the data directory's models/, by default
      neural_policy_v4_attention_stage2_opt1_v4), copied to reason8/policy.r8onnx: our
@@ -109,6 +110,18 @@ ARMY_GENERAL_MANIFEST = "manifest.json"
 ARMY_GENERAL_VECTORS = "vectors"
 ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/army-general-file.md)
 ARMY_GENERAL_FORMAT = "reason8.army-general/3"
+# the general that answers when to reorder and where (docs/reference/army-general-file.md)
+ARMY_ORDERS_FORMAT = "reason8.army-general/4"
+# the sections, as paths into the manifest, that name a file each format cannot play without
+ARMY_GENERAL_REQUIRED = {
+    ARMY_GENERAL_FORMAT: (("general",), ("unit_classes",), ("maps",)),
+    ARMY_ORDERS_FORMAT: (
+        ("networks", "body"),
+        ("networks", "destinations"),
+        ("unit_classes",),
+        ("maps",),
+    ),
+}
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
@@ -495,12 +508,15 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
         raise SystemExit(f"no army general at {directory}: {ARMY_GENERAL_MANIFEST} missing")
     manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
-    if manifest.get("format") != ARMY_GENERAL_FORMAT:
-        raise SystemExit(f"{manifest_path}: not {ARMY_GENERAL_FORMAT}")
-    for required in ("general", "unit_classes", "maps"):
-        entry = manifest.get(required)
+    army_format = manifest.get("format")
+    if army_format not in ARMY_GENERAL_REQUIRED:
+        raise SystemExit(f"{manifest_path}: not {' or '.join(ARMY_GENERAL_REQUIRED)}")
+    for required in ARMY_GENERAL_REQUIRED[army_format]:
+        entry = manifest
+        for key in required:
+            entry = entry.get(key) if isinstance(entry, Mapping) else None
         if not isinstance(entry, Mapping) or "file" not in entry or "sha256" not in entry:
-            raise SystemExit(f"{manifest_path}: missing required section {required}")
+            raise SystemExit(f"{manifest_path}: missing required section {'.'.join(required)}")
     files = {f"{ARMY_GENERAL}/{ARMY_GENERAL_MANIFEST}": manifest_bytes}
     listed = {
         ARMY_GENERAL_MANIFEST: {"bytes": len(manifest_bytes), "sha256": sha256(manifest_bytes)}
@@ -517,7 +533,7 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
             raise SystemExit(f"{target}: SHA-256 differs from the manifest")
         files[f"{ARMY_GENERAL}/{name}"] = content
         listed[name] = {"bytes": len(content), "sha256": entry["sha256"]}
-    return files, {"name": directory.name, "format": ARMY_GENERAL_FORMAT, "files": listed}
+    return files, {"name": directory.name, "format": army_format, "files": listed}
 
 
 def model_files(manifest: Mapping, key: str = "") -> list[Mapping]:

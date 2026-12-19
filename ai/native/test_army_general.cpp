@@ -3,8 +3,11 @@
  * networks against the test vectors through ONNX Runtime (OnnxModel.h,
  * ArmyOrders.h), and its inputs, moments and matching (GeneralInputs.h).
  * ai/native/test.sh compiles and runs it on tests/models/army_general and
- * tests/models/army_orders, small random networks of formats 3 and 4; give it
- * the folder of a real export to check that one too:
+ * tests/models/army_orders, small random networks of formats 3 and 4, and on
+ * tests/models/army_destinations.json, the examples of where units are headed
+ * that the answers' queries must give alike, and on
+ * tests/models/army_threat_steps.json, the steps that size threats; give it the folder of a real
+ * export to check that one too:
  *
  *   ./test_army_general tests/models/army_general <data dir>/models/army_general_v4
  *
@@ -19,6 +22,7 @@
 #include "GeneralInputs.h"
 #include "SightMap.h"
 #include "OnnxModel.h"
+#include "OrdersSteps.h"
 #include "Sha256.h"
 
 #include "json/json.h"
@@ -32,6 +36,7 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <ranges>
 #include <set>
 #include <span>
 #include <sstream>
@@ -1161,6 +1166,51 @@ void TestPlaces()
 	places = PlacesOf(shares, 1, before);
 	EXPECT(places[7] == 1 && places[4] == 0);
 	EXPECT(PlacesOf(std::array<float, CELLS>{}, 2, none) == none);
+	// 1.35, 1.05 and 0.6 of three units: the leftover goes to the largest remainder,
+	// unless two units are headed for the first cell, which holds one rounded down
+	shares = {};
+	shares[0] = 0.45f;
+	shares[1] = 0.35f;
+	shares[2] = 0.2f;
+	places = PlacesOf(shares, 3, none);
+	EXPECT(places[0] == 1 && places[1] == 1 && places[2] == 1);
+	Places headed{};
+	headed[0] = 2;
+	places = PlacesOf(shares, 3, none, headed);
+	EXPECT(places[0] == 2 && places[1] == 1 && places[2] == 0);
+	// as many headed there as it holds rounded down: the rounding is the plain one
+	headed[0] = 1;
+	EXPECT(PlacesOf(shares, 3, none, headed) == PlacesOf(shares, 3, none));
+	// a cell with no remainder is not raised for the units headed there: 1, 0.5
+	// and 0.5 of two units leave the leftover to the next cell
+	headed = {};
+	headed[0] = 2;
+	shares = {};
+	shares[0] = 0.5f;
+	shares[1] = 0.25f;
+	shares[2] = 0.25f;
+	places = PlacesOf(shares, 2, none, headed);
+	EXPECT(places[0] == 1 && places[1] == 1 && places[2] == 0);
+	// a cell raised for its headed units gets no second leftover: 0.8, 0.7 and 0.5
+	headed = {};
+	headed[0] = 1;
+	shares = {};
+	shares[0] = 0.4f;
+	shares[1] = 0.35f;
+	shares[2] = 0.25f;
+	places = PlacesOf(shares, 2, none, headed);
+	EXPECT(places[0] == 1 && places[1] == 1 && places[2] == 0);
+	// 30, 7 and 7 of 22 units: the first cell holds exactly 15, though the division
+	// gives a hair under it, so the units headed for the others do not take one
+	headed = {};
+	headed[1] = 4;
+	headed[2] = 4;
+	shares = {};
+	shares[0] = 30.f;
+	shares[1] = 7.f;
+	shares[2] = 7.f;
+	places = PlacesOf(shares, 22, none, headed);
+	EXPECT(places[0] == 15 && places[1] == 4 && places[2] == 3);
 }
 
 void TestMatch()
@@ -1200,6 +1250,23 @@ void TestMatch()
 	const std::vector<ArmyUnit> army = {{1, 500.f, 500.f, 100.f, 1}, {2, 600.f, 500.f, 300.f, 2}, {3, 700.f, 500.f, 20.f, -1}};
 	const std::unordered_map<int, int> assigned = Assign(army, shares, {}, layout);
 	EXPECT(assigned.size() == 2 && assigned.at(1) == 0 && assigned.at(2) == 5 * SIDE);
+
+	// two of three assault units headed for the place the answer holds 1.35 of them
+	// at keep it through the rounding; without orders one of them goes to the third
+	const int first = layout.CellOf(1500.f, 500.f), second = layout.CellOf(2500.f, 500.f),
+			  third = layout.CellOf(3500.f, 500.f);
+	std::array<std::array<float, CELLS>, CLASSES> spread{};
+	spread[1][static_cast<std::size_t>(first)] = 0.45f;
+	spread[1][static_cast<std::size_t>(second)] = 0.35f;
+	spread[1][static_cast<std::size_t>(third)] = 0.2f;
+	std::vector<ArmyUnit> marching = {
+		{1, 500.f, 500.f, 100.f, 1}, {2, 500.f, 600.f, 100.f, 1}, {3, 2500.f, 700.f, 100.f, 1}};
+	const std::unordered_map<int, int> standing = Assign(marching, spread, {}, layout);
+	EXPECT(std::ranges::count(standing | std::views::values, third) == 1);
+	marching[0].destination = std::array<float, 2>{1500.f, 500.f};
+	marching[1].destination = std::array<float, 2>{1500.f, 600.f};
+	const std::unordered_map<int, int> headedFor = Assign(marching, spread, {}, layout);
+	EXPECT(headedFor.at(1) == first && headedFor.at(2) == first && headedFor.at(3) == second);
 
 	std::array<std::array<float, CELLS>, PLACED_CLASS_NAMES.size()> withScouts{};
 	withScouts[CLASSES][4 * SIDE] = 1.f;
@@ -1319,6 +1386,183 @@ void TestPlacing()
 	// stopped as near as it can get: left there
 	EXPECT(PlacingOf(3, 4, true, &shortOfIt) == Placing::KEPT);
 	EXPECT(PlacingOf(3, 2, true, &elsewhere) == Placing::ORDER);
+}
+
+/* A share network's units keep today's placing: no destination, so a unit
+ * crossing its new cell on the way elsewhere is sent back and the matching
+ * measures from where the units stand, whatever their queues say. */
+void TestShareNetworkPlacing()
+{
+	const SentTo elsewhere{5, 5};
+	EXPECT(PlacingOf(3, 3, false, &elsewhere) == Placing::ORDER);
+	EXPECT(PlacingOf(3, 3, false, &elsewhere, std::nullopt) == Placing::ORDER);
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const std::vector<ArmyUnit> units = {{1, 500.f, 500.f, 100.f, 1}, {2, 2500.f, 500.f, 100.f, 1}};
+	Places places{};
+	places[0] = 1;
+	places[2] = 1;
+	EXPECT((Match({&units[0], &units[1]}, places, {}, layout) == std::vector<int>{0, 2}));
+}
+
+/* An orders network's units are placed where their orders send them, as its
+ * answers count them: a unit marching to cell 2 keeps its order when cell 2 is
+ * its place, even while it crosses cell 0, and the place in cell 0 goes to the
+ * unit standing there. */
+void TestOrdersNetworkPlacing()
+{
+	const SentTo toTwo{2, 2}, toThree{3, 3}, elsewhere{5, 5}, reachingTwo{5, 2};
+	// headed for its cell by the order sent there, or by its factory's: on its way
+	EXPECT(PlacingOf(2, 0, false, &toTwo, 2) == Placing::ON_THE_WAY);
+	EXPECT(PlacingOf(2, 0, false, nullptr, 2) == Placing::ON_THE_WAY);
+	// headed for the reachable place of the order sent elsewhere: on its way
+	EXPECT(PlacingOf(2, 0, false, &reachingTwo, 2) == Placing::ON_THE_WAY);
+	// held in its cell: kept, idle or not
+	EXPECT(PlacingOf(3, 3, false, &toThree, 3) == Placing::KEPT);
+	EXPECT(PlacingOf(3, 3, true, nullptr, 3) == Placing::KEPT);
+	// headed elsewhere and placed in the cell it crosses: sent there
+	EXPECT(PlacingOf(3, 3, false, &elsewhere, 2) == Placing::ORDER);
+	// its queue still heads for the cell, but the last order sent, perhaps still
+	// held, goes elsewhere: sent again
+	EXPECT(PlacingOf(2, 0, false, &elsewhere, 2) == Placing::ORDER);
+	EXPECT(PlacingOf(3, 3, false, &elsewhere, 3) == Placing::ORDER);
+
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	// both stand in cell 0; the first marches to cell 2, the second, nearer it, stands
+	std::vector<ArmyUnit> units = {{1, 500.f, 500.f, 100.f, 1}, {2, 600.f, 500.f, 100.f, 1}};
+	units[0].destination = std::array<float, 2>{2500.f, 500.f};
+	units[1].destination = std::array<float, 2>{600.f, 500.f};
+	Places places{};
+	places[0] = 1;
+	places[2] = 1;
+	EXPECT((Match({&units[0], &units[1]}, places, {}, layout) == std::vector<int>{2, 0}));
+	// measured from where they stand, the standing one is sent and the march stopped
+	units[0].destination = std::nullopt;
+	units[1].destination = std::nullopt;
+	EXPECT((Match({&units[0], &units[1]}, places, {}, layout) == std::vector<int>{0, 2}));
+}
+
+/* tests/models/army_destinations.json: where each example unit is headed, as
+ * the answers' queries give it too
+ * (tests/models/test_army_general_knowledge.py). */
+void TestDestinationExamples(const std::string& path)
+{
+	Json::Value document;
+	if (!ReadJson(path, document)) {
+		return;
+	}
+	EXPECT(Near(document["arrived_distance"].asDouble(), ARRIVED_DISTANCE));
+	EXPECT(document["examples"].size() > 0);
+	for (const Json::Value& example : document["examples"]) {
+		std::vector<QueuedOrder> queue;
+		for (const Json::Value& order : example["queue"]) {
+			const Json::Value& params = order["params"];
+			QueuedOrder queued;
+			queued.command = order["command"].asInt();
+			queued.params = std::min(static_cast<int>(params.size()), 3);
+			queued.x = params.size() >= 3 ? params[0].asFloat() : 0.f;
+			queued.z = params.size() >= 3 ? params[2].asFloat() : 0.f;
+			queue.push_back(queued);
+		}
+		const float x = example["position"][0].asFloat(), z = example["position"][1].asFloat();
+		const std::array<float, 2> destination = Destination(x, z, LastPlace(queue));
+		const bool same = Near(destination[0], example["destination"][0].asDouble())
+			&& Near(destination[1], example["destination"][1].asDouble());
+		Expect(same, "destination of: " + example["name"].asString(), __LINE__);
+	}
+}
+
+/* tests/models/army_threat_steps.json: the step at which the player sizes each
+ * example threat and the step its big fight is dated by, as the training's queries
+ * date it. The controller moves a threat as it reads the news, before the step's
+ * sizing on the same frame, and dates a sized one by its first event's step. */
+void TestThreatStepExamples(const std::string& path)
+{
+	Json::Value document;
+	if (!ReadJson(path, document)) {
+		return;
+	}
+	EXPECT(document["step_frames"].asInt() == STEP_FRAMES);
+	EXPECT(document["examples"].size() > 0);
+	for (const Json::Value& example : document["examples"]) {
+		const Json::Value& opened = example["opened"];
+		const Json::Value& moved = example["moved"];
+		StepSizes sizes;
+		int measured = -1, dated = -1;
+		for (int frame = 0; frame <= 3 * opened["known"].asInt(); ++frame) {
+			if (frame == opened["known"].asInt()) {
+				sizes.Opened({.news = 7, .frame = opened["frame"].asInt()});
+			}
+			if (!moved.isNull() && frame == moved["known"].asInt()) {
+				const bool waits = sizes.Moved(7, moved["frame"].asInt(), 0.f, 0.f);
+				dated = waits ? dated : StepAt(moved["frame"].asInt());
+			}
+			for (const StepSizes::Due& threat : sizes.Take(frame)) {
+				measured = frame;
+				dated = StepAt(threat.frame);
+			}
+		}
+		const bool same = measured == example["measured"].asInt() && dated == example["dated"].asInt();
+		Expect(same, "threat step of: " + example["name"].asString(), __LINE__);
+	}
+}
+
+/* The orders network's steps: when the player decides, whether it reorders, which
+ * main target it draws and when that target changes. */
+void TestOrdersSteps()
+{
+	StepClock clock;
+	unsigned kinds = 0;
+	EXPECT(!clock.Due(0, kinds) && !clock.Due(140, kinds) && clock.Due(STEP_FRAMES, kinds) && kinds == 0);
+	clock.Heard(0, 160, 160);              // in the step that ends at 300
+	clock.Heard(1, 300, 300);              // on the step's own frame: that step
+	clock.Heard(2, 100, 400);              // heard late: the step it is known by
+	EXPECT(!clock.Due(301, kinds));
+	EXPECT(clock.Due(300, kinds) && kinds == 0b011u);
+	EXPECT(clock.Due(450, kinds) && kinds == 0b100u);
+	EXPECT(clock.Due(600, kinds) && kinds == 0);
+	StepClock first;
+	first.Heard(0, 0, 0);  // on frame 0: before the first step, as the training has it
+	first.Heard(1, 1, 1);
+	EXPECT(first.Due(STEP_FRAMES, kinds) && kinds == 0b10u);
+
+	const float off = -std::numeric_limits<float>::infinity();
+	std::array<float, CELLS> plan;
+	plan.fill(off);
+	plan[3 * SIDE + 3] = std::log(0.25f);
+	plan[3 * SIDE + 5] = std::log(0.75f);
+	EXPECT(DrawnCell(plan, 0.2) == 3 * SIDE + 3);
+	EXPECT(DrawnCell(plan, 0.3) == 3 * SIDE + 5);
+	EXPECT(DrawnCell(plan, 0.9999999999) == 3 * SIDE + 5);
+	std::array<float, CELLS> nowhere;
+	nowhere.fill(off);
+	EXPECT(DrawnCell(nowhere, 0.5) == -1);
+	EXPECT(UnitInterval(0) == 0. && UnitInterval(~std::uint64_t{0}) < 1.);
+
+	const float reorders = 1.f, holds = -1.f;
+	// no reorder: no target is drawn and the current one stays
+	OrdersStep step = ChooseStep(holds, plan, 3 * SIDE + 4, 0.9);
+	EXPECT(!step.reorder && step.mainTarget == 3 * SIDE + 4 && !step.targetChange);
+	EXPECT(Near(step.reorderChance, 1. / (1. + std::exp(1.)), 1e-6));
+	// even odds hold; a chance just over them reorders, though it logs as one half
+	EXPECT(!ChooseStep(0.f, plan, -1, 0.9).reorder);
+	step = ChooseStep(1e-8f, plan, -1, 0.9);
+	EXPECT(step.reorder && step.reorderChance == 0.5f);
+	EXPECT(!ChooseStep(-1e-8f, plan, -1, 0.9).reorder);
+	// the first main target is a change
+	step = ChooseStep(reorders, plan, -1, 0.9);
+	EXPECT(step.reorder && step.mainTarget == 3 * SIDE + 5 && step.targetChange);
+	// 1,024 and 1,448 map units from the current target: the same target, which moves
+	EXPECT(Near(CellDistance(3 * SIDE + 5, 3 * SIDE + 4), 1024.) && Near(CellDistance(3 * SIDE + 5, 4 * SIDE + 4), 1448.15, 0.01));
+	step = ChooseStep(reorders, plan, 3 * SIDE + 4, 0.9);
+	EXPECT(step.mainTarget == 3 * SIDE + 5 && !step.targetChange);
+	step = ChooseStep(reorders, plan, 4 * SIDE + 4, 0.9);
+	EXPECT(step.mainTarget == 3 * SIDE + 5 && !step.targetChange);
+	// 2,048: a change
+	step = ChooseStep(reorders, plan, 3 * SIDE + 3, 0.9);
+	EXPECT(step.mainTarget == 3 * SIDE + 5 && step.targetChange);
+	// a reorder with a plan of no cell gives no orders
+	step = ChooseStep(reorders, nowhere, 7, 0.5);
+	EXPECT(!step.reorder && step.mainTarget == 7);
 }
 
 void TestGuards()
@@ -1454,10 +1698,20 @@ int main(int argc, char** argv)
 	TestMatchIsLeast();
 	TestPlacesAddUp();
 	TestPlacing();
+	TestShareNetworkPlacing();
+	TestOrdersNetworkPlacing();
+	TestOrdersSteps();
 	TestGuards();
 	TestMoveThreat();
 	for (int index = 1; index < argc; ++index) {
-		TestFolder(argv[index]);
+		const std::string argument = argv[index];
+		if (argument.ends_with("army_threat_steps.json")) {
+			TestThreatStepExamples(argument);
+		} else if (argument.ends_with(".json")) {
+			TestDestinationExamples(argument);
+		} else {
+			TestFolder(argument);
+		}
 	}
 	if (failures > 0) {
 		std::fprintf(stderr, "test_army_general: %d failures\n", failures);

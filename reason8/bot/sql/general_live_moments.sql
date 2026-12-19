@@ -9,8 +9,14 @@ select live.team, live.frame, live.tick,
 from live_moments as live
 left join events as event
     on not live.tick and live.team = event.team and event.frame <= live.frame
-    and event.frame // getvariable('debounce_frames') = live.frame // getvariable('debounce_frames')
     and event.kind in (select unnest(getvariable('moment_kinds')))
+    -- a step holds the events of the step before it, as `step_kinds` there, and a moment of
+    -- the share network those of its stretch of `debounce_frames`
+    and if(
+        getvariable('step_frames') > 0,
+        event.frame > live.frame - getvariable('step_frames'),
+        event.frame // getvariable('debounce_frames') = live.frame // getvariable('debounce_frames')
+    )
 group by all;
 
 create or replace temp table moment_army as

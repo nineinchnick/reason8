@@ -64,7 +64,8 @@ add_native_test(
 	test_army_general
 	USES_JSON
 	SOURCES "${NATIVE_DIR}/OnnxPolicy.cpp"
-	ARGS "${FIXTURE_ROOT}/army_general" "${FIXTURE_ROOT}/army_orders"
+	ARGS "${FIXTURE_ROOT}/army_general" "${FIXTURE_ROOT}/army_orders" "${FIXTURE_ROOT}/army_destinations.json"
+		"${FIXTURE_ROOT}/army_threat_steps.json"
 )
 add_native_test(test_army_state USES_JSON ARGS "${FIXTURE_ROOT}/army_losses.json")
 add_native_test(test_enemy_sightings USES_JSON)

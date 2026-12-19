@@ -1,0 +1,59 @@
+{
+  "about": "When the player with an orders network sizes a threat, and the step its big fight is dated by: the training sizes and dates it at the first step at or after the threat's first event (reason8/army/sql/general/04_events.sql, threat_sizes), the library's StepSizes (ai/native/OrdersSteps.h) at the first step it has reached. Frames are state frames; `known` is when the player reads the news. Both tests read these examples.",
+  "step_frames": 150,
+  "examples": [
+    {
+      "name": "opens between steps: the next step",
+      "opened": {
+        "frame": 880,
+        "known": 880
+      },
+      "measured": 900,
+      "dated": 900
+    },
+    {
+      "name": "opens on a step's frame: that step",
+      "opened": {
+        "frame": 900,
+        "known": 900
+      },
+      "measured": 900,
+      "dated": 900
+    },
+    {
+      "name": "heard of after its step: measured at the next, dated at its own",
+      "opened": {
+        "frame": 880,
+        "known": 905
+      },
+      "measured": 1050,
+      "dated": 900
+    },
+    {
+      "name": "first event moves earlier before it is sized: dated from there",
+      "opened": {
+        "frame": 1180,
+        "known": 1180
+      },
+      "moved": {
+        "frame": 1010,
+        "known": 1190
+      },
+      "measured": 1200,
+      "dated": 1050
+    },
+    {
+      "name": "first event moves earlier after it is sized: the size stays, the date moves",
+      "opened": {
+        "frame": 1180,
+        "known": 1180
+      },
+      "moved": {
+        "frame": 1010,
+        "known": 1300
+      },
+      "measured": 1200,
+      "dated": 1050
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import base64
 
+import duckdb
 import numpy as np
 import polars as pl
 import pytest
@@ -8,6 +9,7 @@ from reason8.army import general
 from reason8.bot import events, general_inputs
 from reason8.context import entities
 from reason8.headless import tables
+from reason8.paths import REPO_ROOT
 
 
 def decision(moment: int, tick: bool, kinds: list[str]) -> events.Event:
@@ -274,6 +276,14 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     )
     army = grids[:, general.CHANNELS.index("own_army")]
     assert (army[:, 0] == 0).all() and (army[:, 1] > 0).all()
+
+    # an orders network decides at its steps, between the ticks too, and never at a tick
+    stepped = tmp_path / "steps"
+    stepped.mkdir()
+    steps = general_inputs.GameTables.run(game, stepped, decisions, [], {4}, 150)["queried"]
+    assert steps.height > 0 and not steps["tick"].any()
+    assert (steps["frame"] % 150 == 0).all()
+    assert (steps["frame"] % general_inputs.training.SETTINGS["tick_frames"] != 0).any()
 
     missing = tmp_path / "missing"
     missing.mkdir()
@@ -685,3 +695,44 @@ def test_units_are_not_compared_without_logged_enemies():
     frames = pl.DataFrame({"team": [3], "frame": [300]})
 
     assert general_inputs.compare_units(logged, queried, frames, 3, (4, 4)) is None
+
+
+def test_the_bundle_says_which_moments_its_network_decides_at():
+    models = REPO_ROOT / "tests" / "models"
+    assert general_inputs.bundle_step_frames(models / "army_orders") == 150
+    assert general_inputs.bundle_step_frames(models / "army_general") == 0
+
+
+@pytest.mark.parametrize(("step_frames", "kinds"), [(150, ["sighting"]), (0, [])])
+def test_a_live_step_has_the_kinds_of_the_events_of_the_step_before_it(step_frames, kinds):
+    query = general_inputs.LIVE_MOMENTS.read_text().split(";")[0]
+    connection = duckdb.connect()
+    connection.execute("set variable step_frames = ?", [step_frames])
+    connection.execute("set variable debounce_frames = 150")
+    connection.execute("set variable moment_kinds = ['loss', 'sighting']")
+    connection.execute("create table live_moments as select 3 as team, 300 as frame, false as tick")
+    # a sighting between the steps at 150 and 300, and a loss before the step at 150
+    connection.execute(
+        "create table events as select * from (values (3, 200, 'sighting'), (3, 140, 'loss'))"
+        " as event(team, frame, kind)"
+    )
+    connection.execute(query)
+
+    found = connection.execute("select kinds from candidate_moments").fetchone()[0]
+
+    assert found == kinds
+
+
+def test_the_check_gives_the_queries_every_setting_the_training_gives():
+    # a step's threat sizes read `threat_reach`: left unset, no threat of the check is big
+    settings = general_inputs.live_settings(9000)
+    for given in (
+        general_inputs.training.SETTINGS,
+        general_inputs.training.KNOWLEDGE_SETTINGS,
+        general_inputs.training.ANSWER_SETTINGS,
+    ):
+        for name, value in given.items():
+            if name in ("end_frame", "last_frame"):
+                continue
+            assert settings[name] == value, name
+    assert settings["end_frame"] == settings["last_frame"] == 9000

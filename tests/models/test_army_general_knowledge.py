@@ -1,5 +1,8 @@
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import duckdb
 import numpy as np
 import polars as pl
 import pytest
@@ -15,6 +18,10 @@ NEVER = None
 SIZE = 4096
 CELL = 1024
 END = 9000
+#: Where units are headed, the examples both languages read.
+DESTINATION_EXAMPLES = Path(__file__).parent / "army_destinations.json"
+#: When a threat is sized and the step its big fight is dated by, both languages read.
+THREAT_STEP_EXAMPLES = Path(__file__).parent / "army_threat_steps.json"
 
 
 def orders(*points, command=10):
@@ -654,6 +661,28 @@ def test_a_step_sizes_a_threat_by_the_enemy_army_in_sight_at_the_step(tmp_path, 
     assert kinds_at(tables, 1200) == ["threat"]
 
 
+@pytest.mark.parametrize(
+    "example",
+    json.loads(THREAT_STEP_EXAMPLES.read_text())["examples"],
+    ids=lambda example: example["name"],
+)
+def test_a_step_dates_a_big_threat_as_the_examples_the_library_reads_alike(
+    tmp_path, monkeypatch, example
+):
+    """The step a big fight is dated by against the examples the library's `StepSizes`
+    is tested on (ai/native/test_army_general.cpp): the training knows a threat by its
+    first event as it is known at the end, so only the library reads `known`."""
+    examples = json.loads(THREAT_STEP_EXAMPLES.read_text())
+    assert examples["step_frames"] == general_data.STEP_FRAMES
+    monkeypatch.setitem(general_data.SETTINGS, "big_metal", 0)
+    first = (example.get("moved") or example["opened"])["frame"]
+    tables = build(tmp_path, monkeypatch, steps=True, threats=[(first, 1500, 600, 0.0)])
+    dated = example["dated"]
+    assert "big" in kinds_at(tables, dated)
+    assert "big" not in kinds_at(tables, dated - general_data.STEP_FRAMES)
+    assert "big" not in kinds_at(tables, dated + general_data.STEP_FRAMES)
+
+
 def test_a_tick_sizes_a_threat_by_the_enemy_army_at_its_first_event(tmp_path, monkeypatch):
     monkeypatch.setitem(general_data.SETTINGS, "big_metal", 100)
     tables = build(
@@ -700,6 +729,61 @@ def test_queue_ends_follow_set_head_and_drop():
     assert ends["end_x"].to_list() == [200, 200, 200, 400, None]
     # an ATTACK on the ground is a place in the queue but does not send the unit
     assert ends["sent_x"].to_list() == [200, 200, 200, None, None]
+
+
+def test_destinations_are_the_examples_the_library_reads_alike():
+    """The answers' destinations against the examples the library's `Destination` is
+    tested on (ai/native/test_army_general.cpp), so a change to either side fails. The
+    examples hold the engine's places, which the state export writes truncated (units)
+    and rounded (orders)."""
+    examples = json.loads(DESTINATION_EXAMPLES.read_text())
+    assert examples["arrived_distance"] == general_data.ANSWER_SETTINGS["arrived_distance"]
+    rows = [
+        (index, 1, "set", None, _as_exported(example["queue"]))
+        for index, example in enumerate(examples["examples"])
+    ]
+    queues = pl.DataFrame(
+        rows,
+        schema={
+            "unit_id": pl.Int32,
+            "frame": pl.Int32,
+            "change": pl.String,
+            "dropped": pl.Int16,
+            "orders": pl.List(pl.Struct({"command": pl.Int32, "params": pl.List(pl.Int32)})),
+        },
+        orient="row",
+    )
+    units = (
+        general_data.queue_ends(queues)
+        .sort("unit_id")
+        .with_columns(
+            x=pl.Series([float(int(example["position"][0])) for example in examples["examples"]]),
+            z=pl.Series([float(int(example["position"][1])) for example in examples["examples"]]),
+        )
+    )
+    connection = duckdb.connect()
+    connection.execute("set variable arrived_distance = ?", [examples["arrived_distance"]])
+    connection.register("answer_units", units.to_arrow())
+    connection.execute(_answer_statement("answer_destinations"))
+    found = connection.execute(
+        "select destination_x, destination_z from answer_destinations order by unit_id"
+    ).fetchall()
+    for example, destination in zip(examples["examples"], found, strict=True):
+        assert list(destination) == example["destination"], example["name"]
+
+
+def _as_exported(queue):
+    """A queue of the engine's params as the state export writes it (`%.0f`, ties to even)."""
+    return [
+        {"command": order["command"], "params": [round(param) for param in order["params"]]}
+        for order in queue
+    ]
+
+
+def _answer_statement(table):
+    statements = (general_data.SQL / general_data.ANSWER_FILES[0]).read_text().split(";\n")
+    (statement,) = (statement for statement in statements if f"temp table {table} as" in statement)
+    return statement.replace("temp table", "table")
 
 
 def test_buildings_are_told_apart_by_what_builds_them():

@@ -292,6 +292,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "general_models": (
         "folder",
         "manifest_sha256",
+        "answers",
         "general_sha256",
         "starts",
         "across_team",
@@ -308,6 +309,10 @@ KINDS: dict[str, tuple[str, ...]] = {
         "clamped",
         "army_metal",
         "army_units",
+        "reorder_p",
+        "reorder",
+        "target_change",
+        "main_target",
         "classes",
         "orders",
         "kept",

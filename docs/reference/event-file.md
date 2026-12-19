@@ -560,7 +560,10 @@ The bot's own control of the whole army, with the AI option
 ### Army general
 
 `general_models`
-: The model folder, manifest and network hashes, where the enemy starts come
+: The model folder, manifest and network hashes, which answers the network
+  gives (`answers`: `shares` for a share network, `orders` for an orders
+  network; `general_sha256` is the body's hash for an orders network, and
+  `manifest_sha256` stands for the whole folder), where the enemy starts come
   from (`starts`: `map_spots`, the map's start spots on the side the ally team
   does not hold, or `script`, the enemy teams' starts of the start script, as
   bundles without the rule have them), the start across the front
@@ -573,7 +576,10 @@ The bot's own control of the whole army, with the AI option
 : The state frame (`moment`), tick and event kinds, army totals, each present
   class's counts, metal and shares (`classes[].acted`), unit and cell pairs
   (`orders`), counts of units kept, reassigned, sent or held, and elapsed
-  `ms`.
+  `ms`. A general of format 4 adds the reorder's chance (`reorder_p`), whether
+  the player reordered (`reorder`), the main target's cell and centre or null
+  (`main_target`) and whether it moved over 1,500 map units or is the first
+  (`target_change`); without a reorder it gives no shares and no orders.
 
 `general_gesture_resolved`
 : How many orders the governor eventually sent, replaced or lost with their

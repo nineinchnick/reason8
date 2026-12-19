@@ -96,7 +96,9 @@ STEP_FRAMES = 5 * SECOND
 ANSWER_SETTINGS = {
     # zero: ticks and events; `STEP_FRAMES`: the player decides at every step
     "step_frames": 0,
-    # a unit nearer than this to the last place of its queue is where it was sent
+    # a unit at most this far from the last place of its queue is where it was sent; the
+    # library reads the answer with the same distance (`ARRIVED_DISTANCE` in
+    # ai/native/GeneralInputs.h), and tests/models/army_destinations.json holds both
     "arrived_distance": 300,
     # the bots' measure of a group order: the queue's last place moved this far
     "sent_distance": 150,
