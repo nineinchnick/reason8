@@ -95,7 +95,7 @@ class Plan:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    rebuild.add_arguments(parser)
+    rebuild.add_build_options(parser)
     parser.add_argument(
         "--host",
         help="the host whose disk floors to keep, from <data>/jobs/hosts.toml "

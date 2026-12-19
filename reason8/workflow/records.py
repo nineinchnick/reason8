@@ -108,15 +108,25 @@ def _inputs_problem(directory: Path, inputs: dict[str, str]) -> str | None:
         saved = read_record(directory / MARKER)
     except ValueError:
         return f"missing or invalid {MARKER}"
-    previous = saved.get("inputs")
-    if previous == inputs:
+    if saved.get("inputs") == inputs:
+        return None
+    if (changed := _changed(directory, inputs)) is None:
+        return "missing rebuild inputs"
+    return f"changed rebuild inputs ({', '.join(changed)})"
+
+
+def _changed(directory: Path, inputs: dict[str, str]) -> list[str] | None:
+    """The inputs whose fingerprints differ from those the record in `directory` holds;
+    None when it holds none."""
+    try:
+        previous = read_record(directory / MARKER).get("inputs")
+    except ValueError:
         return None
     if not isinstance(previous, dict):
-        return "missing rebuild inputs"
-    changed = sorted(
+        return None
+    return sorted(
         name for name in inputs.keys() | previous.keys() if previous.get(name) != inputs.get(name)
     )
-    return f"changed rebuild inputs ({', '.join(changed)})"
 
 
 def _has_files(directory: Path) -> bool:
