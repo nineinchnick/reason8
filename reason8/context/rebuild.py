@@ -255,7 +255,7 @@ def decision_inputs(args: argparse.Namespace, sample: pl.DataFrame) -> dict[str,
     replays = sample["replay_file_name"].str.strip_suffix(".sdfz")
     days = {partition(name) for name in replays}
     return {
-        "code": _code("decisions"),
+        "code": code_fingerprint("decisions"),
         "dependencies": fingerprint([root / "uv.lock"], contents=True, base=root),
         "sample": fingerprint([args.sample, description_path(args.sample)], contents=True),
         "definition": fingerprint(
@@ -282,7 +282,7 @@ def _unit_files(content: Path, states: pl.DataFrame) -> str:
 
 def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[str, str]:
     return {
-        "code": _code("policy"),
+        "code": code_fingerprint("policy"),
         "decisions": fingerprint([decisions / MARKER], contents=True),
         "state": _state(
             states,
@@ -307,7 +307,7 @@ def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[s
 def army_inputs(tables: Path, classes: Path) -> dict[str, str]:
     games = pl.read_parquet(tables / "games.parquet", columns=["replay"])
     return {
-        "code": _code("army"),
+        "code": code_fingerprint("army"),
         "classes": fingerprint([classes], contents=True),
         "policy": fingerprint([tables / MARKER], contents=True),
         "games": fingerprint([clean.dataset_dir() / clean.GAMES_FILE], contents=True),
@@ -324,7 +324,7 @@ def sample_inputs(step: str, table: Path) -> dict[str, str]:
     if step == "policy samples":
         files.append(clean.dataset_dir() / clean.PLAYERS_FILE)
     return {
-        "code": _code(step),
+        "code": code_fingerprint(step),
         "table": fingerprint([table / MARKER], contents=True),
         "selection": fingerprint(files, contents=True),
     }
@@ -407,7 +407,7 @@ _CODE = {
 }
 
 
-def _code(step: str) -> str:
+def code_fingerprint(step: str) -> str:
     root = Path(__file__).parents[1]
     return fingerprint(
         (path for pattern in _CODE[step] for path in root.glob(pattern)), contents=True, base=root
