@@ -44,6 +44,9 @@ ARMY_BANDS = (0, 1000, 3000, 6000, 12000, 25000)
 #: orders keeps.
 SENT_SHARE = 0.02
 STEPS_A_MINUTE = 60 * general.SECOND // general.STEP_FRAMES
+#: How many batches go between two lines of progress, so that a slow host shows in
+#: minutes, not at an epoch's end.
+PROGRESS_BATCHES = 500
 
 
 def main(argv=None):
@@ -143,7 +146,7 @@ def fit(arguments) -> None:
         started = time.monotonic()
         model.train()
         totals = torch.zeros(3, dtype=torch.float64, device=device)
-        for _ in range(per_pass):
+        for done in range(1, per_pass + 1):
             parts = losses(model, train, next(batches), own, arguments.own_share)
             loss = parts.sum()
             optimizer.zero_grad()
@@ -151,6 +154,8 @@ def fit(arguments) -> None:
             optimizer.step()
             schedule.step()
             totals += parts.detach().double()
+            if done % PROGRESS_BATCHES == 0:
+                _report_progress(epoch, done, arguments.batch, started)
         model.eval()
         record = {
             "epoch": epoch + 1,
@@ -192,6 +197,18 @@ def fit(arguments) -> None:
     (arguments.run / "history.json").write_text(
         json.dumps({"settings": settings, "history": history}, indent=2) + "\n"
     )
+
+
+def _report_progress(epoch, batches, batch, started) -> None:
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    seconds = time.monotonic() - started
+    progress = {
+        "epoch": epoch + 1,
+        "batches": batches,
+        "steps_per_second": batches * batch / seconds,
+    }
+    print(json.dumps(progress), flush=True)
 
 
 def run_settings(arguments, train, model, placed_classes, channels, epochs) -> dict:
