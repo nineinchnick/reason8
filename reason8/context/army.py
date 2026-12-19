@@ -343,22 +343,9 @@ def resolve_targets(
         "own",
         np.where(other_ally == ally_of, "ally", np.where(other_ally < 0, "gaia", "enemy")),
     )
-    for row, ally_team in zip(found_rows, ally_of, strict=True):
-        if side[row] != "enemy":
-            continue
-        unit = target_unit[row]
-        stretches = (game.sight_unit == unit) & (game.sight_ally == ally_team)
-        stretches &= game.sight_from <= state[row]
-        if not stretches.any():
-            seen[row] = "never"
-            continue
-        now = stretches & (game.sight_until > state[row])
-        if (now & game.sight_los).any():
-            seen[row] = "los"
-        elif now.any():
-            seen[row] = "radar"
-        else:
-            seen[row] = "seen_before"
+    for row, life, ally_team in zip(found_rows, found_lives, ally_of, strict=True):
+        if side[row] == "enemy":
+            seen[row] = game.target_seen(life, ally_team, state[row])
     build = [
         class_of.get(current_unit_name(unit), classes.OTHER) if unit else None
         for unit in found["unit"].to_list()
