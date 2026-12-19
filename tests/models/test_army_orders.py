@@ -143,6 +143,75 @@ def test_the_destination_loss_covers_the_classes_the_player_still_has(tmp_path, 
     assert counts.tolist() == [1.0, 1.0, 1.0]
 
 
+def test_a_share_of_steps_reads_the_networks_own_last_target(tmp_path, monkeypatch):
+    data = _packed(tmp_path, monkeypatch)
+    steps = torch.tensor([0, 1])
+    own = torch.full((data.size,), general.NO_PLAN, dtype=torch.long)
+    own[0] = 7
+
+    # a player's first step has no step before it to have left a target of its own
+    assert orders._fed_standing(data, steps, own, 1.0).tolist() == [general.NO_PLAN, 7]
+    assert orders._fed_standing(data, steps, own, 0.0).tolist() == data.standing(steps).tolist()
+    assert orders._fed_standing(data, steps, None, 1.0).tolist() == data.standing(steps).tolist()
+
+
+def test_the_networks_own_target_is_its_draw_where_it_reorders(tmp_path, monkeypatch):
+    data = _packed(tmp_path, monkeypatch)
+    model = _Fixed(when=[1.0, -1.0], cell=9)
+
+    own = orders._own_targets(model, data, torch.tensor([0, 1]), seed=0)
+
+    # it reorders at the first step and keeps the target it followed at the second
+    assert own[:2].tolist() == [9, data.standing(torch.tensor([1])).item()]
+    assert own[2].item() == general.NO_PLAN
+
+
+def test_a_drawn_target_is_where_the_destinations_are_read(tmp_path, monkeypatch):
+    data = _packed(tmp_path, monkeypatch)
+    model = _Fixed(when=[1.0], cell=9)
+
+    played, _ = orders._play(model, data, draws=torch.Generator().manual_seed(0))
+
+    assert played["network_cell"].tolist() == [9, 9]
+    assert model.plans[1::2] == [[9], [9]]
+
+
+def test_the_share_left_in_place_counts_the_cells_a_class_stands_on():
+    inputs = torch.zeros(1, len(general.CHANNELS), general.SIDE, general.SIDE)
+    inputs[0, general.CHANNELS.index("own_raider"), 0, 5] = 1.0
+    shares = torch.zeros(1, len(general.PLACED_CLASSES), general.CELLS)
+    shares[0, :, 5] = 0.25
+    shares[0, :, 6] = 0.75
+    metal = torch.zeros(1, len(general.PLACED_CLASSES))
+    metal[0, general.PLACED_CLASSES.index("raider")] = 100.0
+
+    share = orders._own_cell_share(inputs, shares, metal)
+
+    torch.testing.assert_close(share, torch.tensor([0.25]))
+
+
+class _Fixed:
+    """A network whose reorders follow `when`, one value per row, and whose plan holds
+    only `cell`; it records the main target its destinations are read at."""
+
+    def __init__(self, when, cell):
+        self.when = when
+        self.cell = cell
+        self.plans = []
+
+    def eval(self):
+        return self
+
+    def __call__(self, inputs, on_map, standing, plan=None):
+        self.plans.append(None if plan is None else plan.tolist())
+        batch = len(inputs)
+        plans = torch.full((batch, general.CELLS), float("-inf"))
+        plans[:, self.cell] = 0
+        destinations = torch.full((batch, len(general.PLACED_CLASSES), general.CELLS), -1e4)
+        destinations[:, :, 0] = 0
+        return torch.tensor((self.when * batch)[:batch]), plans, destinations
+
+
 class _Chooser:
     """A network that always gives new orders and picks the next of `cells` each call,
     keeping the standing orders it was given."""
