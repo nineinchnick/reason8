@@ -365,6 +365,7 @@ FAILED_ARMY_NOTICES = frozenset(
         "general_unknown",
         "general_unreadable",
         "general_no_start",
+        "general_no_start_spots",
         "general_ground_mismatch",
         "general_failed",
         "general_retreat_unreadable",

@@ -524,7 +524,11 @@ private:
 		channelIndex = ChannelIndex(cellNames, staticNames, globalNames);
 		// a general trained on whole games reads the time as it is
 		wholeGames = settings["last_frame"].isNull();
+		// bundles made before the general learned the map's start spots have no rule
+		const bool namesStartRule = manifest.isMember("starts");
+		startsFromSpots = namesStartRule && manifest["starts"].isString() && manifest["starts"].asString() == "map_spots";
 		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
+			&& (startsFromSpots || !namesStartRule)
 			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
 			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
 			&& (SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES))
@@ -562,6 +566,15 @@ private:
 		ReadKinds(classes);
 		for (const Json::Value& spot : maps["metal_spots"][mapName]) {
 			spots.push_back({spot[0].asFloat(), spot[1].asFloat()});
+		}
+		for (const Json::Value& entry : maps["start_spots"][mapName]) {
+			StartLayout& spotLayout = startLayouts.emplace_back();
+			spotLayout.playersPerSide = entry["players_per_side"].asInt();
+			for (Json::ArrayIndex side = 0; side < spotLayout.sides.size() && side < entry["sides"].size(); ++side) {
+				for (const Json::Value& point : entry["sides"][side]) {
+					spotLayout.sides[side].push_back({point[0].asFloat(), point[1].asFloat()});
+				}
+			}
 		}
 		for (const Json::Value& row : maps["terrain"][mapName]) {
 			auto& columns = ground.emplace_back();
@@ -628,8 +641,9 @@ private:
 		return found == kinds.end() ? none : found->second;
 	}
 
-	/* The map's cells for the player, the opponent across the front and the
-	 * map's planes, from the starts of the start script. */
+	/* The map's cells for the player, the enemy starts it knows, the one across
+	 * the front and the map's planes, from the starts of the start script and,
+	 * for a general that learned them, the map's start spots. */
 	bool SetUpMap()
 	{
 		const Start* own = nullptr;
@@ -645,18 +659,34 @@ private:
 			Notice("general_ground_mismatch", "the army general's ground of " + mapName + " does not have the map's rows and columns of cells");
 			return false;
 		}
-		const std::map<int, int> across = AcrossFront(mapName, starts, width, depth);
-		const auto opponent = across.find(Team());
-		acrossTeam = opponent == across.end() ? -1 : opponent->second;
-		if (acrossTeam < 0) {
-			Notice("general_no_front", "no opponent across the front known on " + mapName + ": every enemy start is one of the others");
+		if (startsFromSpots) {
+			const std::vector<Start> enemies = EnemySpots(startLayouts, starts, own->allyTeam);
+			if (enemies.empty()) {
+				Notice("general_no_start_spots", "the army general knows no start spots of " + mapName + " for this many players: it cannot place the enemy starts");
+				return false;
+			}
+			acrossSpot = AcrossSpot(mapName, starts, *own, enemies, width, depth);
+			mapPlanes = MapInputs(layout, starts, own, enemies, acrossSpot, spots, ground);
+			for (const Start& enemy : enemies) {
+				enemyStarts.Add(enemy.x, enemy.z);
+			}
+		} else {
+			const std::map<int, int> across = AcrossFront(mapName, starts, width, depth);
+			const auto opponent = across.find(Team());
+			acrossTeam = opponent == across.end() ? -1 : opponent->second;
+			mapPlanes = MapInputs(layout, starts, own, acrossTeam, spots, ground);
+			for (const Start& start : starts) {
+				if (start.allyTeam != own->allyTeam) {
+					enemyStarts.Add(start.x, start.z);
+				}
+			}
 		}
-		mapPlanes = MapInputs(layout, starts, own, acrossTeam, spots, ground);
+		if (acrossTeam < 0 && acrossSpot < 0) {
+			Notice("general_no_front", "no enemy start across the front known on " + mapName + ": every enemy start is one of the others");
+		}
 		coverage.Size(width, depth);
 		for (const Start& start : starts) {
-			if (start.allyTeam != own->allyTeam) {
-				enemyStarts.Add(start.x, start.z);
-			} else {
+			if (start.allyTeam == own->allyTeam) {
 				teammates.push_back(start.team);
 			}
 		}
@@ -726,7 +756,9 @@ private:
 			.Str("folder", MODELS_DIR)
 			.Str("manifest_sha256", HashOf(folder + "/" + MANIFEST_FILE).sha256)
 			.Str("general_sha256", manifest["general"]["sha256"].asString())
+			.Str("starts", startsFromSpots ? "map_spots" : "script")
 			.Int("across_team", acrossTeam)
+			.Int("across_spot", acrossSpot)
 			.Bool("clamp_game_time", clampGameTime)
 			.Num("retreat_cut", learnedOn ? retreatCut.value : 0.f)
 			.Str("retreat_cut_source", learnedOn ? retreatCut.source : "off")
@@ -2052,7 +2084,10 @@ private:
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
 	std::vector<Start> starts;
-	int acrossTeam = -1;
+	bool startsFromSpots = false;  // the enemy starts are the map's spots, not the enemy teams' script starts
+	std::vector<StartLayout> startLayouts;
+	int acrossTeam = -1;  // with the script's starts
+	int acrossSpot = -1;  // with the map's spots
 	Layout layout;
 	StaticPlanes mapPlanes{};
 	MomentClock moments;

@@ -212,9 +212,27 @@ def pack(
         "unit_classes_sha256": classes_hash,
         "placed_classes": placed_classes,
         "last_losing_minute": last_losing_minute,
+        "starts": start_rule(
+            games / ("train" if name == "train" else "validation") / str(match)
+            for name, matches in splits.items()
+            for match in matches
+        ),
         "splits": splits,
     }
     manifest.write_text(json.dumps(description, indent=2) + "\n")
+
+
+def start_rule(folders) -> str:
+    """Where the examples in the game `folders` place the enemy starts: ``map_spots``, the
+    map's start spots on the other side, when every folder holds them
+    (``enemy_starts.parquet``, which examples made before the rule lack), ``script``, the
+    enemy teams' starts, when none does."""
+    held = {(folder / "enemy_starts.parquet").is_file() for folder in folders}
+    if held == {True}:
+        return "map_spots"
+    if held == {False}:
+        return "script"
+    raise ValueError("Examples of both rules of enemy starts, rebuild them")
 
 
 def training_arguments(arguments) -> dict:
@@ -369,6 +387,8 @@ def fit(arguments) -> None:
     settings = {
         "placed_classes": placed_classes,
         "pack_sha256": pack_hash,
+        # packs made before the record have none: their examples read the script's starts
+        "starts": json.loads(manifest.read_text()).get("starts"),
         "unit_classes_sha256": train.unit_classes_sha256,
         "width": arguments.width,
         "blocks": arguments.blocks,

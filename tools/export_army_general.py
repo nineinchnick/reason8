@@ -15,8 +15,10 @@ its packed examples, whose held-out moments give the test vectors. OUT gets, for
   training's SQL counted them, with its kind of building, tech level and weapons' reach
   when the training's kinds have them (``--unit-classes``, the kinds the examples were
   built with);
-- ``maps.json``: the metal spots of every map of the policy table and the ground of
-  each cell of those maps (`reason8.game.terrain`), which the network sees as channels;
+- ``maps.json``: the metal spots of every map of the policy table, the ground of each
+  cell of those maps (`reason8.game.terrain`), which the network sees as channels, and,
+  for a network trained on them, their recommended start spots for two sides from the
+  map list (ADR 0014), of which the network sees the enemy's side as its enemy starts;
 - ``vectors.json``: held-out moments' inputs and the outputs PyTorch gives for them,
   checked here and by ``ai/native/test_army_general.cpp``;
 - with ``--retreat FOLDER``, the learned retreat of another general's folder
@@ -24,7 +26,9 @@ its packed examples, whose held-out moments give the test vectors. OUT gets, for
   trees read the units hit and the armies' metal, not the general's inputs, so they serve
   any general;
 - ``manifest.json``: the files with their SHA-256, the classes and the channels in order,
-  the settings
+  ``"starts": "map_spots"`` when the checkpoint or its pack recorded that the network
+  trained on the map's spots (`tools.army_general_train.start_rule`; no key, the
+  script's starts, otherwise), the settings
   of the moments and the inputs (`reason8.army.general_data.SETTINGS`, with
   ``last_frame`` null for a network trained on whole games, and
   `reason8.army.general_data.KNOWLEDGE_SETTINGS`), the horizon the library plays and how
@@ -53,7 +57,9 @@ from reason8.army.general_data import (
     SETTINGS,
     unit_classes_json,
 )
+from reason8.game import maps as map_list
 from reason8.game import terrain
+from tools import army_general_data, army_general_train
 
 ONNX_OPSET = 18
 FORMAT = "reason8.army-general/3"
@@ -89,10 +95,15 @@ def main():
     parser.add_argument(
         "--retreat", type=Path, help="a general's folder whose learned retreat to carry over"
     )
+    parser.add_argument(
+        "--games",
+        type=Path,
+        help="the examples PACKED was made of, for the start rule of a pack without its record",
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     torch.set_num_threads(4)
-    export(args.out, args.run, args.packed, unit_classes=args.unit_classes)
+    export(args.out, args.run, args.packed, unit_classes=args.unit_classes, games=args.games)
     if args.retreat:
         carry_retreat(args.out, args.retreat)
     print(json.dumps(check(args.out), indent=1))
@@ -113,7 +124,14 @@ def carry_retreat(out: Path, folder: Path) -> None:
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 
-def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = None) -> None:
+def export(
+    out: Path,
+    run: Path,
+    packed: Path,
+    *,
+    unit_classes: Path | None = None,
+    games: Path | None = None,
+) -> None:
     saved = torch.load(run / "model.pt", map_location="cpu")
     settings = saved["settings"]
     channels = tuple(settings.get("channels", general.CHANNELS))
@@ -128,7 +146,14 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
     heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))
     if heldout.unit_classes_sha256 != settings.get("unit_classes_sha256", ""):
         raise ValueError("Held-out unit classes differ from training")
-    write_tables(out, paths.data_dir() / "datasets", settings, unit_classes=unit_classes)
+    starts = recorded_start_rule(settings, packed, games)
+    write_tables(
+        out,
+        paths.data_dir() / "datasets",
+        settings,
+        unit_classes=unit_classes,
+        start_spots=starts == "map_spots",
+    )
     moments = torch.linspace(0, heldout.size - 1, VECTOR_MOMENTS).long()
     cases = [
         {
@@ -142,7 +167,10 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
     history = json.loads((run / "history.json").read_text())
     manifest = {
         **base_manifest(
-            model.placed_classes, channels, whole_games=trained_on_whole_games(settings)
+            model.placed_classes,
+            channels,
+            whole_games=trained_on_whole_games(settings),
+            starts=starts,
         ),
         "general": {
             **write_network(out, model, cases),
@@ -151,6 +179,41 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
         },
     }
     write_manifest(out, manifest)
+
+
+def recorded_start_rule(settings: dict, packed: Path, games: Path | None = None) -> str | None:
+    """The rule of enemy starts the network trained on, from what its training recorded:
+    the checkpoint's, else the pack's when the checkpoint trained on that pack, else its
+    examples' (`games`, `tools.army_general_train.start_rule`). None, the script's starts,
+    for a network whose pack predates the examples' map spots: every general trained
+    before the record. A pack made by the examples' current recipe, which writes the
+    spots, must have a record."""
+    manifest = packed / "pack.json"
+    pack = json.loads(manifest.read_text()) if manifest.is_file() else {}
+    trained_on_pack = manifest.is_file() and settings.get("pack_sha256") == file_sha256(manifest)
+    recorded = {settings.get("starts"), pack.get("starts") if trained_on_pack else None}
+    if games is not None and trained_on_pack:
+        recorded.add(
+            army_general_train.start_rule(
+                games / ("train" if name == "train" else "validation") / str(match)
+                for name, matches in pack["splits"].items()
+                for match in matches
+            )
+        )
+    recorded -= {None}
+    if len(recorded) > 1:
+        raise ValueError(f"{packed}: the checkpoint, pack and examples record other enemy starts")
+    rule = recorded.pop() if recorded else None
+    if rule not in (None, "script", "map_spots"):
+        raise ValueError(f"{packed}: unknown rule of enemy starts {rule!r}")
+    if rule is None and pack.get("extraction_sha256") == army_general_data.extraction_sha256(
+        steps=bool(pack.get("steps"))
+    ):
+        raise ValueError(
+            f"{packed}: made by the current examples, which place the map's spots, but records "
+            "no rule of enemy starts: pass --games"
+        )
+    return rule
 
 
 def trained_on_whole_games(settings: dict) -> bool:
@@ -162,6 +225,7 @@ def base_manifest(
     channels: tuple[str, ...] = general.CHANNELS,
     *,
     whole_games: bool = True,
+    starts: str | None = None,
 ) -> dict:
     """The manifest's layout: the classes, the channels the network reads in its order
     (cells, then the map's, then the moment's), the settings. A network trained on whole
@@ -175,6 +239,8 @@ def base_manifest(
         raise ValueError("The network's channels are not in the order cells, map, moment")
     return {
         "format": FORMAT,
+        # a general without the key reads the script's starts, the rule it trained on
+        **({"starts": starts} if starts == "map_spots" else {}),
         "cell": general.CELL,
         "side": general.SIDE,
         "classes": list(general.PLACED_CLASSES[:placed_classes]),
@@ -221,7 +287,12 @@ def write_network(directory: Path, model: general.General, cases: list[dict]) ->
 
 
 def write_tables(
-    directory: Path, datasets: Path, settings: dict, *, unit_classes: Path | None = None
+    directory: Path,
+    datasets: Path,
+    settings: dict,
+    *,
+    unit_classes: Path | None = None,
+    start_spots: bool = False,
 ) -> None:
     expected = settings.get("unit_classes_sha256")
     if not expected and (
@@ -239,8 +310,41 @@ def write_tables(
         for (name,), part in spots.group_by("map", maintain_order=True)
     }
     (directory / "maps.json").write_text(
-        json.dumps({"metal_spots": maps, "terrain": map_terrain(maps)}, indent=1) + "\n"
+        json.dumps(
+            {
+                "metal_spots": maps,
+                "terrain": map_terrain(maps),
+                **({"start_spots": map_start_spots(maps)} if start_spots else {}),
+            },
+            indent=1,
+        )
+        + "\n"
     )
+
+
+def map_start_spots(maps) -> dict:
+    """Each map's recommended start spots for games of two sides, one entry per team
+    size: the spots of each side as `reason8.army.general_data.start_spots` numbers
+    them, side by side."""
+    known = map_list.load_map_list()
+    spots = {}
+    for name in maps:
+        metadata = known.get(name)
+        layouts = metadata.start_positions.layouts if metadata and metadata.start_positions else ()
+        spots[name] = [
+            {
+                "players_per_side": layout.players_per_team,
+                "sides": [[[point.x, point.z] for point in side] for side in layout.sides],
+            }
+            for layout in layouts
+            if layout.team_count == 2
+        ]
+        if not spots[name]:
+            # the general would stop on this map in every game
+            raise ValueError(
+                f"{name}: the map list has no start spots for two sides; run reason8 maps fetch"
+            )
+    return spots
 
 
 def map_terrain(maps) -> dict:
@@ -326,7 +430,7 @@ def write_synthetic(
         on_map.reshape(batch, general.SIDE, general.SIDE)[:, :8, :10] = True
         cases.append({"inputs": inputs.astype(np.float32), "on_map": on_map})
     manifest = {
-        **base_manifest(model.placed_classes),
+        **base_manifest(model.placed_classes, starts="map_spots"),
         "general": write_network(directory, model, cases),
     }
     (directory / "unit_classes.json").write_text(
@@ -364,7 +468,21 @@ def write_synthetic(
     ground = rng.uniform(0, 1, size=(4, 3, len(general.TERRAIN))).round(3).tolist()
     (directory / "maps.json").write_text(
         json.dumps(
-            {"metal_spots": {"Test Map": [[100.0, 200.0]]}, "terrain": {"Test Map": ground}},
+            {
+                "metal_spots": {"Test Map": [[100.0, 200.0]]},
+                "terrain": {"Test Map": ground},
+                "start_spots": {
+                    "Test Map": [
+                        {
+                            "players_per_side": 2,
+                            "sides": [
+                                [[500.0, 600.0], [900.0, 700.0]],
+                                [[2500.0, 3400.0], [2100.0, 3300.0]],
+                            ],
+                        }
+                    ]
+                },
+            },
             indent=1,
         )
         + "\n"
