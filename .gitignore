@@ -1,5 +1,6 @@
 # Data & artifacts
 /data/
+/review.html
 *.sdfz
 *.parquet
 *.csv.gz

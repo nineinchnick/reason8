@@ -1,12 +1,60 @@
 import base64
 import gzip
 import json
+import subprocess
 from pathlib import Path
 
 import duckdb
 import pytest
 
+from reason8 import paths
 from tools.mission_review import __main__ as review
+
+
+@pytest.fixture
+def shared_cache(tmp_path, monkeypatch):
+    checkout = tmp_path / "linked"
+    checkout.mkdir()
+    (checkout / ".git").touch()
+    monkeypatch.setattr(paths, "REPO_ROOT", checkout)
+    monkeypatch.setattr(review, "REPO_ROOT", checkout)
+    monkeypatch.setenv("REASON8_DATA_DIR", "")
+    main = tmp_path / "main checkout"
+    cache = main / "data"
+    games = cache / "datasets" / review.army.NAME / "games.parquet"
+    games.parent.mkdir(parents=True)
+    games.touch()
+
+    def list_worktrees(command, **kwargs):
+        output = f"worktree {main}\0HEAD abc\0\0worktree {checkout}\0"
+        return subprocess.CompletedProcess(command, 0, stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", list_worktrees)
+    return cache
+
+
+def test_linked_checkout_reads_all_inputs_from_the_main_cache(shared_cache):
+    review.use_shared_cache()
+    assert review.data_dir() == shared_cache
+    assert review.army.dataset_dir().is_relative_to(shared_cache)
+    assert review.policy.dataset_dir().is_relative_to(shared_cache)
+
+
+def test_partial_local_dataset_does_not_mix_with_shared_tables(shared_cache):
+    local = review.army.dataset_dir()
+    local.mkdir(parents=True)
+    review.use_shared_cache()
+    assert review.army.dataset_dir() == local
+
+
+def test_missing_explicit_cache_reports_the_table_instead_of_switching(shared_cache, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(shared_cache.parent / "custom"))
+    review.use_shared_cache()
+    with (
+        duckdb.connect() as db,
+        pytest.raises(SystemExit, match="custom/.*games.parquet.*REASON8_DATA_DIR"),
+    ):
+        review.register(db)
 
 
 def test_blind_sampling_is_repeatable_without_looking_for_orders():
