@@ -27,6 +27,7 @@ number and add it to the list below, under its heading.
 - [0006. One network decides building and the army](0006-one-network-decides-building-and-the-army.md)
 - [0007. Learn one player's sequence of construction commands](0007-how-the-bot-decides-each-idle-builders-next-order.md)
 - [0020. Fit the model first, then look for the cheapest cause of a failure](0020-look-for-the-cheapest-cause-before-changing-the-model.md)
+- [0023. Learn individual army missions from replays](0023-learn-individual-army-missions-from-replays.md)
 
 ## The bot
 

@@ -165,6 +165,8 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0022](decisions/0022-compute-what-teams-knew-with-duckdb-sql.md): what
   teams knew at the many moments of whole games comes from DuckDB SQL, and how
   such a step is checked.
+- [0023](decisions/0023-learn-individual-army-missions-from-replays.md): how
+  the general learns individual scout missions before combining them.
 
 ## Reference
 
