@@ -897,6 +897,15 @@ class OnDevice:
         plans = self.answer_plans[previous.clamp_min(0), 0]
         return torch.where(previous >= 0, plans, torch.full_like(plans, NO_PLAN))
 
+    def headed(self, moments: torch.Tensor) -> torch.Tensor:
+        """Where the orders of the step before each of `moments` send each class: the
+        shares of its metal per cell it is headed for at the moment, the answer of that
+        step (moments x classes x cells). None for a player's first step and the first
+        after a gap: the army had no standing orders the answers saw."""
+        previous = self.previous[moments]
+        shares = self.destination_targets(previous.clamp_min(0))
+        return shares * (previous >= 0)[:, None, None]
+
     def destination_targets(self, moments: torch.Tensor) -> torch.Tensor:
         """The shares of each class's metal per cell it is headed for at `moments`
         (moments x classes x cells)."""
@@ -1151,7 +1160,9 @@ class ArmyOrders(nn.Module):
     to give new orders (`when`, a logit), the cell of the main target (`plan`, log-shares
     over `CELLS`) and, given that target, the cell each class heads for
     (`destinations`, log-shares per class over `CELLS`). With `standing`, it also reads
-    the main target of the orders the army follows, as an input plane. Without `target`
+    the main target of the orders the army follows, as an input plane; with `headed`,
+    where those orders send each class (`OnDevice.headed`), a plane per placed class.
+    Without `target`
     it has no answer for the main target: the destinations come from the body alone, and
     `plan` is where they put the most of the classes' shares."""
 
@@ -1164,6 +1175,7 @@ class ArmyOrders(nn.Module):
         channels: tuple[str, ...] = CHANNELS,
         standing: bool = False,
         target: bool = True,
+        headed: bool = False,
     ) -> None:
         super().__init__()
         unknown = set(channels) - set(CHANNELS)
@@ -1173,12 +1185,15 @@ class ArmyOrders(nn.Module):
         self.channels = tuple(channels)
         self.standing = standing
         self.target = target
+        self.headed = headed
         self.register_buffer(
             "channel_index",
             torch.tensor([CHANNELS.index(name) for name in channels], dtype=torch.long),
             persistent=False,
         )
-        self.stem = nn.Conv2d(len(channels) + 2 * standing, width, 3, padding=1)
+        self.stem = nn.Conv2d(
+            len(channels) + 2 * standing + placed_classes * headed, width, 3, padding=1
+        )
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
         self.when_head = nn.Linear(2 * width, 1)
         if target:
@@ -1193,16 +1208,24 @@ class ArmyOrders(nn.Module):
         on_map: torch.Tensor,
         standing: torch.Tensor | None = None,
         plan: torch.Tensor | None = None,
+        *,
+        headed: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """`when` (batch), `plan` (batch x `CELLS`) and `destinations` (batch x placed
         classes x `CELLS`). The destinations follow `plan`, the cells of the main
-        target, or the most likely cell of the network's own `plan` without it."""
+        target, or the most likely cell of the network's own `plan` without it.
+        `headed`: each placed class's shares per cell where its orders send it."""
         if len(self.channels) != len(CHANNELS):
             inputs = inputs.index_select(1, self.channel_index)
         if self.standing:
             if standing is None:
                 raise ValueError("This network reads the standing orders' target")
             inputs = torch.cat([inputs, _standing_planes(standing, inputs.dtype)], dim=1)
+        if self.headed:
+            if headed is None:
+                raise ValueError("This network reads where the army's orders send it")
+            planes = headed[:, : self.placed_classes].to(inputs.dtype)
+            inputs = torch.cat([inputs, planes.reshape(len(planes), -1, SIDE, SIDE)], dim=1)
         features = self.read(inputs)
         if not self.target:
             when = self.when(features)
@@ -1215,7 +1238,8 @@ class ArmyOrders(nn.Module):
 
     def read(self, inputs: torch.Tensor) -> torch.Tensor:
         """The body's features of inputs that hold only the network's `channels`, in their
-        order, as the library gives them, and the standing planes after them."""
+        order, as the library gives them, the standing planes and the headed planes
+        after them."""
         return torch.relu(self.blocks(self.stem(inputs)))
 
     def when(self, features: torch.Tensor) -> torch.Tensor:

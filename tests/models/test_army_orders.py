@@ -95,6 +95,76 @@ def test_playing_steps_feeds_the_network_its_own_last_target(tmp_path, monkeypat
     assert played["network_cell"].tolist() == [7, 9]
 
 
+def test_a_network_reading_where_the_army_is_headed_needs_it():
+    model = general.ArmyOrders(8, 1, headed=True)
+    inputs = torch.zeros(1, len(general.CHANNELS), general.SIDE, general.SIDE)
+    on_map = torch.ones(1, general.CELLS, dtype=torch.bool)
+    headed = torch.zeros(1, len(general.PLACED_CLASSES), general.CELLS)
+
+    with pytest.raises(ValueError, match="orders send it"):
+        model(inputs, on_map)
+    model(inputs, on_map, headed=headed)
+
+
+def test_playing_steps_feeds_the_network_where_its_own_orders_send_the_army(tmp_path, monkeypatch):
+    data = _packed(tmp_path, monkeypatch)
+    model = _Chooser(cells=[7, 9], headed=True)
+
+    orders._play(model, data)
+
+    # the first step reads the player's orders, none before it; the next the network's
+    # own, which sent the one class the player has, the raiders, to cell 0
+    torch.testing.assert_close(model.read[0], data.headed(torch.tensor([0])))
+    expected = torch.zeros(1, len(general.PLACED_CLASSES), general.CELLS)
+    expected[0, general.PLACED_CLASSES.index("raider"), 0] = 1.0
+    torch.testing.assert_close(model.read[1], expected)
+
+
+def test_the_redirect_weight_weighs_a_class_by_the_metal_sent_elsewhere(tmp_path, monkeypatch):
+    data = _packed(tmp_path, monkeypatch)
+    model = general.ArmyOrders(8, 1).eval()
+
+    weighed, plain = (
+        orders.loss_sums(model, data, torch.tensor([0]), redirect_weight=weight)[1][2].item()
+        for weight in (4.0, 0.0)
+    )
+
+    # a player's first step has no standing orders: all of the raiders' metal goes anew
+    assert (weighed, plain) == (5.0, 1.0)
+
+
+def test_the_share_sent_elsewhere_is_half_the_difference_of_the_orders():
+    headed = torch.zeros(3, 1, 4)
+    headed[:2, 0, 0] = 1.0
+    actual = torch.zeros(3, 1, 4)
+    actual[0, 0, 0] = 1.0  # the same orders
+    actual[1, 0, :2] = 0.5  # half sent elsewhere
+    actual[2, 0, 3] = 1.0  # no standing orders before
+
+    shares = orders.redirected_shares(headed, actual)
+
+    torch.testing.assert_close(shares, torch.tensor([[0.0], [0.5], [1.0]]))
+
+
+def test_redirected_metal_is_what_new_orders_send_away_from_across_the_front():
+    cells = general.SIDE * general.SIDE
+    across = torch.zeros(3, cells, dtype=torch.bool)
+    across[:, 13] = True
+    before = torch.zeros(3, 1, cells)
+    before[:, 0, 13] = 1.0
+    after = torch.zeros(3, 1, cells)
+    after[0, 0, 14] = 1.0  # the next cell: the same order
+    after[1, 0, 100] = 1.0  # far away
+    after[2, 0, 13] = 0.25  # a quarter stays
+    after[2, 0, 100] = 0.75
+    metal = torch.tensor([[100.0], [100.0], [100.0]])
+
+    moved, headed = orders._redirected_across(before, after, metal, across)
+
+    torch.testing.assert_close(moved, torch.tensor([0.0, 100.0, 75.0]))
+    torch.testing.assert_close(headed, torch.tensor([100.0, 100.0, 100.0]))
+
+
 def test_a_step_after_a_gap_reads_the_players_standing_orders(tmp_path, monkeypatch):
     data = _packed(tmp_path, monkeypatch)
     data.frame[1] += general.STEP_FRAMES  # a step without an army between the two
@@ -197,12 +267,13 @@ class _Fixed:
     def __init__(self, when, cell):
         self.when = when
         self.cell = cell
+        self.headed = False
         self.plans = []
 
     def eval(self):
         return self
 
-    def __call__(self, inputs, on_map, standing, plan=None):
+    def __call__(self, inputs, on_map, standing, plan=None, *, headed=None):
         self.plans.append(None if plan is None else plan.tolist())
         batch = len(inputs)
         plans = torch.full((batch, general.CELLS), float("-inf"))
@@ -214,14 +285,18 @@ class _Fixed:
 
 class _Chooser:
     """A network that always gives new orders and picks the next of `cells` each call,
-    keeping the standing orders it was given."""
+    sending every class to cell 0, keeping the standing orders and where they sent the
+    army (with `headed`) it was given."""
 
-    def __init__(self, cells):
+    def __init__(self, cells, headed=False):
         self.cells = list(cells)
+        self.headed = headed
         self.standing = []
+        self.read = []
 
-    def __call__(self, inputs, on_map, standing):
+    def __call__(self, inputs, on_map, standing, plan=None, *, headed=None):
         self.standing.append(standing.tolist())
+        self.read.append(headed)
         batch = len(inputs)
         plans = torch.full((batch, general.CELLS), -1e4)
         plans[:, self.cells.pop(0)] = 0
