@@ -57,6 +57,32 @@ slot, start second and end second. Use separate files for repeated games.
 Scores for selected windows stay separate. An interesting example can be very
 unrepresentative.
 
+## Trace a factory route after review
+
+Use the match ID and player slot. The cache also needs the day's parsed
+commands and selections in `tables/` and the game's army queues in
+`state-v8/`.
+
+```sh
+uv run python -m tools.mission_review.routes 11456998 9
+uv run python -m tools.mission_review.routes 11456998 3 --details
+```
+
+Each factory line counts units that received one sequence of orders. Read
+waypoints as frame and rounded (x,z). An appended waypoint starts a new
+sequence. A route alone cannot establish a shared objective or arrival.
+
+`--details` shows full parameters (x,y,z first for places), the automatic exit
+separately, and each unit's finish and first direct click or formation order.
+Keys read `unit ID@ownership start frame`. Times use 30 frames per second. A
+direct order can precede completion. `none` means the replay shows no direct
+order before death, transfer or the end of the recording.
+
+The report covers ground scouts, raiders, assault, artillery, support and
+anti-air. It requires a stable factory link and a matching queue at completion
+or one frame later, before any order to the unit. It lists unconfirmed cases
+by reason, including orders that name only a unit target.
+
 ## Make the reference
 
 1. Play the clip. Watch the green player. Click an order to jump to it and
