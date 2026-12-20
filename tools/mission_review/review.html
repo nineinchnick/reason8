@@ -419,6 +419,7 @@
               <div id="events"></div>
               <small>Click an event to jump and select its units. Shift adds them.</small>
             </article>
+            <article id="milestones" hidden></article>
             <article>
               <div class="between">
                 <h2 id="reviewTitle">Your missions</h2>
@@ -462,7 +463,7 @@
                 </div>
               </form>
               <div id="finish" style="display: grid; gap: 8px">
-                <button id="reveal">Finish blind review &amp; reveal guesses</button>
+                <button id="reveal">Lock review &amp; see guesses and milestones</button>
                 <button id="skip">Set aside as uncertain</button>
                 <small
                   >Finish only after checking the whole clip. Zero missions is a valid review.
@@ -497,6 +498,11 @@
               kind that overlaps in time and shares a unit. Check the objective yourself. Mark
               duplicate and unrelated guesses as false alarms. Unpaired human missions count as
               misses.
+            </li>
+            <li>
+              After locking, use the gold marks and milestone list to investigate outcomes.
+              Overlapping times alone cannot establish which mission caused a loss. The score uses
+              only your pairings with detector guesses.
             </li>
             <li>
               Export your reviews for a backup. Local saving depends on the browser and file

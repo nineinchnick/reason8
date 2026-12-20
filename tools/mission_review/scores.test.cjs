@@ -58,3 +58,41 @@ test("an empty reference still counts detector false alarms", () => {
   );
   assert.equal(result.rows.get("Raid").falseAlarms, 2);
 });
+
+const outcomes = {};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, "milestones.js"), "utf8"), outcomes);
+
+test("strikes retain their full interval while jumps and comparisons stay inside the clip", () => {
+  const match = outcomes.milestoneContext({ start: 5747, end: 7628 }, { start: 6000, end: 7500 });
+  assert.equal(match.start, 6000);
+  assert.equal(match.end, 7500);
+  assert.equal(match.before, 253);
+  assert.equal(match.after, 128);
+  assert.equal(match.overlap({ start: 5900, end: 5999 }), false);
+  assert.equal(match.overlap({ start: 7501, end: 7630 }), false);
+  assert.equal(match.overlap({ start: 6000, end: 6000 }), true);
+  assert.equal(match.overlap({ start: 7499, end: 7500 }), true);
+});
+
+test("a point event overlaps an ongoing job, not the next order", () => {
+  const mark = outcomes.milestoneContext({ start: 42, end: 42 }, { start: 0, end: 90 });
+  assert.equal(mark.overlap({ start: 20, end: 60 }), true);
+  assert.equal(mark.overlap({ start: 43, end: 60 }), false);
+});
+
+test("an uncertain or blind clip exposes no milestone panel, even after a locked one", () => {
+  const panel = {
+    hidden: false,
+    textContent: "previous strike",
+    replaceChildren() {
+      this.textContent = "";
+    },
+  };
+  outcomes.el = () => panel;
+  for (const state of ["blind", "uncertain"]) {
+    outcomes.review = { state };
+    outcomes.renderMilestones();
+    assert.equal(panel.hidden, true);
+    assert.equal(panel.textContent, "");
+  }
+});

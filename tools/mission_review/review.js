@@ -17,13 +17,25 @@ const kinds = [
   "Juno support",
   "EMP support",
 ];
-let clips, terrain, fps, reviews, index, clip, review, roster, frame, selected, editing, bounds;
+let clips,
+  terrain,
+  fps,
+  milestones,
+  reviews,
+  index,
+  clip,
+  review,
+  roster,
+  frame,
+  selected,
+  editing,
+  bounds;
 let animation, activeEvent, eventRows;
 
 async function openBundle() {
   const bytes = Uint8Array.from(atob(el("data").textContent), (c) => c.charCodeAt(0));
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-  ({ clips, terrain, fps } = await new Response(stream).json());
+  ({ clips, terrain, fps, milestones } = await new Response(stream).json());
   reviews = clips.map(() => ({ state: "blind", missions: [], pairs: [] }));
   try {
     const saved = localStorage.getItem(storageKey);
@@ -318,7 +330,7 @@ function finishReview() {
     !confirm(
       "Lock " +
         review.missions.length +
-        " human missions and reveal guesses? You cannot edit this reference after seeing them.",
+        " human missions and reveal guesses and milestones? You cannot edit this reference after seeing them.",
     )
   )
     return;
@@ -383,6 +395,8 @@ function renderReview() {
   });
   el("compare").replaceChildren();
   if (locked) showGuesses();
+  renderMilestones();
+  drawTimeline();
   showResults();
 }
 
@@ -484,6 +498,7 @@ function payload() {
     end,
     sample,
     guesses: reviews[i].state === "locked" ? guesses : [],
+    milestones: reviews[i].state === "locked" ? milestones[i] : undefined,
   }));
   return { bundleId, referenceId, reviews, windows, scores };
 }

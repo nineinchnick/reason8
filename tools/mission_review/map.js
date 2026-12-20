@@ -102,6 +102,15 @@ function drawTimeline() {
         10,
       );
   }
+  if (review.state === "locked") {
+    pen.fillStyle = "#b47b0b";
+    const scale = (strip.width - 3) / (clip.end - clip.start);
+    for (const mark of milestones[index]?.events ?? []) {
+      const start = Math.max(mark.start, clip.start);
+      const end = Math.min(mark.end, clip.end);
+      pen.fillRect((start - clip.start) * scale, 10, Math.max(3, (end - start) * scale), 4);
+    }
+  }
 }
 
 function draw() {

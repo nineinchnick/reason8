@@ -39,6 +39,9 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--clip", action="append", default=[], metavar="MATCH:TEAM:START_S:END_S")
     parser.add_argument(
+        "--objectives", type=Path, help="player-objectives output directory for post-review marks"
+    )
+    parser.add_argument(
         "--predictions", type=Path, help="replace built-in guesses with a JSON list"
     )
     args = parser.parse_args()
@@ -62,9 +65,10 @@ def main():
         if len({window.match for window in windows}) != len(windows):
             parser.error("Use a separate export for repeated games to keep reviews independent")
         clips = [read_clip(db, window) for window in windows]
+        milestones = read_milestones(db, windows, directory=args.objectives)
     if args.predictions:
         replace_predictions(clips, json.loads(args.predictions.read_text()))
-    write_review(args.output, clips)
+    write_review(args.output, clips, milestones=milestones)
 
 
 def register(db):
@@ -129,6 +133,28 @@ def read_clip(db, window):
     return clip
 
 
+def read_milestones(db, windows, *, directory=None):
+    source = directory or data_dir() / "player-objectives"
+    for name in ("players", "milestones"):
+        path = source / f"{name}.parquet"
+        if not path.is_file():
+            if directory is not None:
+                raise FileNotFoundError(f"Cannot load milestones without {path}")
+            print(f"No post-review milestones. Missing {path}")
+            return [None] * len(windows)
+        db.read_parquet(str(path)).create_view(f"objective_{name}", replace=True)
+    db.execute(
+        "create temp table windows(match_id bigint, team int, first_tick int, last_tick int)"
+    )
+    db.executemany(
+        "insert into windows values (?, ?, ?, ?)",
+        [(w.match, w.team, w.start, w.end) for w in windows],
+    )
+    rows = db.execute((HERE / "milestones.sql").read_text()).fetchall()
+    by_match = dict(rows)
+    return [by_match.get(w.match) for w in windows]
+
+
 @cache
 def unit_labels(version):
     directory = data_dir() / "bar"
@@ -169,22 +195,31 @@ def replace_predictions(clips, predictions):
         clip["guesses"].append({key: prediction[key] for key in ("kind", "start", "end", "units")})
 
 
-def write_review(path, clips):
+def write_review(path, clips, *, milestones=None):
     terrain = {name: relief(name) for name in sorted({c["map"] for c in clips})}
-    data = json.dumps(
-        dict(clips=clips, terrain=terrain, fps=GAME_SPEED), separators=(",", ":"), allow_nan=False
-    ).encode()
+    bundle = dict(clips=clips, terrain=terrain, fps=GAME_SPEED)
+    # Post-review context must not invalidate existing blind reviews or their pairings.
+    bundle_id = hashlib.sha256(encode(bundle)).hexdigest()
+    bundle["milestones"] = milestones if milestones is not None else [None] * len(clips)
     reference = [{k: v for k, v in c.items() if k != "guesses"} for c in clips]
     reference_id = hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest()
     html = (HERE / "review.html").read_text().replace("REFERENCE_ID", reference_id)
     html = html.replace(
         "/* SCRIPT */",
-        "\n".join((HERE / name).read_text() for name in ("scores.js", "map.js", "review.js")),
+        "\n".join(
+            (HERE / name).read_text()
+            for name in ("scores.js", "map.js", "milestones.js", "review.js")
+        ),
     )
-    html = html.replace("BUNDLE_ID", hashlib.sha256(data).hexdigest())
-    html = html.replace("BUNDLE_DATA", base64.b64encode(gzip.compress(data, mtime=0)).decode())
+    html = html.replace("BUNDLE_ID", bundle_id)
+    payload = base64.b64encode(gzip.compress(encode(bundle), mtime=0)).decode()
+    html = html.replace("BUNDLE_DATA", payload)
     path.write_text(html)
     print(f"{path}   {len(clips)} clips   {len(html) / 1e6:.1f} MB")
+
+
+def encode(bundle):
+    return json.dumps(bundle, separators=(",", ":"), allow_nan=False).encode()
 
 
 @cache

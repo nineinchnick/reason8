@@ -95,3 +95,51 @@ def test_export_embeds_data_without_executing_review_text(tmp_path: Path, monkey
     assert "bad()" not in text
     encoded = text.split('type="application/octet-stream">')[1].split("</script>")[0]
     assert json.loads(gzip.decompress(base64.b64decode(encoded)))["clips"] == clips
+
+
+def test_review_shows_the_whole_overlapping_strike_and_separates_credit_from_loss(tmp_path):
+    with duckdb.connect() as db:
+        db.execute("""
+            create table games as from (values (1,'a',200), (2,'b',200),(3,'c',200))
+                g(match_id,replay,until_frame);
+            create table players as from (values ('a',8,200),('b',8,50))
+                p(replay,team,last_frame);
+            create table marks as from (values
+                ('a',8,'raid',10,110,533,0.28,'ground','eco',5),
+                ('a',5,'eco_strike',10,110,592,0.28,'ground','eco',null),
+                ('a',5,'army_loss',10,110,349,0.12,'ground','mil',null),
+                ('a',8,'first_loss',30,null,null,null,null,null,null),
+                ('a',8,'radar',90,null,null,null,null,null,null),
+                ('a',8,'army_loss',1,29,400,0.45,'air','mil',null),
+                ('a',8,'fusion',91,null,null,null,null,null,null),
+                ('c',8,'radar',30,null,null,null,null,null,null)
+            ) m(replay,team,key,frame,end_frame,value,share,cause,side,victim);
+        """)
+        db.table("players").write_parquet(str(tmp_path / "players.parquet"))
+        db.table("marks").write_parquet(str(tmp_path / "milestones.parquet"))
+        windows = [
+            review.Window(match=m, team=8, start=30, end=90, sample="selected") for m in (3, 1, 2)
+        ]
+        missing, covered, partial = review.read_milestones(db, windows, directory=tmp_path)
+        assert missing is None
+        assert partial == {"through": 50, "truncated": True, "events": []}
+        assert not covered["truncated"]
+        raid, loss, radar = covered["events"]
+        assert (raid["start"], raid["end"], raid["victim"]) == (10, 110, 5)
+        assert (raid["credit"], raid["loss"]) == (533, 592)
+        assert [loss["kind"], radar["kind"]] == ["first_loss", "radar"]
+        assert loss["start"] == loss["end"] == 30
+
+
+def test_new_post_review_context_preserves_reference_and_pairing_ids(tmp_path, monkeypatch):
+    monkeypatch.setattr(review, "relief", lambda _: None)
+    output = tmp_path / "review.html"
+    clips = [dict(map="Example", guesses=[])]
+    review.write_review(output, clips)
+    original = output.read_text()
+    review.write_review(output, clips, milestones=[{"events": [{"kind": "tech2"}]}])
+    updated = output.read_text()
+    assert original != updated
+    for name in ("referenceId", "bundleId"):
+        tag = f'const {name} = "'
+        assert original.split(tag)[1].split('"')[0] == updated.split(tag)[1].split('"')[0]
