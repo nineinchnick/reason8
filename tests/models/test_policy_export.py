@@ -69,7 +69,8 @@ def _encoder_inputs(data):
     return [(value.name, value.type.tensor_type) for value in model.graph.input]
 
 
-def test_header_names_the_state_format_of_the_entities(tmp_path):
+def test_header_names_the_state_format_of_the_entities(tmp_path, monkeypatch):
+    monkeypatch.setattr(export, "_onnx_subgraphs", lambda _model: {})
     model, inputs = export.synthetic_model()
     extra = {"name": "test", "skill_quantiles": {}}
     export.write_file(tmp_path / "old.r8onnx", model, inputs, extra)

@@ -150,6 +150,7 @@ def test_policy_export_defaults_samples_from_checkpoint(
 ) -> None:
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(export, "skill_quantiles", lambda _path=None: {"0.9": 40.0})
+    monkeypatch.setattr(export, "_onnx_subgraphs", lambda _model: {})
     _write_policy_table(tmp_path)
 
     model, v5_inputs = export.synthetic_model()
@@ -174,6 +175,7 @@ def test_policy_export_falls_back_to_default_when_checkpoint_has_no_samples(
 ) -> None:
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(export, "skill_quantiles", lambda _path=None: {})
+    monkeypatch.setattr(export, "_onnx_subgraphs", lambda _model: {})
     _write_policy_table(tmp_path)
 
     model, inputs = export.synthetic_model()
