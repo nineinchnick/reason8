@@ -41,7 +41,7 @@ import polars as pl
 
 from reason8.analysis import army as army_analysis
 from reason8.army import samples as army_samples
-from reason8.context import army, inputs_and_answers, policy
+from reason8.context import army, inputs_and_answers, policy, sample_lock
 from reason8.context import table as decision_table
 from reason8.context.rebuild_cache import (
     MARKER,
@@ -190,10 +190,11 @@ def build_policy_samples(args: argparse.Namespace, paths: dict[str, Path], log) 
     inputs = sample_inputs("policy samples", tables)
     steps = data_dir() / "scratch" / f"{cache.name}-steps"
     built = built_in(cache, inputs, replace=args.replace)
-    if complete(built, inputs, table=False):
-        policy_samples.check_player_selection(tables, built)
-        log(f"{built} is complete")
-    else:
+    with sample_lock.publishing(cache, built):
+        if complete(built, inputs, table=False):
+            policy_samples.check_player_selection(tables, built)
+            log(f"{built} is complete")
+            return
         _check_samples(built)
         workers = workers_for("policy samples", args.memory, args.workers)
         log(f"writing {built} with {workers} processes (steps in {steps})")
@@ -209,7 +210,6 @@ def build_policy_samples(args: argparse.Namespace, paths: dict[str, Path], log) 
             states=args.state_dir,
         )
         finish(built, sample_inputs("policy samples", tables))
-    swap_in(built, cache)
 
 
 def build_army_table(args: argparse.Namespace, paths: dict[str, Path], classes: Path, log) -> None:
@@ -247,9 +247,10 @@ def build_army_samples(
     decisions, out, cache = paths["decisions"], paths["army"], paths["army samples"]
     inputs = sample_inputs("army samples", out)
     built = built_in(cache, inputs, replace=args.replace)
-    if complete(built, inputs, table=False):
-        log(f"{built} is complete")
-    else:
+    with sample_lock.publishing(cache, built):
+        if complete(built, inputs, table=False):
+            log(f"{built} is complete")
+            return
         _check_samples(built)
         if inputs_from is not None:
             # the targets too: samples with an encoding but no targets count as the old 'all'
@@ -259,7 +260,6 @@ def build_army_samples(
         log(f"writing {built} with {workers} processes")
         army_samples.prepare(out, decisions, built, workers, log=log)
         finish(built, sample_inputs("army samples", out))
-    swap_in(built, cache)
 
 
 def _check_samples(cache: Path) -> None:

@@ -31,6 +31,7 @@ import numpy as np
 import torch
 
 from reason8.army import command, network, samples
+from reason8.context import sample_lock
 from reason8.openings.dataset import _code_version
 from reason8.policy.training import (
     LOSS_WEIGHTINGS,
@@ -306,7 +307,8 @@ def train(
 ) -> Path:
     """Train an army model on the samples in `directory`; write it to ``out/<name>.pt``.
     A run that stopped goes on from its checkpoint."""
-    return _train(directory, out, config, log, overwrite=overwrite)
+    with sample_lock.reading(directory):
+        return _train(directory, out, config, log, overwrite=overwrite)
 
 
 def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) -> Path:

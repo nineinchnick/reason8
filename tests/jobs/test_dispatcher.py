@@ -7,6 +7,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from reason8 import cli
 from reason8.jobs import add, cancel, placement, remote, status
 from reason8.jobs.dispatcher import HostWorker
@@ -393,8 +395,8 @@ def test_a_batch_is_one_job_per_line_with_the_item_and_index_filled_in(tmp_path)
     lists = tmp_path / "lists.txt"
     lists.write_text("# chunks\ns3.7.txt\ns3.8.txt\n")
     arguments = cli.make_parser().parse_args(
-        ["jobs", "add", "--name", "resim", "--each-line", str(lists), "--engines", "4"]
-        + ["reason8 headless batch --list {item} # {index}"]
+        ["jobs", "add", "--no-samples", "--name", "resim", "--each-line", str(lists)]
+        + ["--engines", "4", "reason8 headless batch --list {item} # {index}"]
     )
     jobs = add.make_jobs(arguments, None, time.time())
     assert [job.name for job in jobs] == ["resim-0", "resim-1"]
@@ -402,8 +404,36 @@ def test_a_batch_is_one_job_per_line_with_the_item_and_index_filled_in(tmp_path)
         "reason8 headless batch --list s3.7.txt # 0",
         "reason8 headless batch --list s3.8.txt # 1",
     ]
+    assert all(job.reads == [] for job in jobs)
     assert {job.batch for job in jobs} == {"resim"} and jobs[0].engines == 4
     assert sorted(job.id for job in jobs) == [job.id for job in jobs]
+
+
+def test_batch_declarations_protect_each_jobs_own_inputs(queue):
+    (queue.root / "hosts.toml").write_text("[hosts.here]\n")
+    command = ["jobs", "add", "--root", str(queue.root), "--name", "train"]
+    inputs = ["--reads", "/cache/{item}", "--reads", "/data/{index}"]
+    assert cli.main([*command, *inputs, "--each", "early", "late", "--", "run {item}"]) == 0
+    assert [job.reads for job in queue.jobs("queued")] == [
+        ["/cache/early", "/data/0"],
+        ["/cache/late", "/data/1"],
+    ]
+
+
+def test_relative_sample_in_a_batch_rejects_the_whole_submission(queue):
+    (queue.root / "hosts.toml").write_text("[hosts.here]\n")
+    command = ["jobs", "add", "--root", str(queue.root), "--name", "train", "--reads", "{item}"]
+    with pytest.raises(SystemExit, match="--reads.*absolute.*late"):
+        cli.main([*command, "--each", "/early", "late", "--", "run {item}"])
+    assert not queue.jobs("queued")
+
+
+@pytest.mark.parametrize("options", [[], ["--reads", "/cache", "--no-samples"]])
+def test_submission_requires_an_unambiguous_sample_declaration(options, capsys):
+    with pytest.raises(SystemExit) as error:
+        cli.make_parser().parse_args(["jobs", "add", "--name", "first", *options, "./wrapper"])
+    assert error.value.code == 2
+    assert "--reads" in capsys.readouterr().err
 
 
 def test_the_helper_parses_as_python_3_12_the_oldest_python_of_the_hosts():

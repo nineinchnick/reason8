@@ -1,10 +1,11 @@
 """Add a job, or a batch of similar jobs, to the queue on Fractal.
 
-    uv run reason8 jobs add --name smoke 'hostname; sleep 60'
-    uv run reason8 jobs add --name resim-s3 --threads 5 --memory-gb 28 --engines 4 \\
+    uv run reason8 jobs add --no-samples --name smoke 'hostname; sleep 60'
+    uv run reason8 jobs add --no-samples --name resim-s3 --threads 5 --memory-gb 28 --engines 4 \\
         --host fractal --host orb --commit main --each-line lists.txt \\
         'reason8 headless batch --list {item} --jobs 4 --max-frame 0'
-    uv run reason8 jobs add --name eval --count 10 'reason8 eval games ... --seed {index}'
+    uv run reason8 jobs add --no-samples --name eval --count 10 \\
+        'reason8 eval games ... --seed {index}'
 
 A job is a shell command, run with bash on one host in its repository (or, with ``--commit``,
 in that commit's tree, shipped to the host as a `git archive`). What it needs decides where
@@ -14,9 +15,14 @@ engines it runs at once) and ``--host`` (any host when left out). ``--priority``
 running ``filler`` jobs to make room for a job above them that would not fit otherwise. Bulk
 re-simulation is ``filler``.
 
+Declare every sample directory the job reads with ``--reads DIR``, including defaults.
+Give absolute paths for every host where the job may run. A job that reads no samples
+declares ``--no-samples``. The workflow checks these declarations before replacing samples,
+even while the job waits for a host.
+
 ``--each`` (values), ``--each-line`` (a file, one value a line, ``#`` lines skipped) and
 ``--count`` add one job per value or number, with ``{item}`` and ``{index}`` replaced in the
-command and the name; a name without them gets ``-<index>`` appended.
+command, the paths in ``--reads`` and the name; a name without them gets ``-<index>`` appended.
 
 The contract every job must keep: it may be killed at any moment (a pause kills it within
 seconds) and is then started again from the beginning, possibly on another host. So it must
@@ -32,7 +38,7 @@ TARGET`` (and ``--collect-files``, ``--collect-remove``; see `reason8.jobs.colle
 dispatcher brings them over after the job is done, while the job's slot is already free.
 With ``--collect-on-failure``, the final attempt's file list also applies after a nonzero exit.
 
-    uv run reason8 jobs add --name export --result out \\
+    uv run reason8 jobs add --no-samples --name export --result out \\
         --collect exports exports --collect-files out/complete.txt --collect-on-failure '...'
 """
 
@@ -68,6 +74,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--host", action="append", default=[], help="a host it may run on (repeat; default any)"
     )
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument(
+        "--reads",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="absolute sample directory read by the job (repeat for every path)",
+    )
+    inputs.add_argument("--no-samples", action="store_true", help="the job reads no samples")
     parser.add_argument("--commit", help="run this commit's tree (a commit, branch or tag)")
     parser.add_argument(
         "--result", action="append", default=[], help="a path to copy back on success"
@@ -110,16 +125,22 @@ def make_jobs(args: argparse.Namespace, commit: str | None, added: float) -> lis
     for index, item in enumerate(items if items is not None else [None]):
         name = args.name
         command = args.command
+        reads = list(args.reads)
         if item is not None:
             name = fill(name, item, index)
             if name == args.name:
                 name = f"{args.name}-{index}"
             command = fill(command, item, index)
+            reads = [fill(path, item, index) for path in reads]
+        for path in reads:
+            if not Path(path).is_absolute():
+                raise SystemExit(f"{name}: --reads needs an absolute directory path, got {path!r}")
         jobs.append(
             Job(
                 id=new_job_id(name, index, added),
                 name=name,
                 command=command,
+                reads=reads,
                 threads=args.threads,
                 memory_gb=args.memory_gb,
                 gpu=args.gpu,

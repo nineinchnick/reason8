@@ -131,6 +131,7 @@ def failed_export(queue, hosts, tmp_path, *options):
         [
             "jobs",
             "add",
+            "--no-samples",
             "--name",
             "batch",
             "--host",

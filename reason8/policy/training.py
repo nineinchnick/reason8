@@ -37,6 +37,7 @@ import numpy as np
 import torch
 from torch.nn import functional
 
+from reason8.context import sample_lock
 from reason8.openings.dataset import _code_version
 from reason8.policy import network, outcomes, samples
 
@@ -617,7 +618,8 @@ def train(
     overwrite: bool = False,
 ) -> Path:
     """Train a policy on the samples in `directory`; write it to ``out/<name>.pt``."""
-    return _train(directory, out, config, log, overwrite=overwrite)
+    with sample_lock.reading(directory):
+        return _train(directory, out, config, log, overwrite=overwrite)
 
 
 def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) -> Path:

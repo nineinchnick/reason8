@@ -172,6 +172,19 @@ beginning, possibly on another host. So every job must:
 - exit with 0 when it succeeded. It fails after `--attempts` failures (default
   3); a pause is not a failure.
 
+When a job reads training samples, pass `--reads DIR` with the absolute path
+of every sample folder it can read, including defaults. If the paths differ
+across eligible hosts, list them all. For example, a job that reads the same
+samples under different paths on two hosts declares
+`--reads /srv/data/cache/custom --reads /mnt/data/cache/custom`. For jobs that
+read no samples, pass `--no-samples`. The workflow supplies these declarations
+for its own jobs.
+
+Before submitting jobs with these declarations, restart a dispatcher running
+an older version. Older dispatchers discard the new fields. If a local job has
+no declaration or lists a relative path, the workflow cannot safely replace
+samples until the job ends or you cancel and resubmit it.
+
 A job gets `REASON8_JOB_DIR`, a folder of its own on its host that is kept
 between attempts on that host (for checkpoints), and `REASON8_JOB_ID` and
 `REASON8_JOB_ATTEMPT`. `--result PATH` (in that folder, or absolute) is copied
@@ -189,7 +202,7 @@ state files, are declared when the job is added, and the dispatcher brings
 them over after the job is done. Nobody runs a copy by hand:
 
 ```sh
-uv run reason8 jobs add ... --result out \
+uv run reason8 jobs add --no-samples ... --result out \
     --collect state-v8 state-v8 --collect-files out/collect.txt '...'
 ```
 
@@ -376,7 +389,7 @@ are never stopped for another job. Stopping a filler job never makes room on
 the GPU, since what GPU memory it frees is not known.
 
 ```sh
-uv run reason8 jobs add --name resim-s4 --priority filler ...   # bulk work
+uv run reason8 jobs add --no-samples --name resim-s4 --priority filler ...   # bulk work
 uv run reason8 jobs reprioritize filler 'resim-*'   # waiting and running jobs by name
 uv run reason8 jobs reprioritize urgent eval-candidate
 ```
@@ -434,7 +447,7 @@ replay folder, and the host needs the replays (copied with `rsync`) and the
 engines (`headless setup`):
 
 ```sh
-uv run reason8 jobs add --name resim-s3 --priority filler --host fractal --host orb \
+uv run reason8 jobs add --no-samples --name resim-s3 --priority filler --host fractal --host orb \
     --engines 4 --threads 5 --memory-gb 27 --each-line chunks.txt \
     'reason8 headless batch --data-dir "$REASON8_DATA_DIR/bar" --jobs 4 \
        --out-dir "$REASON8_DATA_DIR/state-v8" --max-frame 0 --list {item}'
@@ -469,7 +482,7 @@ its job folder: a game killed halfway leaves a folder `eval games` refuses to
 resume, so the job clears it first, and the result comes back to Fractal:
 
 ```sh
-uv run reason8 jobs add --name eval-candidate --host fractal --engines 2 \
+uv run reason8 jobs add --no-samples --name eval-candidate --host fractal --engines 2 \
     --threads 3 --memory-gb 13 --result eval --each 1 2 3 4 5 6 7 8 9 10 \
     'rm -rf "$REASON8_JOB_DIR/eval" && reason8 eval games --data-dir data/bar \
        --game "Beyond All Reason test-32018-ad135b9" \
