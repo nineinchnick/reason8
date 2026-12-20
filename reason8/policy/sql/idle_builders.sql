@@ -71,9 +71,9 @@ queue_changes as (
     -- engine may have moved the builder out of a factory exit. Restore the
     -- empty queue immediately before the move so it needs its own command or
     -- arrival, even when the export wrote it as a replacement for a repair.
-    select unit_id, life, frame, queue_order, empty from queue_lives
+    select unit_id, life, frame, queue_order, empty, new_lone_move from queue_lives
     union all
-    select unit_id, life, frame, queue_order - 1, true
+    select unit_id, life, frame, queue_order - 1, true, false
     from queue_lives as queue
     where queue.new_lone_move and exists (
         select 1
@@ -107,6 +107,9 @@ caused as (
             from game_commands as command
             where
                 command.unit_id = queue.unit_id
+                -- A repair or cancellation can coincide with a move the engine
+                -- issued. Only a move command can explain a fresh lone move.
+                and (not queue.new_lone_move or command.has_move)
                 and command.frame between queue.frame - getvariable('command_frames')
                 and queue.frame
         )

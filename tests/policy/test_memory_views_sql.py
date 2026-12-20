@@ -47,12 +47,14 @@ def connection():
 
 
 def commands(*rows: tuple) -> pl.DataFrame:
-    return pl.DataFrame(rows, schema=["frame", "unit_id"], orient="row")
+    return pl.DataFrame(rows, schema=["frame", "unit_id"], orient="row").with_columns(
+        has_move=pl.lit(False)
+    )
 
 
 def commanded(game_queues: pl.DataFrame) -> pl.DataFrame:
     """A command of the player at every line of `game_queues`."""
-    return game_queues.select("frame", "unit_id")
+    return game_queues.select("frame", "unit_id", has_move=pl.lit(True))
 
 
 def stretches_of(connection, game_events, game_queues, game_commands=None, last_frame=1000):
@@ -109,8 +111,21 @@ def test_a_fresh_player_move_keeps_the_builder_busy_across_idle(connection, sent
         (100, 1, "head", None, [10]),
         (150, 1, "set", None, []),
     )
-    assert stretches_of(connection, game_events, game_queues, commands((30, 1), (sent, 1))) == [
-        (1, 0, 150, 1000)
+    sent_commands = commands((30, 1), (sent, 1))
+    with_move = sent_commands.with_columns(has_move=pl.col("frame") == sent)
+    assert stretches_of(connection, game_events, game_queues, with_move) == [(1, 0, 150, 1000)]
+    assert stretches_of(connection, game_events, game_queues, sent_commands) == [(1, 0, 100, 1000)]
+
+
+def test_a_cancellation_before_an_engine_move_does_not_restart_the_idle_clock(connection):
+    game_events = events(
+        (0, "finished", 1, "armck", 0),
+        (100, "idle", 1, "armck", 0),
+        (300, "idle", 1, "armck", 0),
+    )
+    game_queues = queue_changes((200, 1, "set", None, [10]), (300, 1, "set", None, []))
+    assert stretches_of(connection, game_events, game_queues, commands((199, 1))) == [
+        (1, 0, 100, 1000)
     ]
 
 
@@ -315,13 +330,13 @@ def test_builder_commands_resolve_selections_and_keep_only_the_builders(tmp_path
     )
     commands = pl.DataFrame(
         {
-            "replay": [replay] * 4,
-            "seq": [2, 3, 4, 5],
-            "frame": [100, 120, None, 130],
-            "player": [0, 0, 0, 0],
-            "via": ["COMMAND", "AICOMMAND", "COMMAND", "COMMAND"],
-            "units": [[], [3], [], []],
-            "command": ["MOVE", "MOVE", "MOVE", "STOP"],
+            "replay": [replay] * 5,
+            "seq": [2, 3, 4, 5, 6],
+            "frame": [100, 120, 120, 130, None],
+            "player": [0] * 5,
+            "via": ["COMMAND", "AICOMMAND", "AICOMMAND", "COMMAND", "COMMAND"],
+            "units": [[], [3], [3], [], []],
+            "command": ["MOVE", "MOVE", "REMOVE", "STOP", "MOVE"],
         },
         schema_overrides={"via": replay_tables.SCHEMAS[replay_tables.COMMANDS]["via"]},
     )
@@ -338,7 +353,7 @@ def test_builder_commands_resolve_selections_and_keep_only_the_builders(tmp_path
 
     found = memory_views_sql.builder_commands(source, replay, pl.Series([1, 3], dtype=pl.Int32))
 
-    assert found.rows() == [(100, 1), (130, 1), (120, 3)]
+    assert found.rows() == [(100, 1, True), (130, 1, False), (120, 3, True)]
     with pytest.raises(LookupError, match="not in the replay tables"):
         memory_views_sql.builder_commands(source, "another", pl.Series([1], dtype=pl.Int32))
 

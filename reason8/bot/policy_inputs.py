@@ -361,8 +361,8 @@ def compare_idle_inputs(
     """Compare `IDLE_INPUTS` logged in ``inputs`` lines with what the samples' queries give
     at each decision's state frame (`frame - 1`), a number left out of the line being
     zero: the idle stretches of the game's mobile builders from the state export's events
-    and queues and the game's `commands` to them (``frame``, ``unit_id``:
-    `recorded_commands`) (``idle_builders.sql``), a factory's idle from its played-back
+    and queues and the game's `commands` to them (`recorded_commands`)
+    (``idle_builders.sql``), a factory's idle from its played-back
     queue (`factory_timeline`), and the asked builder's of both (``idle_scalars.sql``).
     The builder types of `builder_types` count for the game's version whichever version
     they were read from."""
@@ -551,9 +551,8 @@ RECORDED_GAME = "recorded"
 
 
 def recorded_commands(document: Mapping[str, Any], unit_ids: pl.Series) -> pl.DataFrame:
-    """The frames (``frame``, ``unit_id``) at which the commands of a recorded game's demo
-    (`document`, as the parser gives it) reached each unit of `unit_ids`, as the samples
-    take them from the replay tables (`memory_views_sql.builder_commands`)."""
+    """The same command frames and move flags as `memory_views_sql.builder_commands`,
+    from the demo of a recorded game rather than the stored replay tables."""
     game = _RecordedGame(
         files={},
         stored=frozenset({RECORDED_GAME}),

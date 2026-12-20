@@ -262,8 +262,8 @@ def idle_builders(
 ) -> pl.DataFrame:
     """The idle stretches (``idle_builders.sql``) of one game's mobile builders of
     `kinds` (`idle_builder_kinds`), from its state's `events` and `queues` in table order
-    and the replay's `commands` to them (``frame``, ``unit_id``: `builder_commands`), up to
-    `last_frame`. ``ended_by_order`` says whether a command filling its queue ended it."""
+    and the replay's `commands` to them (`builder_commands`), up to `last_frame`.
+    ``ended_by_order`` says whether a command filling its queue ended it."""
     connection.execute(f"set variable last_frame = {int(last_frame)}::integer")
     connection.execute(f"set variable command_frames = {COMMAND_FRAMES}::integer")
     connection.execute(f"set variable arrival_frames = {ARRIVAL_FRAMES}::integer")
@@ -282,7 +282,9 @@ def idle_builders(
     table_of(
         connection,
         "game_commands",
-        commands.select(pl.col("frame").cast(pl.Int32), pl.col("unit_id").cast(pl.Int32)),
+        commands.select(
+            pl.col("frame").cast(pl.Int32), pl.col("unit_id").cast(pl.Int32), "has_move"
+        ),
     )
     table_of(connection, "idle_builder_kinds", kinds)
     connection.execute((SQL_DIRECTORY / "idle_builders.sql").read_text())
@@ -313,9 +315,8 @@ def builder_commands(
 ) -> pl.DataFrame:
     """The frames (``frame``, ``unit_id``) at which the commands of `replay` in `source`
     (``COMMAND``, ``AICOMMAND`` and ``AICOMMANDS``, `builders.command_units`) reached
-    each unit of `builder_ids`, once per frame. Without them every queue line of the game
-    would be left out of its idle stretches, so a replay missing from `source` is an
-    error."""
+    each unit of `builder_ids`, with ``has_move`` true if any command that frame was a move.
+    A missing replay would leave out every player command, so it is an error."""
     if replay not in source.stored:
         raise LookupError(f"{replay}: not in the replay tables, its builders' commands unknown")
     return (
@@ -325,10 +326,11 @@ def builder_commands(
             .select(builders.COMMAND_COLUMNS),
             source.scan(replay_tables.SELECTIONS, [replay]),
         )
-        .select("frame", pl.col("targets").alias("unit_id"))
+        .select("frame", pl.col("targets").alias("unit_id"), "command")
         .explode("unit_id")
         .filter(pl.col("unit_id").is_in(builder_ids.implode()))
-        .unique()
+        .group_by("frame", "unit_id")
+        .agg((pl.col("command") == "MOVE").any().alias("has_move"))
         .sort("unit_id", "frame")
         .collect()
     )

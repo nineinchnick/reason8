@@ -298,7 +298,7 @@ def test_compare_idle_inputs_with_the_samples_queries():
         # the factory's 3 s, logged as 4: a difference
         "frame 291: armlab 8 factory: inputs builder_idle=1; builder_idle_seconds=4",
     ]
-    commands = pl.DataFrame({"frame": [400], "unit_id": [5]})
+    commands = pl.DataFrame({"frame": [400], "unit_id": [5], "has_move": [False]})
     found = policy_inputs.compare_idle_inputs(lines, raw_game, 0, builder_types, timeline, commands)
     assert found["decisions"] == 6
     assert found["missing"] == 0
@@ -363,7 +363,9 @@ def test_idle_inputs_are_checked_when_every_logged_value_is_zero(monkeypatch, tm
         team_frames={}, team_counts={}, idle_intervals=[], factory_frames={}, factory_states={}
     )
     lines = ["frame 251: armck 5 construction: inputs metal=1"]
-    no_commands = pl.DataFrame(schema={"frame": pl.Int32, "unit_id": pl.Int32})
+    no_commands = pl.DataFrame(
+        schema={"frame": pl.Int32, "unit_id": pl.Int32, "has_move": pl.Boolean}
+    )
     found = policy_inputs.compare_idle_inputs(
         lines, raw_game, 0, builder_types, timeline, no_commands
     )
@@ -394,4 +396,4 @@ def test_recorded_commands_come_from_the_demo_as_the_samples_take_them():
     found = policy_inputs.recorded_commands(document, pl.Series([100, 555], dtype=pl.Int32))
     assert found["unit_id"].unique().to_list() == [100]
     assert found["frame"].to_list()[:2] == [5, 60]
-    assert found.columns == ["frame", "unit_id"]
+    assert found.columns == ["frame", "unit_id", "has_move"]
