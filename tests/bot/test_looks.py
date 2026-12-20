@@ -1,10 +1,14 @@
 """The looks at idle builders in a game against the players' looks in the policy file."""
 
+import pytest
+
 from reason8.bot import events, looks
 from reason8.policy import export
+from reason8.policy.looks import LookGrid
 
 FIRST = [30, 60]
 EVERY = 300
+GRID = LookGrid(tuple(FIRST), EVERY)
 
 
 def look(kind, index, then, *, since=1000, lag=2, late=None, ordered_after=0):
@@ -26,6 +30,25 @@ def look(kind, index, then, *, since=1000, lag=2, late=None, ordered_after=0):
         until=until,
         leave=0.5,
     )
+
+
+def factory_event(kind, frame, *, team=1, **fields):
+    return events.make(kind, frame=frame, team=team, unit=7, builder_kind="factory", **fields)
+
+
+def idle_input(frame, since):
+    return factory_event(
+        "inputs",
+        frame,
+        inputs={"builder_idle": 1, "builder_idle_seconds": (frame - 1 - since) / 30},
+    )
+
+
+def given(frame, *, team=1, position=1):
+    return [
+        factory_event("decision", frame, team=team, again=False),
+        factory_event("order", frame, team=team, position=position),
+    ]
 
 
 def test_stretch_lengths_follow_the_share_left_at_each_look_and_the_order_times():
@@ -50,9 +73,19 @@ def test_stretch_lengths_follow_the_share_left_at_each_look_and_the_order_times(
 def test_a_game_that_looks_as_players_do_matches_their_lengths(tmp_path):
     played = [
         look("factory", 0, "left"),
-        look("factory", 0, "order", lag=12, ordered_after=0),
-        look("factory", 1, "later", since=2000, lag=None, ordered_after=20),
+        look("factory", 0, "order", lag=12, ordered_after=12),
+        *given(1042),
+        look("factory", 1, "later", since=2000, lag=None, ordered_after=16),
+        factory_event("order_wait", 2060, frames=16),
+        *given(2076, team=2),
+        idle_input(2080, 2000),
+        *given(2080),
         look("factory", 1, "later", since=3000, ordered_after=20),
+        factory_event("order_wait", 3062, frames=18),
+        idle_input(3080, 3000),
+        *given(3080),
+        look("factory", 1, "later", since=3500, ordered_after=15),
+        factory_event("order_wait", 3562, frames=13),
         look("commander", 0, "left"),
     ]
     players = {
@@ -60,7 +93,7 @@ def test_a_game_that_looks_as_players_do_matches_their_lengths(tmp_path):
         "every_frames": EVERY,
         "kinds": {
             "factory": [
-                {"looks": 2, "left": 0.5, "ordered_after": [0.0]},
+                {"looks": 2, "left": 0.5, "ordered_after": [12.0]},
                 {"looks": 2, "left": 0.0, "ordered_after": [20.0]},
             ],
             "construction": [{"looks": 1, "left": 0.0, "ordered_after": [5.0]}] * 2,
@@ -79,6 +112,7 @@ def test_a_game_that_looks_as_players_do_matches_their_lengths(tmp_path):
     assert factory["first_looks"] == 2
     assert factory["on_grid"] == 0.5  # one decided 12 frames late
     assert factory["left_at_first_look"] == factory["players_left_at_first_look"] == 0.5
+    assert factory["order_choices"] == {"chosen": 3, "after_schedule": 1, "unresolved": 1}
     assert factory["lengths_s"] == factory["players_lengths_s"]
 
 
@@ -122,6 +156,59 @@ def test_a_look_no_wait_held_counts_on_the_grid_by_how_late_it_was_decided():
             look("construction", 0, "left", lag=None, late=20),
             look("construction", 0, "left", lag=12),
         ],
-        len(FIRST),
+        GRID,
     )
     assert rows["construction"][0]["on_grid"] == 0.5
+
+
+@pytest.mark.parametrize(("frame", "left"), [(1060, 0.0), (1061, 1.0)])
+def test_a_delayed_order_counts_as_left_only_past_the_next_look(frame, left):
+    played = [
+        look("factory", 0, "later", ordered_after=25),
+        factory_event("order_wait", 1032, frames=23),
+        factory_event("decision", frame, again=False),
+        idle_input(frame, 1000),
+        factory_event("not_carried_out", frame, then="drawn_again"),
+        factory_event("decision", frame, again=True),
+        factory_event("order", frame, position=1),
+        factory_event("order", frame, position=2),
+    ]
+    rows = looks.rows_of(played, GRID)["factory"]
+    assert rows[0]["left"] == left
+    assert sum(row["chosen"] for row in rows) == 1
+    assert looks.lengths(rows, FIRST, EVERY)["median"] == round((frame - 1000) / 30, 2)
+
+
+@pytest.mark.parametrize(
+    "after_wait",
+    [
+        [],
+        [idle_input(1049, 1000), *given(1049)],
+        given(1050),
+        [idle_input(1050, 1040), *given(1050)],
+        given(1050, position=2),
+        [
+            factory_event("decision", 1051),
+            factory_event("order_wait", 1051, frames=150),
+            *given(1201),
+        ],
+        [look("factory", 1, "left"), *given(1100)],
+    ],
+)
+def test_an_unresolved_wait_supplies_neither_a_length_nor_a_leave_answer(after_wait):
+    played = [
+        look("factory", 0, "later", ordered_after=20),
+        factory_event("order_wait", 1032, frames=18),
+        *after_wait,
+    ]
+    rows = looks.rows_of(played, GRID)["factory"]
+    assert rows[0]["looks"] == rows[0]["unresolved"] == 1
+    assert rows[0]["left"] is None
+    assert looks.lengths(rows, FIRST, EVERY) == {"median": None, "p90": None, "dropped": 1.0}
+
+
+def test_a_late_leave_keeps_the_stretch_through_the_skipped_check():
+    rows = looks.rows_of([look("factory", 0, "left", lag=31)], GRID)["factory"]
+    assert rows[1]["left"] == 1
+    assert rows[1]["looks"] == 0
+    assert rows[1]["on_grid"] is None

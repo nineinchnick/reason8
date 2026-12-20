@@ -630,7 +630,7 @@ def run(args: argparse.Namespace) -> int:
         from reason8.bot import looks
 
         log["looks_by_kind"] = looks.compare(
-            [event for event in game.events if event.kind == "look"],
+            game.events,
             args.policy,
             last_frame=max((event.frame for event in game.events), default=0),
         )
