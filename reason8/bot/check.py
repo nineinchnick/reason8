@@ -545,7 +545,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--policy",
         type=Path,
         help="the policy file the AI played (.r8onnx): compute again the stop answers of "
-        "the batches of the decisions whose inputs the library logged",
+        "the batches of the decisions whose inputs the library logged, and compare the "
+        "looks at idle builders with players'",
     )
     parser.add_argument(
         "--max-decision-ms",
@@ -625,6 +626,14 @@ def run(args: argparse.Namespace) -> int:
             for team, team_events in by_team.items()
             if any(event.kind == "batch_follows" for event in team_events)
         }
+    if args.policy and not reason:
+        from reason8.bot import looks
+
+        log["looks_by_kind"] = looks.compare(
+            [event for event in game.events if event.kind == "look"],
+            args.policy,
+            last_frame=max((event.frame for event in game.events), default=0),
+        )
     if (args.state or args.policy) and log["inputs_off_teams"]:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state and not reason:
