@@ -83,6 +83,76 @@ def test_a_command_in_the_frame_of_the_idle_line_keeps_the_builder_busy(connecti
     assert stretches_of(connection, game_events, queues((100, 1, False))) == []
 
 
+def test_a_lone_move_after_idle_does_not_inherit_the_repair_it_replaced(connection):
+    game_events = events(
+        (0, "finished", 1, "armck", 0),
+        (100, "idle", 1, "armck", 0),
+        (120, "idle", 1, "armck", 0),
+    )
+    game_queues = queue_changes(
+        (30, 1, "set", None, [40]),
+        (100, 1, "head", None, [10]),
+        (120, 1, "head", None, [10]),
+        (140, 1, "set", None, []),
+        (200, 1, "set", None, [40]),
+    )
+    assert stretches_of(connection, game_events, game_queues, commands((30, 1), (200, 1))) == [
+        (1, 0, 100, 200)
+    ]
+
+
+@pytest.mark.parametrize("sent", [100, 100 - memory_views_sql.COMMAND_FRAMES])
+def test_a_fresh_player_move_keeps_the_builder_busy_across_idle(connection, sent):
+    game_events = events((0, "finished", 1, "armck", 0), (100, "idle", 1, "armck", 0))
+    game_queues = queue_changes(
+        (30, 1, "set", None, [40]),
+        (100, 1, "head", None, [10]),
+        (150, 1, "set", None, []),
+    )
+    assert stretches_of(connection, game_events, game_queues, commands((30, 1), (sent, 1))) == [
+        (1, 0, 150, 1000)
+    ]
+
+
+def test_a_surviving_waypoint_keeps_the_player_s_queue_busy(connection):
+    game_events = events(
+        (0, "finished", 1, "armck", 0),
+        (100, "idle", 1, "armck", 0),
+        (120, "idle", 1, "armck", 0),
+    )
+    game_queues = queue_changes(
+        (30, 1, "set", None, [40, 10]),
+        (100, 1, "head", None, [10]),
+        (120, 1, "drop", 1, []),
+        (150, 1, "set", None, []),
+    )
+    assert stretches_of(connection, game_events, game_queues, commands((30, 1))) == [
+        (1, 0, 150, 1000)
+    ]
+
+
+def test_the_last_change_at_idle_wins_and_a_reused_id_keeps_its_factory_move(connection):
+    game_events = events(
+        (0, "finished", 1, "armck", 0),
+        (100, "idle", 1, "armck", 0),
+        (150, "destroyed", 1, "armck", 0),
+        (160, "created", 1, "armck", 0),
+        (200, "finished", 1, "armck", 0),
+        (201, "idle", 1, "armck", 0),
+    )
+    game_queues = queue_changes(
+        (30, 1, "set", None, [40, 10]),
+        (100, 1, "drop", 1, []),
+        (100, 1, "head", None, [10]),
+        (201, 1, "set", None, [10]),
+        (260, 1, "set", None, []),
+    )
+    assert stretches_of(connection, game_events, game_queues, commands((30, 1))) == [
+        (1, 0, 100, 150),
+        (1, 0, 260, 1000),
+    ]
+
+
 def test_a_gift_ends_the_giver_s_stretch_and_the_new_owner_gets_the_builder_as_left(
     connection,
 ):

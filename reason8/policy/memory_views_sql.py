@@ -72,6 +72,7 @@ COMMAND_FRAMES = 1
 #: may arrive without a command of the replay: in five saved games 882 came in the frame
 #: of the event and 370 in the next one, none later.
 ARRIVAL_FRAMES = 1
+CMD_MOVE = 10
 IDLE_SCALARS = (
     "idle_commanders",
     "idle_constructors",
@@ -295,12 +296,15 @@ def idle_builders(
 
 
 def _idle_queue_changes(queues: pl.DataFrame) -> pl.DataFrame:
-    # A drop lists only the orders it adds, even when earlier orders remain queued.
+    # A drop lists only the orders it adds. A move left behind when the first
+    # order finishes belongs to the old queue, even when it is now the only order.
     lengths = state_tables.queue_lengths(queues)
+    first_added = pl.col("orders").list.first().struct.field("command")
     return queues.select(
         pl.col("frame").cast(pl.Int32),
         pl.col("unit_id").cast(pl.Int32),
         (lengths == 0).alias("empty"),
+        ((first_added == CMD_MOVE).fill_null(False) & (lengths == 1)).alias("new_lone_move"),
     ).with_row_index("queue_order")
 
 

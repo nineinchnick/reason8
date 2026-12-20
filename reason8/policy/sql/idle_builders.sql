@@ -52,6 +52,37 @@ lives as (
     group by unit_id, life
 ),
 
+queue_lives as (
+    select
+        queue.unit_id,
+        coalesce(life.life, 0) as life,
+        queue.frame,
+        -- Leave room before each change for the idle callback in queue_changes.
+        queue.queue_order::bigint * 2 as queue_order,
+        queue.empty,
+        queue.new_lone_move
+    from game_queues as queue
+    asof left join lives as life
+        on life.unit_id = queue.unit_id and life.from_frame <= queue.frame
+),
+
+queue_changes as (
+    -- The idle callback saw an empty queue, but by the end of the frame the
+    -- engine may have moved the builder out of a factory exit. Restore the
+    -- empty queue immediately before the move so it needs its own command or
+    -- arrival, even when the export wrote it as a replacement for a repair.
+    select unit_id, life, frame, queue_order, empty from queue_lives
+    union all
+    select unit_id, life, frame, queue_order - 1, true
+    from queue_lives as queue
+    where queue.new_lone_move and exists (
+        select 1
+        from event_lives as event
+        where event.unit_id = queue.unit_id and event.life = queue.life
+            and event.frame = queue.frame and event.kind = 'idle'
+    )
+),
+
 queue_runs as (
     -- runs of a unit's queue lines within a life, each from one that fills an empty
     -- queue: the line that empties the queue ends its run
@@ -65,12 +96,7 @@ queue_runs as (
             ),
             0
         ) as run
-    from (
-        select queue.*, coalesce(life.life, 0) as life
-        from game_queues as queue
-        asof left join lives as life
-            on life.unit_id = queue.unit_id and life.from_frame <= queue.frame
-    )
+    from queue_changes
 ),
 
 caused as (
