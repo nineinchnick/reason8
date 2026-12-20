@@ -5,6 +5,7 @@ import polars as pl
 import pytest
 
 from reason8.context import entities, factory_state
+from reason8.policy import looks
 
 
 def _events(rows: list[tuple]) -> pl.DataFrame:
@@ -212,6 +213,27 @@ def test_factory_idle_intervals_record_whether_an_order_ended_them():
         (10, 2000, 5000, False),  # the game ended
         (11, 1000, 1500, False),  # destroyed
     ]
+
+
+@pytest.mark.parametrize("count", [None, -1, 0, 1])
+def test_only_a_positive_build_order_labels_the_last_look_before_production(count):
+    events = _events(
+        [
+            (0, "created", 10, "armlab", 0, None, 100.0, 200.0),
+            (10, "finished", 10, "armlab", 0, None, 100.0, 200.0),
+            (110, "created", 101, "armpw", 0, 10, 100.0, 200.0),
+        ]
+    )
+    orders = _orders([] if count is None else [(110, 10, "armpw", count)])
+    timeline = factory_state.play_back_factories(
+        events, orders, factory_defs={"armlab"}, ally_teams={0: 0}, until_frame=500
+    )
+    assert timeline.counts_at(0, 110) == (1, 0)
+    found = looks.factory_looks(timeline, "game", looks.LOOK_GRID, keep_one_in=1)
+    expected = [(40, True, None)]
+    if count == 1:
+        expected.append((70, False, 40))
+    assert [(row.frame, row.left, row.ordered_after) for row in found] == expected
 
 
 def test_priority_build_finishes_once_while_the_original_order_repeats():

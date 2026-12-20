@@ -82,8 +82,8 @@ class IdleInterval:
     z: float
     start_frame: int
     end_frame: int
-    #: whether an order or a unit begun ended it, not the factory's death or gift or the
-    #: end of the game
+    #: Whether a recorded build order ended the interval. Production can start
+    #: from an earlier order without the player issuing a new one.
     ended_by_order: bool = False
 
 
@@ -378,7 +378,7 @@ def play_back_factories(
         elif kind == "stop_production":
             factory.stop_production()
         elif kind == "started":
-            close_idle(factory, frame, by_order=True)
+            close_idle(factory, frame)
             factory.active_builds.add(child_id)
         elif kind == "built":
             factory.active_builds.discard(child_id)
