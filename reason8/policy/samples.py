@@ -1871,10 +1871,10 @@ def part_samples(
         arrays |= base_meta
         arrays |= strategy_arrays(written_steps, strategies, inputs.roles)
     texts = {ENEMY_DISGUISES: "1\n", MASK_NUMBERING: mask_numbering(inputs.mask_index)}
+    record = sample_settings(rows, look_keep_one_in=look_keep_one_in, late_share=late_share)
     if rows == LOOK_ROWS:
-        record = {"looks": _look_settings(look_keep_one_in), "settings": {"late_share": late_share}}
         record["games_without_looks"] = [mid for mid in games if not idle_by_game[mid]]
-        texts[LOOK_SETTINGS] = json.dumps(record) + "\n"
+    texts[CHUNK_SETTINGS] = json.dumps(record) + "\n"
     write_part(out, arrays, texts)
     return {
         "part": out.name,
@@ -1976,7 +1976,8 @@ ENEMY_DISGUISES = "enemy_disguises"
 #: Stored with each chunk: which numbering of the builders' masks its samples use
 #: (`mask_numbering`).
 MASK_NUMBERING = "mask_numbering"
-LOOK_SETTINGS = "looks.json"
+CHUNK_SETTINGS = "samples.json"
+LOOK_SETTINGS = "looks.json"  # Earlier builds recorded only the sampling of looks.
 
 
 def mask_numbering(mask_index: Mapping[str, int]) -> str:
@@ -1992,16 +1993,11 @@ def check_map_inputs(
     look_keep_one_in: int = looks.LOOK_KEEP_ONE_IN,
     late_share: float = LATE_SHARE,
 ) -> None:
-    """Never mix older omniscient enemy counts into a resumed build."""
-    expected = _look_settings(look_keep_one_in) if rows == LOOK_ROWS else None
+    """Never mix older omniscient enemy counts or different labels into a resumed build."""
+    expected = sample_settings(rows, look_keep_one_in=look_keep_one_in, late_share=late_share)
     path = out / "manifest.json"
-    manifest = read_record(path) if path.is_file() else None
-    if manifest is not None and (
-        manifest.get("rows", ALL_ROWS) != rows
-        or manifest.get("looks") != expected
-        or manifest.get("settings", {}).get("late_share", late_share) != late_share
-    ):
-        raise ValueError(f"{out}: rows or look settings differ. Use a fresh output directory.")
+    if path.is_file():
+        check_sample_settings(path, expected)
     for split in ("train", "validation", "test"):
         for directory in (out / split).glob("*"):
             if not complete(directory):
@@ -2014,18 +2010,20 @@ def check_map_inputs(
             has_looks = (directory / f"{LOOK_LEFT}.npy").is_file()
             if has_looks != (rows == LOOK_ROWS):
                 raise ValueError(f"{directory}: rows differ. Use a fresh output directory.")
-            if not has_looks:
-                continue
-            record = directory / LOOK_SETTINGS
-            saved = read_record(record) if record.is_file() else manifest
-            if (
-                saved is None
-                or saved.get("looks") != expected
-                or saved.get("settings", {}).get("late_share") != late_share
-            ):
-                raise ValueError(
-                    f"{directory}: unknown or changed look settings. Use a fresh output directory."
-                )
+            check_sample_settings(directory / CHUNK_SETTINGS, expected)
+
+
+def check_sample_settings(path: Path, expected: Mapping[str, Any]) -> dict:
+    saved = read_record(path) if path.is_file() else {}
+    if (
+        saved.get("rows") not in ROWS
+        or saved.get("rows") != expected.get("rows")
+        or saved.get("settings") != expected.get("settings")
+        or saved.get("looks") != expected.get("looks")
+        or (saved.get("rows") == LOOK_ROWS and type(saved["looks"]["keep_one_in"]) is not int)
+    ):
+        raise ValueError(f"{path}: unknown or changed settings. Use a fresh output directory.")
+    return saved
 
 
 def sample_settings(rows: str, *, look_keep_one_in: int, late_share: float) -> dict[str, Any]:
@@ -2033,6 +2031,7 @@ def sample_settings(rows: str, *, look_keep_one_in: int, late_share: float) -> d
         "rows": rows,
         **({"looks": _look_settings(look_keep_one_in)} if rows == LOOK_ROWS else {}),
         "settings": {
+            "factory_playback": "queue-controls-v1",
             "max_units": MAX_UNITS,
             "max_features": MAX_FEATURES,
             "max_spots": MAX_SPOTS,
@@ -2154,8 +2153,8 @@ def prepare(
     every step of the same games."""
     if rows not in ROWS:
         raise ValueError(f"rows must be one of {', '.join(ROWS)}, not {rows!r}")
-    if look_keep_one_in <= 0:
-        raise ValueError("look_keep_one_in must be positive")
+    if type(look_keep_one_in) is not int or look_keep_one_in <= 0:
+        raise ValueError("look_keep_one_in must be a positive integer")
     check_map_inputs(out, rows=rows, look_keep_one_in=look_keep_one_in, late_share=late_share)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)

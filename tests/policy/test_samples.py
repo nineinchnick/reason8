@@ -13,7 +13,7 @@ from reason8.context import factory_state, global_awareness, team_views_sql, vie
 from reason8.context.entities import BUILD_SCHEMA
 from reason8.context.table import state_stem
 from reason8.headless import tables
-from reason8.policy import command, looks, memory_views_sql, sample_scalars_sql, samples
+from reason8.policy import command, looks, memory_views_sql, sample_scalars_sql, sample_set, samples
 from reason8.replays import tables as replay_tables
 
 
@@ -765,10 +765,14 @@ def test_same_view_different_builders_and_income_sources():
 def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
     part = tmp_path / "train" / "part-train-000000"
     arrays = {samples.LAST_ARRAY: np.arange(2)}
-    samples.write_part(part, arrays)
-    with pytest.raises(ValueError, match="fresh output directory"):
+    record = samples.sample_settings(
+        samples.ALL_ROWS, look_keep_one_in=looks.LOOK_KEEP_ONE_IN, late_share=1.0
+    )
+    texts = {samples.CHUNK_SETTINGS: json.dumps(record)}
+    samples.write_part(part, arrays, texts)
+    with pytest.raises(ValueError, match="predates enemy disguises"):
         samples.check_map_inputs(tmp_path)
-    samples.write_part(part, arrays, {samples.ENEMY_DISGUISES: "1\n"})
+    samples.write_part(part, arrays, {**texts, samples.ENEMY_DISGUISES: "1\n"})
     samples.check_map_inputs(tmp_path)
 
 
@@ -883,27 +887,28 @@ def test_prepare_refuses_to_relabel_an_existing_folder(tmp_path, saved, requeste
     assert json.loads(path.read_text()) == saved
 
 
-@pytest.mark.parametrize("requested", [samples.ALL_ROWS, samples.LOOK_ROWS])
-def test_interrupted_look_chunks_need_proof_of_kind_grid_and_rate(tmp_path, requested):
+@pytest.mark.parametrize("rows", samples.ROWS)
+@pytest.mark.parametrize("with_manifest", [False, True])
+def test_preparation_refuses_chunks_from_before_factory_controls(tmp_path, rows, with_manifest):
     chunk = tmp_path / "train" / "part-train-000000"
-    arrays = {samples.LAST_ARRAY: np.arange(2), samples.LOOK_LEFT: np.array([0, 1])}
+    arrays = {samples.LAST_ARRAY: np.arange(2)}
     texts = {samples.ENEMY_DISGUISES: "1\n"}
-    for settings in (None, {"every_frames": 60}, {"keep_one_in": 1}):
-        if settings:
-            original = {**looks.LOOK_GRID.to_json(), "keep_one_in": looks.LOOK_KEEP_ONE_IN}
-            texts["looks.json"] = json.dumps(
-                {"looks": {**original, **settings}, "settings": {"late_share": 1.0}}
-            )
-        samples.write_part(chunk, arrays, texts)
-        with pytest.raises(ValueError, match="fresh output"):
-            samples.prepare(tmp_path, tmp_path, None, tmp_path, 1, rows=requested)
-    samples.write_part(
-        chunk,
-        {samples.LAST_ARRAY: arrays[samples.LAST_ARRAY]},
-        texts={samples.ENEMY_DISGUISES: "1\n"},
-    )
+    if rows == samples.LOOK_ROWS:
+        arrays[samples.LOOK_LEFT] = np.array([0, 1])
+        texts["looks.json"] = json.dumps(
+            {
+                "looks": {**looks.LOOK_GRID.to_json(), "keep_one_in": looks.LOOK_KEEP_ONE_IN},
+                "settings": {"late_share": 1.0},
+            }
+        )
+    samples.write_part(chunk, arrays, texts)
+    if with_manifest:
+        manifest = samples.sample_settings(
+            rows, look_keep_one_in=looks.LOOK_KEEP_ONE_IN, late_share=1.0
+        )
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="fresh output"):
-        samples.prepare(tmp_path, tmp_path, None, tmp_path, 1, rows=samples.LOOK_ROWS)
+        samples.prepare(tmp_path, tmp_path, None, tmp_path, 1, rows=rows)
 
 
 def test_a_retry_never_gives_looks_the_masks_of_steps(tmp_path):
@@ -934,26 +939,89 @@ def test_a_retry_never_gives_looks_the_masks_of_steps(tmp_path):
     np.testing.assert_array_equal(np.load(out / "mask.npy"), [2])
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_resume_accepts_matching_look_settings_in_a_chunk_or_legacy_manifest(tmp_path, legacy):
+@pytest.mark.parametrize("rows", samples.ROWS)
+def test_retry_checks_labels_and_sampling_in_each_chunk_without_a_manifest(tmp_path, rows):
     chunk = tmp_path / "train" / "part-train-000000"
-    arrays = {samples.LAST_ARRAY: np.arange(2), samples.LOOK_LEFT: np.array([0, 1])}
-    texts = {samples.ENEMY_DISGUISES: "1\n"}
-    record = json.dumps(
-        {
-            "rows": "looks",
-            "looks": {**looks.LOOK_GRID.to_json(), "keep_one_in": 3},
-            "settings": {"late_share": 0.5},
-        }
-    )
-    if legacy:
-        (tmp_path / "manifest.json").write_text(record)
-    else:
-        texts["looks.json"] = record
+    arrays = {samples.LAST_ARRAY: np.arange(2)}
+    record = samples.sample_settings(rows, look_keep_one_in=1, late_share=0.5)
+    if rows == samples.LOOK_ROWS:
+        arrays[samples.LOOK_LEFT] = np.array([0, 1])
+    texts = {samples.ENEMY_DISGUISES: "1\n", samples.CHUNK_SETTINGS: json.dumps(record)}
     samples.write_part(chunk, arrays, texts)
-    samples.check_map_inputs(tmp_path, rows=samples.LOOK_ROWS, look_keep_one_in=3, late_share=0.5)
+    samples.check_map_inputs(tmp_path, rows=rows, look_keep_one_in=1, late_share=0.5)
     with pytest.raises(ValueError, match="fresh output"):
-        samples.check_map_inputs(tmp_path, rows=samples.LOOK_ROWS, look_keep_one_in=3)
+        samples.check_map_inputs(tmp_path, rows=rows, look_keep_one_in=1, late_share=1.0)
+
+    other = samples.LOOK_ROWS if rows == samples.ALL_ROWS else samples.ALL_ROWS
+    with pytest.raises(ValueError, match="rows differ"):
+        samples.check_map_inputs(tmp_path, rows=other, look_keep_one_in=1, late_share=0.5)
+
+    changed = [
+        {"settings": {**record["settings"], "factory_playback": "older"}},
+        {"settings": {**record["settings"], "grid": 42}},
+        {"settings": {**record["settings"], "stay_idle": {}}},
+        {"rows": "other"},
+    ]
+    if rows == samples.LOOK_ROWS:
+        changed.extend(
+            {"looks": {**record["looks"], **change}}
+            for change in ({"every_frames": 60}, {"keep_one_in": 3}, {"keep_one_in": True})
+        )
+    for change in changed:
+        (chunk / samples.CHUNK_SETTINGS).write_text(json.dumps({**record, **change}))
+        with pytest.raises(ValueError, match="fresh output"):
+            samples.check_map_inputs(tmp_path, rows=rows, look_keep_one_in=1, late_share=0.5)
+
+
+def test_only_folders_with_the_same_factory_playback_can_be_read_together(tmp_path):
+    steps = _sample_folder(tmp_path / "steps", samples.ALL_ROWS)
+    idle = _sample_folder(tmp_path / "looks", samples.LOOK_ROWS)
+    assert sample_set.open_set([steps, idle]).has_looks
+    path = steps / "manifest.json"
+    manifest = json.loads(path.read_text())
+    del manifest["settings"]["factory_playback"]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="factory playback"):
+        sample_set.open_set(steps)
+    (sample_set.parts_of(steps, "train")[0] / samples.CHUNK_SETTINGS).unlink()
+    assert not sample_set.open_set(steps).has_looks
+    with pytest.raises(ValueError, match="factory_playback"):
+        sample_set.open_set([steps, idle])
+
+
+def test_a_current_manifest_cannot_vouch_for_an_older_chunk(tmp_path):
+    steps = _sample_folder(tmp_path / "steps", samples.ALL_ROWS)
+    idle = _sample_folder(tmp_path / "looks", samples.LOOK_ROWS)
+    (sample_set.parts_of(steps, "train")[0] / samples.CHUNK_SETTINGS).unlink()
+    with pytest.raises(ValueError, match="unknown or changed settings"):
+        sample_set.open_set(steps)
+    with pytest.raises(ValueError, match="unknown or changed settings"):
+        sample_set.open_set([steps, idle])
+
+
+def test_a_boolean_is_not_a_look_rate_of_one(tmp_path):
+    steps = _sample_folder(tmp_path / "steps", samples.ALL_ROWS)
+    idle = _sample_folder(tmp_path / "looks", samples.LOOK_ROWS)
+    path = idle / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["looks"]["keep_one_in"] = True
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="invalid look rate"):
+        sample_set.open_set([steps, idle])
+
+
+def _sample_folder(folder, rows):
+    from tests.policy.test_look_rows import games_of
+    from tests.policy.test_training import inputs
+
+    chunk = folder / "train" / "part-train-000000"
+    arrays = {samples.LAST_ARRAY: np.arange(1), "match_id": np.array(games_of("train", 1))}
+    if rows == samples.LOOK_ROWS:
+        arrays[samples.LOOK_LEFT] = np.array([1])
+    record = samples.sample_settings(rows, look_keep_one_in=1, late_share=0.5)
+    samples.write_part(chunk, arrays, {samples.CHUNK_SETTINGS: json.dumps(record)})
+    (folder / "manifest.json").write_text(json.dumps({**record, "inputs": inputs().to_json()}))
+    return folder
 
 
 def test_factory_looks_follow_repeat_until_the_player_stops_production(tmp_path):

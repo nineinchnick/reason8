@@ -26,10 +26,12 @@ from reason8.policy import looks, network
 from reason8.policy.samples import (
     ALL_ROWS,
     APPENDED_NUMBERINGS,
+    CHUNK_SETTINGS,
     LOOK_LEFT,
     LOOK_ROWS,
     LOOK_SETTINGS,
     Inputs,
+    check_sample_settings,
     numbering_difference,
 )
 
@@ -88,6 +90,7 @@ def open_set(folders: Path | Sequence[Path]) -> SampleSet:
             "they are read beside a folder of every step"
         )
     if len(folders) == 1:
+        check_games(folders, manifests)
         return SampleSet(folders=folders, numbered_by=folders[0], manifest=manifests[0])
     # numbered by a folder of every step, whose manifest a training reads
     longest = max(
@@ -98,7 +101,7 @@ def open_set(folders: Path | Sequence[Path]) -> SampleSet:
         ),
     )
     check_same_samples(folders, manifests, longest)
-    check_games(folders)
+    check_games(folders, manifests)
     return SampleSet(folders=folders, numbered_by=folders[longest], manifest=manifests[longest])
 
 
@@ -132,14 +135,13 @@ def check_same_samples(
             raise ValueError(f"{folder}: cannot be read numbered as {numbered_by}: {difference}")
 
 
-def check_games(folders: Sequence[Path]) -> None:
+def check_games(folders: Sequence[Path], manifests: Sequence[Mapping[str, Any]]) -> None:
     """Each game in one folder of each kind of rows only, and in the split its match id
     gives it, so that a later folder can neither repeat a game nor move one between
     training and the held-out games."""
     folder_of: dict[str, dict[int, Path]] = {}
     grid = None
-    for folder in folders:
-        manifest = json.loads((folder / "manifest.json").read_text())
+    for folder, manifest in zip(folders, manifests, strict=True):
         kind = manifest.get("rows", ALL_ROWS)
         if kind not in (ALL_ROWS, LOOK_ROWS):
             raise ValueError(f"{folder}: unknown rows {kind!r}")
@@ -150,7 +152,7 @@ def check_games(folders: Sequence[Path]) -> None:
                 rate = manifest["looks"]["keep_one_in"]
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"{folder}: invalid look settings") from error
-            if not isinstance(rate, int) or rate <= 0:
+            if type(rate) is not int or rate <= 0:
                 raise ValueError(f"{folder}: invalid look rate {rate!r}")
             if grid is not None and current != grid:
                 raise ValueError(f"{folder}: incompatible look grid")
@@ -161,12 +163,11 @@ def check_games(folders: Sequence[Path]) -> None:
             for part in parts_of(folder, split):
                 if (part / f"{LOOK_LEFT}.npy").is_file() != (kind == LOOK_ROWS):
                     raise ValueError(f"{part}: rows differ from the manifest")
+                saved = _chunk_settings(part, manifest)
+                if len(folders) == 1:
+                    continue
                 games = _match_ids(part)
-                record = part / LOOK_SETTINGS
-                if kind == LOOK_ROWS and record.is_file():
-                    saved = json.loads(record.read_text())
-                    if saved.get("looks") != manifest["looks"]:
-                        raise ValueError(f"{part}: look settings differ from the manifest")
+                if kind == LOOK_ROWS:
                     games.extend(saved.get("games_without_looks", []))
                 for match_id in games:
                     _check_game(match_id, split, folder, part, of_rows)
@@ -176,6 +177,25 @@ def check_games(folders: Sequence[Path]) -> None:
             game = min(unpaired)
             missing = "looks" if game in folder_of[ALL_ROWS] else "steps"
             raise ValueError(f"game {game} is missing {missing}")
+
+
+def _chunk_settings(part: Path, manifest: Mapping[str, Any]) -> dict:
+    path = part / CHUNK_SETTINGS
+    if "factory_playback" in manifest.get("settings", {}):
+        return check_sample_settings(path, manifest)
+    if path.is_file():
+        raise ValueError(f"{part}: factory playback differs from the legacy manifest")
+    legacy = part / LOOK_SETTINGS
+    if not legacy.is_file():
+        return {}
+    saved = json.loads(legacy.read_text())
+    late_share = manifest.get("settings", {}).get("late_share")
+    if (
+        saved.get("looks") != manifest.get("looks")
+        or saved.get("settings", {}).get("late_share", late_share) != late_share
+    ):
+        raise ValueError(f"{part}: look settings differ from the manifest")
+    return saved
 
 
 def _check_game(
