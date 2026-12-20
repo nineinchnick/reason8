@@ -1274,6 +1274,7 @@ public:
 		}
 		OwnOrder wait = NewOrder(unit, FIRST_LOOK_ANSWER);
 		wait.command = Command::WAIT;
+		wait.lookIdleSince = since;
 		wait.untilFrame = grid->LookFrame(since, 0);
 		wait.place = "waits for the first look at frame " + std::to_string(wait.untilFrame);
 		return wait;
@@ -1994,6 +1995,7 @@ private:
 			// on their grid from the moment it went idle
 			const int idleFrame = IdleSince(unit->GetId()).value_or(order.givenFrame);
 			order.command = Command::WAIT;
+			order.lookIdleSince = idleFrame;
 			order.untilFrame = grid->NextLook(idleFrame, order.givenFrame);
 			order.place = "left idle until frame " + std::to_string(order.untilFrame);
 			return order;
@@ -2005,7 +2007,8 @@ private:
 				return std::nullopt;
 			}
 			order.command = Command::WAIT;
-			order.untilFrame = later->second.orderFrame;
+			order.lookIdleSince = later->second.idleSince;
+			order.untilFrame = later->second.dueFrame;
 			order.place = "ordered at frame " + std::to_string(order.untilFrame);
 			return order;
 		}
@@ -3605,12 +3608,15 @@ private:
 			}
 		}
 		for (int unitId : FirstLooks(std::move(due), STAY_LOOKS_PER_FRAME)) {
-			const int scheduled = orders.at(unitId).order.untilFrame;
-			++looks;
-			if (frame > scheduled) {
-				++looksHeld;
+			const OwnOrder& wait = orders.at(unitId).order;
+			const LookTimer timer = {.idleSince = wait.lookIdleSince, .dueFrame = wait.untilFrame};
+			if (timer.DueFor(IdleSince(unitId))) {
+				++looks;
+				if (frame > timer.dueFrame) {
+					++looksHeld;
+				}
+				lookScheduled[unitId] = timer;
 			}
-			lookScheduled[unitId] = scheduled;
 			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
 			EndOrder(unit, End::TIMED_OUT);
 			// BARb's idle task asks for a unit's next task only BARB_IDLE_HOLD_FRAMES after
@@ -3652,16 +3658,20 @@ private:
 		if (policyModel == nullptr || !policyModel->Network().HasLeaveOutput() || !CanLeaveIdle(def, builder.kind)) {
 			return "";
 		}
-		if (!StayLookDue(builder) || TakeOrderLater(builder)) {
+		const std::optional<int> idleSince = IdleSince(builder.unitId);
+		if (!idleSince || TakeOrderLater(builder)) {
+			return "";
+		}
+		const policy::LookGrid& grid = *LookGridOf(builder.kind);
+		const int since = *idleSince;
+		const int look = grid.LookIndex(since, scheduled.value_or(builder.frame));
+		if (look < 0) {
 			return "";
 		}
 		lastLeave = policyModel->Leave();
 		if (!lastLeave) {
 			return "";
 		}
-		const policy::LookGrid& grid = *LookGridOf(builder.kind);
-		const int since = *IdleSince(builder.unitId);
-		const int look = grid.LookIndex(since, scheduled.value_or(builder.frame));
 		const int lookFrame = grid.LookFrame(since, look);
 		events::Event lookEvent(Id(), circuit->GetTeamId(), builder.frame, events::Kind::look);
 		Unit(lookEvent, builder).Int("look", look).Int("since", since).Int("idle", lookFrame - since);
@@ -3680,7 +3690,7 @@ private:
 			if (!later) {
 				return "";
 			}
-			orderLater[builder.unitId] = {since, orderFrame};
+			orderLater[builder.unitId] = {.idleSince = since, .dueFrame = orderFrame};
 			return ORDER_LATER_ANSWER;
 		}
 		lookEvent.Str("then", "left").Int("until", grid.NextLook(since, builder.frame)).Num("leave", *lastLeave);
@@ -3702,13 +3712,8 @@ private:
 	 * order it at this moment (AnswerAtLook), which is then asked no more. */
 	bool TakeOrderLater(const IdleBuilder& builder)
 	{
-		const auto later = orderLater.find(builder.unitId);
-		if (later == orderLater.end()) {
-			return false;
-		}
-		const bool sameStretch = IdleSince(builder.unitId) == later->second.idleSince;
-		orderLater.erase(later);
-		return sameStretch;
+		const auto later = orderLater.extract(builder.unitId);
+		return !later.empty() && later.mapped().DueFor(IdleSince(builder.unitId));
 	}
 
 	/* A look at a builder waiting for one was due at a frame (LookAgain): how
@@ -3717,13 +3722,15 @@ private:
 	 * due, none for a decision no look of ours was due at. */
 	std::optional<int> NoteLookLag(const IdleBuilder& builder)
 	{
-		const auto scheduled = lookScheduled.find(builder.unitId);
-		if (scheduled == lookScheduled.end()) {
+		const auto scheduled = lookScheduled.extract(builder.unitId);
+		if (scheduled.empty()) {
 			return std::nullopt;
 		}
-		const int due = scheduled->second;
-		const int lag = builder.frame - due;
-		lookScheduled.erase(scheduled);
+		const auto due = scheduled.mapped().DueFor(IdleSince(builder.unitId));
+		if (!due) {
+			return std::nullopt;
+		}
+		const int lag = builder.frame - *due;
 		++lookLags;
 		lookLagFrames += lag;
 		lookLagMaxFrames = std::max(lookLagMaxFrames, lag);
@@ -5273,13 +5280,9 @@ private:
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
 	std::optional<float> lastLeave;  // the last decision's probability of "leave it", when asked
-	std::unordered_map<int, int> lookScheduled;  // by builder left idle: the frame its look was due, until decided
+	std::unordered_map<int, LookTimer> lookScheduled;  // by builder left idle: the frame its look was due, until decided
 	std::unordered_map<int, int> heldForFirstLook;  // by unit: the frame its idle stretch began (HoldForFirstLook)
-	struct OrderLater {
-		int idleSince = 0;   // the frame the idle stretch began
-		int orderFrame = 0;  // when the player orders it
-	};
-	std::unordered_map<int, OrderLater> orderLater;  // by builder the player orders after a look (AnswerAtLook)
+	std::unordered_map<int, LookTimer> orderLater;  // by builder the player orders after a look (AnswerAtLook)
 	long looks = 0;       // looks at builders left idle (LookAgain)
 	long looksHeld = 0;   // of them, held past their frame by STAY_LOOKS_PER_FRAME
 	long lookLags = 0;    // looks decided, and the frames from when each was due

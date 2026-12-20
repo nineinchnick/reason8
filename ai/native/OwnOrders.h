@@ -54,6 +54,18 @@ constexpr std::size_t STAY_LOOKS_PER_FRAME = 2;
  * last one ended (CIdleTask::Update). */
 constexpr int BARB_IDLE_HOLD_FRAMES = 20;
 
+/* A wait can outlive the idle stretch that started it, even after its
+ * deadline while BARb has yet to ask for the next order. */
+struct LookTimer {
+	int idleSince;
+	int dueFrame;
+
+	std::optional<int> DueFor(std::optional<int> since) const
+	{
+		return since == idleSince ? std::optional(dueFrame) : std::nullopt;
+	}
+};
+
 /* A builder left idle whose look is due: since `frame`. */
 struct DueLook {
 	int frame = 0;
@@ -319,6 +331,7 @@ struct OwnOrder {
 	bool arrived = false;  // its command, or one of its batch, was seen with its unit since
 	bool olderCommand = false;  // a command like its own was with the unit before: not its own
 	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
+	int lookIdleSince = -1;  // the idle stretch a wait for a look belongs to
 	float areaRadius = 0.f;  // RECLAIM, REPAIR, RESURRECT given on an area around (x, z); 0 for one target
 	int attempts = 1;
 	int searchRetries = 0;  // placings again the site search budget refused

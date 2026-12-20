@@ -1602,6 +1602,21 @@ void ABuilderHandedOverIdleIsIdleFromItsArrival()
 	EXPECT(stretches.Since(nanoframe) == 15400);
 }
 
+void ABuilderCheckBelongsOnlyToTheIdleStretchThatScheduledIt()
+{
+	reason8::IdleStretches stretches;
+	const int builder = 16227;
+	stretches.Began(builder, 14945);
+	const reason8::LookTimer check = {.idleSince = 14945, .dueFrame = 14975};
+	EXPECT(check.DueFor(stretches.Since(builder)) == 14975);
+	stretches.QueueSeen(builder, 14976, 1, true);
+	EXPECT(!check.DueFor(stretches.Since(builder)));
+	stretches.QueueSeen(builder, 15095, 0, true);
+	stretches.Began(builder, 15095);
+	EXPECT(stretches.Since(builder) == 15095);
+	EXPECT(!check.DueFor(stretches.Since(builder)));
+}
+
 void BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime()
 {
 	using reason8::DueLook;
@@ -1661,6 +1676,7 @@ int main()
 	ProactiveRetreatMatchesBarbRecoveryGuards();
 	ABuilderWorkingOnALargeTargetIsNotStuck();
 	ReclaimUnitAndStayIdleOrdersAreTrackedCleanly();
+	ABuilderCheckBelongsOnlyToTheIdleStretchThatScheduledIt();
 	BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime();
 	IdleStretchesFollowTheWholeQueue();
 	AUnitIdleBeforeItsQueueEmptiesIsIdleFromItsIdleEvent();
