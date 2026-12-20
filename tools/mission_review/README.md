@@ -56,6 +56,41 @@ hidden units. The activity menu shows player army gestures and sampled reclaim
 work. It omits automated widget orders, factory queues and other builder work.
 A unit can still be carrying out an earlier order.
 
+## Check the outcome after locking
+
+The gold marks and **Game milestones** appear only after you lock a clip. Jump
+to the event or the last recorded army order before it. The prior order can
+belong to another group. A strike can start before the clip or continue after
+it. The buttons jump within the clip. Use a longer selected window to see the
+rest.
+
+For example, to see the approach and the full strike in the selected raid, run
+
+```sh
+uv run python -m tools.mission_review raid.html --random 0 \
+    --clip 10272391:8:160:265
+```
+
+Reason8
+[reconstructs the game's milestones](../../docs/research/player-objectives.md#what-the-game-marks)
+from saved replays. The viewer reads `milestones.parquet` and
+`players.parquet` from `data/player-objectives` by default. Pass
+`--objectives DIR` to use another output from
+`uv run reason8 analysis player-objectives`. Without the default tables the
+viewer still works. It distinguishes missing or truncated records from a quiet
+clip.
+
+The percentage describes the victim's loss in the category shown. Attacker
+credit can span both economy and military losses, and several players can
+contribute to one strike. Unit value includes energy divided by 60 plus metal.
+Compare the times with your missions and the detector's guesses. Investigate a
+strike with no overlapping guess before calling it a miss. A bombing order can
+precede the first kill. A successful defence can leave no strike at all.
+
+Only locked windows include milestones in an exported review. Adding or
+refreshing milestones preserves existing annotations and pairings. They never
+enter the score.
+
 ## Compare detectors
 
 The included baseline guesses a raid from an explicit attack on an extractor
