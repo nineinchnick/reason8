@@ -11,14 +11,19 @@ From the repository root, with the validation army steps, policy timelines and
 format 8 state files available, run
 
 ```sh
-uv run python -m tools.mission_review review.html --seed 0 --random 3 \
-    --clip 10272391:8:200:250
+uv run python -m tools.mission_review review.html --clip 10272391:8:200:250
 ```
 
-Open the file in a current browser. No server, game engine or GPU is needed.
-Set `REASON8_DATA_DIR` to the shared cache when using a worktree. Installed
-game packages add English names. Installed maps and `7z` add terrain.
-Otherwise the viewer uses unit codes and a grid.
+Open `review.html` in a current browser. Choose clip 4 to watch Team 8 from
+3:20 to 4:10. No server, game engine or GPU is needed. Installed game packages
+add English names. Installed maps and `7z` add terrain. Otherwise the viewer
+uses unit codes and a grid.
+
+The exporter uses `REASON8_DATA_DIR` when set. Otherwise it reads the local
+`data/` directory. If a linked worktree lacks the army dataset directory, the
+exporter looks for the replay data in the main checkout's `data/`. It reads
+all tables from one cache. To select a different cache, point
+`REASON8_DATA_DIR` at the directory containing `datasets/` and `state-v8/`.
 
 Three random one-minute clips make a short practice session. The tool samples
 distinct eligible validation games, then one of the 16 player slots and a

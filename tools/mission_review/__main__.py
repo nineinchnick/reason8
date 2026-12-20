@@ -5,7 +5,9 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import random
+import subprocess
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -16,7 +18,7 @@ import numpy as np
 from reason8.context import army, policy, table
 from reason8.game.package import game_packages, read_package
 from reason8.game.terrain import map_heights
-from reason8.paths import data_dir, partitioned_path
+from reason8.paths import REPO_ROOT, data_dir, partitioned_path
 from reason8.replays.replay import GAME_SPEED
 
 HERE = Path(__file__).parent
@@ -45,6 +47,7 @@ def main():
         "--predictions", type=Path, help="replace built-in guesses with a JSON list"
     )
     args = parser.parse_args()
+    use_shared_cache()
     with duckdb.connect(config={"threads": 4, "memory_limit": "4GB"}) as db:
         register(db)
         games = db.sql("select match_id,until_frame from games order by match_id").fetchall()
@@ -71,17 +74,47 @@ def main():
     write_review(args.output, clips, milestones=milestones)
 
 
+def use_shared_cache():
+    if os.environ.get("REASON8_DATA_DIR") or army.dataset_dir().exists():
+        return
+    if not (REPO_ROOT / ".git").is_file():
+        return
+    try:
+        worktrees = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except FileNotFoundError, subprocess.CalledProcessError:
+        return
+    # Git lists the main checkout first. Use one root for all tables, maps and packages.
+    main = worktrees.stdout.partition("\0")[0].removeprefix("worktree ")
+    shared = Path(main) / "data"
+    games = army.dataset_dir().relative_to(data_dir()) / "games.parquet"
+    if (shared / games).is_file():
+        os.environ["REASON8_DATA_DIR"] = str(shared)
+        print(f"Reading shared replay data from {shared}")
+
+
 def register(db):
     directory = army.dataset_dir()
-    db.read_parquet(str(directory / "games.parquet")).filter("split='validation'").create_view(
-        "games"
-    )
-    db.read_parquet(str(directory / "unit_classes.parquet")).create_view("types")
-    db.read_parquet(str(directory / "steps/validation.parquet")).create_view("steps")
+    games = read_table(db, directory / "games.parquet")
+    games.filter("split='validation'").create_view("games")
+    read_table(db, directory / "unit_classes.parquet").create_view("types")
+    read_table(db, directory / "steps/validation.parquet").create_view("steps")
     for name in ("units", "positions", "places", "sight", "work", "features"):
-        db.read_parquet(
-            str(policy.dataset_dir() / f"timelines/{name}/validation.parquet")
-        ).create_view(name)
+        path = policy.dataset_dir() / f"timelines/{name}/validation.parquet"
+        read_table(db, path).create_view(name)
+
+
+def read_table(db, path):
+    if not path.is_file():
+        raise SystemExit(
+            f"Missing replay table {path}. Set REASON8_DATA_DIR to the cache "
+            f"containing datasets/ and {table.STATE_AREA}/."
+        )
+    return db.read_parquet(str(path))
 
 
 def sample(games, *, count, seconds, seed):
@@ -115,7 +148,7 @@ def read_clip(db, window):
     replay, map_name, _, version = game
     for name in ("game", "events", "unit_damage"):
         path = partitioned_path(data_dir() / table.STATE_AREA, f"{replay}.{name}.parquet")
-        db.read_parquet(str(path)).create_view(name, replace=True)
+        read_table(db, path).create_view(name, replace=True)
     for name, value in vars(window).items():
         if name != "sample":
             db.execute(f"set variable clip_{name}=?", [value])
