@@ -12,6 +12,7 @@ import pytest
 
 from reason8.context import rebuild, rebuild_cache
 from reason8.headless import tables as state_tables
+from reason8.jobs.queue import Job, JobQueue, default_root
 from reason8.replays import tables as replay_tables
 from reason8.workflow import cache, checks, plan, rebuild_steps
 from reason8.workflow.records import Action
@@ -738,3 +739,17 @@ def test_an_unreadable_list_of_games_leaves_out_only_the_note(built):
     games = rebuild.names(args.suffix)["decisions"] / "games.parquet"
     games.write_bytes(b"")
     assert plan.make_plan(args).notes == {}
+
+
+def test_training_only_blocks_a_rebuild_that_replaces_its_samples(built):
+    args, _, _ = built
+    samples = rebuild.names(args.suffix)["policy samples"]
+    job = Job(id="reader", name="training", command="./wrapper", reads=[str(samples)])
+    JobQueue(default_root()).add([job])
+    assert plan.make_plan(args).nothing_to_do
+    shutil.rmtree(samples)
+    made = plan.make_plan(args)
+    assert made.failed
+    assert any(
+        f"samples in use: queued job reader reads {samples}" in error for error in failures(made)
+    )

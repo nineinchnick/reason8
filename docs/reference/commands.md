@@ -54,22 +54,24 @@ order and what each one talks to.
   [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
 `jobs add|status|pause|resume|rebalance|reprioritize|cancel|retry|wait|collect|set-collect|logs|dispatch`
-: The job queue on Fractal: add a job or a batch of them (`--each`,
-  `--each-line FILE`, `--count N`), with what it needs (`--threads`,
-  `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`), what
-  the dispatcher brings back to Fractal's data folder once it is done
-  (`--collect SOURCE TARGET`, `--collect-files LIST`, `--collect-remove`) and
-  its `--priority` (`filler`, `normal`, `urgent`); see what runs where, why a
-  host starts nothing (a low disk, or who paused it and why) and what waits to
-  be collected; pause the attended hosts (or named ones, `--all`) at once,
-  their copies included, and resume them, with `--reason` and `--by` (agents
-  give both); move queued jobs from paused or named hosts to a resumed host
-  with [`rebalance`](machines.md#moving-queued-jobs); change the priority of
-  jobs by name pattern; cancel or retry jobs; wait until jobs are done or
-  failed, through pauses (exit 1 on a failure); collect outputs now (all, a
-  host or named jobs), recover listed files from failed jobs
-  (`--collect-on-failure` on `add` or `set-collect`) and declare what to
-  collect for jobs already added; show a job's output; run the dispatcher
+: For each job, pass `--reads DIR` for each absolute sample path or pass
+  `--no-samples` when it reads none. Use the job queue on Fractal to add a job
+  or a batch of them (`--each`, `--each-line FILE`, `--count N`), with what it
+  needs (`--threads`, `--memory-gb`, `--engines`, `--gpu`, `--host`,
+  `--commit`, `--result`), what the dispatcher brings back to Fractal's data
+  folder once it is done (`--collect SOURCE TARGET`, `--collect-files LIST`,
+  `--collect-remove`) and its `--priority` (`filler`, `normal`, `urgent`); see
+  what runs where, why a host starts nothing (a low disk, or who paused it and
+  why) and what waits to be collected; pause the attended hosts (or named
+  ones, `--all`) at once, their copies included, and resume them, with
+  `--reason` and `--by` (agents give both); move queued jobs from paused or
+  named hosts to a resumed host with
+  [`rebalance`](machines.md#moving-queued-jobs); change the priority of jobs
+  by name pattern; cancel or retry jobs; wait until jobs are done or failed,
+  through pauses (exit 1 on a failure); collect outputs now (all, a host or
+  named jobs), recover listed files from failed jobs (`--collect-on-failure`
+  on `add` or `set-collect`) and declare what to collect for jobs already
+  added; show a job's output; run the dispatcher
   ([reference](machines.md#the-job-queue)).
 
 `contact`

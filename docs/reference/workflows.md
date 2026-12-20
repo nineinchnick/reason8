@@ -459,9 +459,12 @@ is complete; a table with failed games never does. The run passes `--replace`
 to the rebuild for this; a `context rebuild` started by hand without it
 refuses the step, as before. Until the swap the old output stays as it was,
 and the disk check counts both, with what the step writes to scratch. Nothing
-may read the old folder when the swap happens: the run cannot see a training
-that does. A changed `--sample` is refused, not replaced: other games make
-another table, for another `--suffix`.
+may read the old folder during the swap. The plan checks the
+[sample folders declared by local jobs](machines.md) in the queue, including
+paused jobs. A training launched by hand does not appear in the queue. Before
+replacing samples, let those readers finish. For another set of games, use a
+new `--suffix`. A changed `--sample` on an existing decision table stops the
+plan.
 
 The plan reads the same `rebuild.json` records as the rebuild and the same
 fingerprints of the inputs. Of the tables it reads only small files: the

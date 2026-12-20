@@ -45,6 +45,8 @@ class Job:
     engines: int = 0
     hosts: list[str] = field(default_factory=list)
     commit: str | None = None
+    # Directories protected against sample replacement. Older records have unknown reads.
+    reads: list[str] | None = field(default_factory=list)
     results: list[str] = field(default_factory=list)
     # what the dispatcher brings back to Fractal once the job is done (`reason8.jobs.collection`)
     collect: list[dict] = field(default_factory=list)
@@ -100,6 +102,7 @@ class Job:
     @classmethod
     def from_json(cls, text: str) -> Job:
         values = json.loads(text)
+        values.setdefault("reads", None)
         known = {item.name for item in fields(cls)}
         return cls(**{name: value for name, value in values.items() if name in known})
 

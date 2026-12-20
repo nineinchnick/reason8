@@ -326,7 +326,7 @@ def test_add_takes_the_declarations(tmp_path):
     from reason8.jobs import add
 
     arguments = cli.make_parser().parse_args(
-        ["jobs", "add", "--name", "resim", "--count", "2", "--result", "out"]
+        ["jobs", "add", "--no-samples", "--name", "resim", "--count", "2", "--result", "out"]
         + ["--collect", "state-v8", "state-v8", "--collect-files", "out/collect.txt", "true"]
     )
     jobs = add.make_jobs(arguments, None, time.time())

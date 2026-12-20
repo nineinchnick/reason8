@@ -50,7 +50,7 @@ from reason8.jobs.queue import default_root
 from reason8.openings import clean
 from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
-from reason8.workflow import cache, checks, records, renewals
+from reason8.workflow import cache, checks, readers, records, renewals
 from reason8.workflow.chain import chain
 from reason8.workflow.rebuild_steps import POLICY_STEPS
 from reason8.workflow.records import Action, Decision
@@ -185,6 +185,11 @@ def make_plan(
     for step in steps:
         if step.name in in_run and decisions[step.name].builds:
             found.extend(checks.files_present(step.name, step.required_files(played)))
+    changing_samples = [
+        outputs[name] for name in in_run if name.endswith(" samples") and decisions[name].builds
+    ]
+    for reason in readers.conflicts(changing_samples):
+        found.append(checks.Check("samples in use", reason))
     estimates = {
         step: _estimate(step, measured[step], len(sample), args.memory, args.workers)
         for step in built
