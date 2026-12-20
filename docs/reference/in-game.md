@@ -1192,53 +1192,48 @@ Checked against training
 
 #### Checking the asked builder's idle
 
-A policy that reads `builder_idle` and `builder_idle_seconds` gets them from
-the idle stretches the library follows as the samples have them
-(`IdleStretches.h`): a builder is idle from its idle event, from its whole
-queue emptying, or from its arrival with an empty queue when another team
-gives it finished (one given unfinished is idle only after its finish), until
-its queue holds a command the player gave, which the library looks at every
-frame. An order rejected before it stood in the queue, and a second idle event
-while it stands idle, leave the stretch as it was. The queue is the one the
-state export last wrote: the export reads it when a command is given to the
-unit or done and when the unit is finished, idle or given, so a move the
-engine queues itself without any of these, such as the one that takes a unit
-out of a factory's blocked exit, counts only from the next of them. A mobile
-builder's queue that fills counts only when the player filled it: with one of
-the latest commands the library sent it, as the governor records each that
-goes into a queue, when that command first stands first or last in the queue
-within five seconds of sending it, or with the orders it came with when it was
-finished or given, in the frame it arrived or the next. Each command the
-library sent counts once, in the first queue that holds it, whether the queue
-counted already or not. A queue changes when its length, the command at either
-end or that command's tag does, so a move that replaces another of the same
-kind is a change, as the export tells them by their parameters. Within a
-frame, the queue's change comes after the idle event, as the samples order
-them: a queue filled from empty in the frame of the idle event leaves the
-builder busy. The engine carries out the library's command when the server
-sends it back, up to 30 frames later and more the faster the game runs, and
-the demo has the frame it was carried out in; meanwhile the engine can put a
-move of its own in the queue, which is not the player's. A move no player
-gave, the engine's own or one of synced Lua such as BAR's "Builder buggeroff",
-leaves the builder idle, and so do the commands after it until the player
-gives one or the queue empties. An idle event in the frame a factory finished
-the unit begins its stretch a frame later when the factory gave it orders,
-since the export writes them in its queue in that frame; the library sees them
-at its look in the next frame, and a unit given none, such as an air
-constructor without a rally point, is idle from its idle event. These
-stretches are apart from the idle build power of the decision table's inputs,
-which a player's order ends as the decision table has it. A factory is idle
-from the frame it finished its last unit, a frame before its idle event, from
-its own finish, or from its arrival when another team gives it finished with
-nothing queued. They count for factories, commanders, construction builders
-and resurrection bots, as in the samples. The check runs the samples' own
-queries on the state export (`idle_builders.sql`, `idle_scalars.sql`, a
-factory's idle from its played-back queue), with the commands of the game's
-demo, at every logged decision's state frame and reports per team
-(`idle_inputs`) how often each agrees. It checks every team whose policy reads
-these inputs, as the policy file's inputs say when no line logs one: a line
-leaves zeros out. A decision that differs, or a missing value, fails the
-check; `first_mismatches` lists the first of them.
+The policy reads whether a builder is idle (`builder_idle`) and how long it
+has been idle (`builder_idle_seconds`). A mobile builder starts an idle
+stretch when the engine reports it idle or its queue empties. A finished
+builder given to the team with an empty queue starts one on arrival. An
+unfinished builder must finish first. Another idle event during the same wait
+does not restart the clock.
+
+A player order ends the wait when it reaches the queue. The library checks
+every frame. An order the engine rejects before it enters the queue has no
+effect. The engine can take over 30 frames to return a command to the bot. The
+library matches each sent command once, within five seconds, against the first
+or last order in the queue. It tracks the queue length and the command and tag
+at each end so it can distinguish successive orders of the same kind.
+
+The engine can move a builder to clear a blocked factory exit. BAR's "Builder
+buggeroff" gadget can also move it. Those moves leave an idle builder
+available for orders. The replay records the queue when a command arrives or
+ends and when a unit finishes, goes idle or changes hands. It does not say who
+issued a move. If a repair ends and a single new move appears in the same
+frame as the idle event, the replay checks for a move command that frame or
+the frame before. A repair or cancellation alone cannot explain the move. A
+waypoint already in the queue stays in effect.
+
+A factory can assign orders when the builder finishes or one frame later. The
+library checks at release because these orders can disappear before the next
+update. If the builder goes idle in the same frame as those orders, the clock
+starts one frame later. If the factory gives no orders, as for an air
+constructor without a rally point, the clock starts at the idle event. Orders
+that arrive with a unit given to the team also count.
+
+A factory starts its own wait when it finishes its last unit, one frame before
+its idle event. It can also start a wait on completion or transfer with an
+empty queue. The decision table tracks idle build power separately. A player's
+order ends that wait when the decision table records it.
+
+For commanders, factories, construction builders and resurrection bots,
+`bot check` compares the logged values with the training queries at each
+decision's state frame. It uses the demo commands, state export,
+`idle_builders.sql`, `idle_scalars.sql` and the reconstructed factory queue.
+The policy file identifies which teams use these inputs even when the log
+omits every zero. A missing value or disagreement fails the check. See
+`idle_inputs` for each team's totals and `first_mismatches` for examples.
 
 #### Checking map inputs
 
