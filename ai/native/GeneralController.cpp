@@ -147,6 +147,19 @@ std::string Base64(std::span<const std::uint8_t> bytes)
 	return text;
 }
 
+/* Values as half-precision numbers, little-endian, as `bot check` decodes them. */
+std::vector<std::uint8_t> HalfBytes(std::span<const float> values)
+{
+	std::vector<std::uint8_t> bytes;
+	bytes.reserve(values.size() * 2);
+	for (const float value : values) {
+		const std::uint16_t bits = general::HalfBits(value);
+		bytes.push_back(static_cast<std::uint8_t>(bits & 0xffu));
+		bytes.push_back(static_cast<std::uint8_t>(bits >> 8));
+	}
+	return bytes;
+}
+
 /* Every team's start in the start script ([teamN] with StartPosX and
  * StartPosZ, as `reason8.bot.game` writes it). */
 std::vector<Start> ScriptStarts(const char* script)
@@ -1610,16 +1623,9 @@ private:
 		minute.clamped += view.timeFrame != stateFrame;
 		totals.clamped += view.timeFrame != stateFrame;
 		if (logInputs) {
-			std::vector<std::uint8_t> bytes;
-			// every channel the library makes, those the network does not read too
-			bytes.reserve(every.size() * 2);
-			for (const float value : every) {
-				const std::uint16_t bits = HalfBits(value);
-				bytes.push_back(static_cast<std::uint8_t>(bits & 0xffu));
-				bytes.push_back(static_cast<std::uint8_t>(bits >> 8));
-			}
 			events::Event logged = Event(events::Kind::general_inputs, frame);
-			logged.Int("moment", stateFrame).Str("grid", Base64(bytes));
+			// every channel the library makes, those the network does not read too
+			logged.Int("moment", stateFrame).Str("grid", Base64(HalfBytes(every)));
 			LogEnemies(logged, view);
 		}
 	}
