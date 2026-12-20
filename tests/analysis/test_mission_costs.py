@@ -180,3 +180,57 @@ def test_reuse_after_the_sample_does_not_change_earlier_credit(replay):
 
 def test_price_basis_identifies_the_unit_table(replay):
     assert "newest available unit definition" in read(replay, RAID)["price_basis"]
+
+
+def test_scout_orders_use_finished_scouts_and_sight_from_before_the_order(tmp_path):
+    with duckdb.connect(config={"threads": 1, "temp_directory": str(tmp_path)}) as db:
+        db.execute("""
+            create macro first_tick() as 20;
+            create table present as from (values
+                ('1@0',1,'scout','own',true,0,10,90,100,100),
+                ('2@0',2,'scout','own',true,0,36,90,110,110),
+                ('3@0',3,'tank','own',true,0,10,90,120,120),
+                ('4@0',4,'tower','enemy',false,0,10,90,200,200),
+                ('5@0',5,'tower','enemy',false,0,10,90,210,210),
+                ('6@0',6,'tank','enemy',true,0,10,90,220,220)
+            ) p(key,unit_id,unit_def,side,moves,from_frame,finished_frame,until_frame,x,z);
+            create table types as from (values
+                ('scout','scout',true,30,false),('tower','defence',false,200,false),
+                ('tank','assault',true,100,false)
+            ) t(unit_def,class,moves,range,extractor);
+            create table vision as select {key:k,fromTick:f,toTick:90,sense:s} as record
+                from (values ('4@0',35,'los'),('5@0',21,'radar'),('6@0',35,'los')) a(k,f,s);
+            create table tracks as select
+                {key:k,path:p} as record from (values
+                ('1@0',[[30,100,100],[35,105,110],[36,110,120]]),
+                ('6@0',[[34,220,220],[36,225,230]])
+            ) a(k,p);
+            create table orders as select {frame:f,step:i,units:u,target:t,queued:q} as record
+                from (values
+                    (20,1,['1@0'],null,false),
+                    (33,2,['1@0','3@0'],null,false),
+                    (34,3,['1@0','2@0'],null,false),
+                    (35,4,['1@0'],4,false),
+                    (36,5,['1@0'],4,true),
+                    (37,6,['1@0','2@0'],null,true),
+                    (38,7,['2@0'],null,true)
+                ) o(f,i,u,t,q);
+        """)
+        rows = costs.read_scout_orders(db, dict(start=20, end=45, units=["1@0"]))
+
+    before, during, later = rows
+    assert [row["issued"]["step"] for row in rows] == [4, 5, 6]
+    assert before["before_frame"] == 34
+    assert before["finished_ground_scouts"] == [
+        dict(key="1@0", unit_def="scout", position_frame=30, x=100, z=100)
+    ]
+    assert before["visible_buildings"] == []
+    assert before["enemy_target_in_los"] is False
+    assert during["enemy_target_in_los"] is True
+    assert during["issued"]["queued"]
+    assert during["finished_ground_scouts"][0]["position_frame"] == 35
+    assert [building["key"] for building in during["visible_buildings"]] == ["4@0"]
+    assert during["visible_armed_mobile"][0]["position_frame"] is None
+    assert later["visible_armed_mobile"][0]["position_frame"] == 36
+    assert later["enemy_target_in_los"] is None
+    assert [scout["key"] for scout in later["finished_ground_scouts"]] == ["1@0", "2@0"]

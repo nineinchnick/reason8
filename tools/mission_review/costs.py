@@ -17,6 +17,9 @@ def main():
     parser.add_argument("export", type=Path)
     parser.add_argument("--clip", type=int, default=1, help="clip number, starting at 1")
     parser.add_argument("--mission", type=int, default=1, help="mission number, starting at 1")
+    parser.add_argument(
+        "--scout-orders", action="store_true", help="include the context before ground scout orders"
+    )
     args = parser.parse_args()
     saved = json.loads(args.export.read_text())
     with redirect_stdout(sys.stderr), TemporaryDirectory() as scratch:
@@ -25,13 +28,15 @@ def main():
         with duckdb.connect(config=config) as db:
             review.register(db)
             try:
-                result = report(db, saved, clip=args.clip, mission=args.mission)
+                result = report(
+                    db, saved, clip=args.clip, mission=args.mission, scout_orders=args.scout_orders
+                )
             except (ValueError, duckdb.InvalidInputException) as error:
                 parser.error(str(error))
     print(json.dumps(result, indent=2, allow_nan=False))
 
 
-def report(db, saved, *, clip, mission):
+def report(db, saved, *, clip, mission, scout_orders=False):
     windows = saved["windows"]
     if len(windows) != len(saved["reviews"]) or not 1 <= clip <= len(windows):
         raise ValueError(f"Check the exported windows and reviews for clip {clip}")
@@ -58,6 +63,8 @@ def report(db, saved, *, clip, mission):
     db.execute("set variable selected_mission=?", [mission])
     evidence = db.execute((review.HERE / "costs.sql").read_text()).fetchone()[0]
     selected = missions[mission - 1]
+    if scout_orders:
+        evidence["scout_orders"] = read_scout_orders(db, selected)
     totals = dict(own=0, participants_only=0, shared=0, uncertain=0)
     for death in evidence["deaths"]:
         if death["category"] in totals:
@@ -80,6 +87,13 @@ def report(db, saved, *, clip, mission):
         "or unaided kills. Totals exclude overlapping and unpriced deaths.",
         **evidence,
     )
+
+
+def read_scout_orders(db, mission):
+    db.execute("set variable scout_start=?", [mission["start"]])
+    db.execute("set variable scout_end=?", [mission["end"]])
+    db.execute("set variable scout_members=?", [mission["units"]])
+    return [row for (row,) in db.execute((review.HERE / "scout_orders.sql").read_text()).fetchall()]
 
 
 if __name__ == "__main__":

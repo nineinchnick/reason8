@@ -151,6 +151,30 @@ earlier attacker for anonymous damage. It cannot prove who fired each shot,
 what the player intended or what scouting was worth. Partial damage has no
 metal value here.
 
+## Check a ground scout's decision
+
+Pass `--scout-orders` to the same locked-mission report to inspect the orders
+of finished, armed ground scouts in the marked interval. The report keeps the
+annotation's mission type separate from each recorded gesture. An order may
+address scouts outside the annotation too. Mixed selections and selections
+containing unfinished units stay in the regular order list.
+
+Each `scout_orders` row puts `issued` beside the frame just before it. That
+frame shows the finished ground scouts and their last sampled positions, the
+extractors and defences in team sight, and armed mobile enemies in team sight.
+A mobile enemy's position may be missing just after it enters sight.
+`enemy_target_in_los` is empty for an order without a unit target. The scout
+list can include units already on a job. Use `step` to distinguish grouped
+gestures and `queued` to follow waypoints. Grouped replay gestures approximate
+the player's action cost.
+
+These are review examples. They cover direct orders inside the clip and skip
+its first frame, which lacks a complete preceding view. They omit radar-only
+contacts, enemy buildings the team remembers, and inherited factory orders. An
+empty sight list leaves the area unknown. A team sighting cannot identify the
+unit that provided it. Use the existing loss report for outcomes and keep them
+separate from what was visible before the order.
+
 ## Compare detectors
 
 The raid search follows the player's ground groups inside the clip. The army
