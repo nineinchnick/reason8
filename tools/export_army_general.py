@@ -57,6 +57,7 @@ from reason8.army.general_data import (
     SETTINGS,
     unit_classes_json,
 )
+from reason8.context import army
 from reason8.game import maps as map_list
 from reason8.game import terrain
 from tools import army_general_data, army_general_train
@@ -71,6 +72,8 @@ PLAYED_HORIZON = 2
 #: ONNX Runtime must give PyTorch's log-shares within this much, relative to values above one.
 TOLERANCE = 1e-4
 VECTOR_MOMENTS = 6
+DEFAULT_POLICY = army.POLICY_TABLE
+DEFAULT_UNIT_CLASSES = Path(army.NAME) / "unit_classes.parquet"
 
 
 class Exported(nn.Module):
@@ -88,9 +91,15 @@ def main():
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--packed", type=Path, required=True)
     parser.add_argument(
+        "--policy",
+        type=Path,
+        help=f"policy table supplying the metal spots (default: datasets/{DEFAULT_POLICY})",
+    )
+    parser.add_argument(
         "--unit-classes",
         type=Path,
-        help="GAMES/unit_kinds.parquet written when building the training examples",
+        help="GAMES/unit_kinds.parquet written when building the training examples "
+        f"(default: datasets/{DEFAULT_UNIT_CLASSES})",
     )
     parser.add_argument(
         "--retreat", type=Path, help="a general's folder whose learned retreat to carry over"
@@ -103,7 +112,14 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     torch.set_num_threads(4)
-    export(args.out, args.run, args.packed, unit_classes=args.unit_classes, games=args.games)
+    export(
+        args.out,
+        args.run,
+        args.packed,
+        unit_classes=args.unit_classes,
+        games=args.games,
+        policy=args.policy,
+    )
     if args.retreat:
         carry_retreat(args.out, args.retreat)
     print(json.dumps(check(args.out), indent=1))
@@ -129,6 +145,7 @@ def export(
     run: Path,
     packed: Path,
     *,
+    policy: Path | None = None,
     unit_classes: Path | None = None,
     games: Path | None = None,
 ) -> None:
@@ -151,6 +168,7 @@ def export(
         out,
         paths.data_dir() / "datasets",
         settings,
+        policy=policy,
         unit_classes=unit_classes,
         start_spots=starts == "map_spots",
     )
@@ -291,6 +309,7 @@ def write_tables(
     datasets: Path,
     settings: dict,
     *,
+    policy: Path | None = None,
     unit_classes: Path | None = None,
     start_spots: bool = False,
 ) -> None:
@@ -299,12 +318,13 @@ def write_tables(
         unit_classes is not None or settings.get("placed_classes") == len(general.PLACED_CLASSES)
     ):
         raise ValueError("Training did not record unit classes, cannot verify this export")
-    table = unit_classes or datasets / "army_v5" / "unit_classes.parquet"
+    table = unit_classes or datasets / DEFAULT_UNIT_CLASSES
     classes = unit_classes_json(pl.read_parquet(table)).encode()
     if expected and hashlib.sha256(classes).hexdigest() != expected:
         raise ValueError(f"{table}: unit classes differ from training")
     (directory / "unit_classes.json").write_bytes(classes)
-    spots = pl.read_parquet(datasets / "policy_v2" / "metal_spots.parquet").sort("map", "spot")
+    policy = policy or datasets / DEFAULT_POLICY
+    spots = pl.read_parquet(policy / "metal_spots.parquet").sort("map", "spot")
     maps = {
         name: [[float(x), float(z)] for x, z in part.select("x", "z").iter_rows()]
         for (name,), part in spots.group_by("map", maintain_order=True)

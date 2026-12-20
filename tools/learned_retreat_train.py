@@ -91,14 +91,19 @@ def main(argv=None):
     parser.add_argument("--players", default="players-all")
     parser.add_argument("--general", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--policy", type=Path, help="policy table for unit classes")
+    parser.add_argument(
+        "--published", type=Path, help="final model folder to name in the report after moving it"
+    )
+    parser.add_argument("--spill", type=Path, help="temporary directory for the query")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--cut", type=float, default=DEFAULT_CUT)
     args = parser.parse_args(argv)
 
-    kinds = learned_retreat_data.training_kinds(args.folder / args.players)
+    kinds = learned_retreat_data.training_kinds(args.folder / args.players, policy=args.policy)
     units = unit_table(kinds)
     verify_general(args.general, units)
-    players = moments(args.folder / args.players)
+    players = moments(args.folder / args.players, spill=args.spill)
     train = players.filter(pl.col("split") == "train")
     validation = players.filter(pl.col("split") == "validation")
     test = players.filter(pl.col("split") == "test")
@@ -133,11 +138,15 @@ def main(argv=None):
     print(json.dumps({"chosen_depth": chosen, "export": report["export"]}, indent=1))
 
 
-def moments(folder: Path, role: str | None = None, alive_2s: bool = True) -> pl.DataFrame:
+def moments(
+    folder: Path, role: str | None = None, alive_2s: bool = True, *, spill: Path | None = None
+) -> pl.DataFrame:
     """The ground and naval hit seconds the trees are fitted and read on, with only the
     columns they need: the full table does not fit in memory for every game. Units that
     die within 2 s are left out unless `alive_2s` is off."""
     connection = duckdb.connect(config={"memory_limit": "6GB", "threads": 4})
+    if spill is not None:
+        connection.execute("set temp_directory = ?", [str(spill)])
     connection.execute(
         "set variable seconds_glob = $glob", {"glob": str(folder / "seconds-*.parquet")}
     )
@@ -244,7 +253,7 @@ def export(model: xgboost.Booster, check_rows: pl.DataFrame, args, *, units: dic
     manifest["retreat"] = entry
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return {
-        "folder": str(out),
+        "folder": str(args.published or out),
         "trees": len(document["trees"]),
         "worst_margin_difference": worst,
         "cut": args.cut,

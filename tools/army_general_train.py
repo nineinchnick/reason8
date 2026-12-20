@@ -37,6 +37,7 @@ def main(argv=None):
         default=len(general.CLASSES),
     )
     packing.add_argument("--first", type=Path)
+    packing.add_argument("--policy", type=Path, help="policy table supplying the metal spots")
     packing.add_argument(
         "--last-losing-minute",
         type=float,
@@ -109,6 +110,7 @@ def main(argv=None):
             arguments.packed,
             placed_classes=arguments.placed_classes,
             first=arguments.first,
+            policy=arguments.policy,
             last_losing_minute=arguments.last_losing_minute,
         )
     elif arguments.command == "fit":
@@ -123,6 +125,7 @@ def pack(
     *,
     placed_classes: int,
     first: Path | None,
+    policy: Path | None = None,
     last_losing_minute: float | None = None,
 ) -> None:
     recipes = {steps: army_general_data.extraction_sha256(steps=steps) for steps in (False, True)}
@@ -186,7 +189,8 @@ def pack(
             f"{games}: rebuild examples with recorded unit classes before placing scouts"
         )
 
-    spots = pl.read_parquet(paths.data_dir() / "datasets" / "policy_v2" / "metal_spots.parquet")
+    policy = policy or paths.data_dir() / "datasets" / "policy_v2"
+    spots = pl.read_parquet(policy / "metal_spots.parquet")
     manifest = packed / "pack.json"
     manifest.unlink(missing_ok=True)
     for name, matches in splits.items():

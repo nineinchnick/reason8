@@ -77,7 +77,9 @@ def test_reused_ids_and_transfers_start_new_histories_in_each_result_folder(tmp_
                 }
             ).write_parquet(folder.parents[1] / "teams.parquet")
             write_game(connection, folder, 10 + index)
-    args = Namespace(results=str(tmp_path / "*"), threads=1, memory="512MB")
+    args = Namespace(
+        results=str(tmp_path / "*"), threads=1, memory="512MB", spill=tmp_path / "spill"
+    )
     games, teams = data.bot_games(args)
     assert teams.filter(pl.col("team") == 1)["role"].to_list() == ["Reason8", "Reason8"]
     kinds = pl.DataFrame(
@@ -109,7 +111,7 @@ def test_transfer_into_observing_alliance_closes_visibility(tmp_path):
             {"map": ["Map"], "seed": [1], "game": ["a"], "team": [1], "ai": ["Reason8"]}
         ).write_parquet(folder.parents[1] / "teams.parquet")
         write_game(connection, folder, 10, capture_into_ally=True)
-    args = Namespace(results=str(tmp_path), threads=1, memory="512MB")
+    args = Namespace(results=str(tmp_path), threads=1, memory="512MB", spill=tmp_path / "spill")
     games, teams = data.bot_games(args)
     kinds = pl.DataFrame(
         {
@@ -134,7 +136,7 @@ def test_missing_attacker_position_does_not_invert_away_10s(tmp_path):
             {"map": ["Map"], "seed": [1], "game": ["a"], "team": [1], "ai": ["Reason8"]}
         ).write_parquet(folder.parents[1] / "teams.parquet")
         write_game(connection, folder, 10, attacker=-1)
-    args = Namespace(results=str(tmp_path), threads=1, memory="512MB")
+    args = Namespace(results=str(tmp_path), threads=1, memory="512MB", spill=tmp_path / "spill")
     games, teams = data.bot_games(args)
     kinds = pl.DataFrame(
         {
@@ -214,19 +216,97 @@ def test_training_requires_complete_batches_and_unchanged_sources(tmp_path, monk
     for name in data.TABLES:
         (tmp_path / f"game.{name}.parquet").touch()
     monkeypatch.setattr(data, "player_games", lambda args: (games, teams))
-    monkeypatch.setattr(data, "run_batch", lambda batch, *args: batch)
+    extracted = []
+
+    def run_batch(batch, *args):
+        extracted.extend(batch["game"])
+        return batch
+
+    monkeypatch.setattr(data, "run_batch", run_batch)
     kinds = pl.DataFrame({"unit_def": ["armamd"], "range": [0]})
-    monkeypatch.setattr(data, "kinds_table", lambda: kinds)
+    monkeypatch.setattr(data, "kinds_table", lambda policy: kinds)
     folder = tmp_path / "players"
     command = ["players", str(folder), "--batch", "1"]
     data.main(command)
+    data.main(command)
+    assert extracted == [1, 2]
     (folder / "seconds-0001.parquet").unlink()
     with pytest.raises(ValueError, match="incomplete retreat batches"):
         data.training_kinds(folder)
     data.main(command)
+    assert extracted == [1, 2, 2]
     assert data.training_kinds(folder).equals(kinds)
     (tmp_path / "game.events.parquet").write_bytes(b"other events")
     with pytest.raises(ValueError, match="inputs changed"):
         data.main(command)
     with pytest.raises(ValueError, match="inputs changed"):
         data.training_kinds(folder)
+
+
+def test_player_games_use_the_selected_policy_and_state(tmp_path, monkeypatch):
+    replay = "2026-05-23_Player's map"
+    state = tmp_path / "candidate states"
+    folder = state / "date=2026-05-23"
+    folder.mkdir(parents=True)
+    with duckdb.connect() as connection:
+        write_game(connection, folder, 10)
+    for path in folder.glob("state.*"):
+        path.rename(folder / path.name.replace("state", replay))
+
+    policy = tmp_path / "policy-sample"
+    policy.mkdir()
+    pl.DataFrame(
+        {
+            "match_id": [1, 2, 3, 5, 6],
+            "map": "Map",
+            "split": ["train", "train", "train", "validation", "train"],
+            "replay": [replay, replay, replay, replay, "other"],
+        }
+    ).write_parquet(policy / "games.parquet")
+    clean = tmp_path / "clean.parquet"
+    pl.DataFrame(
+        {
+            "match_id": [1, 2, 3, 4, 5, 6],
+            "map": "Map",
+            "split": "train",
+            "replay_file_name": f"{replay}.sdfz",
+            "clean": [True, False, True, True, True, True],
+            "state_checked": [True, True, False, True, True, True],
+        }
+    ).write_parquet(clean)
+
+    def classes(data_dir, selected):
+        assert selected == policy
+        return pl.DataFrame(
+            {
+                "unit_def": ["tank"],
+                "class": "assault",
+                "health": 100,
+                "metal": 30,
+                "speed": 1,
+                "range": 10,
+            }
+        )
+
+    monkeypatch.setattr(data.army, "army_classes", classes)
+    out = tmp_path / "extract"
+    data.main(
+        [
+            "players",
+            str(out),
+            "--policy",
+            str(policy),
+            "--policy-games",
+            "--state",
+            str(state),
+            "--clean-games",
+            str(clean),
+            "--spill",
+            str(tmp_path / "candidate's spill"),
+            "--threads",
+            "1",
+        ]
+    )
+    games = pl.read_parquet(out / "games.parquet")
+    assert games.select("match_id", "prefix").rows() == [(1, str(folder / f"{replay}."))]
+    assert data.training_kinds(out, policy=policy)["unit_def"].to_list() == ["tank"]

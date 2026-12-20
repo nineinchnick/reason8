@@ -58,44 +58,19 @@ from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
 from reason8.game import maps, terrain
 from reason8.headless import tables as state_tables
+from tools.army_recipes import recipe_sha256
 
 HELP_WORDS = ("need", "help")
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("out", type=Path)
-    parser.add_argument("--split", default="validation")
-    parser.add_argument("--matches", type=int, nargs="+")
-    parser.add_argument("--games", type=int)
-    parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--policy", type=Path, help="the policy table (default: policy_v2)")
-    parser.add_argument(
-        "--state", type=Path, help="the state tables of the games (default: state-v8)"
-    )
-    parser.add_argument(
-        "--from-state",
-        type=Path,
-        metavar="CLEAN",
-        default=paths.data_dir() / "datasets" / "clean_games",
-        help="clean-games directory (default: datasets/clean_games)",
-    )
-    parser.add_argument(
-        "--whole-games",
-        action="store_true",
-        help="moments until the end of each game, not only up to minute 18",
-    )
-    parser.add_argument(
-        "--steps",
-        action="store_true",
-        help="a moment every 5 s step, with the player's answers at each",
-    )
-    arguments = parser.parse_args(argv)
+    arguments = _arguments(argv)
     sources = Sources(
         arguments.split,
         clean=arguments.from_state,
         out=arguments.out,
         policy_dir=arguments.policy,
+        policy_games=arguments.policy_games,
         state=arguments.state,
     )
     recipe = extraction_sha256(steps=arguments.steps)
@@ -148,10 +123,51 @@ def main(argv=None):
         print(game["match_id"], json.dumps(summary), flush=True)
 
 
+def _arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--split", default="validation")
+    parser.add_argument("--matches", type=int, nargs="+")
+    parser.add_argument("--games", type=int)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument(
+        "--policy-games", action="store_true", help="use only clean games of the policy table"
+    )
+    parser.add_argument(
+        "--policy",
+        type=Path,
+        default=policy.dataset_dir(army_analysis.POLICY_TABLE),
+        help="the policy table (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--state",
+        type=Path,
+        default=decisions.state_dir(),
+        help="the state tables of the games (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--from-state",
+        type=Path,
+        metavar="CLEAN",
+        default=paths.data_dir() / "datasets" / "clean_games",
+        help="clean-games directory (default: datasets/clean_games)",
+    )
+    parser.add_argument(
+        "--whole-games",
+        action="store_true",
+        help="moments until the end of each game, not only up to minute 18",
+    )
+    parser.add_argument(
+        "--steps",
+        action="store_true",
+        help="a moment every 5 s step, with the player's answers at each",
+    )
+    return parser.parse_args(argv)
+
+
 def extraction_sha256(*, steps: bool = False) -> str:
     root = paths.REPO_ROOT / "reason8"
     files = [
-        Path(__file__),
         *(
             root / name
             for name in (
@@ -173,10 +189,7 @@ def extraction_sha256(*, steps: bool = False) -> str:
         # the answers' SQL shapes only step builds: editing it leaves tick builds' recipe as is
         *(SQL / name for name in (ANSWER_FILES if steps else ())),
     ]
-    digest = hashlib.sha256()
-    for file in files:
-        digest.update(file.read_bytes())
-    return digest.hexdigest()
+    return recipe_sha256(_arguments, files)
 
 
 def output_sizes(target: Path) -> dict[str, int]:
@@ -186,16 +199,16 @@ def output_sizes(target: Path) -> dict[str, int]:
 class Sources:
     """One clean split from saved state, including games absent from older tables."""
 
-    def __init__(self, split, *, clean, out, policy_dir=None, state=None):
+    def __init__(self, split, *, clean, out, policy_dir=None, state=None, policy_games=False):
         data = paths.data_dir()
         self.split = split
-        self.policy = policy_dir or data / "datasets" / army_analysis.POLICY_TABLE
-        self.state = state or data / "state-v8"
+        self.policy = policy_dir or policy.dataset_dir(army_analysis.POLICY_TABLE)
+        self.state = state or decisions.state_dir()
         self.tables = data / "tables"
         self.maps = data / "bar" / "maps"
         self.work = out / "work"
         self.folder = None
-        self.games = self._clean_games(clean)
+        self.games = self._clean_games(clean, policy_games=policy_games)
         self.settings = army_analysis.unit_settings(data, self.policy)
         self.kinds = cached_general_kinds(
             out / "unit_kinds.parquet",
@@ -253,19 +266,21 @@ class Sources:
         by_match = {row["match_id"]: row for row in games.iter_rows(named=True)}
         return [by_match[match] for match in order]
 
-    def _clean_games(self, clean):
+    def _clean_games(self, clean, *, policy_games):
         """The clean games of the split with checked state, as the policy table lists its
         games: the game's end is where its state ends."""
         verdicts = pl.read_parquet(clean / "games.parquet").filter(
             col("clean"), col("state_checked"), col("split") == self.split
         )
+        if policy_games:
+            verdicts = in_policy(verdicts, self.policy)
         rows = []
         for match_id, file_name, map_name in verdicts.select(
             "match_id", "replay_file_name", "map"
         ).iter_rows():
             replay = file_name.removesuffix(".sdfz")
             path = self.state_file(replay, "game")
-            if not path.is_file():
+            if not path.is_file() and not policy_games:
                 continue
             game = pl.read_parquet(
                 path, columns=["game", "last_frame", "complete", "version", "map"]
@@ -383,6 +398,15 @@ class Sources:
         }
 
 
+def in_policy(clean: pl.DataFrame, directory: Path) -> pl.DataFrame:
+    games = pl.read_parquet(
+        directory / "games.parquet", columns=["match_id", "replay", "map", "split"]
+    )
+    return clean.with_columns(replay=col("replay_file_name").str.strip_suffix(".sdfz")).join(
+        games, on=["match_id", "replay", "map", "split"], how="semi"
+    )
+
+
 def team_pings(sources, replay):
     """Hand-drawn pings of a game with the team that drew them and whether they ask for help."""
     points, players = ping_analysis.drawings(sources.tables, [replay])
@@ -409,7 +433,8 @@ def team_pings(sources, replay):
 
 
 def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
-    with views_sql.temporary_database(threads=threads, memory_limit="6GB") as connection:
+    with views_sql.connect(threads=threads, memory_limit="6GB") as connection:
+        connection.execute("set temp_directory = ?", [str(sources.folder / "spill")])
         vocabulary = sources.kinds["unit_def"].to_list()
         # the views number fighters as the aircraft they are
         type_class = [

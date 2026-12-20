@@ -193,10 +193,16 @@ def test_packing_scout_destinations_does_not_change_any_input(tmp_path, monkeypa
     assert new.class_targets(moments)[0, scout, 2, 2 * general.SIDE + 1] == 1
 
 
-def test_repacking_without_first_preserves_disjoint_evaluation_games(tmp_path, monkeypatch):
+@pytest.mark.parametrize("custom_policy", [False, True])
+def test_repacking_without_first_preserves_disjoint_evaluation_games(
+    tmp_path, monkeypatch, custom_policy
+):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     _flat_ground(monkeypatch)
     _write_spots(tmp_path)
+    policy = None
+    if custom_policy:
+        policy = (tmp_path / "datasets/policy_v2").rename(tmp_path / "policy-sample")
     games = tmp_path / "games"
     packed = tmp_path / "packed"
     first = tmp_path / "first"
@@ -216,7 +222,9 @@ def test_repacking_without_first_preserves_disjoint_evaluation_games(tmp_path, m
             )
         )
 
-    train.pack(games, packed, placed_classes=len(general.PLACED_CLASSES), first=first)
+    train.pack(
+        games, packed, placed_classes=len(general.PLACED_CLASSES), first=first, policy=policy
+    )
     with pytest.raises(ValueError, match="already has a validation split"):
         train.pack(games, packed, placed_classes=len(general.PLACED_CLASSES), first=None)
 
@@ -264,7 +272,13 @@ def test_export_requires_the_training_unit_classes_even_with_an_override(tmp_pat
     assert not (tmp_path / "unit_classes.json").exists()
 
     kinds.reverse().write_parquet(table)
-    export.write_tables(tmp_path, tmp_path / "datasets", settings, unit_classes=table)
+    policy = (tmp_path / "datasets/policy_v2").rename(tmp_path / "policy-sample")
+    export.write_tables(
+        tmp_path, tmp_path / "datasets", settings, unit_classes=table, policy=policy
+    )
+    assert json.loads((tmp_path / "maps.json").read_text())["metal_spots"] == {
+        "All That Glitters": [[400.0, 400.0]]
+    }
     assert export.file_sha256(tmp_path / "unit_classes.json") == settings["unit_classes_sha256"]
 
 
