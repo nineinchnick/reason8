@@ -1,6 +1,7 @@
 """A training reading looks at idle units beside every step of the same games."""
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import torch
 
 from reason8.openings.dataset import split_of
 from reason8.policy import network, sample_set, samples, training
+from reason8.policy.looks import LOOK_GRID
 from tests.policy.test_training import ANSWERS, inputs, synthetic_part
 
 STEP_ANSWERS = [*ANSWERS[:-1], samples.RECLAIM_UNIT_ANSWER, samples.STAY_IDLE, "<unknown>"]
@@ -47,6 +49,8 @@ def write_folder(directory: Path, rows: str, generator: np.random.Generator) -> 
         "inputs": built.to_json(),
         "settings": {"v5_numeric": [], "idle_numeric": ["metal"], "wreck_numeric": []},
     }
+    if rows == samples.LOOK_ROWS:
+        manifest["looks"] = {**LOOK_GRID.to_json(), "keep_one_in": 8}
     (directory / "manifest.json").write_text(json.dumps(manifest))
     return directory
 
@@ -138,3 +142,64 @@ def test_a_training_reads_both_folders_and_validates_on_each(folders, tmp_path):
     assert any("140 samples" in line for line in logged)
     # the training's losses beside the held-out ones, to read how far apart they are
     assert any("; training leave " in line and "validation leave " in line for line in logged)
+
+
+@pytest.mark.parametrize("missing", [samples.LOOK_ROWS, samples.ALL_ROWS])
+def test_every_game_needs_both_its_looks_and_steps(folders, missing):
+    steps, looks = folders
+    folder = looks if missing == samples.LOOK_ROWS else steps
+    part = sample_set.parts_of(folder, "train")[0]
+    game = np.load(part / "match_id.npy")[0]
+    shutil.rmtree(part)
+    with pytest.raises(ValueError, match=f"game {game}"):
+        sample_set.open_set([looks, steps])
+
+
+def test_a_game_can_have_no_kept_looks_when_the_chunk_records_it(folders):
+    steps, looks = folders
+    part = sample_set.parts_of(looks, "train")[0]
+    game = int(np.load(part / "match_id.npy")[0])
+    for path in part.glob("*.npy"):
+        np.save(path, np.load(path)[:0])
+    manifest = json.loads((looks / "manifest.json").read_text())
+    (part / "looks.json").write_text(
+        json.dumps({"looks": manifest["looks"], "games_without_looks": [game]})
+    )
+    assert sample_set.open_set([looks, steps]).has_looks
+
+
+def test_a_relabelled_step_chunk_cannot_stand_in_for_looks(folders):
+    steps, looks = folders
+    part = sample_set.parts_of(looks, "train")[0]
+    (part / "look_left.npy").unlink()
+    with pytest.raises(ValueError, match="rows"):
+        sample_set.open_set([steps, looks])
+
+
+def test_only_compatible_grids_can_be_read_together(folders, tmp_path):
+    steps, looks = folders
+    later = tmp_path / "later"
+    later.mkdir()
+    (looks / "validation").rename(later / "validation")
+    path = later / "manifest.json"
+    manifest = json.loads((looks / "manifest.json").read_text())
+    path.write_text(json.dumps(manifest))
+    assert sample_set.open_set([steps, looks, later]).has_looks
+    manifest["looks"]["every_frames"] += 1
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="look grid"):
+        sample_set.open_set([steps, looks, later])
+
+
+@pytest.mark.parametrize("bad", [None, {"every_frames": 0}, {"keep_one_in": -1}])
+def test_look_folders_must_identify_their_grid_and_rate(folders, bad):
+    steps, looks = folders
+    path = looks / "manifest.json"
+    manifest = json.loads(path.read_text())
+    if bad is None:
+        del manifest["looks"]
+    else:
+        manifest["looks"].update(bad)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="look"):
+        sample_set.open_set([steps, looks])

@@ -1864,6 +1864,7 @@ def part_samples(
     texts = {ENEMY_DISGUISES: "1\n", MASK_NUMBERING: mask_numbering(inputs.mask_index)}
     if rows == LOOK_ROWS:
         record = {"looks": _look_settings(look_keep_one_in), "settings": {"late_share": late_share}}
+        record["games_without_looks"] = [mid for mid in games if not idle_by_game[mid]]
         texts[LOOK_SETTINGS] = json.dumps(record) + "\n"
     write_part(out, arrays, texts)
     return {

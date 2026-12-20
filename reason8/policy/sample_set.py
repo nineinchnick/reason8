@@ -22,11 +22,13 @@ from typing import Any
 import numpy as np
 
 from reason8.openings.dataset import split_of
-from reason8.policy import network
+from reason8.policy import looks, network
 from reason8.policy.samples import (
     ALL_ROWS,
     APPENDED_NUMBERINGS,
+    LOOK_LEFT,
     LOOK_ROWS,
+    LOOK_SETTINGS,
     Inputs,
     numbering_difference,
 )
@@ -135,14 +137,45 @@ def check_games(folders: Sequence[Path]) -> None:
     gives it, so that a later folder can neither repeat a game nor move one between
     training and the held-out games."""
     folder_of: dict[str, dict[int, Path]] = {}
+    grid = None
     for folder in folders:
-        of_rows = folder_of.setdefault(rows_of(folder), {})
+        manifest = json.loads((folder / "manifest.json").read_text())
+        kind = manifest.get("rows", ALL_ROWS)
+        if kind not in (ALL_ROWS, LOOK_ROWS):
+            raise ValueError(f"{folder}: unknown rows {kind!r}")
+        of_rows = folder_of.setdefault(kind, {})
+        if kind == LOOK_ROWS:
+            try:
+                current = looks.LookGrid.from_json(manifest["looks"])
+                rate = manifest["looks"]["keep_one_in"]
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"{folder}: invalid look settings") from error
+            if not isinstance(rate, int) or rate <= 0:
+                raise ValueError(f"{folder}: invalid look rate {rate!r}")
+            if grid is not None and current != grid:
+                raise ValueError(f"{folder}: incompatible look grid")
+            grid = current
         for split in SPLITS:
             if not (folder / split).is_dir():
                 continue
             for part in parts_of(folder, split):
-                for match_id in _match_ids(part):
+                if (part / f"{LOOK_LEFT}.npy").is_file() != (kind == LOOK_ROWS):
+                    raise ValueError(f"{part}: rows differ from the manifest")
+                games = _match_ids(part)
+                record = part / LOOK_SETTINGS
+                if kind == LOOK_ROWS and record.is_file():
+                    saved = json.loads(record.read_text())
+                    if saved.get("looks") != manifest["looks"]:
+                        raise ValueError(f"{part}: look settings differ from the manifest")
+                    games.extend(saved.get("games_without_looks", []))
+                for match_id in games:
                     _check_game(match_id, split, folder, part, of_rows)
+    if LOOK_ROWS in folder_of and ALL_ROWS in folder_of:
+        unpaired = folder_of[ALL_ROWS].keys() ^ folder_of[LOOK_ROWS].keys()
+        if unpaired:
+            game = min(unpaired)
+            missing = "looks" if game in folder_of[ALL_ROWS] else "steps"
+            raise ValueError(f"game {game} is missing {missing}")
 
 
 def _check_game(
