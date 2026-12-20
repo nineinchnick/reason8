@@ -2204,10 +2204,12 @@ void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 
 void ArmyUpdate(int skirmishAIId, int frame)
 {
-	ArmyControlUpdate(skirmishAIId, frame);
+	// the snapshot posts the threats of the frame before; the controller reads them
+	// after, in time for a decision due on that frame
 	if (ArmyAnswers* answers = Find(skirmishAIId)) {
 		answers->Update(frame);
 	}
+	ArmyControlUpdate(skirmishAIId, frame);
 }
 
 void ArmyUnitDamaged(int skirmishAIId, const SUnitDamagedEvent* event)
