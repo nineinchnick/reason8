@@ -1,0 +1,4 @@
+format = "reason8.shipped-models/1"
+policy = "neural_policy_v4_attention_stage2_opt1_v4"
+army_model = "none"
+army_general = "none"
