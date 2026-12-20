@@ -126,12 +126,18 @@ def kept_look(replay: str, unit_id: int, frame: int, keep_one_in: int = LOOK_KEE
     return int.from_bytes(digest.digest(), "little") % keep_one_in == 0
 
 
+@dataclass(frozen=True, kw_only=True)
+class LookCheckpoint(IdleCheckpoint):
+    idle_frame: int
+
+
 def factory_looks(
     timeline: FactoryTimeline, replay: str, grid: LookGrid, *, keep_one_in: int = LOOK_KEEP_ONE_IN
 ) -> list[IdleCheckpoint]:
     """The written looks at a game's idle factories."""
     return [
-        IdleCheckpoint(
+        LookCheckpoint(
+            idle_frame=stretch.start_frame,
             team=stretch.team,
             unit_id=stretch.unit_id,
             unit_def=stretch.unit_def,
@@ -169,7 +175,8 @@ def mobile_looks(
             if not kept_look(replay, unit_id, row.frame, keep_one_in):
                 continue
             found.append(
-                IdleCheckpoint(
+                LookCheckpoint(
+                    idle_frame=int(from_frame),
                     team=int(team),
                     unit_id=int(unit_id),
                     unit_def=str(unit_def),

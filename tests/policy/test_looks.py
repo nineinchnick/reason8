@@ -101,6 +101,8 @@ def test_the_looks_at_factories_and_builders_carry_their_stretch_and_label():
     all_mobile = looks.mobile_looks(
         stretches, "r", {"armck": "armck"}, looks.LOOK_GRID, keep_one_in=1
     )
+    for checkpoints in (all_factory, all_mobile):
+        assert {(cp.unit_id, cp.idle_frame) for cp in checkpoints} == {(7, 0)}
     assert [cp.frame for cp in all_factory] == [cp.frame for cp in all_mobile]
     assert [cp.frame for cp in all_mobile] == [row.frame for row in every]
     ordered = [(row.left, row.ordered_after) for row in every]
@@ -114,3 +116,24 @@ def test_the_looks_at_factories_and_builders_carry_their_stretch_and_label():
 def test_the_look_rate_must_be_positive(rate):
     with pytest.raises(ValueError, match="positive"):
         looks.kept_look("r", 7, 45, rate)
+
+
+def test_repeated_stretches_of_a_unit_keep_their_own_start_frames():
+    stretches = pl.DataFrame(
+        {
+            "unit_id": [7, 7, 9],
+            "team": [1, 1, 1],
+            "unit_def": ["armck"] * 3,
+            "builder_kind": ["construction"] * 3,
+            "from_frame": [100, 200, 200],
+            "until_frame": [175, 260, 260],
+            "ended_by_order": [True] * 3,
+        }
+    )
+    found = looks.mobile_looks(stretches, "r", {}, GRID, keep_one_in=1)
+    assert [(cp.unit_id, cp.idle_frame, cp.frame) for cp in found] == [
+        (7, 100, 130),
+        (7, 100, 160),
+        (7, 200, 230),
+        (9, 200, 230),
+    ]

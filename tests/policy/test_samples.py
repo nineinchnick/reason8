@@ -363,7 +363,8 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history(left
     timeline = factory_state.FactoryTimeline(
         team_frames={0: [1000]}, team_counts={0: [(0, 1)]}, idle_intervals=[]
     )
-    checkpoint = factory_state.IdleCheckpoint(
+    checkpoint_type = factory_state.IdleCheckpoint if left is None else looks.LookCheckpoint
+    checkpoint = checkpoint_type(
         team=0,
         unit_id=10,
         unit_def="armlab",
@@ -373,6 +374,7 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history(left
         z=100.0,
         left=left,
         ordered_after=12 if left is False else None,
+        **({} if left is None else {"idle_frame": 1500}),
     )
 
     normal_count = 2
@@ -380,6 +382,8 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history(left
     arrays = samples._empty(normal_count + idle_count)
     arrays["orders_what"][:normal_count, 0] = [0, 1]
     if left is not None:
+        for name in (samples.LOOK_UNIT_ID, samples.LOOK_IDLE_FRAME):
+            arrays[name] = np.full(normal_count + idle_count, samples.NOT_A_LOOK, np.int32)
         arrays[samples.LOOK_LEFT] = np.full(normal_count + idle_count, samples.NOT_A_LOOK, np.int8)
         arrays[samples.LOOK_ORDERED_AFTER] = np.full(
             normal_count + idle_count, samples.NOT_A_LOOK, np.int16
@@ -454,6 +458,8 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history(left
     answer = stay_idle_idx if left is None else samples.NO_ANSWER
     assert arrays["orders_what"][:, 0].tolist() == [0, 1, answer, answer]
     if left is not None:
+        np.testing.assert_array_equal(arrays[samples.LOOK_UNIT_ID], [-1, -1, 10, 10])
+        np.testing.assert_array_equal(arrays[samples.LOOK_IDLE_FRAME], [-1, -1, 1500, 1500])
         assert arrays[samples.LOOK_LEFT].tolist() == [samples.NOT_A_LOOK] * 2 + [int(left)] * 2
         ordered_after = samples.NOT_A_LOOK if left else 12
         assert (

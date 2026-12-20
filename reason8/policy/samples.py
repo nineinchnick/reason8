@@ -162,6 +162,8 @@ ROWS = (ALL_ROWS, LOOK_ROWS)
 #: A look row's array: 1 when the unit is still idle at the next look, 0 when the player
 #: orders it before then; `NOT_A_LOOK` in every other row.
 LOOK_LEFT = "look_left"
+LOOK_UNIT_ID = "look_unit_id"
+LOOK_IDLE_FRAME = "look_idle_frame"
 #: frames from a look to the order that ended its stretch before the next look;
 #: `NOT_A_LOOK` at a look the player left the unit and in a row that is no look
 LOOK_ORDERED_AFTER = "look_ordered_after"
@@ -1165,6 +1167,9 @@ def idle_checkpoint_samples(
             # a look teaches only whether the player leaves the unit until the next look:
             # it has no order for the other answers, which the order's own step teaches
             arrays[LOOK_LEFT][sample] = int(checkpoint.left)
+            if isinstance(checkpoint, looks.LookCheckpoint):
+                arrays[LOOK_UNIT_ID][sample] = checkpoint.unit_id
+                arrays[LOOK_IDLE_FRAME][sample] = checkpoint.idle_frame
             if checkpoint.ordered_after is not None:
                 arrays[LOOK_ORDERED_AFTER][sample] = checkpoint.ordered_after
             arrays["sample_weight"][sample] = look_weight
@@ -1698,6 +1703,8 @@ def part_samples(
     arrays["army_metal"] = np.zeros(total_count, np.float32)
     if rows == LOOK_ROWS:
         arrays[LOOK_LEFT] = np.full(total_count, NOT_A_LOOK, np.int8)
+        arrays[LOOK_UNIT_ID] = np.full(total_count, NOT_A_LOOK, np.int32)
+        arrays[LOOK_IDLE_FRAME] = np.full(total_count, NOT_A_LOOK, np.int32)
         arrays[LOOK_ORDERED_AFTER] = np.full(total_count, NOT_A_LOOK, np.int16)
     step_scalars: list[pl.DataFrame] = []
     idle_numeric = np.zeros((idle_count, len(inputs.numeric)), dtype=np.float16)
