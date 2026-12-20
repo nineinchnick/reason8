@@ -72,3 +72,21 @@ def test_only_models_trained_with_looks_exclude_the_old_idle_checks(folders, tmp
     del document["samples"]["has_looks"]
     torch.save(document, mixed)
     assert "1 games, 30 steps" in scoring.score(steps, [mixed], "validation", rounds=5)
+
+
+@pytest.mark.parametrize("weighting", training.LOSS_WEIGHTINGS)
+def test_a_batch_of_looks_counts_the_mean_leave_loss_once(weighting):
+    found = {
+        "what": training.HeadLoss(torch.tensor(0.0), torch.tensor(0), torch.tensor(0.0)),
+        "leave": training.HeadLoss(torch.tensor(0.5), torch.tensor(1024), torch.tensor(8192.0)),
+    }
+    torch.testing.assert_close(training.combine_losses(found, weighting), torch.tensor(0.5))
+
+
+@pytest.mark.parametrize(("weighting", "expected"), [("frequency", 4.0), ("sqrt", 3.0)])
+def test_with_orders_their_count_still_sets_the_frequency(weighting, expected):
+    found = {
+        "what": training.HeadLoss(torch.tensor(2.0), torch.tensor(4), torch.tensor(4.0)),
+        "leave": training.HeadLoss(torch.tensor(0.5), torch.tensor(16), torch.tensor(16.0)),
+    }
+    torch.testing.assert_close(training.combine_losses(found, weighting), torch.tensor(expected))

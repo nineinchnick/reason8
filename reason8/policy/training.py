@@ -698,12 +698,18 @@ def combine_losses(
     ]
     if weighting == "uniform":
         total = sum(value for _, (value, _) in head_items)
-    elif weighting == "frequency":
-        base = found["what"].count.clamp(min=1).float()
-        total = sum(value * (count.float() / base) for _, (value, count) in head_items)
-    elif weighting == "sqrt":
-        base = found["what"].count.clamp(min=1).float()
-        total = sum(value * torch.sqrt(count.float() / base) for _, (value, count) in head_items)
+    elif weighting in ("frequency", "sqrt"):
+        base = found["what"].count
+        if "leave" in found:
+            # A batch of looks alone has no orders to take the frequency over.
+            base = torch.where(base > 0, base, found["leave"].count)
+        base = base.clamp(min=1).float()
+        if weighting == "frequency":
+            total = sum(value * (count.float() / base) for _, (value, count) in head_items)
+        else:
+            total = sum(
+                value * torch.sqrt(count.float() / base) for _, (value, count) in head_items
+            )
     else:
         raise ValueError(f"unknown loss_weighting {weighting!r}; expected one of {LOSS_WEIGHTINGS}")
     if "kl" in found and kl_weight > 0.0:
