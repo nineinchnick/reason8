@@ -1,6 +1,7 @@
 # Data & artifacts
 /data/
 /review.html
+/raid.html
 *.sdfz
 *.parquet
 *.csv.gz
