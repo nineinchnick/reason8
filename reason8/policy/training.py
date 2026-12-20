@@ -1025,7 +1025,7 @@ def train(
         else None
     )
     pool = PinnedBatchPool(slots=PREFETCH_DEPTH + 4, pin=device.type == "cuda")
-    running: dict[str, torch.Tensor] = {}
+    running = _LossTotals()
     window_steps = 0
     window_started = time.monotonic()
 
@@ -1067,15 +1067,10 @@ def train(
         scheduler.step()
         step += 1
         window_steps += 1
-        for head, loss in found.items():
-            detached = loss.mean.detach()
-            if head in running:
-                running[head].add_(detached)
-            else:
-                running[head] = detached.clone()
+        running.add(found)
         if step % evaluate_every == 0 or step == total_steps:
             seconds = time.monotonic() - window_started
-            train_losses = {head: value.item() / window_steps for head, value in running.items()}
+            train_losses = running.means()
             validation = evaluate_losses(
                 model,
                 validation_parts,
@@ -1142,7 +1137,7 @@ def train(
                 checkpoint.with_suffix(".tmp"),
             )
             checkpoint.with_suffix(".tmp").replace(checkpoint)
-            running = {}
+            running = _LossTotals()
             window_steps = 0
             window_started = time.monotonic()
 
