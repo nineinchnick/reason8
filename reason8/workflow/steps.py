@@ -22,6 +22,7 @@ import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import polars as pl
 
@@ -29,6 +30,9 @@ from reason8.context.rebuild_cache import MARKER, fingerprint, read_record, stag
 from reason8.paths import data_dir
 from reason8.workflow import records
 from reason8.workflow.records import Action, Decision
+
+if TYPE_CHECKING:
+    from reason8.workflow.product import Product
 
 #: The record the workflow writes for a step whose command writes none.
 RECORD = "workflow.json"
@@ -148,6 +152,8 @@ class Step:
     arguments: tuple[str, ...] = ()
     #: what a run of it took, attached by the chain; a step not measured is "unknown"
     measured: Measured = Measured(sources=())
+    product: Product | None = None
+    reuse_across_code_changes: bool = False
 
     def __post_init__(self) -> None:
         if not self.title:
@@ -236,16 +242,16 @@ def reuse_or_run(step: Step, inputs: dict[str, str]) -> Decision:
     previous = saved.get("inputs")
     if not isinstance(previous, dict):
         return Decision(Action.RUN, f"no inputs in {RECORD}")
-    if previous != inputs:
-        changed = sorted(
-            name
-            for name in inputs.keys() | previous.keys()
-            if previous.get(name) != inputs.get(name)
-        )
-        return Decision(Action.RUN, f"changed inputs ({', '.join(changed)})")
+    changed = {
+        name for name in inputs.keys() | previous.keys() if previous.get(name) != inputs.get(name)
+    }
+    reuse_code = changed == {"code"} and step.reuse_across_code_changes
+    if changed and not reuse_code:
+        return Decision(Action.RUN, f"changed inputs ({', '.join(sorted(changed))})")
     if saved.get("files") != output_files(step.output):
         return Decision(Action.RUN, "missing or changed output files")
-    return Decision(Action.REUSE, "its record matches")
+    reason = "code changed, reuse explicitly allowed" if reuse_code else "its record matches"
+    return Decision(Action.REUSE, reason)
 
 
 def forget(output: Path) -> None:

@@ -94,7 +94,7 @@ def renew(step: Step, inputs: dict[str, str]) -> None:
     if record is None:
         raise ValueError(f"{step.record}: no complete record to renew")
     previous = [*record.get("previous", []), fingerprint([step.record], contents=True)]
-    renewed = {"inputs": inputs, "files": record["files"], "previous": previous}
+    renewed = {**record, "inputs": inputs, "previous": previous}
     # beside the output, not in it: a copy left in it by a kill would change its files
     temporary = step.output.with_name(f".{step.output.name}.{step.record.name}.renewed")
     temporary.write_text(json.dumps(renewed, indent=2) + "\n")

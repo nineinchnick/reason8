@@ -1,0 +1,2 @@
+# Stamp the pinned commit into queued archives, which have no .git directory.
+reason8/workflow/checkout.py export-subst
