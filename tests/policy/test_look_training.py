@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from reason8.policy import sample_set, samples, training
+from reason8.policy import sample_set, samples, scoring, training
 from tests.policy.test_look_rows import ROWS, write_folder
 
 
@@ -49,3 +49,26 @@ def test_training_and_validation_average_each_answer_by_its_weight(folders, tmp_
     )
     del expected["total"]
     assert document["training"]["history"][-1]["train"] == pytest.approx(expected, rel=1e-5)
+
+
+def test_order_scores_ignore_looks_before_reading_answers(folders, tmp_path):
+    steps, looks = folders
+    config = training.Config(arm=training.LEAVE_APART, epochs=1, batch=128, use_entities=False)
+    path = training.train(folders, tmp_path, config, log=lambda _: None)
+    reference = scoring.score(steps, [path], "validation", rounds=5)
+    mixed = scoring.score([looks, steps], [path], "validation", rounds=5)
+    assert "1 games, 30 steps" in mixed
+    assert mixed.partition("## The answer")[2] == reference.partition("## The answer")[2]
+
+
+def test_only_models_trained_with_looks_exclude_the_old_idle_checks(folders, tmp_path):
+    steps, _ = folders
+    config = training.Config(arm=training.LEAVE_APART, epochs=1, batch=128, use_entities=False)
+    path = training.train(steps, tmp_path / "ordinary", config, log=lambda _: None)
+    assert "1 games, 40 steps" in scoring.score(folders, [path], "validation", rounds=5)
+
+    mixed = training.train(folders, tmp_path / "mixed", config, log=lambda _: None)
+    document = torch.load(mixed, weights_only=False)
+    del document["samples"]["has_looks"]
+    torch.save(document, mixed)
+    assert "1 games, 30 steps" in scoring.score(steps, [mixed], "validation", rounds=5)

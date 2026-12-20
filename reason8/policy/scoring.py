@@ -40,7 +40,7 @@ from reason8.models.evaluate import (
     summarize,
 )
 from reason8.policy import network, samples, training
-from reason8.policy.sample_set import check_model_numbering, open_set
+from reason8.policy.sample_set import check_model_numbering, open_set, rows_of
 
 META = [
     "match_id",
@@ -207,15 +207,13 @@ def held_out_meta(parts: Sequence[Path]) -> dict[str, np.ndarray]:
     return training.load_parts(parts, META)
 
 
-def read_by_every_arm(
-    parts: Sequence[Path], arms: Sequence[training.ArmSettings], manifest: Mapping[str, Any]
-) -> np.ndarray:
+def read_by_every_arm(parts: Sequence[Path], arms: Sequence[training.ArmRows]) -> np.ndarray:
     """Which samples of `parts` every one of `arms` reads, so that the models are
     scored on the same steps: an arm without ``stay_idle`` leaves out the checkpoints."""
     orders_what = training.load_parts(parts, ["orders_what"])["orders_what"]
     read = np.ones(len(orders_what), bool)
     for arm in arms:
-        read &= training.ArmRows(arm, manifest).kept(orders_what)
+        read &= arm.kept(orders_what)
     return read
 
 
@@ -287,12 +285,12 @@ def score(folders: Path | Sequence[Path], paths: Sequence[Path], split: str, rou
     sample_set = open_set(folders)
     manifest = sample_set.manifest
     unknown = manifest["inputs"]["answers"].index("<unknown>")
-    parts = sample_set.parts(split)
-    arms = [
-        training.checkpoint_arm(torch.load(path, map_location="cpu", weights_only=False), manifest)
-        for path in paths
-    ]
-    read = read_by_every_arm(parts, arms, manifest)
+    step_folders = {folder for folder in sample_set.folders if rows_of(folder) == samples.ALL_ROWS}
+    parts = [part for part in sample_set.parts(split) if part.parent.parent in step_folders]
+    if not parts:
+        raise ValueError(f"no {split} steps to score in {sample_set.name}")
+    arms = [_rows_for_model(path, manifest) for path in paths]
+    read = read_by_every_arm(parts, arms)
     meta = {name: values[read] for name, values in held_out_meta(parts).items()}
     match_ids = meta["match_id"]
     known = meta["what"] != unknown
@@ -305,7 +303,8 @@ def score(folders: Path | Sequence[Path], paths: Sequence[Path], split: str, rou
     models: dict[str, dict[str, Any]] = {}
     drawn: dict[str, np.ndarray] | None = None
     what: dict[str, Scores] = {}
-    for path, arm in zip(paths, arms, strict=True):
+    for path, rows in zip(paths, arms, strict=True):
+        arm = rows.arm
         model, document = training.load(path, device)
         check_model_numbering(path, document, manifest["inputs"])
         masks = training.mask_table(manifest, device, arm)
@@ -332,6 +331,7 @@ def score(folders: Path | Sequence[Path], paths: Sequence[Path], split: str, rou
         f"split: {len(np.unique(match_ids))} games, {len(match_ids)} steps (order view). "
         f"Intervals are 95%, from {rounds} draws of whole games; differences are paired. "
         "The answer is masked to what the builder can give (ADR 0007)."
+        + (" Idle looks have no order to score." if sample_set.has_looks else "")
         + (
             f" {int((~read).sum())} idle checkpoints are left out: a model's training did "
             "not read them."
@@ -441,6 +441,18 @@ def score(folders: Path | Sequence[Path], paths: Sequence[Path], split: str, rou
         rows,
     )
     return "\n".join(lines)
+
+
+def _rows_for_model(path: Path, manifest: Mapping[str, Any]) -> training.ArmRows:
+    document = torch.load(path, map_location="cpu", weights_only=False)
+    arm = training.checkpoint_arm(document, manifest)
+    saved = document.get("samples", {})
+    looks = saved.get("has_looks")
+    if looks is None:
+        # Early mixed trainings recorded folder paths but not their row kinds.
+        folders = [Path(name) for name in saved.get("folder_paths", [])]
+        looks = len(folders) > 1 and any(rows_of(folder) == samples.LOOK_ROWS for folder in folders)
+    return training.ArmRows(arm, manifest, looks=looks)
 
 
 def order_report(

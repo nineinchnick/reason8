@@ -1169,6 +1169,7 @@ def train(
                 "folder_paths": [str(folder.resolve()) for folder in sample_set.folders],
                 "numbering": numbering_hash(manifest["inputs"], model.shape),
                 "built_at": manifest["built_at"],
+                "has_looks": sample_set.has_looks,
                 "train_samples": train_samples,
                 "train_parts": [f"{part.parent.parent.name}/{part.name}" for part in train_parts],
             },
