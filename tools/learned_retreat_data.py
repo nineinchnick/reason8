@@ -23,6 +23,8 @@ import polars as pl
 from reason8 import paths
 from reason8.analysis import army
 from reason8.evaluation.games import RESULT_NAME, TEAMS_NAME, result_paths
+from tools.army_general_data import in_policy
+from tools.army_recipes import recipe_sha256
 
 SQL = Path(__file__).parent / "sql" / "learned_retreat"
 FILES = ("01_state.sql", "02_seconds.sql")
@@ -36,22 +38,9 @@ SETTINGS = {
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("source", choices=("players", "bot"))
-    parser.add_argument("out", type=Path)
-    parser.add_argument("--games", type=int)
-    parser.add_argument("--clean-games", type=Path, help="frozen clean games.parquet for training")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--batch", type=int, default=10)
-    parser.add_argument("--results", help="glob of the evaluation job result folders")
-    parser.add_argument("--memory", default="3GB")
-    parser.add_argument("--threads", type=int, default=4)
-    args = parser.parse_args(argv)
-
-    if args.source == "bot" and not args.results:
-        parser.error("bot extraction needs --results")
+    args = _arguments(argv)
     games, teams = player_games(args) if args.source == "players" else bot_games(args)
-    kinds = kinds_table()
+    kinds = kinds_table(args.policy)
     batches = [games[start : start + args.batch] for start in range(0, len(games), args.batch)]
     args.out.mkdir(parents=True, exist_ok=True)
     metadata = args.out / "extract.json"
@@ -92,26 +81,59 @@ def main(argv=None):
         )
 
 
+def _arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("source", choices=("players", "bot"))
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--games", type=int)
+    parser.add_argument("--clean-games", type=Path, help="frozen clean games.parquet for training")
+    parser.add_argument("--state", type=Path, default=paths.data_dir() / "state-v8")
+    parser.add_argument(
+        "--policy",
+        type=Path,
+        default=paths.data_dir() / "datasets" / army.POLICY_TABLE,
+        help="policy table for unit classes",
+    )
+    parser.add_argument(
+        "--policy-games", action="store_true", help="use only clean games of the policy table"
+    )
+    parser.add_argument(
+        "--spill", type=Path, default=paths.data_dir() / "scratch" / "learned-retreat" / "spill"
+    )
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--batch", type=int, default=10)
+    parser.add_argument("--results", help="glob of the evaluation job result folders")
+    parser.add_argument("--memory", default="3GB")
+    parser.add_argument("--threads", type=int, default=4)
+    args = parser.parse_args(argv)
+
+    if args.source == "bot" and not args.results:
+        parser.error("bot extraction needs --results")
+    return args
+
+
 def player_games(args) -> tuple[pl.DataFrame, pl.DataFrame]:
     data = paths.data_dir()
     clean = pl.read_parquet(
         args.clean_games or data / "datasets" / "clean_games" / "games.parquet"
     ).filter(pl.col("clean") & pl.col("state_checked"))
-    state = data / "state-v8"
+    if args.policy_games:
+        clean = in_policy(clean, args.policy)
     rows = []
     for game in clean.sort("match_id").iter_rows(named=True):
         replay = game["replay_file_name"].removesuffix(".sdfz")
-        folder = state / f"date={replay[:10]}"
-        if (folder / f"{replay}.positions.parquet").exists():
-            rows.append(
-                {
-                    "match_id": game["match_id"],
-                    "replay": replay,
-                    "map": game["map"],
-                    "split": game["split"],
-                    "prefix": str(folder / f"{replay}."),
-                }
-            )
+        folder = args.state / paths.partition(replay)
+        if not args.policy_games and not (folder / f"{replay}.positions.parquet").exists():
+            continue
+        rows.append(
+            {
+                "match_id": game["match_id"],
+                "replay": replay,
+                "map": game["map"],
+                "split": game["split"],
+                "prefix": str(folder / f"{replay}."),
+            }
+        )
     random.Random(args.seed).shuffle(rows)
     games = (
         pl.DataFrame(rows[: args.games])
@@ -176,27 +198,26 @@ def bot_games(args) -> tuple[pl.DataFrame, pl.DataFrame]:
 
 
 def game_teams(connection, prefix: str) -> list[dict]:
-    (teams,) = connection.sql(f"select teams from '{prefix}game.parquet'").fetchall()[0]
+    (teams,) = connection.execute(
+        "select teams from read_parquet(?)", [f"{prefix}game.parquet"]
+    ).fetchall()[0]
     return [
         {"team": team["team"], "ally_team": team["ally_team"]} for team in teams if not team["gaia"]
     ]
 
 
-def kinds_table() -> pl.DataFrame:
+def kinds_table(policy: Path | None = None) -> pl.DataFrame:
     data = paths.data_dir()
-    return army.army_classes(data, data / "datasets" / army.POLICY_TABLE).select(
+    return army.army_classes(data, policy or data / "datasets" / army.POLICY_TABLE).select(
         "unit_def", "class", "metal", "health", "speed", "range"
     )
 
 
 def extraction_sha256() -> str:
-    digest = hashlib.sha256(Path(__file__).read_bytes())
-    for name in FILES:
-        digest.update((SQL / name).read_bytes())
-    return digest.hexdigest()
+    return recipe_sha256(_arguments, (SQL / name for name in FILES))
 
 
-def training_kinds(folder: Path) -> pl.DataFrame:
+def training_kinds(folder: Path, *, policy: Path | None = None) -> pl.DataFrame:
     metadata = folder / "extract.json"
     if not metadata.is_file():
         raise ValueError(f"{folder}: missing retreat metadata, rebuild the examples")
@@ -209,7 +230,7 @@ def training_kinds(folder: Path) -> pl.DataFrame:
     kinds = pl.read_parquet(folder / "unit_classes.parquet")
     if saved_signature(folder) != inputs["inputs"]:
         raise ValueError(f"{folder}: retreat inputs changed, rebuild the examples")
-    if not kinds.equals(kinds_table()):
+    if not kinds.equals(kinds_table(policy)):
         raise ValueError(f"{folder}: retreat unit classes changed, rebuild the examples")
     return kinds
 
@@ -239,9 +260,7 @@ def run_batch(
     with duckdb.connect(
         config={"memory_limit": args.memory, "threads": args.threads}
     ) as connection:
-        connection.execute(
-            f"set temp_directory = '{paths.data_dir() / 'scratch' / 'learned-retreat' / 'spill'}'"
-        )
+        connection.execute("set temp_directory = ?", [str(args.spill)])
         batch_games = batch.select("prefix", "game")
         connection.register("batch_games", batch_games.to_arrow())
         connection.register("batch_teams", batch_teams.to_arrow())

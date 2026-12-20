@@ -384,6 +384,7 @@ def build(
         schema_overrides={"tech": pl.Int8},
     )
     sources = SimpleNamespace(
+        folder=tmp_path,
         kinds=kinds,
         variables=lambda: files,
         state_file=lambda replay, table: state[table],
@@ -661,6 +662,19 @@ def test_a_tick_sizes_a_threat_by_the_enemy_army_at_its_first_event(tmp_path, mo
     )
     assert kinds_at(tables, 1200) == ["threat"]
     assert kinds_at(tables, 2000) == ["big", "threat"]
+
+
+def test_general_spills_on_the_disk_holding_the_game(tmp_path, monkeypatch):
+    numbering = army_general_data.set_numbering
+    spill = []
+
+    def record_spill(connection, *args):
+        spill.extend(connection.execute("select current_setting('temp_directory')").fetchall())
+        numbering(connection, *args)
+
+    monkeypatch.setattr(army_general_data, "set_numbering", record_spill)
+    build(tmp_path, monkeypatch)
+    assert spill == [(str(tmp_path / "spill"),)]
 
 
 def test_moments_know_whether_the_side_won(game):
