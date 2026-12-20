@@ -46,6 +46,7 @@ from reason8.context.army_loader import RADAR_ERROR, RADAR_ERROR_FRAMES, REMEMBE
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
 from reason8.context.factory_state import IdleCheckpoint
 from reason8.context.views_sql import MomentRows, table_of
+from reason8.headless import tables as state_tables
 from reason8.replays import tables as replay_tables
 
 SQL_DIRECTORY = Path(__file__).parent / "sql"
@@ -259,10 +260,9 @@ def idle_builders(
     last_frame: int,
 ) -> pl.DataFrame:
     """The idle stretches (``idle_builders.sql``) of one game's mobile builders of
-    `kinds` (`idle_builder_kinds`), from its state's `events` and `queues` (``frame``,
-    ``unit_id``, ``empty``, in the table's order) and the replay's `commands` to them
-    (``frame``, ``unit_id``: `builder_commands`), up to `last_frame`; each with
-    ``ended_by_order``, whether a command filling its queue ended it."""
+    `kinds` (`idle_builder_kinds`), from its state's `events` and `queues` in table order
+    and the replay's `commands` to them (``frame``, ``unit_id``: `builder_commands`), up to
+    `last_frame`. ``ended_by_order`` says whether a command filling its queue ended it."""
     connection.execute(f"set variable last_frame = {int(last_frame)}::integer")
     connection.execute(f"set variable command_frames = {COMMAND_FRAMES}::integer")
     connection.execute(f"set variable arrival_frames = {ARRIVAL_FRAMES}::integer")
@@ -277,13 +277,7 @@ def idle_builders(
             pl.col("team").cast(pl.Int32),
         ).with_row_index("event_order"),
     )
-    table_of(
-        connection,
-        "game_queues",
-        queues.select(
-            pl.col("frame").cast(pl.Int32), pl.col("unit_id").cast(pl.Int32), "empty"
-        ).with_row_index("queue_order"),
-    )
+    table_of(connection, "game_queues", _idle_queue_changes(queues))
     table_of(
         connection,
         "game_commands",
@@ -298,6 +292,16 @@ def idle_builders(
             {"unit_id": pl.Int32, "team": pl.Int32, "from_frame": pl.Int32, "until_frame": pl.Int32}
         )
     )
+
+
+def _idle_queue_changes(queues: pl.DataFrame) -> pl.DataFrame:
+    # A drop lists only the orders it adds, even when earlier orders remain queued.
+    lengths = state_tables.queue_lengths(queues)
+    return queues.select(
+        pl.col("frame").cast(pl.Int32),
+        pl.col("unit_id").cast(pl.Int32),
+        (lengths == 0).alias("empty"),
+    ).with_row_index("queue_order")
 
 
 def builder_commands(

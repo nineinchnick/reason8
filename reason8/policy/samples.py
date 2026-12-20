@@ -567,18 +567,6 @@ def game_classes(content_dir: Path, game_version: str) -> pl.DataFrame:
     )
 
 
-def whole_queue_emptied(path: Path) -> pl.DataFrame:
-    """Each row of the ``queues`` table at `path` (``frame``, ``unit_id``) with whether
-    the unit's whole queue is empty after it. A row is a change, and one that drops a
-    finished order adds none while others may still wait."""
-    queues = pl.read_parquet(
-        path, columns=["replay", "frame", "unit_id", "change", "dropped", "orders"]
-    )
-    return queues.select(
-        "frame", "unit_id", (state_tables.queue_lengths(queues) == 0).alias("empty")
-    )
-
-
 def signed_log(values: np.ndarray) -> np.ndarray:
     return (np.sign(values) * np.log1p(np.abs(values))).astype(np.float32)
 
@@ -1611,7 +1599,7 @@ def part_samples(
         stretches = memory_views_sql.idle_builders(
             connection,
             events_df,
-            whole_queue_emptied(state_tables.table_path(stem, "queues")),
+            pl.read_parquet(state_tables.table_path(stem, "queues")),
             memory_views_sql.builder_commands(
                 replay_source,
                 replay,

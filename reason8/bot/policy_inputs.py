@@ -398,18 +398,13 @@ def compare_idle_inputs(
         ),
         game_version,
     )
-    # whether the whole queue is empty after each change, as the samples read it
-    # (`samples.whole_queue_emptied`): a change that drops orders lists only those it adds
-    queues = raw_game["queues"].select(
-        "frame", "unit_id", (tables.queue_lengths(raw_game["queues"]) == 0).alias("empty")
-    )
     rows = pl.DataFrame(logged_rows)
     connection = views_sql.connect(threads=2, memory_limit="1GB")
     try:
         stretches = memory_views_sql.idle_builders(
             connection,
             raw_game["events"],
-            queues,
+            raw_game["queues"],
             commands,
             kinds,
             int(raw_game["game"]["last_frame"][0] or 0),

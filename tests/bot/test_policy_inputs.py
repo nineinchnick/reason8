@@ -263,7 +263,7 @@ def test_compare_idle_inputs_with_the_samples_queries():
                 "unit_id": [5] * 5,
                 "change": ["set", "drop", "drop", "set", "drop"],
                 "dropped": [None, 1, 1, None, 1],
-                "orders": [[{"id": 1}, {"id": 2}], [], [], [{"id": 10}], []],
+                "orders": [[{"command": 1}, {"command": 2}], [], [], [{"command": 10}], []],
             },
         ),
     }
@@ -345,7 +345,7 @@ def test_idle_inputs_are_checked_when_every_logged_value_is_zero(monkeypatch, tm
                 "unit_id": pl.Int64,
                 "change": pl.String,
                 "dropped": pl.Int64,
-                "orders": pl.List(pl.Struct({"id": pl.Int64})),
+                "orders": pl.List(pl.Struct({"command": pl.Int64})),
             }
         ),
     }

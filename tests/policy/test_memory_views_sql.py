@@ -5,6 +5,7 @@ import pytest
 from reason8.analysis import unit_classes
 from reason8.context import builders, views_sql
 from reason8.context.views_sql import table_of
+from reason8.headless import tables as state_tables
 from reason8.policy import memory_views_sql
 from reason8.replays import tables as replay_tables
 
@@ -23,7 +24,20 @@ def events(*rows: tuple) -> pl.DataFrame:
 
 
 def queues(*rows: tuple) -> pl.DataFrame:
-    return pl.DataFrame(rows, schema=["frame", "unit_id", "empty"], orient="row")
+    return queue_changes(
+        *((frame, unit, "set", None, [] if empty else [40]) for frame, unit, empty in rows)
+    )
+
+
+def queue_changes(*rows: tuple) -> pl.DataFrame:
+    return pl.DataFrame(
+        [
+            ("game", frame, unit, 0, change, dropped, [{"command": cmd} for cmd in added])
+            for frame, unit, change, dropped, added in rows
+        ],
+        schema=state_tables.TABLE_SCHEMAS["queues"],
+        orient="row",
+    )
 
 
 @pytest.fixture
@@ -195,7 +209,11 @@ def test_the_factory_s_orders_keep_a_new_builder_busy_without_a_command(connecti
     # the engine reports the new builder idle in the frame it is finished, in which the
     # factory's moves off its pad arrive
     game_events = events((50, "finished", 1, "armck", 0), (50, "idle", 1, "armck", 0))
-    game_queues = queues((50, 1, False), (90, 1, False), (120, 1, True))
+    game_queues = queue_changes(
+        (50, 1, "set", None, [10]),
+        (90, 1, "head", None, [10]),
+        (120, 1, "set", None, []),
+    )
     assert stretches_of(connection, game_events, game_queues, commands()) == [(1, 0, 120, 1000)]
 
 
