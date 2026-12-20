@@ -1,0 +1,204 @@
+"""Export a portable blind review of player missions from saved validation games."""
+
+import argparse
+import base64
+import gzip
+import hashlib
+import json
+import random
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
+import duckdb
+import numpy as np
+
+from reason8.context import army, policy, table
+from reason8.game.package import game_packages, read_package
+from reason8.game.terrain import map_heights
+from reason8.paths import data_dir, partitioned_path
+from reason8.replays.replay import GAME_SPEED
+
+HERE = Path(__file__).parent
+
+
+@dataclass(frozen=True, kw_only=True)
+class Window:
+    match: int
+    team: int
+    start: int
+    end: int
+    sample: str
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--random", type=int, default=3, help="number of distinct validation games")
+    parser.add_argument("--seconds", type=int, default=60, help="duration of each random clip")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--clip", action="append", default=[], metavar="MATCH:TEAM:START_S:END_S")
+    parser.add_argument(
+        "--predictions", type=Path, help="replace built-in guesses with a JSON list"
+    )
+    args = parser.parse_args()
+    with duckdb.connect(config={"threads": 4, "memory_limit": "4GB"}) as db:
+        register(db)
+        games = db.sql("select match_id,until_frame from games order by match_id").fetchall()
+        windows = sample(games, count=args.random, seconds=args.seconds, seed=args.seed)
+        for spec in args.clip:
+            match, team, start, end = map(int, spec.split(":"))
+            windows.append(
+                Window(
+                    match=match,
+                    team=team,
+                    start=start * GAME_SPEED,
+                    end=end * GAME_SPEED,
+                    sample="selected",
+                )
+            )
+        if not windows:
+            parser.error("Choose at least one random or selected clip")
+        if len({window.match for window in windows}) != len(windows):
+            parser.error("Use a separate export for repeated games to keep reviews independent")
+        clips = [read_clip(db, window) for window in windows]
+    if args.predictions:
+        replace_predictions(clips, json.loads(args.predictions.read_text()))
+    write_review(args.output, clips)
+
+
+def register(db):
+    directory = army.dataset_dir()
+    db.read_parquet(str(directory / "games.parquet")).filter("split='validation'").create_view(
+        "games"
+    )
+    db.read_parquet(str(directory / "unit_classes.parquet")).create_view("types")
+    db.read_parquet(str(directory / "steps/validation.parquet")).create_view("steps")
+    for name in ("units", "positions", "places", "sight", "work", "features"):
+        db.read_parquet(
+            str(policy.dataset_dir() / f"timelines/{name}/validation.parquet")
+        ).create_view(name)
+
+
+def sample(games, *, count, seconds, seed):
+    if seconds <= 0 or count < 0:
+        raise ValueError("Duration must be positive and sample size nonnegative")
+    length = seconds * GAME_SPEED
+    eligible = [(match, end) for match, end in games if end >= length]
+    rng = random.Random(seed)
+    windows = []
+    for match, end in rng.sample(eligible, count):
+        start = rng.randint(0, (end - length) // GAME_SPEED) * GAME_SPEED
+        windows.append(
+            Window(
+                match=match,
+                team=rng.randrange(16),
+                start=start,
+                end=start + length,
+                sample="random",
+            )
+        )
+    return windows
+
+
+def read_clip(db, window):
+    game = db.execute(
+        "select replay,map,until_frame,game from games where match_id=?", [window.match]
+    ).fetchall()
+    game = game[0] if game else None
+    if not game or not 0 <= window.start < window.end <= game[2]:
+        raise ValueError(f"Outside the saved validation games: {window}")
+    replay, map_name, _, version = game
+    for name in ("game", "events", "unit_damage"):
+        path = partitioned_path(data_dir() / table.STATE_AREA, f"{replay}.{name}.parquet")
+        db.read_parquet(str(path)).create_view(name, replace=True)
+    for name, value in vars(window).items():
+        if name != "sample":
+            db.execute(f"set variable clip_{name}=?", [value])
+    db.execute((HERE / "clip.sql").read_text())
+    dimensions = db.execute("select map_x,map_z from game").fetchall()[0]
+    if not db.execute("select count(*) from sides where team=?", [window.team]).fetchall()[0][0]:
+        raise ValueError(f"Unknown player: {window}")
+    clip = dict(vars(window), map=map_name, size=dimensions)
+    for name in ("roster", "tracks", "vision", "orders", "hits", "losses", "tasks", "guesses"):
+        clip[name] = [
+            item for (item,) in db.sql(f"select record from {name} order by record").fetchall()
+        ]
+    labels = unit_labels(version)
+    clip["names"] = {u["name"]: labels[u["name"]] for u in clip["roster"] if u["name"] in labels}
+    return clip
+
+
+@cache
+def unit_labels(version):
+    directory = data_dir() / "bar"
+    package = game_packages(directory, {version}).get(version)
+    if package is None:
+        return {}
+    files = read_package(directory, package, "language/en/units.json")
+    return json.loads(files[""])["units"]["names"] if "" in files else {}
+
+
+def replace_predictions(clips, predictions):
+    by_game = {c["match"]: c for c in clips}
+    for clip in clips:
+        clip["guesses"] = []
+    for prediction in predictions:
+        if prediction["match"] not in by_game:
+            raise ValueError(f"Unknown prediction game: {prediction['match']}")
+        clip = by_game[prediction["match"]]
+        ids = prediction["units"]
+        start, end = prediction["start"], prediction["end"]
+        own = {
+            u["key"]
+            for u in clip["roster"]
+            if u["team"] == clip["team"] and u["born"] <= end and u["gone"] > start
+        }
+        if (
+            prediction["team"] != clip["team"]
+            or type(start) is not int
+            or type(end) is not int
+            or not clip["start"] <= start <= end <= clip["end"]
+            or not prediction["kind"].strip()
+            or not isinstance(ids, list)
+            or not ids
+            or len(ids) != len(set(ids))
+            or not set(ids) <= own
+        ):
+            raise ValueError(f"Invalid mission prediction: {prediction}")
+        clip["guesses"].append({key: prediction[key] for key in ("kind", "start", "end", "units")})
+
+
+def write_review(path, clips):
+    terrain = {name: relief(name) for name in sorted({c["map"] for c in clips})}
+    data = json.dumps(
+        dict(clips=clips, terrain=terrain, fps=GAME_SPEED), separators=(",", ":"), allow_nan=False
+    ).encode()
+    reference = [{k: v for k, v in c.items() if k != "guesses"} for c in clips]
+    reference_id = hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest()
+    html = (HERE / "review.html").read_text().replace("REFERENCE_ID", reference_id)
+    html = html.replace(
+        "/* SCRIPT */",
+        "\n".join((HERE / name).read_text() for name in ("scores.js", "map.js", "review.js")),
+    )
+    html = html.replace("BUNDLE_ID", hashlib.sha256(data).hexdigest())
+    html = html.replace("BUNDLE_DATA", base64.b64encode(gzip.compress(data, mtime=0)).decode())
+    path.write_text(html)
+    print(f"{path}   {len(clips)} clips   {len(html) / 1e6:.1f} MB")
+
+
+@cache
+def relief(name):
+    try:
+        heights = map_heights(name)
+    except FileNotFoundError:
+        return None
+    samples = heights[:-1:4, :-1:4]
+    dz, dx = np.gradient(samples)
+    light = np.clip(100 + samples / 6 + dx - dz, 30, 235)
+    pixels = np.where(samples < 0, 0, light).astype(np.uint8)
+    return dict(width=pixels.shape[1], values=base64.b64encode(pixels.tobytes()).decode())
+
+
+if __name__ == "__main__":
+    main()

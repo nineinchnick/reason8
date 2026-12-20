@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Reason8 · Mission review</title>
+    <style>
+      :root {
+        --ink: #172e37;
+        --light: #536b75;
+        --line: #d5e0e2;
+        --teal: #086760;
+        --wash: #e2f4ee;
+        --bg: #f4f7f7;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: var(--bg);
+        font:
+          14px/1.45 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 1540px;
+        margin: auto;
+        padding: 16px 24px;
+      }
+      header,
+      .row,
+      .between,
+      nav {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .between,
+      header {
+        justify-content: space-between;
+      }
+      header {
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 14px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 19px;
+        letter-spacing: -0.4px;
+      }
+      h2 {
+        font-size: 16px;
+      }
+      small,
+      .hint {
+        color: var(--light);
+        font-size: 12px;
+      }
+      #saveState {
+        margin-right: 8px;
+      }
+      #brand {
+        border-radius: 8px;
+        background: var(--teal);
+        color: white;
+        display: grid;
+        place-items: center;
+        width: 34px;
+        height: 34px;
+        font-weight: 800;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+        min-width: 0;
+      }
+      button,
+      select,
+      input:not([type="range"], [type="checkbox"]) {
+        background: white;
+        border: 1px solid #c5d3d6;
+        border-radius: 7px;
+        padding: 7px 10px;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        font-weight: 550;
+        font-size: 13px;
+      }
+      button:hover:not(:disabled),
+      button.on {
+        color: var(--teal);
+        border-color: var(--teal);
+        background: var(--wash);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .primary,
+      .primary:hover:not(:disabled) {
+        background: var(--teal);
+        color: white;
+        border-color: var(--teal);
+      }
+      input {
+        accent-color: var(--teal);
+      }
+      input[type="range"] {
+        width: 100%;
+        margin: 0;
+        cursor: pointer;
+      }
+      label {
+        font-size: 13px;
+      }
+      #banner {
+        margin: 8px 0;
+        color: #9c381e;
+        background: #fff2df;
+        padding: 10px;
+        border-radius: 8px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 1.65fr) minmax(350px, 1fr);
+        gap: 18px;
+        margin-top: 12px;
+      }
+      #view,
+      article {
+        background: white;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        overflow: hidden;
+      }
+      article {
+        padding: 14px;
+        margin-bottom: 12px;
+        display: grid;
+        gap: 10px;
+      }
+      #view {
+        align-self: start;
+        position: sticky;
+        top: 8px;
+      }
+      #map {
+        display: block;
+        width: 100%;
+        height: clamp(345px, 59vh, 780px);
+        cursor: crosshair;
+        touch-action: none;
+        background: #10232b;
+      }
+      #legend {
+        background: #10232b;
+        color: #e4f0ef;
+        font-size: 12px;
+        padding: 9px 14px;
+        gap: 14px;
+      }
+      #hover {
+        font:
+          12px ui-monospace,
+          monospace;
+        color: #e8f4f5;
+        min-height: 32px;
+        padding: 7px 14px;
+        background: #1a303a;
+      }
+      #controls {
+        padding: 12px 14px;
+        display: grid;
+        gap: 8px;
+      }
+      #timeline {
+        height: 25px;
+        width: 100%;
+        display: block;
+      }
+      #clock,
+      time {
+        font:
+          600 13px ui-monospace,
+          monospace;
+      }
+      #controls select {
+        padding: 5px;
+      }
+      #events {
+        max-height: 232px;
+        overflow: auto;
+        scrollbar-width: thin;
+      }
+      #events button {
+        width: 100%;
+        border: 0;
+        border-bottom: 1px solid var(--line);
+        border-radius: 0;
+        text-align: left;
+        display: flex;
+        gap: 10px;
+        font-size: 12px;
+        font-weight: 450;
+        padding: 7px;
+      }
+      #events time {
+        font-size: 12px;
+        color: var(--teal);
+      }
+      #events .current {
+        background: var(--wash);
+      }
+      #selected {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+        max-height: 92px;
+        overflow: auto;
+      }
+      #selected button {
+        font-size: 12px;
+        padding: 3px 6px;
+      }
+      #kind,
+      #note {
+        width: 100%;
+      }
+      #kind {
+        font-weight: 550;
+      }
+      #bounds {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      #bounds button {
+        font-variant-numeric: tabular-nums;
+      }
+      .entry {
+        display: grid;
+        gap: 6px;
+        padding: 10px 0;
+        border-top: 1px solid var(--line);
+        overflow-wrap: anywhere;
+      }
+      .entry select {
+        width: 100%;
+      }
+      #mode {
+        font-size: 11px;
+        letter-spacing: 0.7px;
+        text-transform: uppercase;
+        font-weight: 700;
+        color: var(--teal);
+        background: var(--wash);
+        padding: 4px 8px;
+        border-radius: 5px;
+      }
+      #results {
+        margin: 16px 0;
+      }
+      #results article {
+        overflow: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+      }
+      th,
+      td {
+        text-align: right;
+        border-bottom: 1px solid var(--line);
+        padding: 9px;
+        white-space: nowrap;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      details {
+        margin-top: 12px;
+        color: var(--light);
+        font-size: 13px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      li {
+        margin: 6px 0;
+      }
+      @media (max-width: 850px) {
+        main {
+          padding: 10px;
+        }
+        #workspace {
+          grid-template-columns: 1fr;
+        }
+        #view {
+          position: static;
+        }
+        #map {
+          height: 390px;
+        }
+        #legend {
+          gap: 7px;
+        }
+        article {
+          padding: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="row">
+          <span id="brand">R8</span>
+          <h1>Mission review</h1>
+        </div>
+        <nav>
+          <small id="saveState" role="status">Opening replay…</small
+          ><button id="load">Import</button>
+          <input type="file" id="file" accept=".json" hidden /><button id="export">
+            Export reviews</button
+          ><button id="score">Scores</button>
+        </nav>
+      </header>
+      <div id="banner" role="alert" hidden></div>
+      <div id="app" hidden>
+        <div class="between">
+          <div>
+            <h2 id="title"></h2>
+            <small id="meta"></small>
+          </div>
+          <nav>
+            <button id="back" aria-label="Previous clip">←</button
+            ><select id="clips" aria-label="Clip"></select
+            ><button id="next" aria-label="Next clip">→</button>
+          </nav>
+        </div>
+        <div id="results" hidden></div>
+        <div id="workspace">
+          <div id="view">
+            <div id="legend" class="row">
+              <span style="color: #6af4c9">● Player</span><span style="color: #96bffe">● Ally</span
+              ><span style="color: #ff937b">● In sight</span
+              ><span style="color: #ffd279">◇ Radar</span><span>□ Building</span
+              ><span>▵ Aircraft</span>
+            </div>
+            <canvas
+              id="map"
+              aria-label="Replay map. Select units on the map or from the event list."
+            ></canvas>
+            <div id="hover">Click a unit or drag a box. Hold Shift to add units.</div>
+            <div id="controls">
+              <div>
+                <canvas id="timeline"></canvas
+                ><input id="seek" aria-label="Replay time" type="range" step="1" />
+              </div>
+              <div class="between">
+                <div class="row">
+                  <button id="play" class="primary">Play</button><button id="prevSec">−1s</button
+                  ><button id="nextSec">+1s</button>
+                  <select id="speed" aria-label="Play speed">
+                    <option value="0.5">½×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                    <option value="8">8×</option>
+                  </select>
+                  <span id="clock"></span>
+                </div>
+                <div class="row">
+                  <button id="fit">Fit</button><button id="focus">Focus units</button
+                  ><button id="minus" aria-label="Zoom out">−</button
+                  ><button id="plus" aria-label="Zoom in">+</button>
+                </div>
+              </div>
+              <div class="between">
+                <small>Order marks above · combat below</small>
+                <div class="row">
+                  <label><input id="allies" type="checkbox" checked /> Allies</label
+                  ><label><input id="hidden" type="checkbox" /> Unseen enemies</label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div>
+            <article>
+              <div class="between">
+                <h2>Player activity</h2>
+                <select id="filter" aria-label="Filter activity">
+                  <option value="orders">Orders</option>
+                  <option value="hits">Combat</option>
+                  <option value="losses">Losses & kills</option>
+                  <option value="tasks">Reclaim work</option>
+                </select>
+              </div>
+              <div id="events"></div>
+              <small>Click an event to jump and select its units. Shift adds them.</small>
+            </article>
+            <article>
+              <div class="between">
+                <h2 id="reviewTitle">Your missions</h2>
+                <span id="mode"></span>
+              </div>
+              <small id="intro"
+                >Select the player’s units and mark one objective at a time. Multiple missions can
+                overlap.</small
+              >
+              <div id="annotations"></div>
+              <div class="between">
+                <b id="count"></b><button type="button" id="clear">Clear selection</button>
+              </div>
+              <div id="selected"></div>
+              <form id="editor" style="display: grid; gap: 9px">
+                <input
+                  id="kind"
+                  aria-label="Mission type"
+                  placeholder="Choose or type a mission"
+                  list="kinds"
+                  maxlength="80"
+                  required
+                />
+                <datalist id="kinds"></datalist>
+                <div id="bounds">
+                  <button type="button" id="start"></button><button type="button" id="end"></button>
+                </div>
+                <small
+                  >At each boundary, click its button to use the current time. Use clip edges for
+                  missions that continue beyond the clip.</small
+                >
+                <input
+                  id="note"
+                  aria-label="Evidence"
+                  placeholder="Objective or evidence (optional)"
+                  maxlength="500"
+                />
+                <div class="row">
+                  <button id="add" class="primary">Add mission</button
+                  ><button type="button" id="cancel" hidden>Cancel edit</button>
+                </div>
+              </form>
+              <div id="finish" style="display: grid; gap: 8px">
+                <button id="reveal">Finish blind review &amp; reveal guesses</button>
+                <button id="skip">Set aside as uncertain</button>
+                <small
+                  >Finish only after checking the whole clip. Zero missions is a valid review.
+                  Uncertain clips stay out of scoring.</small
+                >
+              </div>
+              <div id="compare"></div>
+            </article>
+          </div>
+        </div>
+        <details>
+          <summary>How to review and score</summary>
+          <ol>
+            <li>
+              Follow the selected player. Use Space to play, arrows to step one second, the wheel to
+              zoom and right-drag to pan. Locations update once per second. Terrain is approximate.
+              Dotted lines show order destinations. Red lines show damage and purple lines show
+              paralysis.
+            </li>
+            <li>
+              Mark each objective once, even through changes of target or participants. Select every
+              unit involved at any point. Overlapping missions are allowed. Use the same name for
+              comparable objectives. Save a draft as a mission before switching clips.
+            </li>
+            <li>
+              This is a spectator review. Sight and radar reflect the player's side. Combat and
+              order logs can reveal hidden information. The map uses recorded positions, including
+              for radar contacts. Reclaim work shows recorded tasks, not clicks.
+            </li>
+            <li>
+              Finishing locks the reference. Pair each guess with at most one mission of the same
+              kind that overlaps in time and shares a unit. Check the objective yourself. Mark
+              duplicate and unrelated guesses as false alarms. Unpaired human missions count as
+              misses.
+            </li>
+            <li>
+              Export your reviews for a backup. Local saving depends on the browser and file
+              location. Import restores the same clips. When predictions change, you keep the locked
+              human missions and pair the new guesses again. A completed review with unresolved
+              guesses stays out of scores.
+            </li>
+          </ol>
+        </details>
+      </div>
+    </main>
+    <script id="data" type="application/octet-stream">
+      BUNDLE_DATA
+    </script>
+    <script>
+      const referenceId = "REFERENCE_ID";
+      const bundleId = "BUNDLE_ID";
+      /* SCRIPT */
+    </script>
+  </body>
+</html>
