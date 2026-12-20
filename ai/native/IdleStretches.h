@@ -215,23 +215,19 @@ public:
 	/* The unit is idle from `frame` (an idle event, a factory's last unit
 	 * finished). A second while it stands idle goes on the same stretch, as the
 	 * samples join stretches that meet. An idle event in the frame a factory
-	 * finished the unit begins it a frame later (LeftFactory). Otherwise, for a
+	 * gave the unit orders begins it a frame later (LeftFactory). Otherwise, for a
 	 * mobile builder, one in a frame its queue filled from empty begins none
 	 * while it still holds commands: the samples put a frame's queue line after
 	 * its idle line, so the unit ends the frame busy, whichever the library
 	 * heard first. The caller looks at the queue at the idle event first. */
 	void Began(int unitId, int frame)
 	{
-		const auto left = leftFactory.find(unitId);
-		if (left != leftFactory.end()) {
-			const bool sameFrame = left->second == frame;
-			leftFactory.erase(left);
-			if (sameFrame) {
-				if (since.try_emplace(unitId, frame + 1).second) {
-					afterFactory[unitId] = frame + 1;
-				}
-				return;
+		const auto exit = factoryExits.find(unitId);
+		if (exit != factoryExits.end() && exit->second.ordersAt.value_or(exit->second.finished) == frame) {
+			if (since.try_emplace(unitId, frame + 1).second) {
+				exit->second.idleFrom = frame + 1;
 			}
+			return;
 		}
 		const auto busy = busyAt.find(unitId);
 		if (busy != busyAt.end() && busy->second == frame) {
@@ -240,23 +236,32 @@ public:
 		since.try_emplace(unitId, frame);
 	}
 
-	/* A factory finished the unit at `frame`: the export writes the factory's
-	 * orders in its queue in that frame and their emptying in the next, and the
-	 * samples let a queue written in a frame outweigh an idle event in it, so
-	 * the unit's idle event in that frame begins its stretch a frame later.
-	 * The engine gives the factory's orders after both events, so the library
-	 * sees them only at its look in the next frame; a factory with none to give
-	 * (an air constructor's, without a rally point) writes no queue, and the
-	 * stretch goes back to the idle event's frame there (QueueSeen). */
+	/* A factory finished the unit at `frame`. The samples let a queue written
+	 * in a frame outweigh an idle event in it, so provisionally start the
+	 * stretch a frame later. A factory with no orders to give (an air
+	 * constructor's, without a rally point) writes no queue, and the stretch
+	 * goes back to the idle event's frame there (QueueSeen). */
 	void LeftFactory(int unitId, int frame)
 	{
-		const auto stretch = since.find(unitId);
-		if (stretch != since.end() && stretch->second == frame) {
-			stretch->second = frame + 1;
-			afterFactory[unitId] = frame + 1;
+		auto& exit = factoryExits[unitId];
+		exit = {.finished = frame};
+		DelayIdleAtExit(unitId, frame, exit);
+	}
+
+	/* A helper can finish the unit a frame before the factory releases it.
+	 * The orders at release can already be gone by the next update. */
+	void FactoryOrdersSeen(int unitId, int frame)
+	{
+		const auto found = factoryExits.find(unitId);
+		if (found == factoryExits.end()) {
 			return;
 		}
-		leftFactory[unitId] = frame;
+		FactoryExit& exit = found->second;
+		if (exit.ordersAt || frame < exit.finished || frame - exit.finished > ARRIVAL_FRAMES) {
+			return;
+		}
+		exit.ordersAt = frame;
+		DelayIdleAtExit(unitId, frame, exit);
 	}
 
 	/* The unit was handed to the team at `frame` with `length` commands (as
@@ -280,7 +285,7 @@ public:
 	/* The unit's whole queue holds `length` commands at `frame`. A command ends
 	 * its stretch; in the frame the stretch began, only a mobile builder's
 	 * queue filled from empty does, as the samples put the frame's queue line
-	 * after its idle line, and never in the frame after a factory finished the
+	 * after its idle line, and never in the frame after a factory released the
 	 * unit, when the export writes the factory's orders leaving its queue. An
 	 * order rejected before it stood in the queue does not end it. For a
 	 * builder whose emptied queue begins a stretch in the samples
@@ -297,9 +302,10 @@ public:
 			busyAt.erase(busy);  // emptied again in the frame: its latest look counts
 		}
 		const auto stretch = since.find(unitId);
-		const auto factory = afterFactory.find(unitId);
-		const bool leavingFactory = factory != afterFactory.end() && factory->second == frame;
-		if (leavingFactory && length == 0 && stretch != since.end() && stretch->second == frame) {
+		const auto factory = factoryExits.find(unitId);
+		const bool leavingFactory = factory != factoryExits.end() && factory->second.idleFrom == frame;
+		if (leavingFactory && !factory->second.ordersAt && length == 0
+			&& stretch != since.end() && stretch->second == frame) {
 			stretch->second = frame - 1;  // the factory gave it no orders
 		}
 		const bool ends = stretch != since.end() && length > 0
@@ -322,9 +328,8 @@ public:
 	{
 		since.erase(unitId);
 		lengths.erase(unitId);
-		leftFactory.erase(unitId);
+		factoryExits.erase(unitId);
 		busyAt.erase(unitId);
-		afterFactory.erase(unitId);
 	}
 
 	/* The frame the unit's stretch began; none when it is not idle. */
@@ -346,11 +351,26 @@ public:
 	}
 
 private:
+	struct FactoryExit {
+		int finished = 0;
+		std::optional<int> ordersAt = std::nullopt;
+		std::optional<int> idleFrom = std::nullopt;
+	};
+
+	/* The idle callback can precede the factory's callback in the same frame. */
+	void DelayIdleAtExit(int unitId, int frame, FactoryExit& exit)
+	{
+		const auto stretch = since.find(unitId);
+		if (stretch != since.end() && stretch->second == frame) {
+			stretch->second = frame + 1;
+			exit.idleFrom = frame + 1;
+		}
+	}
+
 	std::unordered_map<int, int> since;    // by unit: the frame its stretch began
 	std::unordered_map<int, int> lengths;  // by builder whose emptying begins a stretch: its queue when last seen
-	std::unordered_map<int, int> leftFactory;  // by unit a factory finished: the frame, until its next idle
+	std::unordered_map<int, FactoryExit> factoryExits;  // by unit a factory finished
 	std::unordered_map<int, int> busyAt;       // by mobile builder: the frame its queue last filled from empty
-	std::unordered_map<int, int> afterFactory;  // by unit: the frame after a factory finished it, its stretch's first
 };
 
 }  // namespace reason8

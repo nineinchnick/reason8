@@ -1482,7 +1482,7 @@ void TheEnginesCommandAfterThePlayersCounts()
 /* The export writes a new unit's queue with the factory's orders in the frame
  * it is finished, and the samples let that queue outweigh an idle event in the
  * same frame: idle a frame later, whichever of the two events comes first.
- * The library sees those orders only at its next look; a unit the factory
+ * Here the library sees the orders only at its next look. A unit the factory
  * gave none, as an air constructor without a rally point, is idle from its
  * idle event. */
 void AUnitIdleTheFrameAFactoryFinishedItIsIdleFromTheNext()
@@ -1512,6 +1512,61 @@ void AUnitIdleTheFrameAFactoryFinishedItIsIdleFromTheNext()
 	stretches.Gone(later);
 	stretches.Began(later, 14000);  // the factory's frame is forgotten with the unit
 	EXPECT(stretches.Since(later) == 14000);
+}
+
+void FactoryOrdersCanBeGoneBeforeTheNextUpdate()
+{
+	reason8::IdleStretches stretches;
+	const int ship = 9776;
+	stretches.LeftFactory(ship, 18411);
+	stretches.FactoryOrdersSeen(ship, 18411);
+	stretches.QueueSeen(ship, 18411, 0, true);
+	stretches.Began(ship, 18411);
+	stretches.QueueSeen(ship, 18412, 0, true);
+	EXPECT(stretches.Since(ship) == 18412);
+
+	const int builder = 2486;
+	stretches.LeftFactory(builder, 16221);
+	stretches.QueueSeen(builder, 16222, 0, true);
+	stretches.FactoryOrdersSeen(builder, 16222);
+	stretches.Began(builder, 16222);
+	stretches.QueueSeen(builder, 16223, 0, true);
+	stretches.Began(builder, 16312);
+	EXPECT(stretches.Since(builder) == 16223);
+
+	const int idleFirst = 7;
+	stretches.LeftFactory(idleFirst, 100);
+	stretches.Began(idleFirst, 101);
+	stretches.FactoryOrdersSeen(idleFirst, 101);
+	stretches.QueueSeen(idleFirst, 102, 0, true);
+	EXPECT(stretches.Since(idleFirst) == 102);
+}
+
+void OnlyFactoryOrdersInTheIdleFrameDelayTheStretch()
+{
+	reason8::IdleStretches stretches;
+	const int builder = 23191;
+	stretches.LeftFactory(builder, 13953);
+	stretches.FactoryOrdersSeen(builder, 13953);
+	stretches.QueueSeen(builder, 13954, 2, true);
+	stretches.QueueSeen(builder, 13954, 0, true);
+	stretches.Began(builder, 13954);
+	stretches.QueueSeen(builder, 13955, 0, true);
+	EXPECT(stretches.Since(builder) == 13954);
+
+	const int stale = 8;
+	stretches.LeftFactory(stale, 100);
+	stretches.FactoryOrdersSeen(stale, 102);
+	stretches.Began(stale, 102);
+	stretches.QueueSeen(stale, 103, 0, true);
+	EXPECT(stretches.Since(stale) == 102);
+
+	const int reused = 9;
+	stretches.LeftFactory(reused, 100);
+	stretches.FactoryOrdersSeen(reused, 100);
+	stretches.Gone(reused);
+	stretches.Began(reused, 100);
+	EXPECT(stretches.Since(reused) == 100);
 }
 
 /* A builder another team gives the team is idle for its new player from its
@@ -1615,6 +1670,8 @@ int main()
 	EachCommandTheQueueHoldsCountsOnce();
 	APlayersMoveInPlaceOfLuasCounts();
 	AUnitIdleTheFrameAFactoryFinishedItIsIdleFromTheNext();
+	FactoryOrdersCanBeGoneBeforeTheNextUpdate();
+	OnlyFactoryOrdersInTheIdleFrameDelayTheStretch();
 	ABuilderHandedOverIdleIsIdleFromItsArrival();
 	AreaJobsTakeTheRadiusTheirHeadDraws();
 	if (failures != 0) {

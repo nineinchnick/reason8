@@ -502,6 +502,9 @@ public:
 	void CommandFinished(int unitId, int topic)
 	{
 		exportedQueues.Looked(unitId);
+		if (on && topic == COMMAND_UNIT_BUILD) {
+			NoteFactoryOrders(unitId);
+		}
 		const auto found = orders.find(unitId);
 		if (found != orders.end()) {
 			Given& given = found->second;
@@ -4113,6 +4116,21 @@ private:
 
 	bool EmptyingBeginsStretch(int unitId) { return EmptyingBeginsStretch(circuit->GetTeamUnit(unitId)); }
 
+	/* Recoil assigns the new unit's orders before reporting the factory's
+	 * build command done, even when the factory has another build queued. */
+	void NoteFactoryOrders(int factoryId)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const auto started = lastStarted.find(factoryId);
+		if (engine == nullptr || started == lastStarted.end() || started->second < 0 || !IsFactory(factoryId)) {
+			return;
+		}
+		const int unitId = started->second;
+		if (EmptyingBeginsStretch(unitId) && engine->Unit_getCurrentCommands(Id(), unitId) > 0) {
+			idleStretches.FactoryOrdersSeen(unitId, engine->Game_getCurrentFrame(Id()));
+		}
+	}
+
 	/* A unit was finished: the samples have a factory idle from the frame it is
 	 * finished, or finishes a unit with nothing more queued (factory_state.py).
 	 * The engine tells a factory idle a frame after its last unit is finished,
@@ -4145,8 +4163,8 @@ private:
 
 	/* The frame an idle event at `frame` starts the unit's idle from, as the
 	 * samples have it: for a factory, the frame before when it finished its
-	 * last unit then. A unit a factory finished in this frame begins a frame
-	 * later (IdleStretches::LeftFactory). */
+	 * last unit then. A unit the factory gave orders in this frame begins a frame
+	 * later (IdleStretches::FactoryOrdersSeen). */
 	int IdleFrom(int unitId, int frame) const
 	{
 		const auto finished = unitFinishedAt.find(unitId);
