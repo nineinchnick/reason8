@@ -783,8 +783,7 @@ def evaluate_losses(
     batch's mean counts by the weight it is taken over (`HeadLoss`), so that the result
     does not depend on how the samples are split into batches."""
     model.eval()
-    sums: dict[str, torch.Tensor] = {}
-    weights: dict[str, torch.Tensor] = {}
+    totals = _LossTotals()
     generator = np.random.default_rng(0)
     source = (
         cached_batches
@@ -799,14 +798,33 @@ def evaluate_losses(
                 masks,
                 anchor_model=anchor_model,
             )
-            for head, loss in found.items():
-                weighted = loss.mean.detach().float() * loss.weight
-                sums[head] = sums[head] + weighted if head in sums else weighted
-                weights[head] = weights[head] + loss.weight if head in weights else loss.weight
+            totals.add(found)
     model.train()
-    per_head = {head: sums[head].item() / max(weights[head].item(), 1e-8) for head in sums}
+    per_head = totals.means()
     per_head["total"] = sum(value for head, value in per_head.items() if head != "kl")
     return per_head
+
+
+class _LossTotals:
+    def __init__(self) -> None:
+        self.sums: dict[str, torch.Tensor] = {}
+        self.weights: dict[str, torch.Tensor] = {}
+
+    def add(self, found: Mapping[str, HeadLoss]) -> None:
+        for head, loss in found.items():
+            weighted = loss.mean.detach().float() * loss.weight
+            if head in self.sums:
+                self.sums[head].add_(weighted)
+                self.weights[head].add_(loss.weight)
+                continue
+            self.sums[head] = weighted
+            self.weights[head] = loss.weight.clone()
+
+    def means(self) -> dict[str, float]:
+        return {
+            head: total.item() / max(self.weights[head].item(), 1e-8)
+            for head, total in self.sums.items()
+        }
 
 
 def load_initial_weights(
