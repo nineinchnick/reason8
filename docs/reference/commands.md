@@ -188,7 +188,8 @@ order and what each one talks to.
   the nearest-candidate baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
-  to the file the bot's library reads (`.r8onnx` next to it), and the test
+  to the file the bot's library reads (`.r8onnx` next to it, with players'
+  looks from the training's folder of looks or `--looks`), and the test
   vectors the library is checked with (`tests/models/policy_vectors.json`,
   `--attention` for `policy_attention_vectors.json`; with `--model`, a trained
   policy's, next to it) ([`policy-file.md`](policy-file.md)); decide the
@@ -255,10 +256,13 @@ order and what each one talks to.
   (`--infolog`, required) that the model decided the AI's orders; with
   `--state`, compare the inputs the library logged with the state export of
   the same game, the policy's entities and the army's threats and inputs among
-  them. A mismatch in a policy map input fails the check. With
-  `--max-decision-ms 50`, fail when a builder decision, general placement or
-  retreat check takes over 50 ms; with an army model, what it answered and
-  every unit handed back
+  them. A mismatch in a policy map input fails the check. With `--policy`, set
+  the game's looks at idle builders beside the players' looks of the file, by
+  kind of builder, the share left at the first look against players' in the
+  minutes the game covered: idle stretches longer than players' are a fault,
+  shorter ones are allowed (ADR 0004). With `--max-decision-ms 50`, fail when
+  a builder decision, general placement or retreat check takes over 50 ms;
+  with an army model, what it answered and every unit handed back
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|compare|report|openings|breakdown|fights`

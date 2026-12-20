@@ -64,10 +64,14 @@ average, kept over any 5 minutes as a running budget.
    factory idle, its learned timing is the limit: the unit waits for the
    policy's first look at it, one second after it goes idle as in the samples,
    and the policy's "leave it" answers hold it idle as long as players hold
-   theirs. Those answers are learned from the same idle time the delays were
-   measured from, so a drawn delay before them would count it twice. Every
-   other idle factory or builder gets orders only after a delay drawn from how
-   long players of the band take, by kind of unit and phase of the game.
+   theirs. When the player orders at a look, the order comes when players'
+   orders came after that look. Builders may stand idle for less time than
+   players' do: only the moment of the first look and the action budget are
+   held to players'. Those answers are learned from the same idle time the
+   delays were measured from, so a drawn delay before them would count it
+   twice. Every other idle factory or builder gets orders only after a delay
+   drawn from how long players of the band take, by kind of unit and phase of
+   the game.
 2. **Queue ahead.** One look gives a unit as much work as players give it at
    once, so that it stays busy until it needs attention again.
 3. **A focus, later.** One point of attention that moves over the map at a

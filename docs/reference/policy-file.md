@@ -23,7 +23,7 @@ uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_sta
 
 ## The ONNX Runtime bundle (`.r8onnx`)
 
-`reason8.neural-policy-onnx/2`, one binary file:
+`reason8.neural-policy-onnx/3`, one binary file:
 
 1. the 8 bytes `R8ONNX01`;
 2. the length of the header in bytes, a little-endian 32-bit number;
@@ -34,10 +34,11 @@ uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_sta
 The header holds:
 
 `format`, `name`
-: The format (`reason8.neural-policy-onnx/2`) and the model's name. The
-  library reads format 1 too: it has no `stay_idle` or `area_radii`, its
-  mobile builders are never left idle, and its factories are left idle by one
-  answer of `what`.
+: The format (`reason8.neural-policy-onnx/3`) and the model's name. A policy
+  trained without a folder of looks is written in format 2, with `stay_idle`
+  in place of `looks`. The library reads format 1 too: it has no `stay_idle`
+  or `area_radii`, its mobile builders are never left idle, and its factories
+  are left idle by one answer of `what`.
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
@@ -72,17 +73,28 @@ The header holds:
   were made from: 8 when the table's training games have positions each
   second, else 7. The library gives the policy the entities of that format
   ([`in-game.md`](in-game.md#the-entities)). If the setting is missing, the
-  reader uses format 7. It refuses formats the library cannot give.
-  `stay_idle` says when the samples ask again whether the player leaves an
-  idle builder idle, in frames from the moment it went idle, for `factory` and
-  `mobile` builders: `first_frames`, then every `every_frames`, as the
-  samples' manifest has them (`settings.stay_idle` for factories,
-  `settings.mobile_stay` for mobile builders). The library looks again at a
-  builder the policy leaves idle on that schedule
-  ([`in-game.md`](in-game.md#when-the-model-decides)). `area_radii`, only for
-  a policy with `area_heads`, holds the radius in map units the library gives
-  an area order of each bin of the radius head: the middle of the bin, the
-  first bin's from 0 and the last as wide as the one before it.
+  reader uses format 7. It refuses formats the library cannot give. `looks`
+  says when the samples look at an idle builder and what players did there,
+  from the training's folder of looks. `first_frames` and `every_frames` are
+  the grid, in frames from the moment the builder went idle. `kinds` holds,
+  for `factory`, `commander`, `construction` and `other`, one entry per first
+  look, the last also for every later look: `looks`, how many the folder's
+  training games have, `left`, the share the player left idle until the next
+  look, and `ordered_after`, 21 quantiles of the frames from the look to the
+  player's order when they ordered before the next look.
+  `first_looks_by_minute` holds, for the same kinds, the first looks and the
+  share left there in each of the first 60 game minutes, the last also for
+  every later minute. The library looks on that grid and draws the time of an
+  order from `ordered_after`
+  ([`in-game.md`](in-game.md#when-the-model-decides)); `bot check --policy`
+  compares a game's looks with the rest. A look's entry is found from the
+  builder's idle time, the grid's look nearest to it. `reason8 policy export`
+  finds the folder where the training read it, or takes `--looks`. Format 2
+  has `stay_idle` instead: for `factory` and `mobile` builders one first look
+  `first_frames`, then every `every_frames`. `area_radii`, only for a policy
+  with `area_heads`, holds the radius in map units the library gives an area
+  order of each bin of the radius head: the middle of the bin, the first bin's
+  from 0 and the last as wide as the one before it.
 
 `skill_quantiles`
 : The skill quantiles of training, from the definition of the inputs and
@@ -145,7 +157,8 @@ among them: fewer than the inputs have, so that the choice is checked, with 3
 more decisions where it is hard (ties at the cut, fewer entities than attend,
 every entity on the builder); this network has the area heads and the `leave`
 output too. The first file is of format 1 and the second of format 2, so that
-every build checks it reads both. Each decision has:
+every build checks it reads both; the test of the settings reads format 3 from
+the second with its `looks` changed. Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.policy.samples` stores them, the entity

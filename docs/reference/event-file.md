@@ -259,8 +259,8 @@ The scripts:
   team's finished units by name).
 
 `reaction_wait`
-: An idle unit waits its reaction delay, or until its first look when the
-  policy times its idle: `unit`, `frames`.
+: An idle unit waits its reaction delay: `unit`, `frames`. A unit whose idle
+  the policy times waits for its first look in an `order_wait` instead.
 
 `contact`
 : The team's first contact: `contact_frame`, `what` (`armck by corak`).
@@ -282,6 +282,15 @@ gone only `unit`:
   it" apart from the order, `leave` is its probability that the player leaves
   the builder as it is: when the player did, the event has `answer`
   `stay_idle` with `p` the same and nothing else.
+
+`look`
+: A look at an idle builder, with a policy that decides "leave it" apart from
+  the order: `look` (0 for the first), `since` (the frame its idle stretch
+  began), `idle` (the frames from then to the look), `lag` (the frames from
+  when the look was due to its decision, null for a look no wait of the
+  library was due at), `then` (`left`, `order` now, or `later`), `until` (the
+  next look for a builder left, the frame of the order otherwise) and `leave`
+  (the probability the player leaves it).
 
 `batch_choice`
 : A later order of a batch: `position` (2 for the second), `outcome`,
@@ -322,7 +331,8 @@ gone only `unit`:
   `usual_rank`, `mean` (a factory order: what players' orders make).
 
 `order_wait`
-: The model chose nothing or `stay_idle`: the builder waits `frames`.
+: The model chose nothing or `stay_idle`, or the builder waits for its first
+  look or for the time of its order: it waits `frames`.
 
 `tower_on_fight`
 : A construction turret put on fight next to its own place, as players leave
