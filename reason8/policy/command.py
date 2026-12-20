@@ -54,7 +54,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preparer.add_argument("--table", type=Path, default=dataset_dir())
     preparer.add_argument("--policy-table", type=Path, default=policy_dir())
     preparer.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
-    preparer.add_argument("--out", type=Path, default=samples.cache_dir())
+    preparer.add_argument(
+        "--out",
+        type=Path,
+        help=f"output folder (default: {samples.NAME}, {samples.LOOK_NAME} for --rows looks)",
+    )
     preparer.add_argument(
         "--state-dir",
         type=Path,
@@ -84,7 +88,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     preparer.add_argument(
         "--keep-one-look-in",
-        type=int,
+        type=_positive_int,
         default=looks.LOOK_KEEP_ONE_IN,
         help="with --rows looks: write one look in this many, each weighing as many; 1 "
         f"writes every look, to follow stretches look by look (default: {looks.LOOK_KEEP_ONE_IN})",
@@ -300,11 +304,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
+        default = samples.LOOK_NAME if args.rows == samples.LOOK_ROWS else samples.NAME
+        out = args.out or samples.cache_dir(default)
         manifest = samples.prepare(
             args.table,
             args.policy_table,
             args.inputs,
-            args.out,
+            out,
             args.workers,
             args.games_per_chunk,
             args.steps,
@@ -321,7 +327,7 @@ def run(args: argparse.Namespace) -> int:
             rows=args.rows,
             look_keep_one_in=args.keep_one_look_in,
         )
-        print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
+        print(f"{out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
     if args.action == "train":
         from reason8.policy import training
@@ -423,3 +429,10 @@ def run(args: argparse.Namespace) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text + "\n")
     return 0
+
+
+def _positive_int(value: str) -> int:
+    result = int(value)
+    if result <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return result

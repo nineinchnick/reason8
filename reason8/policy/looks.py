@@ -120,6 +120,8 @@ def look_rows(
 
 def kept_look(replay: str, unit_id: int, frame: int, keep_one_in: int = LOOK_KEEP_ONE_IN) -> bool:
     """Whether the look at a unit at a frame is one of those written."""
+    if keep_one_in <= 0:
+        raise ValueError("keep_one_in must be positive")
     digest = hashlib.blake2b(f"look|{replay}|{unit_id}|{frame}".encode(), digest_size=8)
     return int.from_bytes(digest.digest(), "little") % keep_one_in == 0
 

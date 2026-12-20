@@ -1,5 +1,8 @@
 """Tests for the samples of the neural policy: places as anchors and cells, order kinds."""
 
+import argparse
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +13,7 @@ from reason8.context import factory_state, global_awareness, team_views_sql, vie
 from reason8.context.entities import BUILD_SCHEMA
 from reason8.context.table import state_stem
 from reason8.headless import tables
-from reason8.policy import memory_views_sql, sample_scalars_sql, samples
+from reason8.policy import command, looks, memory_views_sql, sample_scalars_sql, samples
 
 
 def test_a_place_is_labelled_with_its_nearest_anchor_and_cell():
@@ -817,3 +820,130 @@ def test_resume_requires_the_same_clean_players(tmp_path, part):
     samples._check_selection(tmp_path, "first")
     with pytest.raises(ValueError, match="fresh steps"):
         samples._check_selection(tmp_path, "second")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], samples.NAME),
+        (["--rows", "looks"], f"{samples.NAME}_looks"),
+        (["--rows", "looks", "--out", "custom"], "custom"),
+    ],
+)
+def test_prepare_uses_separate_default_folders_for_steps_and_looks(
+    arguments, expected, monkeypatch
+):
+    parser = argparse.ArgumentParser()
+    command.add_arguments(parser)
+    outputs = []
+
+    def prepare(table, policy, inputs, out, *args, **kwargs):
+        outputs.append(out)
+        return {"samples": {}, "seconds": 0.0}
+
+    monkeypatch.setattr(samples, "prepare", prepare)
+    command.run(parser.parse_args(["prepare", *arguments]))
+    assert outputs == [Path("custom") if expected == "custom" else samples.cache_dir(expected)]
+
+
+@pytest.mark.parametrize("rate", [0, -1])
+def test_prepare_rejects_nonpositive_look_rates_before_reading_inputs(tmp_path, rate):
+    parser = argparse.ArgumentParser()
+    command.add_arguments(parser)
+    with pytest.raises(SystemExit) as error:
+        parser.parse_args(["prepare", "--rows", "looks", "--keep-one-look-in", str(rate)])
+    assert error.value.code == 2
+    with pytest.raises(ValueError, match="positive"):
+        samples.prepare(
+            tmp_path, tmp_path, None, tmp_path, 1, rows=samples.LOOK_ROWS, look_keep_one_in=rate
+        )
+
+
+@pytest.mark.parametrize(
+    ("saved", "requested"),
+    [
+        ({}, samples.LOOK_ROWS),
+        ({"rows": "looks"}, samples.ALL_ROWS),
+        ({"rows": "looks", "looks": {"keep_one_in": 8}}, samples.LOOK_ROWS),
+        ({"rows": "looks", "looks": {**looks.LOOK_GRID.to_json(), "keep_one_in": 1}}, "looks"),
+    ],
+)
+def test_prepare_refuses_to_relabel_an_existing_folder(tmp_path, saved, requested):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match="fresh output"):
+        samples.prepare(tmp_path, tmp_path, None, tmp_path, 1, rows=requested)
+    assert json.loads(path.read_text()) == saved
+
+
+@pytest.mark.parametrize("requested", [samples.ALL_ROWS, samples.LOOK_ROWS])
+def test_interrupted_look_chunks_need_proof_of_kind_grid_and_rate(tmp_path, requested):
+    chunk = tmp_path / "train" / "part-train-000000"
+    arrays = {samples.LAST_ARRAY: np.arange(2), samples.LOOK_LEFT: np.array([0, 1])}
+    texts = {samples.ENEMY_DISGUISES: "1\n"}
+    for settings in (None, {"every_frames": 60}, {"keep_one_in": 1}):
+        if settings:
+            original = {**looks.LOOK_GRID.to_json(), "keep_one_in": looks.LOOK_KEEP_ONE_IN}
+            texts["looks.json"] = json.dumps(
+                {"looks": {**original, **settings}, "settings": {"late_share": 1.0}}
+            )
+        samples.write_part(chunk, arrays, texts)
+        with pytest.raises(ValueError, match="fresh output"):
+            samples.prepare(tmp_path, tmp_path, None, tmp_path, 1, rows=requested)
+    samples.write_part(
+        chunk,
+        {samples.LAST_ARRAY: arrays[samples.LAST_ARRAY]},
+        texts={samples.ENEMY_DISGUISES: "1\n"},
+    )
+    with pytest.raises(ValueError, match="fresh output"):
+        samples.prepare(tmp_path, tmp_path, None, tmp_path, 1, rows=samples.LOOK_ROWS)
+
+
+def test_a_retry_never_gives_looks_the_masks_of_steps(tmp_path):
+    part = tmp_path / "part-train-000000.parquet"
+    pl.DataFrame(
+        {
+            "match_id": [1],
+            "player_slot": [0],
+            "split": ["train"],
+            "step_idx": [0],
+            "frame": [10],
+            "game_version": ["v"],
+            "builder_unit": ["armcom"],
+        }
+    ).write_parquet(part)
+    out = tmp_path / "train" / part.stem
+    inputs = SimpleNamespace(mask_index={"v|armcom": 1, "v|armck": 2})
+    samples.write_part(
+        out,
+        {"mask": np.array([2], np.int16), samples.LOOK_LEFT: np.array([1])},
+        {samples.MASK_NUMBERING: samples.mask_numbering(inputs.mask_index)},
+    )
+    samples.renumber_masks(part, inputs, out)
+    np.testing.assert_array_equal(np.load(out / "mask.npy"), [2])
+    inputs.mask_index["v|armck"] = 3
+    with pytest.raises(RuntimeError, match="numbered anew"):
+        samples.renumber_masks(part, inputs, out)
+    np.testing.assert_array_equal(np.load(out / "mask.npy"), [2])
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_resume_accepts_matching_look_settings_in_a_chunk_or_legacy_manifest(tmp_path, legacy):
+    chunk = tmp_path / "train" / "part-train-000000"
+    arrays = {samples.LAST_ARRAY: np.arange(2), samples.LOOK_LEFT: np.array([0, 1])}
+    texts = {samples.ENEMY_DISGUISES: "1\n"}
+    record = json.dumps(
+        {
+            "rows": "looks",
+            "looks": {**looks.LOOK_GRID.to_json(), "keep_one_in": 3},
+            "settings": {"late_share": 0.5},
+        }
+    )
+    if legacy:
+        (tmp_path / "manifest.json").write_text(record)
+    else:
+        texts["looks.json"] = record
+    samples.write_part(chunk, arrays, texts)
+    samples.check_map_inputs(tmp_path, rows=samples.LOOK_ROWS, look_keep_one_in=3, late_share=0.5)
+    with pytest.raises(ValueError, match="fresh output"):
+        samples.check_map_inputs(tmp_path, rows=samples.LOOK_ROWS, look_keep_one_in=3)

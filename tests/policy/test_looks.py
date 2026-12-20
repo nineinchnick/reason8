@@ -108,3 +108,9 @@ def test_the_looks_at_factories_and_builders_carry_their_stretch_and_label():
     assert [(cp.left, cp.ordered_after) for cp in all_mobile] == ordered
     assert ordered[-1][1] is not None
     assert len(every) > len(expected)
+
+
+@pytest.mark.parametrize("rate", [0, -2])
+def test_the_look_rate_must_be_positive(rate):
+    with pytest.raises(ValueError, match="positive"):
+        looks.kept_look("r", 7, 45, rate)

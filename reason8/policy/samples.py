@@ -109,6 +109,7 @@ from reason8.replays.replay import GAME_SPEED
 #: the one a sample is for, the wreck metal it knows of, ``stay_idle`` checkpoints of idle
 #: mobile builders, and whether a job is given on an area and its radius.
 NAME = "policy_samples_v6"
+LOOK_NAME = f"{NAME}_looks"
 RECLAIM_UNIT_ANSWER = "reclaim_unit"
 #: The answers whose order goes to a target, by the group of entities the target is in: a
 #: unit to assist, guard, repair or, for one of the team's own buildings, reclaim; a
@@ -1860,9 +1861,11 @@ def part_samples(
         arrays |= base_vector
         arrays |= base_meta
         arrays |= strategy_arrays(written_steps, strategies, inputs.roles)
-    write_part(
-        out, arrays, {ENEMY_DISGUISES: "1\n", MASK_NUMBERING: mask_numbering(inputs.mask_index)}
-    )
+    texts = {ENEMY_DISGUISES: "1\n", MASK_NUMBERING: mask_numbering(inputs.mask_index)}
+    if rows == LOOK_ROWS:
+        record = {"looks": _look_settings(look_keep_one_in), "settings": {"late_share": late_share}}
+        texts[LOOK_SETTINGS] = json.dumps(record) + "\n"
+    write_part(out, arrays, texts)
     return {
         "part": out.name,
         "samples": total_count,
@@ -1920,6 +1923,7 @@ ENEMY_DISGUISES = "enemy_disguises"
 #: Stored with each chunk: which numbering of the builders' masks its samples use
 #: (`mask_numbering`).
 MASK_NUMBERING = "mask_numbering"
+LOOK_SETTINGS = "looks.json"
 
 
 def mask_numbering(mask_index: Mapping[str, int]) -> str:
@@ -1928,15 +1932,51 @@ def mask_numbering(mask_index: Mapping[str, int]) -> str:
     return hashlib.sha256(json.dumps(sorted(mask_index.items())).encode()).hexdigest() + "\n"
 
 
-def check_map_inputs(out: Path) -> None:
+def check_map_inputs(
+    out: Path,
+    *,
+    rows: str = ALL_ROWS,
+    look_keep_one_in: int = looks.LOOK_KEEP_ONE_IN,
+    late_share: float = LATE_SHARE,
+) -> None:
     """Never mix older omniscient enemy counts into a resumed build."""
+    expected = _look_settings(look_keep_one_in) if rows == LOOK_ROWS else None
+    path = out / "manifest.json"
+    manifest = read_record(path) if path.is_file() else None
+    if manifest is not None and (
+        manifest.get("rows", ALL_ROWS) != rows
+        or manifest.get("looks") != expected
+        or manifest.get("settings", {}).get("late_share", late_share) != late_share
+    ):
+        raise ValueError(f"{out}: rows or look settings differ. Use a fresh output directory.")
     for split in ("train", "validation", "test"):
         for directory in (out / split).glob("*"):
-            if complete(directory) and not (directory / ENEMY_DISGUISES).is_file():
+            if not complete(directory):
+                continue
+            if not (directory / ENEMY_DISGUISES).is_file():
                 raise ValueError(
                     f"{directory} predates enemy disguises in map inputs. "
                     "Prepare samples in a fresh output directory."
                 )
+            has_looks = (directory / f"{LOOK_LEFT}.npy").is_file()
+            if has_looks != (rows == LOOK_ROWS):
+                raise ValueError(f"{directory}: rows differ. Use a fresh output directory.")
+            if not has_looks:
+                continue
+            record = directory / LOOK_SETTINGS
+            saved = read_record(record) if record.is_file() else manifest
+            if (
+                saved is None
+                or saved.get("looks") != expected
+                or saved.get("settings", {}).get("late_share") != late_share
+            ):
+                raise ValueError(
+                    f"{directory}: unknown or changed look settings. Use a fresh output directory."
+                )
+
+
+def _look_settings(keep_one_in: int) -> dict[str, object]:
+    return {**looks.LOOK_GRID.to_json(), "keep_one_in": keep_one_in}
 
 
 def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.0) -> None:
@@ -1945,6 +1985,11 @@ def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.
     steps keep their masks, since the steps do not name their builders; a chunk with idle
     checkpoints written with another numbering (`MASK_NUMBERING`), or without one, has to
     be written again."""
+    numbering = mask_numbering(inputs.mask_index)
+    if (out / f"{LOOK_LEFT}.npy").is_file():
+        if _saved_numbering(out) != numbering:
+            raise RuntimeError(f"{out}: the masks are numbered anew; write the chunk again")
+        return
     steps = kept_steps(
         pl.read_parquet(
             part, columns=[*PLAYER, "split", "step_idx", "frame", "game_version", "builder_unit"]
@@ -1959,7 +2004,6 @@ def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.
     masks = np.load(out / "mask.npy")
     if masks.shape[0] < len(keys):
         raise RuntimeError(f"{out}: the samples do not match the steps of {part}")
-    numbering = mask_numbering(inputs.mask_index)
     if len(masks) > len(keys) and _saved_numbering(out) != numbering:
         raise RuntimeError(f"{out}: the masks are numbered anew; write the chunk again")
     masks[: len(keys)] = [inputs.mask_index.get(key, 0) for key in keys]
@@ -2016,7 +2060,9 @@ def prepare(
     every step of the same games."""
     if rows not in ROWS:
         raise ValueError(f"rows must be one of {', '.join(ROWS)}, not {rows!r}")
-    check_map_inputs(out)
+    if look_keep_one_in <= 0:
+        raise ValueError("look_keep_one_in must be positive")
+    check_map_inputs(out, rows=rows, look_keep_one_in=look_keep_one_in, late_share=late_share)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
     inputs = make_inputs(definition, policy_dir, numbered_as)
@@ -2078,12 +2124,13 @@ def prepare(
                     look_keep_one_in,
                 )
             )
+        idle_label = LOOK_ROWS if rows == LOOK_ROWS else STAY_IDLE
         for future in futures:
             result = future.result()
             results.append(result)
             log(
                 f"{result['part']}: {result['samples']} samples "
-                f"({result.get('idle_samples', 0)} stay_idle) in {result['seconds']:.0f} s"
+                f"({result.get('idle_samples', 0)} {idle_label}) in {result['seconds']:.0f} s"
             )
     for part in parts:
         part.unlink()
@@ -2110,11 +2157,7 @@ def prepare(
         },
         "inputs_and_answers": definition.name,
         "rows": rows,
-        **(
-            {"looks": {**looks.LOOK_GRID.to_json(), "keep_one_in": look_keep_one_in}}
-            if rows == LOOK_ROWS
-            else {}
-        ),
+        **({"looks": _look_settings(look_keep_one_in)} if rows == LOOK_ROWS else {}),
         "inputs": inputs.to_json(),
         "settings": {
             "max_units": MAX_UNITS,
