@@ -1,7 +1,7 @@
 function el(id) {
   return document.getElementById(id);
 }
-const storageKey = "reason8-review-" + bundleId;
+let storageKey = "reason8-review-" + bundleId;
 const kinds = [
   "Raid",
   "Bombing",
@@ -35,12 +35,18 @@ let animation, activeEvent, eventRows;
 async function openBundle() {
   const bytes = Uint8Array.from(atob(el("data").textContent), (c) => c.charCodeAt(0));
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-  ({ clips, terrain, fps, milestones } = await new Response(stream).json());
+  const bundle = await new Response(stream).json();
+  ({ clips, terrain, fps, milestones } = bundle);
   reviews = clips.map(() => ({ state: "blind", missions: [], pairs: [] }));
+  if (bundle.savedReview) {
+    storageKey += "-" + bundle.reviewKey;
+    restore(bundle.savedReview);
+  }
   try {
     const saved = localStorage.getItem(storageKey);
     if (saved) restore(JSON.parse(saved));
-    el("saveState").textContent = saved ? "Reviews restored" : "Ready to review";
+    el("saveState").textContent =
+      saved || bundle.savedReview ? "Reviews restored" : "Ready to review";
   } catch (error) {
     warn("Cannot restore local reviews. Export a backup. " + error.message);
   }
@@ -50,6 +56,7 @@ async function openBundle() {
   el("back").onclick = () => switchClip(index - 1);
   el("next").onclick = () => switchClip(index + 1);
   el("filter").onchange = buildEvents;
+  el("firstEvent").onclick = () => eventRows[0]?.button.click();
   window.addEventListener("beforeunload", (event) => {
     if (editing != null || el("kind").value || el("note").value) {
       event.preventDefault();
@@ -200,8 +207,18 @@ function buildEvents() {
     list.append(button);
     return { button, event };
   });
+  el("eventCount").textContent = eventRows.length + " recorded";
+  el("firstEvent").hidden = !eventRows.length;
+  el("firstEvent").textContent = filter === "orders" ? "First order" : "First event";
   if (!eventRows.length)
-    list.append(node("small", "No recorded events of this type in this clip."));
+    list.append(
+      node(
+        "small",
+        filter === "orders"
+          ? "No new army orders here. Check Combat and Reclaim work for ongoing missions."
+          : "No recorded events of this type in this clip.",
+      ),
+    );
   seek(frame);
 }
 
@@ -347,6 +364,8 @@ function renderReview() {
   el("clips").value = index;
   const blind = review.state === "blind",
     locked = review.state === "locked";
+  if (locked) el("sidebar").prepend(el("missionPanel"));
+  else el("sidebar").append(el("missionPanel"));
   el("mode").textContent = blind ? "Blind review" : review.state;
   el("editor").hidden = !blind;
   el("intro").hidden = !blind;
@@ -360,7 +379,12 @@ function renderReview() {
     entry.className = "entry";
     entry.append(
       node("b", i + 1 + ". " + m.kind + " · " + clock(m.start) + " – " + clock(m.end)),
-      node("small", m.units.length + " units " + m.note),
+      node(
+        "small",
+        m.units.length +
+          (m.units.length === 1 ? " unit" : " units") +
+          (m.note ? " · " + m.note : ""),
+      ),
     );
     const actions = node("div");
     actions.className = "row";
@@ -391,6 +415,7 @@ function renderReview() {
     if (locked && !review.pairs.includes(null) && !review.pairs.includes(i))
       actions.append(node("b", "Missed"));
     entry.append(actions);
+    if (locked) showComparison(entry, m, i);
     list.append(entry);
   });
   el("compare").replaceChildren();
@@ -400,10 +425,80 @@ function renderReview() {
   showResults();
 }
 
+function showComparison(entry, mission, missionIndex) {
+  const candidates = compareMissions(clip.guesses, mission);
+  if (!candidates.length) {
+    entry.append(node("small", "No guess of this type shared time and units."));
+    return;
+  }
+  entry.append(
+    node(
+      "b",
+      candidates.length === 1
+        ? "1 overlapping guess"
+        : candidates.length + " overlapping guesses · Check for a split mission",
+    ),
+  );
+  const span = clip.end - clip.start;
+  function bar(item, name) {
+    const track = node("div");
+    track.className = "duration";
+    const mark = node("span");
+    mark.className = name;
+    mark.style.left = (100 * (item.start - clip.start)) / span + "%";
+    mark.style.width = (100 * (item.end - item.start)) / span + "%";
+    track.append(mark);
+    return track;
+  }
+  entry.append(node("small", "Your timing within the clip"), bar(mission, "human"));
+  function offset(ticks) {
+    if (ticks === 0) return "exact";
+    return (Math.abs(ticks) / fps).toFixed(2) + "s " + (ticks < 0 ? "early" : "late");
+  }
+  for (const result of candidates) {
+    const g = clip.guesses[result.index];
+    const matched = review.pairs[result.index] === missionIndex;
+    entry.append(
+      action(
+        "Guess " +
+          (result.index + 1) +
+          " · " +
+          clock(g.start) +
+          " – " +
+          clock(g.end) +
+          (matched ? " · paired" : ""),
+        () => {
+          seek(g.start);
+          choose(g.units);
+        },
+      ),
+      bar(g, "guess"),
+      node("span", "Start " + offset(result.startDelta) + " · End " + offset(result.endDelta)),
+      node(
+        "small",
+        "Time overlap " +
+          (100 * result.timeOverlap).toFixed(1) +
+          "% · " +
+          result.shared +
+          " units shared · " +
+          result.missing +
+          " missing · " +
+          result.extra +
+          " extra",
+      ),
+    );
+    if (pointInsideRaid(g, mission))
+      entry.append(node("b", "No shared duration. This cannot count as a full raid."));
+  }
+}
+
 function showGuesses() {
   const list = el("compare");
   list.append(
-    node("h2", clip.guesses.length + " detector guesses"),
+    node(
+      "h2",
+      clip.guesses.length === 1 ? "1 detector guess" : clip.guesses.length + " detector guesses",
+    ),
     node("small", "Pair only the same objective. Count duplicate guesses as false alarms."),
   );
   clip.guesses.forEach((g, i) => {
@@ -498,6 +593,10 @@ function payload() {
     end,
     sample,
     guesses: reviews[i].state === "locked" ? guesses : [],
+    comparisons:
+      reviews[i].state === "locked"
+        ? reviews[i].missions.map((m) => compareMissions(guesses, m))
+        : undefined,
     milestones: reviews[i].state === "locked" ? milestones[i] : undefined,
   }));
   return { bundleId, referenceId, reviews, windows, scores };
@@ -518,11 +617,18 @@ function save() {
 function restore(data) {
   if (data.referenceId !== referenceId)
     throw Error("This review belongs to different replay clips.");
-  if (data.bundleId !== bundleId) {
-    data.reviews.forEach((r, i) => {
+  data.reviews.forEach((r, i) => {
+    if (data.bundleId !== bundleId) {
       r.pairs = r.state === "locked" ? clips[i].guesses.map(() => null) : [];
-    });
-  }
+    } else if (r.state === "locked") {
+      // Old exports could pair a single click with an entire raid.
+      r.pairs = r.pairs.map((m, j) =>
+        r.missions[m] && clips[i].guesses[j] && pointInsideRaid(clips[i].guesses[j], r.missions[m])
+          ? null
+          : m,
+      );
+    }
+  });
   checkReviews(clips, data.reviews);
   reviews = data.reviews;
 }

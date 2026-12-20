@@ -1,10 +1,42 @@
 function canPair(guess, mission) {
+  return sharesEvidence(guess, mission) && !pointInsideRaid(guess, mission);
+}
+
+function pointInsideRaid(guess, mission) {
+  return (
+    mission.kind === "Raid" &&
+    mission.start < mission.end &&
+    (guess.start === guess.end || guess.end === mission.start || guess.start === mission.end)
+  );
+}
+
+function sharesEvidence(guess, mission) {
   return (
     guess.kind === mission.kind &&
     guess.start <= mission.end &&
     mission.start <= guess.end &&
     guess.units.some((key) => mission.units.includes(key))
   );
+}
+
+function compareMissions(guesses, mission) {
+  const candidates = [];
+  guesses.forEach((g, index) => {
+    if (!sharesEvidence(g, mission)) return;
+    const shared = g.units.filter((key) => mission.units.includes(key)).length;
+    const intersection = Math.min(g.end, mission.end) - Math.max(g.start, mission.start);
+    const span = Math.max(g.end, mission.end) - Math.min(g.start, mission.start);
+    candidates.push({
+      index,
+      startDelta: g.start - mission.start,
+      endDelta: g.end - mission.end,
+      timeOverlap: span === 0 ? 1 : intersection / span,
+      shared,
+      extra: g.units.length - shared,
+      missing: mission.units.length - shared,
+    });
+  });
+  return candidates;
 }
 
 function checkReviews(clips, reviews) {

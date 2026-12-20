@@ -96,3 +96,41 @@ test("an uncertain or blind clip exposes no milestone panel, even after a locked
     assert.equal(panel.textContent, "");
   }
 });
+
+test("a click or a touching boundary cannot earn a match for the whole raid", () => {
+  const click = { ...raid, start: 60, end: 60 };
+  assert.equal(scoring.canPair(click, raid), false);
+  assert.equal(scoring.canPair({ ...raid, start: 90, end: 100 }, raid), false);
+  assert.equal(scoring.canPair(click, click), true);
+  assert.equal(scoring.canPair({ ...raid, start: 89, end: 100 }, raid), true);
+  assert.throws(
+    () => scoring.checkReviews([{ ...clip, guesses: [click] }], [{ ...review, pairs: [0] }]),
+    /pairing/,
+  );
+});
+
+test("split candidates stay visible regardless of pairing and show timing and unit errors", () => {
+  const mission = { ...raid, units: ["1@0", "2@0"] };
+  const guesses = [
+    { ...raid, start: 15, end: 75, units: ["1@0", "3@0"] },
+    { ...raid, start: 60, end: 60 },
+    { ...raid, kind: "Scout" },
+    { ...raid, units: ["4@0"] },
+  ];
+  const comparisons = scoring.compareMissions(guesses, mission);
+  assert.equal(comparisons.length, 2);
+  assert.deepEqual(
+    { ...comparisons[0] },
+    {
+      index: 0,
+      startDelta: -15,
+      endDelta: -15,
+      timeOverlap: 45 / 75,
+      shared: 1,
+      extra: 1,
+      missing: 1,
+    },
+  );
+  assert.equal(comparisons[1].timeOverlap, 0);
+  assert.equal(scoring.compareMissions([raid], raid)[0].timeOverlap, 1);
+});

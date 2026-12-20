@@ -261,6 +261,23 @@
         border-top: 1px solid var(--line);
         overflow-wrap: anywhere;
       }
+      .duration {
+        position: relative;
+        height: 8px;
+        background: #e4ebec;
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      .duration span {
+        position: absolute;
+        min-width: 2px;
+        max-width: 100%;
+        height: 100%;
+        background: var(--teal);
+      }
+      .duration .guess {
+        background: #b36923;
+      }
       .entry select {
         width: 100%;
       }
@@ -405,8 +422,8 @@
               </div>
             </div>
           </div>
-          <div>
-            <article>
+          <div id="sidebar">
+            <article id="activity">
               <div class="between">
                 <h2>Player activity</h2>
                 <select id="filter" aria-label="Filter activity">
@@ -416,11 +433,15 @@
                   <option value="tasks">Reclaim work</option>
                 </select>
               </div>
+              <div class="between">
+                <small id="eventCount"></small>
+                <button id="firstEvent">First order</button>
+              </div>
               <div id="events"></div>
               <small>Click an event to jump and select its units. Shift adds them.</small>
             </article>
             <article id="milestones" hidden></article>
-            <article>
+            <article id="missionPanel">
               <div class="between">
                 <h2 id="reviewTitle">Your missions</h2>
                 <span id="mode"></span>
@@ -496,8 +517,10 @@
             <li>
               Finishing locks the reference. Pair each guess with at most one mission of the same
               kind that overlaps in time and shares a unit. Check the objective yourself. Mark
-              duplicate and unrelated guesses as false alarms. Unpaired human missions count as
-              misses.
+              duplicate and unrelated guesses as false alarms. A single click cannot match an
+              extended raid. Time overlap divides shared duration by total time covered. A split
+              warning counts overlapping guesses even when you reject them. Unpaired human missions
+              count as misses.
             </li>
             <li>
               After locking, use the gold marks and milestone list to investigate outcomes.

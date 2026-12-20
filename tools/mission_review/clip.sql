@@ -43,11 +43,12 @@ where p.side='enemy' and s.match_id=getvariable('clip_match')
 
 create or replace temp table commands as
 with selected as (
- select frame,step_index,command,target_unit,target_def,point_x,point_z,shift,unnest(unit_ids) as unit_id
+ select frame,step_index,command,target_unit,target_def,point_x,point_z,shift,
+        group_id,target_side,unnest(unit_ids) as unit_id
  from steps where match_id=getvariable('clip_match') and player_slot=player() and in_window(frame)
  and origin in ('clicked','formation')
 )
-select s.*,p.key,p.detail from selected s join present p using(unit_id)
+select s.*,p.key,p.detail,p.class,p.until_frame from selected s join present p using(unit_id)
 where p.team=player() and s.frame>=p.from_frame and s.frame<coalesce(p.until_frame,last_tick()+1);
 
 create or replace temp table orders as
@@ -72,14 +73,3 @@ from work w join present p using(unit_id) join features f on f.match_id=w.match_
  and w.target_feature=f.feature_id and w.frame>=f.created_frame and w.frame<coalesce(f.destroyed_frame,last_tick()+1)
 where w.match_id=getvariable('clip_match') and p.team=player() and in_window(w.frame)
  and w.frame>=p.from_frame and w.frame<coalesce(p.until_frame,last_tick()+1) and w.task='reclaim';
-
--- Deliberately simple baselines. Repeated attack clicks can be one mission.
-create or replace temp table guesses as
-with candidates as (
- select c.*,case when c.detail='bomber' then 'Bombing'
-                 when t.extractor then 'Raid' end as kind
- from commands c left join types t on t.unit_def=c.target_def
- where c.command in ('ATTACK','AREA_ATTACK')
-)
-select {kind:kind,'start':frame,'end':frame,units:list(distinct key order by key)} as record
-from candidates where kind is not null group by kind,frame,step_index;

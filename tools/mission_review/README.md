@@ -2,8 +2,8 @@
 
 Use a blind review to find what the detector misses. A player watches a clip
 and marks the jobs they see before the tool shows its guesses. This is a
-review of objectives. It does not grade the exact boundaries or every unit
-assignment.
+review of objectives. After you lock a review, compare each guess with the
+times and participants you recorded.
 
 ## Follow three Rascals from home
 
@@ -117,10 +117,43 @@ enter the score.
 
 ## Compare detectors
 
-The included baseline guesses a raid from an explicit attack on an extractor
-and a bombing run from a bomber attack order. It counts separate gestures, so
-it can split a single raid. Other jobs are fair to annotate. A detector with
-no guesses for a type will miss all human examples of that type.
+The raid search follows the player's ground groups inside the clip. The army
+table links orders up to a minute apart when the selections share at least
+half of their combined units. A stop, guard, patrol, wait or complete change
+of participants breaks the sequence. An attack or target order against an
+enemy extractor marks the sequence as a possible raid.
+
+The guess spans the group's first and last orders and includes everyone
+selected in that sequence. If all units in the final selection die or leave
+the player within the clip without further orders, the guess extends to the
+last loss. This can include unrelated moves or miss a retreat. A long pause
+can split a raid. Auto-fire alone, a failed approach without a target order
+and attacks on other economic buildings can all escape this search. Bombing
+guesses still mark individual bomber attack orders.
+
+After locking, compare the green bar for your mission with each orange guess.
+Both use the full clip as their scale. The viewer shows guesses of the same
+kind that overlap in time and share a unit, including those you reject. More
+than one can mean that the search split a mission. Only you can confirm that
+the objectives agree. A single instant cannot match an extended raid.
+
+Time overlap is the shared duration divided by the combined interval. Missing
+and extra participants count separately. The JSON export includes these
+comparisons for each locked mission, in review order. Start and end
+differences are in frames. Negative values mean the guess came early. These
+diagnostics do not decide the pairing.
+
+To reopen a saved review beside new guesses, use **Import** or include the
+export in a separate file. For example, with the Rascal export saved as
+`missions.json`, run
+
+```sh
+uv run python -m tools.mission_review raid-comparison.html --random 0 \
+    --clip 10272391:8:130:265 --reference missions.json
+```
+
+The new file contains your notes. It saves changes separately in the browser.
+A different set of clips needs its own review.
 
 To replace all guesses, run the same export with `--predictions guesses.json`.
 Use a list like this one for the selected window above. Times are absolute
@@ -141,11 +174,12 @@ IDs and transfers. Both are available in the policy units timeline.
 ]
 ```
 
-Import the saved reference into the new file. When the evidence is identical
-but the guesses change, the reference stays locked and the pairings reset. Use
-the same mission names across detectors. The export lists the windows and
-reviews in clip order. Each pairing refers to a zero-based human mission
-index, `-1` for a false alarm or `null` for an unresolved guess.
+When the evidence is identical but the guesses change, the reference stays
+locked and the pairings reset. An older match between a click and an extended
+raid also needs a fresh verdict. Use the same mission names across detectors.
+The export lists the windows and reviews in clip order. Each pairing refers to
+a zero-based human mission index, `-1` for a false alarm or `null` for an
+unresolved guess.
 
 Precision is the share of guesses confirmed. Recall is the share of human
 missions found. The tool excludes unfinished and uncertain clips, reports
