@@ -1,5 +1,8 @@
 """Losses and order scores when the policy reads separate looks at idle units."""
 
+import json
+import shutil
+
 import numpy as np
 import pytest
 import torch
@@ -90,3 +93,66 @@ def test_with_orders_their_count_still_sets_the_frequency(weighting, expected):
         "leave": training.HeadLoss(torch.tensor(0.5), torch.tensor(16), torch.tensor(16.0)),
     }
     torch.testing.assert_close(training.combine_losses(found, weighting), torch.tensor(expected))
+
+
+def test_training_game_limit_keeps_the_looks_of_the_chosen_games(folders, tmp_path):
+    config = training.Config(
+        arm=training.LEAVE_APART, training_games=1, epochs=1, batch=128, use_entities=False
+    )
+    path = training.train(folders, tmp_path, config, log=lambda _: None)
+    selected = torch.load(path, weights_only=False)["samples"]["train_parts"]
+    assert len(selected) == 2
+    games = {
+        folder: np.load(tmp_path / folder / "train" / part / "match_id.npy")
+        for folder, part in (entry.split("/") for entry in selected)
+    }
+    np.testing.assert_array_equal(games["steps"], games["looks"])
+
+
+def test_training_game_limit_works_across_different_chunk_boundaries(folders, tmp_path):
+    config = training.Config(
+        arm=training.LEAVE_APART, training_games=1, epochs=1, batch=128, use_entities=False
+    )
+    path = training.train(folders, tmp_path / "aligned", config, log=lambda _: None)
+    reference = torch.load(path, weights_only=False)
+    looks = shutil.copytree(folders[1], tmp_path / "combined_looks")
+    first, second = sample_set.parts_of(looks, "train")
+    for array in first.glob("*.npy"):
+        other = second / array.name
+        np.save(array, np.concatenate([np.load(array), np.load(other)]))
+        other.unlink()
+    second.rmdir()
+
+    path = training.train([folders[0], looks], tmp_path / "combined", config, log=lambda _: None)
+    combined = torch.load(path, weights_only=False)
+    assert combined["samples"]["train_samples"] == reference["samples"]["train_samples"] == 70
+    torch.testing.assert_close(combined["state"], reference["state"], rtol=0, atol=0)
+
+
+def test_training_game_limit_keeps_the_seeded_step_chunk_without_looks(folders, tmp_path):
+    steps, _ = folders
+    config = training.Config(
+        arm=training.LEAVE_APART, training_games=1, seed=3, epochs=1, batch=128, use_entities=False
+    )
+    path = training.train(steps, tmp_path, config, log=lambda _: None)
+    selected = torch.load(path, weights_only=False)["samples"]["train_parts"]
+    assert selected == ["steps/part-train-000001"]
+
+
+def test_a_selected_game_can_have_no_retained_looks(folders, tmp_path):
+    _, looks = folders
+    part = sample_set.parts_of(looks, "train")[1]
+    match_id = int(np.load(part / "match_id.npy")[0])
+    for array in part.glob("*.npy"):
+        np.save(array, np.load(array)[:0])
+    manifest = json.loads((looks / "manifest.json").read_text())
+    (part / samples.LOOK_SETTINGS).write_text(
+        json.dumps({"looks": manifest["looks"], "games_without_looks": [match_id]})
+    )
+    config = training.Config(
+        arm=training.LEAVE_APART, training_games=1, seed=3, epochs=1, batch=128, use_entities=False
+    )
+    path = training.train(folders, tmp_path, config, log=lambda _: None)
+    saved = torch.load(path, weights_only=False)["samples"]
+    assert saved["train_parts"] == ["steps/part-train-000001"]
+    assert saved["train_samples"] == ROWS - 10

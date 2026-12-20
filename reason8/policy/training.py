@@ -367,7 +367,12 @@ FILLED = {
 }
 
 
-def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndarray]:
+def load_parts(
+    parts: Sequence[Path],
+    names: Sequence[str],
+    *,
+    selected_rows: Mapping[Path, np.ndarray] | None = None,
+) -> dict[str, np.ndarray]:
     def load_one(part: Path) -> dict[str, np.ndarray]:
         arrays: dict[str, np.ndarray] = {}
         for name in names:
@@ -375,6 +380,8 @@ def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndar
             if name in FILLED and not path.is_file():
                 continue
             array = np.load(path)
+            if selected_rows and part in selected_rows:
+                array = array[selected_rows[part]]
             arrays[name] = array.astype(np.int32) if array.dtype == np.uint16 else array
         count = len(next(iter(arrays.values())))
         for name, (value, dtype) in FILLED.items():
@@ -400,6 +407,8 @@ def batches(
     pool: PinnedBatchPool | None = None,
     weighter: outcomes.SampleWeighter | None = None,
     arm_rows: ArmRows | None = None,
+    *,
+    selected_rows: Mapping[Path, np.ndarray] | None = None,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Batches of `size` samples of `parts`, read `parts_at_once` at a time and shuffled
     together (`shuffle`), as CPU tensors (or pre-allocated pinned buffers when `pool` is
@@ -417,7 +426,11 @@ def batches(
     load_names = [*names, *extra_names, *sample_weight_names]
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
     for start in range(0, len(order), parts_at_once):
-        group = load_parts([parts[k] for k in order[start : start + parts_at_once]], load_names)
+        group = load_parts(
+            [parts[k] for k in order[start : start + parts_at_once]],
+            load_names,
+            selected_rows=selected_rows,
+        )
         if arm_rows is not None:
             group = arm_rows(group)
         if use_weights and weighter is not None:
@@ -717,11 +730,12 @@ def combine_losses(
     return total
 
 
-def numeric_normalisation(parts: Sequence[Path], count: int = 4) -> tuple[np.ndarray, np.ndarray]:
+def numeric_normalisation(
+    parts: Sequence[Path], count: int = 4, *, selected_rows: Mapping[Path, np.ndarray] | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """The mean and spread of the vector's numbers over the first `count` training parts."""
-    numeric = np.concatenate(
-        [np.load(part / "numeric.npy").astype(np.float32) for part in parts[:count]]
-    )
+    numeric = load_parts(parts[:count], ["numeric"], selected_rows=selected_rows)["numeric"]
+    numeric = numeric.astype(np.float32)
     mean = numeric.mean(axis=0)
     scale = numeric.std(axis=0)
     return mean, np.where(scale > 1e-3, scale, 1.0)
@@ -895,10 +909,11 @@ def train(
     manifest = sample_set.manifest
     config = dataclasses.replace(config, arm=config.arm or default_arm(manifest))
     train_parts = sample_set.parts("train")
+    selected_rows = {}
     if config.training_games is not None:
-        chosen = generator.permutation(len(train_parts))
-        wanted = math.ceil(config.training_games / samples.GAMES_PER_CHUNK)
-        train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
+        train_parts, selected_rows = _limit_games(
+            train_parts, config.training_games, generator, looks=sample_set.has_looks
+        )
     all_validation_parts = sample_set.parts("validation")
     # as many parts of each kind of rows, so that the looks' leave is validated too
     validation_parts = [
@@ -914,7 +929,9 @@ def train(
     if sample_set.has_looks:
         names = [*names, samples.LOOK_LEFT]
     train_samples = sum(
-        int(arm_rows.kept(np.load(part / "orders_what.npy", mmap_mode="r")).sum())
+        int(selected_rows[part].sum())
+        if part in selected_rows
+        else int(arm_rows.kept(np.load(part / "orders_what.npy", mmap_mode="r")).sum())
         for part in train_parts
     )
     steps_per_epoch = math.ceil(train_samples / config.batch)
@@ -938,7 +955,7 @@ def train(
                 parameter.requires_grad_(False)
             log(f"{config.name}: KL anchor enabled (weight {config.kl_weight})")
     else:
-        mean, scale = numeric_normalisation(train_parts)
+        mean, scale = numeric_normalisation(train_parts, selected_rows=selected_rows)
         model.set_normalisation(torch.from_numpy(mean), torch.from_numpy(scale))
     model.to(device)
     weighter: outcomes.SampleWeighter | None = None
@@ -1049,6 +1066,7 @@ def train(
                 pool=pool,
                 weighter=weighter,
                 arm_rows=arm_rows,
+                selected_rows=selected_rows,
             )
 
     model.train()
@@ -1230,6 +1248,37 @@ def load(path: Path, device: torch.device) -> tuple[network.Policy, dict[str, An
     model = network.Policy(network.Shape.from_json(document["shape"]))
     model.load_state_dict(document["state"])
     return model.to(device).eval(), document
+
+
+def _limit_games(
+    parts: list[Path], games: int, generator: np.random.Generator, *, looks: bool
+) -> tuple[list[Path], dict[Path, np.ndarray]]:
+    if games < 1:
+        raise ValueError(f"--training-games must be positive, got {games}")
+    groups = _by_rows(parts)
+    if looks and len(groups) != 2:
+        raise ValueError("--training-games needs both steps and looks in the training split")
+    steps = groups[0]
+    chosen = generator.permutation(len(steps))
+    wanted = math.ceil(games / samples.GAMES_PER_CHUNK)
+    selected = [steps[k] for k in sorted(chosen[:wanted])]
+    if not looks:
+        return selected, {}
+
+    # Looks can be chunked differently, even across several folders of steps.
+    match_ids = np.concatenate([np.unique(np.load(part / "match_id.npy")) for part in selected])
+    kept = set(selected)
+    selected_rows = {}
+    for part in groups[1]:
+        mask = np.isin(np.load(part / "match_id.npy"), match_ids)
+        if not mask.any():
+            continue
+        kept.add(part)
+        if not mask.all():
+            selected_rows[part] = mask
+    # open_set checked that each game missing from the looks was recorded
+    # as having none. Do not substitute looks from a different game.
+    return [part for part in parts if part in kept], selected_rows
 
 
 def _by_rows(parts: Sequence[Path]) -> list[list[Path]]:
