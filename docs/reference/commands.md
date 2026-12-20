@@ -55,10 +55,10 @@ order and what each one talks to.
 
 `jobs add|status|pause|resume|rebalance|reprioritize|cancel|retry|wait|collect|set-collect|logs|dispatch`
 : For each job, pass `--reads DIR` for each absolute sample path or pass
-  `--no-samples` when it reads none. Use the job queue on Fractal to add a job
-  or a batch of them (`--each`, `--each-line FILE`, `--count N`), with what it
-  needs (`--threads`, `--memory-gb`, `--engines`, `--gpu`, `--host`,
-  `--commit`, `--result`), what the dispatcher brings back to Fractal's data
+  `--no-samples` when it reads none. On the host that runs the dispatcher, add
+  a job or a batch of them (`--each`, `--each-line FILE`, `--count N`), with
+  what it needs (`--threads`, `--memory-gb`, `--engines`, `--gpu`, `--host`,
+  `--commit`, `--result`), what the dispatcher collects in its local data
   folder once it is done (`--collect SOURCE TARGET`, `--collect-files LIST`,
   `--collect-remove`) and its `--priority` (`filler`, `normal`, `urgent`); see
   what runs where, why a host starts nothing (a low disk, or who paused it and
@@ -128,10 +128,12 @@ order and what each one talks to.
   but its own cache (`--no-cache` reads everything again): per step of
   `context rebuild` (same options) whether it is reused, renewed, runs,
   resumes or is refused, and why, with the estimated time, memory and disk
-  peak of the steps that run, and the steps after the samples as not tracked
-  yet. Check the game versions, the games' state tables, each step's inputs,
-  the separate data disk's mount and the host's disk floors (`--host`). Exit
-  with 1 when a check fails or the rebuild would stop at a step
+  peak of the steps that run. Add `--candidate NAME` to export and install
+  completed models into a [test bot](workflows.md#building-a-candidate-bot).
+  Add `--train` to allow training as part of that build. Check the game
+  versions, the games' state tables, each step's inputs, the separate data
+  disk's mount and the host's disk floors (`--host`). Exit with 1 when a check
+  fails or the rebuild would stop at a step
   ([workflow](workflows.md#planning-a-build)).
 
 `workflow run`

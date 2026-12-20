@@ -284,6 +284,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "report training results and gaps from saved models",
             ),
             (
+                "run-step",
+                CommandTarget("reason8.workflow.run_step"),
+                "execute one candidate step submitted by workflow run",
+            ),
+            (
                 "compare",
                 CommandTarget("reason8.workflow.comparison"),
                 "build a few games with the changed code of the rebuild's steps and compare "

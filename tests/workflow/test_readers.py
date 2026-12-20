@@ -5,7 +5,8 @@ import pytest
 from reason8.army import samples as army
 from reason8.jobs.queue import Job, JobQueue, default_root
 from reason8.policy import samples as policy
-from reason8.workflow import readers
+from reason8.workflow import plan, readers, run
+from tests.workflow.test_candidate import setup_candidate
 
 
 @pytest.fixture
@@ -157,3 +158,23 @@ def test_a_retried_job_can_read_here_even_after_a_remote_failure(queue):
     )
     queue.add([job])
     assert readers.conflicts([policy.cache_dir()])
+
+
+def test_the_builder_job_protects_the_samples_it_depends_on(built, tmp_path, monkeypatch):
+    args, _, _ = setup_candidate(built, tmp_path, monkeypatch)
+    args.in_place = False
+    queue = JobQueue(default_root())
+    (queue.root / "hosts.toml").write_text("[hosts.here]\ngpu = true\n")
+    monkeypatch.setattr(run, "uncommitted", lambda: [])
+    monkeypatch.setattr(run, "commit", lambda: "abc123")
+
+    def interrupt_wait(queue, job_id):
+        raise InterruptedError(job_id)
+
+    monkeypatch.setattr(run.waiting, "wait", interrupt_wait)
+    with pytest.raises(InterruptedError):
+        run.run_recorded("builder-stage1", plan.make_plan(args), args)
+    _, paths, _ = built
+    reasons = readers.conflicts([paths["policy samples"], paths["army samples"]])
+    assert len(reasons) == 1
+    assert str(paths["policy samples"]) in reasons[0]

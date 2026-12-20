@@ -526,10 +526,9 @@ the unit classes, which the rebuild makes from the policy table, it waits: the
 next plan after the rebuild runs it. When clean games runs again, the steps
 after it are reused only if its files came out byte for byte as before, since
 the rebuild's records hold the content of those files. Otherwise they run
-again apart from their outputs, like any step whose inputs changed. The steps
-after the samples (trainings, health report, exports, bot build) record no
-inputs yet. They are listed as `not tracked yet`, with their commands and what
-they read and write.
+again apart from their outputs, like any step whose inputs changed. Without a
+candidate name, the workflow stops at samples. The plan lists the later
+commands for reference.
 
 The rebuild makes the unit classes that clean games needs only after the
 policy samples, and the policy samples need every game's state checked by
@@ -539,14 +538,15 @@ plan refuses then, with the number of such games and one of them.
 
 For each step to build, it gives the processes `--memory` allows, the time,
 the memory, the most disk the step holds at once and what it leaves. A refused
-step counts as built once what is in its way is moved aside. The numbers are
-scaled by the number of games from the measured runs
+step counts as built once what is in its way is moved aside. For tables and
+samples, the plan scales the measured runs by the number of games
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild),
 and the policy table of 5,520 games, which held 58 GB while it wrote 31 GB). A
 number nobody measured reads `unknown`. `+ main` marks a step whose own
 process was not measured. The decision and army tables' disk peaks were not
 measured either. They read as twice the size, marked `*`, because a table's
-parts stay on disk while its split files are written.
+parts stay on disk while its split files are written. For training, exports
+and installation, see [build estimates](#build-estimates).
 
 While it works, it says on stderr what it reads, how many games, game versions
 or days, how long it took and how much came from its cache. The plan itself
@@ -592,6 +592,152 @@ It exits with 1, naming what failed, when:
 
 A resumed step counts its whole size again, so the disk check is on the safe
 side then.
+
+### Build estimates
+
+The plan uses saved runs to estimate elapsed time, RAM and disk space. Its
+`GB` means GiB (1,073,741,824 bytes). `disk after` counts the files the step
+keeps. `disk peak` includes temporary files. The queue reserves RAM for the
+whole job. These allowances can exceed or fall short of actual use.
+
+Builder training
+
+: The two builder checkpoints record 75.52 and 11.71 minutes on 2,986 games
+  under `training.minutes`. The plan scales both times by game count. The
+  2026-12-20 builder jobs reserved two CPU threads and 18 GiB each. Each model
+  and run log took under 2.8 MB. The plan allows 0.004 GiB per copy and 0.04
+  GiB during checkpoint replacement. Both checkpoints coexist and each stores
+  the equivalent of five copies of the model weights.
+
+Builder export
+
+: One CPU export of the shipped second stage checked 64 decisions from
+  `policy_samples_v4`. On two cores, `/usr/bin/time -v` reported 7.35 s and
+  1,180,660 KiB of peak RAM (1.21 decimal GB). The plan requests one thread
+  and 1.21 GiB. The model and test vectors totalled 5,528,358 bytes. With the
+  temporary checkpoint they occupied 8,235,924 bytes. Rounding up in decimal
+  GB and reserving those amounts in GiB gives 0.0056 after and 0.0083 at peak.
+  These estimates stay fixed.
+
+Army training and export
+
+: The December 17-18, 2026 runs used two CPU threads. The plan requests four
+  without assuming a speedup. It scales extraction and packing time and output
+  by game count, plus retreat training time. It keeps the general's 24,032
+  training updates and both models' sizes fixed.
+
+  | Step             | Games |      Time | Saved files |
+  | ---------------- | ----: | --------: | ----------: |
+  | General examples | 3,446 | 404.1 min |   13.57 GiB |
+  | Pack examples    | 3,446 |  36.8 min |   17.42 GiB |
+  | Train general    | 3,446 |  57.7 min |    52.17 MB |
+  | Export general   | 3,446 |       6 s |    14.22 MB |
+  | Retreat examples | 2,174 |  15.4 min |   1.063 GiB |
+  | Train retreat    | 2,174 |      31 s |    18.65 MB |
+
+  The pack size and the times to pack and train the general come from
+  `scratch/general-inputs` and its job records. The other readings come from
+  `scratch/derived-consistency`. The general's extraction time sums individual
+  games. The plan estimates export time from the 6 s between the last training
+  record and the prediction check. The retreat output includes a copy of the
+  general.
+
+  Disk estimates allow for archives beside the finished pack and two
+  checkpoints during replacement. For temporary files, the plan allows as much
+  disk as DuckDB's memory limit. DuckDB can write more. RAM figures are
+  budgets. Scaling the retreat job's 12 GiB reservation from 2,174 to 5,520
+  games gives the 31 GiB request the queue uses at every sample size.
+
+Bot tables
+
+: On four threads, the three exports took 35.31 s. Only the time for factory
+  counts (23.50 s on 2,986 games) scales with game count. Reactions took 0.17
+  s and opening orders 11.64 s. The plan scales the 10.01 GiB factory peak by
+  the increase from 3.23 to 6.54 million factory decisions for 5,520 games and
+  rounds up to 21 GiB. It allows 0.00025 GiB for the three JSON files, just
+  over twice the shipped tables' 108 KiB.
+
+Installation
+
+: The plan uses the upper end of the
+  [first build time](in-game.md#our-barb-library) on four cores (5 to 7
+  minutes). Successful jobs reserved 9 GiB of RAM. A Linux engine copy with
+  the bot took 0.17 GiB. The native library's source, dependencies and build
+  files took another 2.21 GiB. The plan doubles their combined size and rounds
+  up to 5 GiB for downloads and compilation. It allows 0.2 GiB after the
+  installer removes the build files.
+
+## Building a candidate bot
+
+Use `--candidate NAME` to export completed models and install them in a
+separate engine copy. Add `--train` to allow training or resuming models on
+the way to that copy. Without `--train`, the plan stops before doing work if
+any required model would need training. Without `--candidate`, the workflow
+stops at training samples. To install exported model files directly, use
+[`bot build`](#exporting-for-the-bot-and-building-it).
+
+For a new build, choose a folder name such as `trial`. To resume a build, run
+`ls data/candidates/` and use the existing folder name. If you set
+`REASON8_DATA_DIR`, look under that directory instead of `data/`. Keep the
+same game selection and options when you retry.
+
+First check the plan. It shows which steps the workflow will repeat and how
+much disk space they need. The plan reads files without starting training.
+Training can use the GPU for hours. Check free GPU memory before running with
+`--train`.
+
+```sh
+uv run reason8 workflow plan --candidate trial --train --memory 24 --workers 6
+uv run reason8 workflow run --candidate trial --train --memory 24 --workers 6
+```
+
+The builder and army share the decision and policy tables with ordinary
+builds. When changing the games, give both commands the same new `--sample`
+and `--suffix`. The candidate name alone does not isolate those tables. Use
+`--only policy` without a candidate to stop at the builder samples.
+
+Candidate training, export and installation stages use the whole Git checkout
+as a code input. A different commit invalidates their outputs. Uncommitted
+changes, including untracked files that Git sees, invalidate them on each
+invocation. The queue runs the committed code. For a build with working-tree
+changes, use `--in-place`.
+
+Use `--reuse-across-code-changes` only when you have checked that the code
+change leaves the completed outputs valid. The override still checks the
+commands, input files, previous stages and completed outputs. It preserves the
+recorded code of reused stages. An unfinished checkpoint still needs an exact
+code and input match.
+
+The builder learns player orders in two stages. The army general and retreat
+model read the policy table and saved games directly. This path skips the
+older army table and its samples. Both paths use the shared
+`answering/unit_classes.parquet`. If it disagrees with the policy, the plan
+stops. Check which build uses the existing file before regenerating it.
+
+By default, `workflow run` queues each candidate step on this host. In the
+queue, `workflow run-step` is the internal command for one step. It checks its
+inputs against the plan before starting and again before publishing. If a job
+stops, repeat `workflow run`. The workflow keeps the previous complete folder
+until the replacement succeeds. When inputs still match, a retry can reuse
+builder and army checkpoints, completed games from army extraction and
+finished retreat batches. Other steps start again. Do not store other work
+inside a step's folder.
+
+For `trial`, inspect `data/candidates/trial/health/health.md` for training
+results. The report compares errors during training with errors on games the
+model did not learn from. A missing measure stays unknown. The workflow
+installs the models and exported tables into the engine copy at
+`data/candidates/trial/bot/`. Test that copy in games before changing
+[which models ship](shipped-models.md). A successful build leaves the release
+choices unchanged.
+
+### Checking the army extraction recipes
+
+The general writes a recipe ID in each game's `done.json`. The retreat
+extractor records it in `extract.json`. The ID comes from the extraction code
+and SQL. If those change, the ID changes automatically and the extractor
+requires fresh examples. The candidate workflow separately checks the Git
+checkout before reusing a completed stage.
 
 ## Running a build
 

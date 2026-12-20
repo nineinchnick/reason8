@@ -4,8 +4,8 @@ Each step is declared by the package that makes it (`reason8.workflow.steps`); t
 lists them in the order they run and attaches what a measured run of each took. The first
 five after clean games are the steps of ``reason8 context rebuild``, whose ``rebuild.json``
 records say what each was made from (`reason8.workflow.rebuild_steps`); the workflow
-writes clean games' record. Nothing records the inputs of the
-later steps yet: they are declared here until they are tracked.
+writes clean games' record. A named candidate continues from the policy table and its
+samples. The army general builds its own examples directly from the game state.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from reason8.context import rebuild
 from reason8.context import table as decision_table
 from reason8.openings import clean_games_step
 from reason8.paths import data_dir
-from reason8.workflow import rebuild_steps
+from reason8.workflow import candidate, rebuild_steps
 from reason8.workflow.steps import Fixed, Measured, PerGames, Step, shown
 
 _FULL_REBUILD = "the rebuild of 2,986 games, docs/research/tables-of-format-8.md"
@@ -81,8 +81,16 @@ def chain(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
     steps = [
         clean_games_step.declared(args.state_dir, decision_table.state_dir()),
         *rebuild_steps.declared(args, sample),
-        *_untracked(args),
     ]
+    if getattr(args, "candidate", None):
+        steps = [
+            step
+            for step in steps
+            if not step.keeps_record or step.name in rebuild_steps.POLICY_STEPS
+        ]
+        steps.extend(candidate.declared(args, steps))
+    else:
+        steps.extend(_untracked(args))
     return [
         dataclasses.replace(step, measured=MEASURED[step.name]) if step.name in MEASURED else step
         for step in steps

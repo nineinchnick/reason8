@@ -36,6 +36,7 @@ commands and what they write.
 from __future__ import annotations
 
 import argparse
+import shlex
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,9 +51,9 @@ from reason8.jobs.queue import default_root
 from reason8.openings import clean
 from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
-from reason8.workflow import cache, checks, readers, records, renewals
+from reason8.workflow import cache, candidate, checkout, checks, readers, records, renewals
 from reason8.workflow.chain import chain
-from reason8.workflow.rebuild_steps import POLICY_STEPS
+from reason8.workflow.rebuild_steps import POLICY_STEPS, classes_problem
 from reason8.workflow.records import Action, Decision
 from reason8.workflow.steps import Measured, Step, fingerprints_of, reuse_or_run, shown
 
@@ -97,10 +98,31 @@ class Plan:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     rebuild.add_build_options(parser)
+    candidates = shlex.quote(str(data_dir().absolute() / "candidates")).replace("%", "%%")
+    parser.add_argument(
+        "--candidate",
+        type=candidate.candidate_name,
+        metavar="NAME",
+        help="name the test build to export and install. Find existing names with "
+        f"ls {candidates}. Omit --candidate to stop after preparing samples",
+    )
+    parser.add_argument(
+        "--train",
+        action="store_true",
+        help="use when the plan reports that a required model needs training "
+        "and you want to train it or resume its checkpoint in the --candidate folder",
+    )
+    parser.add_argument(
+        "--reuse-across-code-changes",
+        action="store_true",
+        help="use only after checking that a code change leaves existing outputs valid "
+        "(for example, a docs edit). Reuse finished stages whose other inputs still match",
+    )
     parser.add_argument(
         "--host",
-        help="the host whose disk floors to keep, from <data>/jobs/hosts.toml "
-        "(default: the one run locally)",
+        metavar="NAME",
+        help="override the default local machine for resource checks. Use the NAME "
+        "from [hosts.NAME] in <data>/jobs/hosts.toml. Queued runs require a local host",
     )
     parser.add_argument(
         "--no-cache",
@@ -132,6 +154,11 @@ def make_plan(
     kept: cache.PlanCache | None = None,
 ) -> Plan:
     """The plan; with `kept` lent to the rebuild's code (`cache.lent`), from its cache."""
+    train = getattr(args, "train", False)
+    if train and not getattr(args, "candidate", None):
+        raise SystemExit("--train requires --candidate NAME for model outputs and checkpoints")
+    if getattr(args, "reuse_across_code_changes", False) and not getattr(args, "candidate", None):
+        raise SystemExit("--reuse-across-code-changes applies to a named --candidate")
     progress = progress or cache.Progress()
     host = _host(args.host)
     found: list[checks.Check] = []
@@ -140,6 +167,8 @@ def make_plan(
     else:
         found.append(checks.Check("sample", f"{args.sample} is missing"))
         sample = pl.DataFrame(schema={"replay_file_name": pl.String, "map": pl.String})
+    if getattr(args, "candidate", None) and args.only:
+        raise SystemExit("--only policy stops at samples and cannot build a candidate")
     steps = chain(args, sample)
     measured = {step.name: step.measured for step in steps}
     by_name = {step.name: step for step in steps}
@@ -165,11 +194,27 @@ def make_plan(
         ).stored
     found.append(checks.replays_parsed(set(states["replay"]), parsed))
     notes: dict[str, str] = {}
-    if args.sample.is_file():
-        decisions = _decide(steps, built, progress, notes)
-    else:
-        decisions = _decide(steps, own, progress, notes)
-        decisions |= {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
+    with checkout.snapshot_for_plan():
+        if args.sample.is_file():
+            decisions = _decide(steps, built, progress, notes)
+        else:
+            decisions = _decide(steps, own, progress, notes)
+            decisions |= {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
+    if getattr(args, "candidate", None):
+        training = [
+            name for name in built if name in candidate.TRAINING_STAGES and decisions[name].builds
+        ]
+        if training and not train:
+            found.append(
+                checks.Check(
+                    "training",
+                    f"cannot reuse {', '.join(training)}. Add --train to allow training or "
+                    "use reason8 bot build with --policy FILE --army-general DIR "
+                    "--army-model none to install your chosen exports",
+                )
+            )
+        if problem := classes_problem(outputs):
+            found.append(checks.Check("unit classes", problem.reason))
     for step in rebuilt:
         decisions.setdefault(step, Decision(Action.LEFT_OUT, "--only policy"))
     if (
@@ -203,6 +248,19 @@ def make_plan(
     reached = [*(outputs[step] for step in built), *(write.target for write in writes)]
     found.extend(checks.mounts([*reached, args.state_dir, args.sample]))
     found.extend(checks.disks(writes, host))
+    if host:
+        for step in steps:
+            if step.product is None or step.name not in estimates:
+                continue
+            if step.product.gpu and not host.gpu:
+                found.append(checks.Check(step.name, f"needs a GPU on {host.name}"))
+            threads = step.measured.processes or estimates[step.name].processes
+            if host.threads is not None and threads > host.threads:
+                found.append(
+                    checks.Check(
+                        step.name, f"needs {threads} threads, {host.name} allows {host.threads}"
+                    )
+                )
     for step in steps:
         if not step.tracked:
             decisions[step.name] = Decision(Action.NOT_TRACKED, "no record of its inputs yet")
@@ -225,6 +283,11 @@ def render(plan: Plan, *, seconds: float) -> str:
         lines.append(f"{step.title:<{width}}  {decision.action.value:<15}  {decision.reason}")
         for note in plan.notes.get(step.name, "").splitlines():
             lines.append(f"{'':<{width}}    {note}")
+        if step.product:
+            source = ", ".join(step.product.depends)
+            device = "GPU" if step.product.gpu else "CPU"
+            lines.append(f"{'':<{width}}    {device}, after {source}, writes {shown(step.output)}")
+            continue
         lines.append(f"{'':<{width}}    reads {_reads(step)}")
         if step.tracked:
             continue
@@ -318,6 +381,22 @@ def _decide(
     decisions: dict[str, Decision] = {}
     for name in in_run:
         step = by_name[name]
+        if refused := step.in_the_way():
+            decisions[name] = refused
+            continue
+        if step.product is not None:
+            pending = next(
+                (
+                    dep
+                    for dep in step.product.depends
+                    if dep not in decisions
+                    or decisions[dep].action not in (Action.REUSE, Action.RENEW)
+                ),
+                None,
+            )
+            if pending:
+                decisions[name] = Decision(Action.RUN, f"after {pending}")
+                continue
         if (before := _rebuilt_before(step, by_name, decisions)) is not None:
             decision = records.after_rerun(step, by_name[before].title)
             if decisions[before].action is Action.COMPARE and decision.action is Action.RUN:
@@ -327,9 +406,6 @@ def _decide(
                     "matches, then it is renewed after it",
                 )
             decisions[name] = decision
-            continue
-        if refused := step.in_the_way():
-            decisions[name] = refused
             continue
         with progress.part(f"inputs and records of the {step.title}"):
             try:
@@ -459,8 +535,8 @@ def _estimate(step: str, measured: Measured, games: int, memory_gb: float, most:
         peak = rebuild.PEAK_GB[step]
         workers_gb = processes * peak + rebuild.LARGEST_GB.get(step, peak) - peak
     else:
-        # a command of one process, with no workers
-        processes, workers_gb = 1, 0.0
+        # Candidate steps request the same CPU allocation as the measured command.
+        processes, workers_gb = measured.processes or 1, 0.0
     minutes = None
     if measured.minutes is not None and measured.processes is not None:
         minutes = measured.minutes.scaled(games) * measured.processes / processes
