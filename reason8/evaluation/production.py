@@ -14,10 +14,10 @@ from reason8.bot.game import FRAMES_PER_MINUTE
 from reason8.context import views_sql
 from reason8.evaluation.breakdown import kinds_table
 from reason8.evaluation.fights import built_metal
-from reason8.evaluation.games import _sha256, result_paths
+from reason8.evaluation.games import GAMES, _sha256, result_paths
 from reason8.game.package import find_game_package
 from reason8.game.unitdefs import game_unit_defs
-from reason8.headless.tables import table_path
+from reason8.headless.tables import replay_name, table_path
 
 MINUTES = (5, 10, 15, 20)
 AIS = ("Reason8", "BARb")
@@ -47,7 +47,8 @@ def fighter_production(events: pl.DataFrame, kinds: pl.DataFrame) -> dict[tuple[
 
 def game_start_rows(path: Path, result: dict, kinds: pl.DataFrame) -> list[dict]:
     stem = path.parent / "state"
-    game = pl.read_parquet(table_path(stem, "game")).row(0, named=True)
+    game_path = table_path(stem, "game")
+    game = pl.read_parquet(game_path).row(0, named=True)
     end = MINUTES[-1] * FRAMES_PER_MINUTE
     if game["last_frame"] < end:
         raise ValueError(f"state ends before {MINUTES[-1]}:00 (frame {game['last_frame']})")
@@ -55,7 +56,10 @@ def game_start_rows(path: Path, result: dict, kinds: pl.DataFrame) -> list[dict]
         raise ValueError("state needs a complete export with resurrection tracking")
     identity = result["identity"]
     if (
-        game["replay"] != result["game"]
+        game["replay"] != replay_name(game_path.resolve())
+        or result["game"] not in (path.parent.name, game["replay"])
+        or identity["side"] not in GAMES
+        or path.parent.name != f"{identity['seed']:03d}-{identity['side']}"
         or game["map"] != result["map"]
         or game["game"] != identity["game"]
         or identity["map"] != result["map"]
@@ -74,6 +78,7 @@ def game_start_rows(path: Path, result: dict, kinds: pl.DataFrame) -> list[dict]
             or not state["ai"]
             or row["map"] != result["map"]
             or row["seed"] != result["seed"]
+            or row["game"] != identity["side"]
             or row["faction"].lower() != state["side"].lower()
             or row["ally_team"] != state["ally_team"]
             or not row["position"]
@@ -199,6 +204,12 @@ def load_report(runs: list[Path], data_dir: Path) -> dict:
                 result = json.loads(path.read_text(encoding="utf-8"))
                 if not result["ok"]:
                     raise ValueError("evaluation game failed")
+                # A plain run can also be scored one map directory at a time.
+                if result["game"] not in (
+                    path.parent.relative_to(directory).as_posix(),
+                    replay_name(table_path(resolved.parent / "state", "game")),
+                ):
+                    raise ValueError("result identifies a different game directory")
                 identity = result["identity"]
                 if not identity["settings"]["Reason8Events"]:
                     raise ValueError("life events were disabled")
