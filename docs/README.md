@@ -172,6 +172,8 @@ How to run things:
 
 - [`workflows.md`](reference/workflows.md): which commands to run, in which
   order, for each usual task.
+- [`shipped-models.md`](reference/shipped-models.md) lists the model choices
+  for a release and how to override them for a test.
 - [`machines.md`](reference/machines.md): how to split training, headless
   re-simulation and evaluations across the two GPU hosts without wasting
   compute.

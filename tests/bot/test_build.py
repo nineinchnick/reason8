@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from reason8.bot import build
+from reason8 import cli
+from reason8.bot import build, shipped_models
 from reason8.bot import library as native
 from reason8.game import maps
 from reason8.game import package as game_package
@@ -397,6 +398,99 @@ def test_assemble_with_a_policy(tmp_path):
         build.assemble(**(make_inputs(tmp_path / "none", stock_hash) | {"policy": None}))
 
 
+def test_build_uses_shipped_models_outside_checkout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    models = shipped_models.load_shipped_models()
+    policy = tmp_path / "models" / f"{models.policy}.r8onnx"
+    policy.parent.mkdir()
+    policy.touch()
+    args = cli.make_parser().parse_args(
+        ["bot", "build", "--data-dir", "bar", "--game", "test", "--skirmish-dir", "ai"]
+    )
+    assert build.find_policy(args.policy) == policy
+    assert build.find_army_model(args.army_model) is None
+    assert build.find_army_general(args.army_general) is None
+
+
+def test_candidate_overrides_leave_shipped_models_unchanged(tmp_path, monkeypatch):
+    manifest = tmp_path / "shipped_models.toml"
+    manifest.write_text(
+        'format = "reason8.shipped-models/1"\n'
+        'policy = "release"\n'
+        'army_model = "responder"\n'
+        'army_general = "general"\n'
+    )
+    monkeypatch.setattr(shipped_models, "MANIFEST", manifest)
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    local_general = tmp_path / "general"
+    local_general.mkdir()
+    (local_general / "manifest.json").touch()
+    models = tmp_path / "models"
+    general = models / "general"
+    general.mkdir(parents=True)
+    (general / "manifest.json").touch()
+    responder = models / "responder.r8army"
+    responder.touch()
+    candidate = models / "candidate.r8onnx"
+    candidate.touch()
+
+    command = ["bot", "build", "--data-dir", "bar", "--game", "test", "--skirmish-dir", "ai"]
+    args = cli.make_parser().parse_args(
+        [*command, "--policy", str(candidate), "--army-model", "none", "--army-general", "none"]
+    )
+    assert build.find_policy(args.policy) == candidate
+    assert build.find_army_model(args.army_model) is None
+    assert build.find_army_general(args.army_general) is None
+
+    explicit = cli.make_parser().parse_args(
+        [*command, "--army-model", str(responder), "--army-general", "general"]
+    )
+    assert build.find_army_model(explicit.army_model) == responder
+    assert build.find_army_general(explicit.army_general) == local_general
+
+    defaults = cli.make_parser().parse_args(command)
+    assert defaults.policy == "release"
+    assert build.find_army_model(defaults.army_model) == responder
+    assert build.find_army_general(defaults.army_general) == general
+    assert build.find_army_model(None) == responder
+    assert build.find_army_general(None) == general
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("format", "reason8.shipped-models/2", "expected format"),
+        ("policy", "none", "policy is required"),
+        ("policy", "../candidate", "model name for policy"),
+        ("policy", "candidate.r8onnx", "without the suffix"),
+        ("army_model", False, "model name for army_model"),
+        ("army_general", None, "model name for army_general"),
+        ("typo", "none", "unknown keys"),
+    ],
+)
+def test_invalid_shipped_models_stop_the_build(tmp_path, monkeypatch, key, value, message):
+    manifest = tmp_path / "shipped_models.toml"
+    settings = {
+        "format": "reason8.shipped-models/1",
+        "policy": "release",
+        "army_model": "none",
+        "army_general": "none",
+    }
+    settings[key] = value
+    manifest.write_text(
+        "".join(
+            f"{name} = {json.dumps(choice)}\n"
+            for name, choice in settings.items()
+            if choice is not None
+        )
+    )
+    monkeypatch.setattr(shipped_models, "MANIFEST", manifest)
+    with pytest.raises(SystemExit, match=message):
+        shipped_models.load_shipped_models()
+
+
 def test_find_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     with pytest.raises(SystemExit, match="no policy"):
@@ -409,7 +503,7 @@ def test_find_policy(tmp_path, monkeypatch):
     policy = tmp_path / "models" / "neural_policy_v9.r8onnx"
     policy.write_bytes(b"R8ONNX01")
     assert build.find_policy("neural_policy_v9") == policy.resolve()
-    default = tmp_path / "models" / f"{build.DEFAULT_POLICY}.r8onnx"
+    default = tmp_path / "models" / f"{shipped_models.load_shipped_models().policy}.r8onnx"
     default.write_bytes(b"R8ONNX01")
     assert build.find_policy(None) == default.resolve()
     assert build.find_policy(str(policy)) == policy.resolve()

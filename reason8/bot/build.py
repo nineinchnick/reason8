@@ -38,8 +38,7 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      says how much of the army each area of the map holds, its unit classes
      and the maps' metal spots.
   6. the neural policy (--policy: a file of `reason8 policy export`, or its
-     name in the data directory's models/, by default
-     neural_policy_v4_attention_stage2_opt1_v4), copied to reason8/policy.r8onnx: our
+     name in the data directory's models/), copied to reason8/policy.r8onnx: our
      library plays it via ONNX Runtime. It is required; it is made from private
      data and never committed, so `reason8 policy train` and
      `reason8 policy export` make it first. `--limits-only` installs none, so
@@ -47,6 +46,8 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      script/<profile>/reason8/live_state.as is generated for the library: it
      reads the live state from ours, and says "unknown" (-1) with the stock one.
 
+reason8/bot/shipped_models.toml selects the models unless you override them
+with --policy, --army-model or --army-general (docs/reference/shipped-models.md).
 The model files go only into the AI folder, not into reason8_build.json, which
 records their names, sizes and SHA-256.
 
@@ -72,6 +73,12 @@ from pathlib import Path
 
 from reason8.bot import library as native
 from reason8.bot.factory_counts import counts_text
+from reason8.bot.shipped_models import (
+    ARMY_MODEL_SUFFIX,
+    NO_MODEL,
+    POLICY_SUFFIX,
+    load_shipped_models,
+)
 from reason8.game.maps import MapMetadata, load_map_list
 from reason8.game.package import find_game_package, read_package
 from reason8.headless.run import find_engine
@@ -95,21 +102,12 @@ POLICY = "reason8/policy.r8onnx"  # ONNX Runtime neural policy bundle
 CHEATING_MARKER = "reason8/honours_cheating"
 # around the AI options that only BARbLimited's menu has, in ai/Reason8/AIOptions.lua
 LIMITS_ONLY_OPTIONS = ("\t-- BARbLimited only: begin\n", "\t-- BARbLimited only: end\n")
-# in <REASON8_DATA_DIR>/models/: the policy the bot plays, required for a build. It is made
-# from players' data and not published: `reason8 policy train` trains it and
-# `reason8 policy export` writes this file (docs/reference/workflows.md)
-DEFAULT_POLICY = "neural_policy_v4_attention_stage2_opt1_v4"
-POLICY_SUFFIX = ".r8onnx"
 ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0006)
-# none by default: BARb's military manager keeps the army until the army model plays better
-DEFAULT_ARMY_MODEL = "none"
-ARMY_MODEL_SUFFIX = ".r8army"
 ARMY_GENERAL_MANIFEST = "manifest.json"
 # the test vectors stay out of the AI folder: only the build's checks read them
 ARMY_GENERAL_VECTORS = "vectors"
 ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/army-general-file.md)
 ARMY_GENERAL_FORMAT = "reason8.army-general/3"
-NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
 
@@ -533,10 +531,9 @@ def model_files(manifest: Mapping, key: str = "") -> list[Mapping]:
 
 def find_policy(choice: str | None) -> Path:
     """The neural policy to install: a file, or a name in the data directory's models/
-    (``neural_policy_v4_attention_stage2_opt1_v4`` finds
-    ``models/neural_policy_v4_attention_stage2_opt1_v4.r8onnx``).
+    (``my_policy`` finds ``models/my_policy.r8onnx``).
     The policy, the default one too, must exist: a bot without it does not play."""
-    choice = choice or DEFAULT_POLICY
+    choice = choice or load_shipped_models().policy
     path = Path(choice)
     if path.suffix != POLICY_SUFFIX:
         path = data_dir() / "models" / f"{choice}{POLICY_SUFFIX}"
@@ -548,8 +545,8 @@ def find_policy(choice: str | None) -> Path:
 def find_army_model(choice: str | None) -> Path | None:
     """The army model to install: a file, or a name in the data directory's models/
     (``army_v6`` finds ``models/army_v6.r8army``). None when the choice is
-    `NO_MODEL`, the default."""
-    choice = choice or DEFAULT_ARMY_MODEL
+    `NO_MODEL`."""
+    choice = choice or load_shipped_models().army_model
     if choice == NO_MODEL:
         return None
     path = Path(choice)
@@ -563,8 +560,10 @@ def find_army_model(choice: str | None) -> Path | None:
 def find_army_general(choice: str | None) -> Path | None:
     """The army's general to install: a folder, or a name in the data directory's models/
     (``army_general_v4`` finds ``models/army_general_v4/``). None when the choice is
-    `NO_MODEL`, the default."""
-    if choice is None or choice == NO_MODEL:
+    `NO_MODEL`."""
+    if choice is None:
+        choice = _shipped_general_choice(load_shipped_models().army_general)
+    if choice == NO_MODEL:
         return None
     path = Path(choice)
     if not path.is_dir():
@@ -572,6 +571,13 @@ def find_army_general(choice: str | None) -> Path | None:
     if (path / ARMY_GENERAL_MANIFEST).is_file():
         return path.resolve()
     raise SystemExit(f"no army general at {path}")
+
+
+def _shipped_general_choice(name: str) -> str:
+    # Only an explicit --army-general may select a folder in the working directory.
+    if name == NO_MODEL:
+        return NO_MODEL
+    return str((data_dir() / "models" / name).absolute())
 
 
 def build(args: argparse.Namespace) -> dict:
@@ -621,6 +627,7 @@ def build(args: argparse.Namespace) -> dict:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    models = load_shipped_models()
     parser.add_argument(
         "--data-dir", required=True, help="content dir: engine/ pool/ packages/ rapid/"
     )
@@ -650,24 +657,24 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--short-name", help="install the AI under this short name")
     parser.add_argument(
         "--policy",
-        default=DEFAULT_POLICY,
+        default=models.policy,
         help="the neural policy the bot plays, required: a name in <data dir>/models/ "
-        f"(default {DEFAULT_POLICY}) or a .r8onnx file, written by `reason8 policy "
+        "(default %(default)s) or a .r8onnx file, written by `reason8 policy "
         "export` (--limits-only needs none)",
     )
     parser.add_argument(
         "--army-model",
-        default=DEFAULT_ARMY_MODEL,
+        default=models.army_model,
         help="the army model, which answers threats with the army: a name in "
         "<data dir>/models/ (army_v6 finds its .r8army file) or a .r8army file; "
-        f"default '{NO_MODEL}': BARb's military manager keeps the army",
+        f"'{NO_MODEL}' disables it (default '%(default)s')",
     )
     parser.add_argument(
         "--army-general",
-        default=NO_MODEL,
+        default=_shipped_general_choice(models.army_general),
         help="the army's general: a name in <data dir>/models/ (army_general_v4 finds its "
         "folder) or a folder written by `python -m tools.export_army_general`; "
-        f"default '{NO_MODEL}'",
+        f"'{NO_MODEL}' disables it (default '{models.army_general}')",
     )
     parser.add_argument(
         "--allow-base-drift",
