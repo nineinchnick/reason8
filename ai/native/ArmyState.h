@@ -275,6 +275,51 @@ private:
 	int nextId = 0;
 };
 
+/* The weapon the engine names for a unit a builder reclaimed
+ * (CSolidObject::DAMAGE_RECLAIMED, negated). */
+constexpr int RECLAIMED_WEAPON = -12;
+
+/* How a unit of the team was damaged or destroyed, as the engine tells an AI: it
+ * names the attacker only when the team has it in sight or on radar. */
+struct Harm {
+	bool attackerNamed = false;
+	bool attackerAlly = false;  // the team's own or an ally's, when named
+	int weaponDefId = -1;       // below zero: no weapon (a crash, a reclaim, water)
+	bool explosion = false;     // a unit's death or self-destruct explosion
+};
+
+/* Whether damage is an enemy's hit as the state export writes hits. The export
+ * names every attacker, in the team's sight or not. An explosion's attacker is
+ * the exploding unit, which the game no longer names once it is gone: the
+ * export wrote no destroyer for any unit a chain of a team's own exploding
+ * buildings destroyed. So an unnamed weapon is an enemy's out of sight unless
+ * it is a death or self-destruct explosion. (The export puts such damage to a
+ * unit's last enemy attacker, whose team has hit the unit already, so no hit is
+ * added, though the team's damage sums grow.) */
+inline bool EnemyHit(const Harm& harm)
+{
+	if (harm.attackerNamed) {
+		return !harm.attackerAlly;
+	}
+	return harm.weaponDefId >= 0 && !harm.explosion;
+}
+
+/* Whether a destroyed unit of the team was lost to the enemy as the army table
+ * counts it (reason8.analysis.army.hurt_events and lost_to_the_enemy): never
+ * when reclaimed; when its destroyer is named, by whose it is; when an unnamed
+ * weapon is an enemy's (EnemyHit); otherwise when an enemy hurt it within
+ * HIT_BEFORE (`hurtBefore`). */
+inline bool LostToTheEnemy(const Harm& harm, bool hurtBefore)
+{
+	if (harm.weaponDefId == RECLAIMED_WEAPON) {
+		return false;
+	}
+	if (harm.attackerNamed) {
+		return !harm.attackerAlly;
+	}
+	return EnemyHit(harm) || hurtBefore;
+}
+
 /* A unit of the team hurt by an enemy (reason8.analysis.army.hurt_events). */
 struct HurtEvent {
 	enum How { HIT, DAMAGED, LOST };

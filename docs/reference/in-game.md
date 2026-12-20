@@ -1412,6 +1412,17 @@ The mark stays through the aircraft's own death sequence after it hits the
 ground, so the library may count it for those few frames after the training
 stopped.
 
+A unit an enemy builder reclaimed is no loss. The state export names every
+destroyer, seen by the team or not. An explosion's destroyer is the exploding
+unit, which the game no longer names once it is gone, so the export names none
+for a chain of the team's own exploding buildings. The library therefore takes
+an unnamed weapon for an enemy out of sight, unless it is a death or
+self-destruct explosion: such a chain loses a unit only after an enemy hurt it
+in the 30 seconds before. Some cases still differ. The export can name an
+enemy whose own death explosion hurt the team, where the library is told of no
+attacker. A shell whose shooter died before it landed has no destroyer in the
+export, but counts as an unseen enemy's in the library.
+
 BAR makes some units neutral that the team still sees: a nanoframe until 5% of
 its build, an aircraft while its plant builds it, a crashing aircraft and
 walls. The engine's enemy list leaves them out, so the general also reads the

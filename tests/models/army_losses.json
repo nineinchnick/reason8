@@ -1,0 +1,89 @@
+{
+  "comment": "When a unit of the team counts as lost to the enemy: in the army table (reason8.analysis.army.hurt_events from the state export, which names every destroyer) and in the library (ArmyState.h LostToTheEnemy, from what the game tells an AI, which names a destroyer only in the team's sight or on radar). destroyer: enemy_in_sight, enemy_out_of_sight, teammate or none (the game names it to the library only in sight). weapon: weapon, explosion (a unit's death or self-destruct explosion), reclaim or crash. hit_seconds_before: when an enemy last hurt the unit, or null.",
+  "examples": [
+    {
+      "name": "destroyed by an enemy in sight",
+      "destroyer": "enemy_in_sight",
+      "weapon": "weapon",
+      "hit_seconds_before": null,
+      "lost": true
+    },
+    {
+      "name": "destroyed by an enemy the team cannot see",
+      "destroyer": "enemy_out_of_sight",
+      "weapon": "weapon",
+      "hit_seconds_before": null,
+      "lost": true
+    },
+    {
+      "name": "reclaimed by an enemy builder",
+      "destroyer": "enemy_in_sight",
+      "weapon": "reclaim",
+      "hit_seconds_before": null,
+      "lost": false
+    },
+    {
+      "name": "reclaimed by an enemy builder after an enemy hit",
+      "destroyer": "enemy_in_sight",
+      "weapon": "reclaim",
+      "hit_seconds_before": 10,
+      "lost": false
+    },
+    {
+      "name": "blown up in a chain of the team's own explosions",
+      "destroyer": "none",
+      "weapon": "explosion",
+      "hit_seconds_before": null,
+      "lost": false
+    },
+    {
+      "name": "blown up 10 s after an enemy hit",
+      "destroyer": "none",
+      "weapon": "explosion",
+      "hit_seconds_before": 10,
+      "lost": true
+    },
+    {
+      "name": "blown up 30 s after an enemy hit",
+      "destroyer": "none",
+      "weapon": "explosion",
+      "hit_seconds_before": 30,
+      "lost": true
+    },
+    {
+      "name": "blown up 40 s after an enemy hit",
+      "destroyer": "none",
+      "weapon": "explosion",
+      "hit_seconds_before": 40,
+      "lost": false
+    },
+    {
+      "name": "an aircraft crashed after an enemy hit",
+      "destroyer": "none",
+      "weapon": "crash",
+      "hit_seconds_before": 5,
+      "lost": true
+    },
+    {
+      "name": "destroyed by a teammate after an enemy hit",
+      "destroyer": "teammate",
+      "weapon": "weapon",
+      "hit_seconds_before": 5,
+      "lost": false
+    },
+    {
+      "name": "blown up by a teammate's explosion the game names, after an enemy hit",
+      "destroyer": "teammate",
+      "weapon": "explosion",
+      "hit_seconds_before": 5,
+      "lost": false
+    },
+    {
+      "name": "blown up by an enemy's explosion in sight",
+      "destroyer": "enemy_in_sight",
+      "weapon": "explosion",
+      "hit_seconds_before": null,
+      "lost": true
+    }
+  ]
+}
