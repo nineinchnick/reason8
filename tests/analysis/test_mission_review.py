@@ -114,7 +114,8 @@ def test_sight_and_orders_follow_ownership_across_a_transfer():
             create table sight as select 42 as match_id,7 as unit_id,0 as ally_team,
                 'radar' as sense,61 as from_frame,70 as until_frame;
             create table steps as select 42 as match_id, 0 as player_slot,
-                frame, frame as step_index, 'ATTACK' as command, null as target_unit,
+                frame, frame as step_index, 0 as group_id, 'enemy' as target_side,
+                'ATTACK' as command, null as target_unit,
                 null as target_def, 20 as point_x, 30 as point_z, false as shift,
                 [7] as unit_ids, origin from (values (29,'clicked'),(40,'clicked'),
                 (41,'widget'),(60,'clicked')) t(frame,origin);
@@ -129,6 +130,7 @@ def test_sight_and_orders_follow_ownership_across_a_transfer():
                 created_frame int,destroyed_frame int,x int,z int);
         """)
         db.execute((review.HERE / "clip.sql").read_text())
+        db.execute((review.HERE / "guesses.sql").read_text())
         assert db.sql("select record.key from vision").fetchall() == [("7@60",)]
         assert db.sql("select record.frame,record.units from orders").fetchall() == [(40, ["7@0"])]
         assert db.sql("select record.kind from guesses").fetchall() == [("Bombing",)]
@@ -191,3 +193,56 @@ def test_new_post_review_context_preserves_reference_and_pairing_ids(tmp_path, m
     for name in ("referenceId", "bundleId"):
         tag = f'const {name} = "'
         assert original.split(tag)[1].split('"')[0] == updated.split(tag)[1].split('"')[0]
+
+
+def test_raid_follows_the_group_through_retargets_and_losses_but_not_other_orders():
+    with duckdb.connect() as db:
+        db.execute("""
+            create macro last_tick() as 300;
+            create table types as select 'mex' as unit_def, true as extractor;
+            create table commands as
+            select *,frame as step_index,'scout' as class,null::varchar as detail from (values
+                (0,10,'MOVE','a',110,null,null),
+                (0,10,'MOVE','b',120,null,null),
+                (1,20,'MOVE','c',310,null,null),
+                (0,30,'ATTACK','a',110,'mex','enemy'),
+                (0,30,'ATTACK','b',120,'mex','enemy'),
+                (1,40,'ATTACK','c',310,'mex','enemy'),
+                (0,50,'MOVE','a',110,null,null),
+                (0,50,'MOVE','b',120,null,null),
+                (0,70,'ATTACK','b',120,'mex','enemy'),
+                (1,80,'STOP','c',310,null,null),
+                (1,85,'MOVE','c',310,null,null),
+                (1,90,'UNIT_SET_TARGET','c',310,'mex','enemy'),
+                (0,115,'MOVE','b',120,null,null),
+                (1,130,'MOVE','d',160,null,null),
+                (1,140,'ATTACK','d',160,'mex','ally'),
+                (2,145,'MOVE','e',200,null,null),
+                (2,150,'ATTACK','e',200,'mex','enemy'),
+                (3,170,'GUARD','e',200,null,null)
+            ) c(group_id,frame,command,key,until_frame,target_def,target_side)
+        """)
+        db.execute((review.HERE / "guesses.sql").read_text())
+        assert db.sql("select record from guesses order by record.start").fetchall() == [
+            (dict(kind="Raid", start=10, end=120, units=["a", "b"]),),
+            (dict(kind="Raid", start=20, end=40, units=["c"]),),
+            (dict(kind="Raid", start=85, end=90, units=["c"]),),
+            (dict(kind="Raid", start=145, end=150, units=["e"]),),
+        ]
+
+
+def test_preloaded_reviews_need_the_same_evidence_and_keep_the_original_guesses_out(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(review, "relief", lambda _: None)
+    output = tmp_path / "example.html"
+    clips = [dict(map="Example", guesses=[])]
+    review.write_review(output, clips)
+    reference = output.read_text().split('const referenceId = "')[1].split('"')[0]
+    saved = dict(referenceId=reference, bundleId="old", reviews=[], windows=["private"])
+    review.write_review(output, clips, saved_review=saved)
+    encoded = output.read_text().split('type="application/octet-stream">')[1].split("</script>")[0]
+    bundle = json.loads(gzip.decompress(base64.b64decode(encoded)))
+    assert bundle["savedReview"] == dict(referenceId=reference, bundleId="old", reviews=[])
+    with pytest.raises(ValueError, match="different replay clips"):
+        review.write_review(output, [dict(map="Elsewhere")], saved_review=saved)

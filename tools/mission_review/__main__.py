@@ -46,6 +46,9 @@ def main():
     parser.add_argument(
         "--predictions", type=Path, help="replace built-in guesses with a JSON list"
     )
+    parser.add_argument(
+        "--reference", type=Path, help="include an exported review of the same clips"
+    )
     args = parser.parse_args()
     use_shared_cache()
     with duckdb.connect(config={"threads": 4, "memory_limit": "4GB"}) as db:
@@ -71,7 +74,8 @@ def main():
         milestones = read_milestones(db, windows, directory=args.objectives)
     if args.predictions:
         replace_predictions(clips, json.loads(args.predictions.read_text()))
-    write_review(args.output, clips, milestones=milestones)
+    reference = json.loads(args.reference.read_text()) if args.reference else None
+    write_review(args.output, clips, milestones=milestones, saved_review=reference)
 
 
 def use_shared_cache():
@@ -153,6 +157,7 @@ def read_clip(db, window):
         if name != "sample":
             db.execute(f"set variable clip_{name}=?", [value])
     db.execute((HERE / "clip.sql").read_text())
+    db.execute((HERE / "guesses.sql").read_text())
     dimensions = db.execute("select map_x,map_z from game").fetchall()[0]
     if not db.execute("select count(*) from sides where team=?", [window.team]).fetchall()[0][0]:
         raise ValueError(f"Unknown player: {window}")
@@ -228,7 +233,7 @@ def replace_predictions(clips, predictions):
         clip["guesses"].append({key: prediction[key] for key in ("kind", "start", "end", "units")})
 
 
-def write_review(path, clips, *, milestones=None):
+def write_review(path, clips, *, milestones=None, saved_review=None):
     terrain = {name: relief(name) for name in sorted({c["map"] for c in clips})}
     bundle = dict(clips=clips, terrain=terrain, fps=GAME_SPEED)
     # Post-review context must not invalidate existing blind reviews or their pairings.
@@ -236,6 +241,13 @@ def write_review(path, clips, *, milestones=None):
     bundle["milestones"] = milestones if milestones is not None else [None] * len(clips)
     reference = [{k: v for k, v in c.items() if k != "guesses"} for c in clips]
     reference_id = hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest()
+    if saved_review is not None:
+        if saved_review["referenceId"] != reference_id:
+            raise ValueError("This review belongs to different replay clips.")
+        bundle["savedReview"] = {
+            key: saved_review[key] for key in ("referenceId", "bundleId", "reviews")
+        }
+        bundle["reviewKey"] = hashlib.sha256(encode(bundle["savedReview"])).hexdigest()
     html = (HERE / "review.html").read_text().replace("REFERENCE_ID", reference_id)
     html = html.replace(
         "/* SCRIPT */",

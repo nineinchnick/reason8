@@ -2,6 +2,8 @@
 /data/
 /review.html
 /raid.html
+/raid-comparison.html
+/next-missions.html
 *.sdfz
 *.parquet
 *.csv.gz
