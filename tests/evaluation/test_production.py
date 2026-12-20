@@ -1,7 +1,10 @@
+import json
+
 import polars as pl
 import pytest
 
 from reason8.bot.game import FRAMES_PER_MINUTE
+from reason8.evaluation import production
 from reason8.evaluation.production import (
     AIS,
     METRICS,
@@ -128,15 +131,16 @@ def test_report_sums_matched_starts_and_preserves_a_zero_denominator():
         match_starts(rows)
 
 
-def test_standing_metal_counts_finished_buildings_from_life_events(tmp_path):
-    result_path = tmp_path / "result.json"
+def _save_game(game_dir, *, game_name, replay):
+    game_dir.mkdir(parents=True)
     result = {
-        "game": "map/001-a",
+        "game": game_name,
         "map": "Map",
         "seed": 1,
-        "identity": {"game": "BAR", "map": "Map", "seed": 1, "ais": list(AIS)},
+        "identity": {"game": "BAR", "map": "Map", "seed": 1, "side": "a", "ais": list(AIS)},
         "teams": [
             {
+                "game": "a",
                 "team": 0,
                 "ally_team": 0,
                 "map": "Map",
@@ -149,7 +153,7 @@ def test_standing_metal_counts_finished_buildings_from_life_events(tmp_path):
     }
     game = pl.DataFrame(
         {
-            "replay": ["map/001-a"],
+            "replay": [replay],
             "map": ["Map"],
             "game": ["BAR"],
             "last_frame": [20 * FRAMES_PER_MINUTE],
@@ -158,11 +162,11 @@ def test_standing_metal_counts_finished_buildings_from_life_events(tmp_path):
             "teams": [[{"team": 0, "ai": True, "ally_team": 0, "side": "armada", "gaia": False}]],
         }
     )
-    game.write_parquet(tmp_path / "state.game.parquet")
+    game.write_parquet(game_dir / "state.game.parquet")
     resources = pl.DataFrame({"team": [0, 0], "frame": [10, 20]}).with_columns(
         pl.col("frame") * FRAMES_PER_MINUTE
     )
-    resources.write_parquet(tmp_path / "state.resources.parquet")
+    resources.write_parquet(game_dir / "state.resources.parquet")
     events = pl.DataFrame(
         [
             (0, "created", 1, "commander", None),
@@ -182,7 +186,7 @@ def test_standing_metal_counts_finished_buildings_from_life_events(tmp_path):
         pl.lit(None, pl.Int64).alias("from_team"),
         pl.lit(None, pl.Int64).alias("resurrected_from"),
     )
-    events.write_parquet(tmp_path / "state.events.parquet")
+    events.write_parquet(game_dir / "state.events.parquet")
     kinds = pl.DataFrame(
         {
             "unit_def": ["commander", "plant", "tank"],
@@ -191,16 +195,95 @@ def test_standing_metal_counts_finished_buildings_from_life_events(tmp_path):
             "commander": [True, False, False],
         }
     )
+    return result, game, resources, kinds
+
+
+@pytest.mark.parametrize(
+    ("game_name", "replay"),
+    [("map/001-a", "map/001-a"), ("001-a", "main/001-a"), ("001-a", "candidate/001-a")],
+)
+def test_standing_metal_counts_finished_buildings_from_life_events(tmp_path, game_name, replay):
+    game_dir = tmp_path / replay
+    result_path = game_dir / "result.json"
+    result, game, resources, kinds = _save_game(game_dir, game_name=game_name, replay=replay)
     (row,) = game_start_rows(result_path, result, kinds)
     assert row["standing_10"] == 300
     assert row["produced_5"] == 0
     assert row["produced_20"] == 50
 
-    resources.head(1).write_parquet(tmp_path / "state.resources.parquet")
+    resources.head(1).write_parquet(game_dir / "state.resources.parquet")
     with pytest.raises(ValueError, match="missing team measurements at 20:00"):
         game_start_rows(result_path, result, kinds)
     game.with_columns(pl.lit(10 * FRAMES_PER_MINUTE).alias("last_frame")).write_parquet(
-        tmp_path / "state.game.parquet"
+        game_dir / "state.game.parquet"
     )
     with pytest.raises(ValueError, match="state ends before 20:00"):
         game_start_rows(result_path, result, kinds)
+
+
+@pytest.mark.parametrize(
+    ("replay", "game", "side", "map_name"),
+    [
+        ("candidate/001-a", "001-a", "a", "Map"),
+        ("candidate/001-a", "candidate/001-a", "a", "Map"),
+        ("other/main/001-a", "001-a", "a", "Map"),
+        ("main/002-a", "001-a", "a", "Map"),
+        ("main/001-b", "001-a", "a", "Map"),
+        ("main/001-a", "002-a", "a", "Map"),
+        ("main/001-a", "001-a", "b", "Map"),
+        ("main/001-a", "001-a", "a", "Other"),
+    ],
+)
+def test_production_rejects_mismatched_game_identity(tmp_path, replay, game, side, map_name):
+    game_dir = tmp_path / "main" / "001-a"
+    result, _, _, kinds = _save_game(game_dir, game_name=game, replay=replay)
+    result["identity"]["side"] = side
+    result["identity"]["map"] = map_name
+    with pytest.raises(ValueError, match="state and result identify different games"):
+        game_start_rows(game_dir / "result.json", result, kinds)
+
+
+@pytest.mark.parametrize(
+    ("directory", "prefix", "saved_arm"),
+    [("main", "", "main"), ("map", "map/", "map"), ("main", "", "candidate")],
+)
+def test_score_selected_map_or_link_to_paired_run(
+    tmp_path, monkeypatch, directory, prefix, saved_arm
+):
+    run = tmp_path / directory
+    package = tmp_path / "package"
+    package.write_bytes(b"fixture")
+    monkeypatch.setattr(production, "find_game_package", lambda *_: package)
+    monkeypatch.setattr(production, "game_unit_defs", lambda *_: {})
+    for side in ("a", "b"):
+        name = f"001-{side}"
+        folder = run / name
+        result, _, _, kinds = _save_game(
+            folder, game_name=prefix + name, replay=f"{saved_arm}/{name}"
+        )
+        result["ok"] = True
+        result["identity"].update(
+            settings={"Reason8Events": True},
+            options=[{}, {}],
+            side=side,
+            game_package_sha256=production._sha256(package),
+            engine_sha256="engine",
+            map_sha256="map",
+            widget_sha256="widget",
+            deathmode="com",
+            bots={},
+        )
+        if side == "b":
+            result["identity"]["ais"].reverse()
+            result["teams"][0].update(game=side, ai="BARb")
+        (folder / "result.json").write_text(json.dumps(result))
+    monkeypatch.setattr(production, "kinds_table", lambda _: kinds)
+    latest = tmp_path / "latest"
+    latest.symlink_to(run, target_is_directory=True)
+    if saved_arm != directory:
+        with pytest.raises(ValueError, match="state and result identify different games"):
+            production.load_report([latest], tmp_path)
+        return
+    for target in (run, latest):
+        report = production.load_report([target], tmp_path)
+        assert report["combined"]["overall"]["standing_10"]["ratio"] == 1
