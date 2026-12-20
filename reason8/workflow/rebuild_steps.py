@@ -139,7 +139,7 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
                 "state": (decision_table.state_dir(),),
             },
             fingerprints=lambda: rebuild.army_inputs(outputs["policy"], classes),
-            in_the_way=lambda: _classes_problem(outputs),
+            in_the_way=lambda: classes_problem(outputs),
         ),
         Step(
             name="army samples",
@@ -170,16 +170,23 @@ def command(args: argparse.Namespace) -> tuple[str, ...]:
     ]
     if args.inputs is not None:
         options.append(f"--inputs={args.inputs.absolute()}")
-    if args.only is not None:
+    if getattr(args, "candidate", None):
+        options.append("--only=policy")
+    elif args.only is not None:
         options.append(f"--only={args.only}")
     return ("context", "rebuild", *options)
 
 
-def _classes_problem(outputs: dict[str, Path]) -> Decision | None:
+def classes_problem(outputs: dict[str, Path]) -> Decision | None:
     """What stops the army table at its unit classes, which the rebuild prepares before it
     compares the table's record (`reason8.analysis.army.prepare_classes`)."""
     classes = clean.default_unit_classes()
     if classes.is_file():
+        # A first build has no vocabulary to check until the policy table exists.
+        if not all(
+            (outputs["policy"] / name).is_file() for name in ("games.parquet", "unit_types.parquet")
+        ):
+            return None
         try:
             army_analysis.check_classes(classes, outputs["policy"], data_dir() / "bar")
         except ValueError as error:
@@ -189,8 +196,8 @@ def _classes_problem(outputs: dict[str, Path]) -> Decision | None:
         return Decision(
             Action.REFUSE, f"{classes.parent / 'parts'}: move the old analysis parts aside"
         )
-    army = outputs["army"]
-    if any(path.exists() for path in (army, _building(army))):
+    army = outputs.get("army")
+    if army is not None and any(path.exists() for path in (army, _building(army))):
         return Decision(
             Action.REFUSE,
             f"{classes} is missing, so the record cannot be compared: make it with "

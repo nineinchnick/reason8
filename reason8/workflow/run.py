@@ -50,7 +50,16 @@ from reason8.jobs import wait as waiting
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root, new_job_id
 from reason8.paths import REPO_ROOT, data_dir
-from reason8.workflow import cache, comparison, plan, rebuild_steps, records, renewals, steps
+from reason8.workflow import (
+    cache,
+    comparison,
+    plan,
+    publication,
+    rebuild_steps,
+    records,
+    renewals,
+    steps,
+)
 from reason8.workflow.plan import Plan
 
 #: The plans a run makes at most: one more after a comparison, one more after the records
@@ -63,6 +72,7 @@ REBUILD_TASK = "tables_and_samples"
 JOB_NAME = "workflow-rebuild"
 #: the same of the job that compares a few games built with changed code
 COMPARE_JOB = "workflow-compare"
+PRODUCT_JOB = "workflow-product-"
 #: Where doit keeps what it ran, beside the plan's cache.
 DOIT_AREA = Path("cache") / "workflow-run"
 #: Memory a queued rebuild asks for besides what `--memory` gives its workers: the
@@ -90,6 +100,12 @@ def run(args: argparse.Namespace) -> int:
                 flush=True,
             )
             return 1
+        # A stopped parent leaves its candidate job in the queue. It still reads
+        # the previous steps, even when the new run only rebuilds samples.
+        if earlier := _unfinished(default_root(), PRODUCT_JOB):
+            print(f"waiting for {earlier.id} before changing its inputs", flush=True)
+            if not waiting.wait(JobQueue(default_root()), earlier.id).done:
+                return 1
         return _rounds(args, area)
 
 
@@ -101,8 +117,27 @@ def _rounds(args: argparse.Namespace, area: Path) -> int:
         print(plan.render(made, seconds=time.monotonic() - started), flush=True)
         if made.failed:
             return 1
+        for step in made.steps:
+            if step.product and made.decisions[step.name].action is records.Action.REUSE:
+                publication.finish_publication(step)
         if made.nothing_to_do:
             return 0
+        if (
+            getattr(args, "candidate", None)
+            and made.decisions["clean games"].action is records.Action.LEFT_OUT
+            and made.decisions["policy"].action is records.Action.REUSE
+        ):
+            from reason8.analysis import army
+
+            if not _earlier_rebuild_ended(args):
+                return 1
+            host = plan._host(args.host)
+            if host and host.name in JobQueue(default_root()).paused_hosts([host]):
+                print(f"{host.name} is paused, leaving unit classes unchanged", flush=True)
+                return 1
+            policy = next(step.output for step in made.steps if step.name == "policy")
+            army.prepare_classes(data_dir(), policy)
+            continue
         if (_renews(made) or _compares(made)) and not _earlier_rebuild_ended(args):
             return 1
         if renew_records(made):
@@ -159,11 +194,16 @@ def run_steps(args: argparse.Namespace, progress: cache.Progress, area: Path, ma
         return False
     tasks: list[dict] = []
     rebuild_task: dict | None = None
+    # The rebuild may have created unit classes. Let clean games recheck
+    # the selection before any candidate starts training on those samples.
+    preparing_inputs = any(
+        not step.product and made.decisions[step.name].builds for step in made.steps
+    )
     for step in made.steps:
-        if not step.tracked:
+        if not step.tracked or (step.product and preparing_inputs):
             continue
         if not step.keeps_record:
-            task = _own_task(step.name, fresh)
+            task = _own_task(step.name, fresh, args)
         elif rebuild_task is not None and tasks[-1] is rebuild_task:
             continue
         elif rebuild_task is not None:
@@ -211,10 +251,10 @@ def _earlier_rebuild_ended(args: argparse.Namespace) -> bool:
     return True
 
 
-def _own_task(name: str, fresh: Callable[[], Plan]) -> dict:
+def _own_task(name: str, fresh: Callable[[], Plan], args: argparse.Namespace) -> dict:
     return {
         "name": name.replace(" ", "_"),
-        "actions": [lambda: run_recorded(name, fresh())],
+        "actions": [lambda: run_recorded(name, fresh(), args)],
         "uptodate": [lambda: not fresh().decisions[name].builds],
     }
 
@@ -253,14 +293,34 @@ def _rebuilds(made: Plan) -> bool:
     return any(made.decisions[step.name].builds for step in made.steps if step.keeps_record)
 
 
-def run_recorded(name: str, made: Plan) -> bool:
+def run_recorded(name: str, made: Plan, args: argparse.Namespace) -> bool:
     """Runs the command of step `name` and records what the step was made from, unless the
     plan made just before refuses."""
     if made.failed:
         print(plan.render(made, seconds=0), flush=True)
         return False
     step = next(step for step in made.steps if step.name == name)
+    if step.product and any(
+        made.decisions[dep].action is not records.Action.REUSE for dep in step.product.depends
+    ):
+        print(f"{name}: prerequisite changed during the run, plan again", flush=True)
+        return False
     inputs = steps.fingerprints_of(step)
+    if step.product:
+        expected = publication.digest(inputs)
+        if args.in_place:
+            return publication.build_and_publish(step, expected)
+        estimate = made.estimates[name]
+        return queue_and_wait(
+            made,
+            PRODUCT_JOB + name,
+            [*step.command, "--expected", expected],
+            None,
+            threads=step.measured.processes or estimate.processes,
+            memory_gb=_with_main_process(estimate),
+            gpu=step.product.gpu,
+            reads=tuple(dep.output for dep in made.steps if dep.name in step.product.depends),
+        )
     steps.forget(step.output)
     if execute(_here(list(step.command))) != 0:
         return False
@@ -316,6 +376,8 @@ def queue_and_wait(
     *,
     threads: int,
     memory_gb: float,
+    gpu: bool = False,
+    reads: tuple[Path, ...] = (),
 ) -> bool:
     """Adds `command` to the job queue as job `name` of this host, on this commit, and waits
     for it to be done, or for `earlier`, the same job an earlier run added; whether it was."""
@@ -333,6 +395,9 @@ def queue_and_wait(
             f"{made.host} is another one: run it there, or here with --in-place",
             flush=True,
         )
+        return False
+    if gpu and not host.gpu:
+        print(f"job {name} requires a GPU on {host.name}", flush=True)
         return False
     if changed := uncommitted():
         print(
@@ -356,8 +421,10 @@ def queue_and_wait(
         id=new_job_id(name, 0, time.time()),
         name=name,
         command=_job_command(command),
+        reads=[str(path.absolute()) for path in reads],
         threads=threads,
         memory_gb=memory_gb,
+        gpu=gpu,
         hosts=[made.host],
         commit=commit(),
         submitted=round(time.time(), 3),
@@ -425,8 +492,8 @@ def _only_run(path: Path) -> Iterator[bool]:
 
 
 def uncommitted() -> list[str]:
-    """The tracked files that differ from the commit a job would run."""
-    status = _git("status", "--porcelain", "--untracked-files=no")
+    """Files present in this checkout that differ from the commit a job would run."""
+    status = _git("status", "--porcelain", "--untracked-files=all")
     return [line[3:] for line in status.splitlines() if line.strip()]
 
 
