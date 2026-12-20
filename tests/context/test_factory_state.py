@@ -212,3 +212,91 @@ def test_factory_idle_intervals_record_whether_an_order_ended_them():
         (10, 2000, 5000, False),  # the game ended
         (11, 1000, 1500, False),  # destroyed
     ]
+
+
+def test_priority_build_finishes_once_while_the_original_order_repeats():
+    events = _events(
+        [
+            (0, "created", 10, "armlab", 0, None, 100.0, 200.0),
+            (10, "finished", 10, "armlab", 0, None, 100.0, 200.0),
+            (25, "created", 101, "armpw", 0, 10, 100.0, 200.0),
+            (100, "finished", 101, "armpw", 0, None, 100.0, 200.0),
+            (120, "created", 102, "armck", 0, 10, 100.0, 200.0),
+            (200, "finished", 102, "armck", 0, None, 100.0, 200.0),
+        ]
+    )
+    orders = _orders([(20, 10, "armpw", 1), (80, 10, "armck", 1), (180, 10, "armpw", -1)])
+    timeline = factory_state.play_back_factories(
+        events,
+        orders.with_columns(alt=pl.col("frame") == 80),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=500,
+        repeats=pl.DataFrame({"frame": [50], "factory": [10], "on": [True]}),
+    )
+    assert timeline.counts_at(0, 110) == (1, 0)
+    assert timeline.counts_at(0, 190) == (1, 0)
+    assert timeline.counts_at(0, 200) == (0, 1)
+
+
+def test_a_pause_survives_an_assisted_finish_and_cancellation_until_the_player_resumes():
+    events = _events(
+        [
+            (0, "created", 10, "armlab", 0, None, 100.0, 200.0),
+            (10, "finished", 10, "armlab", 0, None, 100.0, 200.0),
+            (30, "created", 101, "armpw", 0, 10, 100.0, 200.0),
+            (100, "finished", 101, "armpw", 0, None, 100.0, 200.0),
+            (100, "idle", 10, "armlab", 0, None, 100.0, 200.0),
+        ]
+    )
+    orders = _orders(
+        [(20, 10, "armpw", 1), (50, 10, None, None), (120, 10, "armpw", -1), (200, 10, None, None)]
+    ).with_columns(command=pl.Series([None, "WAIT", None, "WAIT"]))
+    timeline = factory_state.play_back_factories(
+        events, orders, factory_defs={"armlab"}, ally_teams={0: 0}, until_frame=500
+    )
+    assert timeline.counts_at(0, 150) == (1, 0)
+    assert [(s.start_frame, s.end_frame) for s in timeline.idle_intervals] == [(10, 20), (200, 500)]
+
+
+def test_stopping_a_batch_keeps_only_the_front_build_until_a_second_stop():
+    events = _events(
+        [
+            (0, "created", 10, "armlab", 0, None, 100.0, 200.0),
+            (10, "finished", 10, "armlab", 0, None, 100.0, 200.0),
+        ]
+    )
+    orders = _orders(
+        [(20, 10, "armpw", 5), (50, 10, None, None), (100, 10, None, None)]
+    ).with_columns(command=pl.Series([None, "STOP_PRODUCTION", "STOP_PRODUCTION"]))
+    timeline = factory_state.play_back_factories(
+        events, orders, factory_defs={"armlab"}, ally_teams={0: 0}, until_frame=500
+    )
+    assert timeline.counts_at(0, 50) == (1, 0)
+    assert timeline.counts_at(0, 100) == (0, 1)
+
+
+@pytest.mark.parametrize(("cancel_front", "busy"), [(True, False), (False, True)])
+def test_removing_the_front_or_back_copy_distinguishes_a_one_time_insert(cancel_front, busy):
+    events = _events(
+        [
+            (0, "created", 10, "armlab", 0, None, 100.0, 200.0),
+            (10, "finished", 10, "armlab", 0, None, 100.0, 200.0),
+            (80, "created", 101, "armpw", 0, 10, 100.0, 200.0),
+            (100, "finished", 101, "armpw", 0, None, 100.0, 200.0),
+        ]
+    )
+    orders = _orders([(20, 10, "armpw", 1), (50, 10, "armpw", 1), (60, 10, "armpw", -1)])
+    timeline = factory_state.play_back_factories(
+        events,
+        orders.with_columns(
+            insert_position=pl.Series([None, 1, None]),
+            internal=pl.Series([False, True, False]),
+            alt=pl.Series([False, True, cancel_front]),
+        ),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=500,
+        repeats=pl.DataFrame({"frame": [30], "factory": [10], "on": [True]}),
+    )
+    assert timeline.counts_at(0, 100) == (int(busy), int(not busy))

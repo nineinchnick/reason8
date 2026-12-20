@@ -17,12 +17,11 @@ input checks (`reason8.bot.policy_inputs`) match the C++ library with zero drift
   active build.
 
 Factory queues are played back using the engine's finish-based rule: a queued unit stays
-in the factory's queue while under construction and is removed when finished (not when
-started). Idle intervals of finished factories emit ``stay_idle`` checkpoints a second
-after the factory goes idle and every 10 s after, whenever no build order or destruction
-arrives within the next 10 s, deterministically subsampled 1-in-8 with sample weight 8.0:
-the schedule of the idle mobile builders, so that the player looks again at every idle
-builder alike.
+in the factory's queue while under construction. On completion a repeating order
+returns to the back of the queue. Idle intervals of finished factories emit
+``stay_idle`` checkpoints a second after the factory goes idle and every 10 s after,
+whenever no build order or destruction arrives within the next 10 s. Like idle mobile
+builders, factories keep one checkpoint in eight with sample weight 8.0.
 """
 
 from __future__ import annotations
@@ -252,7 +251,8 @@ def play_back_factories(
     `events` is the state-v8 ``events`` table of one game (``frame``, ``kind``,
     ``unit_id``, ``unit_def``, ``team``, ``builder``, ``x``, ``z``).
     `factory_orders` holds the factory build orders (``frame``, ``builder_id``, ``unit``,
-    ``count``; negative ``count`` removes queued units).
+    ``count``; negative ``count`` removes queued units), optionally interleaved with
+    replay controls in command order (`reason8.policy.samples.factory_commands`).
     `factory_defs` names the factory unit definitions (raw or current names).
     `repeats`, if given, holds ``REPEAT`` commands (``frame``, ``factory``, ``on``).
     """
@@ -350,17 +350,14 @@ def play_back_factories(
 
         if kind == "finished":
             factory.finished = True
-            if not factory.is_busy() and factory.idle_since is None:
-                factory.idle_since = frame
         elif kind == "given":
             close_idle(factory, frame)
             if ally_teams.get(old_team) != ally_teams.get(team):
                 factory.queue.clear()
                 factory.active_builds.clear()
                 factory.repeat = False
+                factory.paused = False
             factory.team = team
-            if factory.finished and not factory.is_busy():
-                factory.idle_since = frame
         elif kind == "destroyed":
             close_idle(factory, frame)
             _remove_counts(factory, team_busy, team_idle)
@@ -368,38 +365,35 @@ def play_back_factories(
             record_team(old_team, frame)
             record_factory(factory_id, frame, owner=-1, state=_NOT_COUNTED)
             continue
-        elif kind == "order":
+        elif isinstance(kind, _BuildOrder):
             if count > 0:
                 close_idle(factory, frame, by_order=True)
-                factory.queue[unit_type] += count
-            elif count < 0:
-                factory.queue[unit_type] = max(0, factory.queue[unit_type] + count)
-                if factory.finished and not factory.is_busy() and factory.idle_since is None:
-                    factory.idle_since = frame
+            factory.apply_order(kind, count)
         elif kind == "repeat":
             factory.repeat = count > 0
+        elif kind == "wait":
+            factory.paused = not factory.paused
+            if factory.paused:
+                close_idle(factory, frame)
+        elif kind == "stop_production":
+            factory.stop_production()
         elif kind == "started":
             close_idle(factory, frame, by_order=True)
             factory.active_builds.add(child_id)
         elif kind == "built":
             factory.active_builds.discard(child_id)
-            if not factory.repeat and factory.queue[unit_type] > 0:
-                factory.queue[unit_type] -= 1
-            if factory.finished and not factory.is_busy() and factory.idle_since is None:
-                factory.idle_since = frame
+            factory.finish_unit(unit_type)
         elif kind == "built_destroyed":
             factory.active_builds.discard(child_id)
-            if factory.finished and not factory.is_busy() and factory.idle_since is None:
-                factory.idle_since = frame
-        elif kind == "idle":
-            if not factory.active_builds:
-                factory.queue.clear()
-                factory.repeat = False
-                if factory.finished and factory.idle_since is None:
-                    factory.idle_since = frame
+        elif kind == "idle" and not factory.active_builds:
+            # The engine can report idle while it temporarily removes WAIT
+            # to finish an assisted build. Idle changes neither WAIT nor REPEAT.
+            factory.queue.clear()
 
         now_finished = factory.finished
         now_busy = factory.is_busy()
+        if now_finished and not now_busy and factory.idle_since is None:
+            factory.idle_since = frame
         if old_team == factory.team and was_finished == now_finished and was_busy == now_busy:
             continue
         if was_finished:
@@ -432,6 +426,20 @@ def play_back_factories(
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _BuildOrder:
+    unit_type: str
+    alt: bool
+    internal: bool
+    insert_position: int | None
+
+
+@dataclass(frozen=True)
+class _QueuedUnit:
+    unit_type: str
+    once: bool
+
+
 class _FactoryState:
     __slots__ = (
         "unit_id",
@@ -442,6 +450,7 @@ class _FactoryState:
         "z",
         "finished",
         "repeat",
+        "paused",
         "queue",
         "active_builds",
         "idle_since",
@@ -464,12 +473,56 @@ class _FactoryState:
         self.z = z
         self.finished = False
         self.repeat = False
-        self.queue: Counter[str] = Counter()
+        self.paused = False
+        self.queue: list[_QueuedUnit] = []
         self.active_builds: set[int] = set()
         self.idle_since: int | None = None
 
     def is_busy(self) -> bool:
-        return bool(self.active_builds) or any(count > 0 for count in self.queue.values())
+        return self.paused or bool(self.active_builds or self.queue)
+
+    def apply_order(self, order: _BuildOrder, count: int) -> None:
+        if count < 0:
+            matching = [i for i, unit in enumerate(self.queue) if unit.unit_type == order.unit_type]
+            remove_count = -count
+            removed = matching[:remove_count] if order.alt else matching[-remove_count:]
+            for index in reversed(removed):
+                del self.queue[index]
+            return
+
+        # FactoryCAI inserts an Alt build just behind the current order on
+        # repeat and marks it internal so it runs once. INSERT has its own slot.
+        position = len(self.queue)
+        once = order.internal
+        if order.insert_position is not None:
+            position = order.insert_position
+            if position < 0:
+                position += len(self.queue) + int(self.paused) + 1
+            position = max(0, position - int(self.paused))
+        elif order.alt:
+            position = 1 if self.repeat and not self.paused else 0
+            once = once or self.repeat
+        unit = _QueuedUnit(order.unit_type, once=once)
+        self.queue[position:position] = [unit] * count
+
+    def finish_unit(self, unit_type: str) -> None:
+        # The export names the product that actually finished, even when
+        # replay commands did not reconstruct the front of the queue.
+        for index, unit in enumerate(self.queue):
+            if unit.unit_type != unit_type:
+                continue
+            del self.queue[index]
+            if self.repeat and not unit.once:
+                self.queue.append(unit)
+            return
+
+    def stop_production(self) -> None:
+        # BAR's cmd_factory_stop_production keeps the front build when there
+        # are several. A second stop can then cancel that last build.
+        if len(self.queue) > 1 and not self.paused:
+            del self.queue[1:]
+            return
+        self.queue.clear()
 
 
 def _remove_counts(
@@ -498,15 +551,18 @@ def _cached_metal_costs(content_dir: str, game_version: str) -> dict[str, float]
     return costs
 
 
+type _FactoryEvent = tuple[int, int, str | _BuildOrder, int, int, str, str, int, int, float, float]
+
+
 def _collect_factory_events(
     events: pl.DataFrame,
     factory_orders: pl.DataFrame,
     factory_def_set: set[str],
     repeats: pl.DataFrame | None,
-) -> list[tuple[int, int, str, int, int, str, str, int, int, float, float]]:
+) -> list[_FactoryEvent]:
     """Merge factory life, orders, unit builds, idle lines, and repeats into sorted tuples:
     ``(frame, rank, kind, factory_id, team, unit_def, unit_type, count, child_id, x, z)``."""
-    collected: list[tuple[int, int, str, int, int, str, str, int, int, float, float]] = []
+    collected: list[_FactoryEvent] = []
     live_factory_ids: set[int] = set()
     all_factory_ids: set[int] = set()
 
@@ -652,23 +708,33 @@ def _collect_factory_events(
                     )
 
     if factory_orders.height > 0 and all_factory_ids:
-        for frame, builder_id, unit, count in factory_orders.select(
-            "frame", "builder_id", "unit", "count"
-        ).iter_rows():
-            if builder_id is None or unit is None or count is None:
-                continue
-            fid = int(builder_id)
+        for order in factory_orders.iter_rows(named=True):
+            fid = order["builder_id"]
             if fid not in all_factory_ids:
                 continue
+            command = order.get("command")
+            if command in ("REPEAT", "WAIT", "STOP_PRODUCTION"):
+                kind = command.lower()
+                count = order["on"] if command == "REPEAT" else 0
+            else:
+                count = order["count"]
+                if order["unit"] is None or count is None:
+                    continue
+                kind = _BuildOrder(
+                    unit_type=_type_of(order["unit"]),
+                    alt=bool(order.get("alt")),
+                    internal=bool(order.get("internal")),
+                    insert_position=order.get("insert_position"),
+                )
             collected.append(
                 (
-                    int(frame),
+                    int(order["frame"]),
                     _RANK_ORDER,
-                    "order",
+                    kind,
                     fid,
                     -1,
                     "",
-                    _type_of(str(unit)),
+                    "",
                     int(count),
                     -1,
                     0.0,

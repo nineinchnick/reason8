@@ -14,6 +14,7 @@ from reason8.context.entities import BUILD_SCHEMA
 from reason8.context.table import state_stem
 from reason8.headless import tables
 from reason8.policy import command, looks, memory_views_sql, sample_scalars_sql, samples
+from reason8.replays import tables as replay_tables
 
 
 def test_a_place_is_labelled_with_its_nearest_anchor_and_cell():
@@ -953,3 +954,67 @@ def test_resume_accepts_matching_look_settings_in_a_chunk_or_legacy_manifest(tmp
     samples.check_map_inputs(tmp_path, rows=samples.LOOK_ROWS, look_keep_one_in=3, late_share=0.5)
     with pytest.raises(ValueError, match="fresh output"):
         samples.check_map_inputs(tmp_path, rows=samples.LOOK_ROWS, look_keep_one_in=3)
+
+
+def test_factory_looks_follow_repeat_until_the_player_stops_production(tmp_path):
+    replay = "2026-05-23_05-49-52-536_Supreme Isthmus v2.1_2025.12.05"
+    partition = tmp_path / "date=2026-05-23"
+    partition.mkdir()
+    selections = pl.DataFrame({"replay": [replay], "seq": [1], "player": [0], "units": [[10]]})
+    commands = pl.DataFrame(
+        {
+            "replay": [replay] * 4,
+            "seq": [3, 4, 5, 6],
+            "frame": [20, 260, 275, 300],
+            "player": [0] * 4,
+            "via": ["COMMAND", "COMMAND", "AICOMMAND", "COMMAND"],
+            "units": [[], [], [10], []],
+            "command": ["REPEAT", "STOP_PRODUCTION", "WAIT", "WAIT"],
+            "params": [[1.0], [], [], []],
+            "options": [0] * 4,
+            "inserted": [False] * 4,
+            "insert_position": [None] * 4,
+            "insert_options": [0] * 4,
+        }
+    )
+    files = {}
+    for table, rows in ((replay_tables.SELECTIONS, selections), (replay_tables.COMMANDS, commands)):
+        path = partition / replay_tables.table_name("2026-05-23", table)
+        rows.write_parquet(path)
+        files[table] = [path]
+    source = replay_tables.Source(files=files, stored=frozenset([replay]))
+    orders = pl.DataFrame(
+        {
+            "frame": [20, 400],
+            "seq": [2, 7],
+            "builder_id": [10, 10],
+            "unit": ["armpw", "armck"],
+            "count": [1, 1],
+            "options": [0, 0],
+        }
+    )
+    events = pl.DataFrame(
+        {
+            "frame": [0, 10, 30, 80, 180, 210],
+            "kind": ["created", "finished", "created", "finished", "created", "finished"],
+            "unit_id": [10, 10, 101, 101, 102, 102],
+            "unit_def": ["armlab", "armlab", "armpw", "armpw", "armpw", "armpw"],
+            "builder": [None, None, 10, None, 10, None],
+            "team": [0] * 6,
+        }
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        samples.factory_commands(source, replay, orders),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=500,
+    )
+    assert timeline.counts_at(0, 150) == (1, 0)
+    assert timeline.counts_at(0, 260) == (0, 1)
+    assert timeline.counts_at(0, 275) == (1, 0)
+    found = looks.factory_looks(timeline, replay, looks.LOOK_GRID, keep_one_in=1)
+    assert [(row.frame, row.left, row.ordered_after) for row in found] == [
+        (330, True, None),
+        (360, False, 40),
+    ]

@@ -1500,7 +1500,7 @@ def part_samples(
     orders = policy_scan.filter(pl.col("builder_index") == 0).select(POLICY_COLUMNS).collect()
     factory_orders = (
         policy_scan.filter(pl.col("kind") == "factory")
-        .select("match_id", "player_slot", "frame", "builder_id", "unit", "count")
+        .select("match_id", "player_slot", "frame", "builder_id", "unit", "count", "seq", "options")
         .collect()
     )
     mobile_orders = (
@@ -1581,7 +1581,9 @@ def part_samples(
         )
         timeline = play_back_factories(
             events_df,
-            factory_orders.filter(pl.col("match_id") == match_id),
+            factory_commands(
+                replay_source, replay, factory_orders.filter(pl.col("match_id") == match_id)
+            ),
             factory_defs_by_game.get(game_ver, ()),
             ally_teams,
             until_frame,
@@ -1880,6 +1882,49 @@ def part_samples(
         "idle_samples": idle_count,
         "seconds": time.monotonic() - started,
     }
+
+
+def factory_commands(
+    source: replay_tables.Source, replay: str, orders: pl.DataFrame
+) -> pl.DataFrame:
+    """Interleave factory queue controls with the policy table's build orders."""
+    if replay not in source.stored:
+        raise LookupError(f"{replay}: not in the replay tables, its factory commands unknown")
+    commands = (
+        source.scan(replay_tables.COMMANDS, [replay])
+        .filter(
+            pl.col("frame").is_not_null(),
+            pl.col("command").is_in(["REPEAT", "WAIT", "STOP_PRODUCTION"])
+            | (pl.col("inserted") & (pl.col("command") == "BUILD")),
+        )
+        .collect()
+    )
+    # Shift-WAIT goes to the units leaving the factory, not the production queue.
+    controls = commands.filter(
+        ~pl.col("inserted").fill_null(False),
+        pl.col("command").ne("WAIT") | (pl.col("options") & replay_tables.SHIFT == 0),
+        pl.col("command").ne("REPEAT") | pl.col("params").list.first().is_in([0.0, 1.0]),
+    )
+    targeted = (
+        builders.command_units(controls.lazy(), source.scan(replay_tables.SELECTIONS, [replay]))
+        .select(
+            "frame",
+            "seq",
+            "command",
+            pl.col("targets").alias("builder_id"),
+            (pl.col("params").list.first() == 1).alias("on"),
+        )
+        .explode("builder_id")
+        .collect()
+    )
+    positions = commands.filter(
+        pl.col("inserted"), pl.col("insert_options") & replay_tables.OPTION["alt"] != 0
+    ).select("seq", pl.col("insert_position").cast(pl.Int32))
+    builds = orders.join(positions, on="seq", how="left").with_columns(
+        alt=pl.col("options") & replay_tables.OPTION["alt"] != 0,
+        internal=pl.col("options") & replay_tables.INTERNAL != 0,
+    )
+    return pl.concat([builds, targeted], how="diagonal_relaxed").sort("seq")
 
 
 #: What the folder of a chunk is called while it is being written.
