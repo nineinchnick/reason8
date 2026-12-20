@@ -306,6 +306,10 @@ def train(
 ) -> Path:
     """Train an army model on the samples in `directory`; write it to ``out/<name>.pt``.
     A run that stopped goes on from its checkpoint."""
+    return _train(directory, out, config, log, overwrite=overwrite)
+
+
+def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) -> Path:
     if config.loss_weighting not in LOSS_WEIGHTINGS:
         raise ValueError(
             f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
