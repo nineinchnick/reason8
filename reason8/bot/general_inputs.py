@@ -18,7 +18,11 @@ queries' cells at the library's moments as the training packs them
 (`reason8.army.general.pack`). It counts, per channel the bundle's network reads, the
 moments where a cell differs.
 It also sets the moments the queries make against the library's: the ticks, and the
-moments of events by the 5 s stretch they fall in.
+moments of events by the 5 s stretch they fall in. For an orders network that reads
+where the army is headed (its manifest's ``headed``), the library logs those shares
+(``headed``) and `compare_headed` sets them against the training's, which the answers'
+query (``10_answers.sql``) gives at the same steps: the game has no replay, so no
+command of one marks a send, which the shares do not need.
 
 Radar blips stand where radar's error puts them: the engine's error in the game, the
 queries' own error (``radar_error.sql``) in the training, so ``enemy_radar`` differs in
@@ -87,6 +91,9 @@ HELP_PING = "need_help"
 #: half-precision numbers, which keep about three digits.
 TOLERANCE = 2e-3
 ABSOLUTE_TOLERANCE = 2e-3
+# a class's share headed elsewhere that the log's half floats cannot explain: each
+# share rounds by under 2^-11 of itself, so a class's shares sum to under 1e-3 of error
+HEADED_ROUNDING = 1e-2
 #: What the export rebuilds from its samples, every 5 s, where the library sees every
 #: frame: the enemy the team saw and remembers, hurt units and damage, wrecks and the
 #: events. The training reads the export's.
@@ -267,6 +274,7 @@ def compare_game(
             pings,
             unclamped,
             bundle_step_frames(bundle) if bundle else 0,
+            placed_classes=bundle_classes(bundle) if bundle else len(general.CLASSES),
         )
     cells = (
         int(game.teams["map_x"][0]) // training.CELL,
@@ -279,6 +287,11 @@ def compare_game(
                 logged[team], built["inputs"], built["frames"], team, channels=read
             ),
             "units": compare_units(logged[team], built["units"], built["frames"], team, cells),
+            **(
+                {"headed": compare_headed(logged[team], built["headed"], built["frames"], team)}
+                if bundle is not None and bundle_headed(bundle)
+                else {}
+            ),
         }
         for team in logged
     }
@@ -322,11 +335,23 @@ def bundle_channels(bundle: Path) -> list[str]:
     return [*channels["cells"], *channels["static"], *channels["global"]]
 
 
+def bundle_classes(bundle: Path) -> int:
+    """How many classes the bundle's network places."""
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    return len(manifest["classes"])
+
+
 def bundle_step_frames(bundle: Path) -> int:
     """The step the bundle's network decides at, in frames: 0 for a network that decides
     at ticks and events."""
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
     return int(manifest.get("settings", {}).get("step_frames", 0))
+
+
+def bundle_headed(bundle: Path) -> bool:
+    """Whether the bundle's network reads where the army is headed."""
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    return manifest.get("headed", False) is True
 
 
 def live_settings(span: int) -> dict:
@@ -460,10 +485,13 @@ class GameTables:
         pings: list[dict],
         unclamped: set[int],
         step_frames: int = 0,
+        *,
+        placed_classes: int = len(general.CLASSES),
     ) -> dict[str, Any]:
         """The queries' moments (``queried``) and the inputs at
         the library's moments (``inputs``, by team and frame of ``frames``). With
-        `step_frames`, the moments are the steps of an orders network."""
+        `step_frames`, the moments are the steps of an orders network, and ``headed``
+        holds where the army was headed at each (moments x `placed_classes` x cells)."""
         files = {
             **{
                 f"{name}_file": self.timelines[name]
@@ -489,8 +517,13 @@ class GameTables:
             variables[name] = str(path)
         columns = int(self.teams["map_x"][0]) // training.CELL
         rows = int(self.teams["map_z"][0]) // training.CELL
+        commanded = temporary / "commanded.parquet"
+        pl.DataFrame(
+            schema={"match_id": pl.Int64, "unit_id": pl.Int32, "frame": pl.Int32}
+        ).write_parquet(commanded)
         variables |= {
             **live_settings(self.span),
+            "commanded_file": str(commanded),
             "step_frames": step_frames,
             "game": MATCH,
             "game_end_frame": self.span,
@@ -550,6 +583,8 @@ class GameTables:
                 submerged=self.submerged,
             )
             training.run_files(connection, training.KNOWLEDGE_FILES)
+            if step_frames:
+                training.run_files(connection, training.ANSWER_FILES)
             units = {
                 "enemies": read(
                     connection,
@@ -578,6 +613,7 @@ class GameTables:
                     "inputs": np.empty((0, len(general.CHANNELS) * general.CELLS), np.float32),
                     "frames": moments.select("team", "frame"),
                     "units": units,
+                    "headed": None,
                 }
             directory = temporary / "game"
             directory.mkdir()
@@ -596,12 +632,33 @@ class GameTables:
                 ("globals", "select * from knowledge_globals order by team, frame"),
             ):
                 read(connection, query).write_parquet(directory / f"{name}.parquet")
-        packed = general.pack(temporary, ["game"], self.spots)
+            if step_frames:
+                # as the samples' extraction writes them (tools/army_general_data.py)
+                for name, query in (
+                    ("answers", "select * from moment_answers order by team, frame"),
+                    (
+                        "destinations",
+                        "select team, frame, is_scout, class, cell.cx as cx, cell.cz as cz, "
+                        "metal from moment_destinations "
+                        "order by team, frame, is_scout, class, cx, cz",
+                    ),
+                ):
+                    read(connection, query).write_parquet(directory / f"{name}.parquet")
+        packed = general.pack(temporary, ["game"], self.spots, placed_classes=placed_classes)
         clamp_times(packed, unclamped)
         on_cpu = general.OnDevice(packed, torch.device("cpu"))
-        inputs = on_cpu.inputs(torch.arange(on_cpu.size)).reshape(on_cpu.size, -1).numpy()
+        everything = torch.arange(on_cpu.size)
+        inputs = on_cpu.inputs(everything).reshape(on_cpu.size, -1).numpy()
         frames = packed.moments.select("team", "frame")
-        return {"queried": queried, "inputs": inputs, "frames": frames, "units": units}
+        # a step's answer is where its army was headed at the next step, which reads it
+        headed = on_cpu.headed(everything).numpy() if step_frames else None
+        return {
+            "queried": queried,
+            "inputs": inputs,
+            "frames": frames,
+            "units": units,
+            "headed": headed,
+        }
 
 
 def pings_frame(pings: list[dict]) -> pl.DataFrame:
@@ -1041,6 +1098,73 @@ def compare_inputs(
         "beyond_tolerance": beyond_tolerance(channels_differ, compared),
         "kinds": kinds,
     }
+
+
+def compare_headed(
+    logged: Sequence[Event], headed: np.ndarray, frames: pl.DataFrame, team: int
+) -> dict:
+    """At the library's steps, how far its shares of where each class is headed are
+    from the training's: per class, half the summed differences over the cells, the
+    share of the class's metal headed elsewhere (1 where one side has the class and the
+    other not). Counts the steps where a class differs beyond the logs' rounding, and
+    the mean share over all classes at every step either side has."""
+    index = {
+        (int(row_team), int(frame)): row for row, (row_team, frame) in enumerate(frames.iter_rows())
+    }
+    classes = headed.shape[1]
+    compared = differ = missing = 0
+    shares = []
+    largest = 0.0
+    first = None
+    for event in logged:
+        row = index.get((team, int(event.moment)))
+        if row is None:
+            continue
+        compared += 1
+        if not getattr(event, "headed", None):
+            missing += 1
+            continue
+        mine = decode(event.headed).reshape(classes, general.CELLS)
+        theirs = headed[row]
+        present = (mine.sum(1) > 0) | (theirs.sum(1) > 0)
+        moved = 0.5 * np.abs(mine - theirs).sum(1)
+        moved = np.where((mine.sum(1) > 0) != (theirs.sum(1) > 0), 1.0, moved)[present]
+        shares.extend(moved.tolist())
+        if (moved > HEADED_ROUNDING).any():
+            differ += 1
+            largest = max(largest, float(moved.max()))
+            first = first or {"moment": int(event.moment), "largest": round(float(moved.max()), 4)}
+    mean = float(np.mean(shares)) if shares else 0.0
+    beyond = bool(compared) and differ / compared > MOMENTS_LIMIT and mean > EXACT_LIMIT
+    return {
+        "compared": compared,
+        "missing": missing,
+        "moments": differ,
+        "largest": round(largest, 4),
+        "mean_share_elsewhere": round(mean, 4),
+        "first": first,
+        "beyond_tolerance": beyond,
+    }
+
+
+def headed_errors(team: int, headed: dict) -> list[str]:
+    """Where the army is headed, judged as the inputs of own units are: beyond the limit
+    when more than `MOMENTS_LIMIT` of the steps differ and on average more than
+    `EXACT_LIMIT` of a class's metal is headed elsewhere."""
+    if not headed["compared"]:
+        return [f"team {team} logged no headed shares at the steps of a network that reads them"]
+    if headed["missing"]:
+        return [
+            f"team {team} logged no headed shares at {headed['missing']} of "
+            f"{headed['compared']} steps of a network that reads them"
+        ]
+    if headed["beyond_tolerance"]:
+        return [
+            f"team {team} where the army is headed differs beyond tolerance: "
+            f"{headed['mean_share_elsewhere']:.1%} of a class's metal elsewhere on average, "
+            f"in {headed['moments']} of {headed['compared']} steps"
+        ]
+    return []
 
 
 def comparison_errors(team: int, inputs: dict) -> list[str]:

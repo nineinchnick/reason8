@@ -1379,17 +1379,21 @@ class's units to cells as for format 3, with one difference. The network
 learned where the player had sent each unit: the last place in its queue while
 the unit is more than 300 map units from it, else where it stands. The player
 reads its answer the same way, with places written as the state export writes
-them. It measures a unit's travel from where the unit is headed. When the
-shares of a class round to whole units, a cell that more of its units are
-headed for than it holds rounded down gets the leftover unit first, so
-rounding alone does not turn a unit back. It leaves a unit alone whose
-destination lies in the cell it is placed in, even while it marches there,
-unless the last order the player sent it went elsewhere: the governor may
-still hold that order. Without a reorder the units keep their orders. The
-draw's seed comes from the start script and the team, so a game repeats its
-draws. Each decision in the event file records the reorder's chance, whether
-the player reordered, the main target and whether it changed (`reorder_p`,
-`reorder`, `main_target`, `target_change`). Code: `ai/native/OrdersSteps.h`.
+them. A network that reads where its army is headed (`"headed": true`) gets
+those shares per class at every step, read the same way before the step's
+orders, and none at a first step or after a step without an army, as the
+training's steps have none before them. It measures a unit's travel from where
+the unit is headed. When the shares of a class round to whole units, a cell
+that more of its units are headed for than it holds rounded down gets the
+leftover unit first, so rounding alone does not turn a unit back. It leaves a
+unit alone whose destination lies in the cell it is placed in, even while it
+marches there, unless the last order the player sent it went elsewhere: the
+governor may still hold that order. Without a reorder the units keep their
+orders. The draw's seed comes from the start script and the team, so a game
+repeats its draws. Each decision in the event file records the reorder's
+chance, whether the player reordered, the main target and whether it changed
+(`reorder_p`, `reorder`, `main_target`, `target_change`). Code:
+`ai/native/OrdersSteps.h`.
 
 `reason8 bot check --state STATE --general FOLDER` compares the live inputs
 with those the training queries make from the game's state export, channel by

@@ -47,9 +47,14 @@ the features. `orders_destinations.onnx` turns the features and the main
 target's cell into the destinations, so the player runs it only when it gives
 new orders, at the target it chose. The manifest says `"answers": "orders"`
 and names both networks under `networks`. It has no horizons, and its settings
-give the step the network trained on, `step_frames`. The test vectors give the
-destinations twice: at the plan's first choice, and at the likeliest cell at
-least 1,500 map units from it.
+give the step the network trained on, `step_frames`. With `"headed": true` the
+body's `inputs` hold, after the channels, one plane per class: the shares of
+the class's metal per cell where the player's orders send it at the step, as
+the training's answers count a unit (the last place of its queue while it is
+more than 300 map units away, else where it stands), and zero at a first step
+or after a step without an army. The test vectors give the destinations twice:
+at the plan's first choice, and at the likeliest cell at least 1,500 map units
+from it.
 
 The library reads format 4 with `ai/native/ArmyOrders.h`. It refuses a
 manifest of another format or classes, graphs whose bytes are not the ones it

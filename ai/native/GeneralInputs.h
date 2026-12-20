@@ -1428,6 +1428,34 @@ inline std::array<float, 2> Destination(float x, float z, const std::optional<st
 	return standing;
 }
 
+/* Where the player's orders send each of the first `classes` placed classes: the
+ * shares of its metal per cell of the units' destinations (classes x CELLS),
+ * none for a class the player has none of. A unit without a destination counts
+ * where it stands. The input of an orders network that reads where its army is
+ * headed; the training reads the same shares from moment_destinations of
+ * reason8/army/sql/general/10_answers.sql at the step's frame
+ * (reason8.army.general.OnDevice.headed). */
+inline std::vector<float> HeadedShares(const std::vector<ArmyUnit>& units, int classes, const Layout& layout)
+{
+	std::vector<double> metal(static_cast<std::size_t>(classes) * CELLS, 0.);
+	std::vector<double> total(static_cast<std::size_t>(classes), 0.);
+	for (const ArmyUnit& unit : units) {
+		if (unit.armyClass < 0 || unit.armyClass >= classes || !(unit.metal > 0.f)) {
+			continue;
+		}
+		const auto [x, z] = unit.destination.value_or(std::array<float, 2>{unit.x, unit.z});
+		const auto at = static_cast<std::size_t>(unit.armyClass) * CELLS + static_cast<std::size_t>(layout.CellOf(x, z));
+		metal[at] += unit.metal;
+		total[static_cast<std::size_t>(unit.armyClass)] += unit.metal;
+	}
+	std::vector<float> shares(metal.size(), 0.f);
+	for (std::size_t index = 0; index < shares.size(); ++index) {
+		const double classMetal = total[index / CELLS];
+		shares[index] = classMetal > 0. ? static_cast<float>(metal[index] / classMetal) : 0.f;
+	}
+	return shares;
+}
+
 using Places = std::array<int, CELLS>;
 
 /* Where a unit's last order sent it: the cell, and the cell of the point it was

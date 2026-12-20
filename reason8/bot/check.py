@@ -583,6 +583,8 @@ def run(args: argparse.Namespace) -> int:
         )
         for team, report in log["general_inputs_by_team"].items():
             log["errors"].extend(general_inputs.comparison_errors(team, report["inputs"]))
+            if "headed" in report:
+                log["errors"].extend(general_inputs.headed_errors(team, report["headed"]))
         inputs = {team: report["inputs"] for team, report in log["general_inputs_by_team"].items()}
         log["errors"].extend(general_inputs.kind_errors(inputs))
         log["notes"].extend(general_inputs.kind_notes(inputs))

@@ -1,5 +1,6 @@
 import json
 import shutil
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -295,6 +296,49 @@ def test_a_saved_network_without_heading_reads_the_manifests_channels(tmp_path):
     np.testing.assert_allclose(plan[on_map], expected_plan.numpy()[on_map], atol=1e-5)
 
 
+def test_a_headed_network_reads_where_the_army_is_headed_after_the_channels(tmp_path):
+    model = small_orders(headed=True)
+    moments = random_moments(2)
+    rng = np.random.default_rng(492)
+    headed = rng.dirichlet(np.ones(general.CELLS), (2, model.placed_classes)).astype(np.float32)
+    planes = headed.reshape(2, -1, general.SIDE, general.SIDE)
+    inputs = np.concatenate([moments["inputs"], planes], axis=1)
+    export.write_networks(tmp_path, model, [{"inputs": inputs, "on_map": moments["on_map"]}])
+
+    when, plan, _ = shares_export.evaluator(tmp_path / export.BODY["file"]).run(
+        None, {"inputs": inputs, "on_map": moments["on_map"]}
+    )
+
+    with torch.no_grad():
+        expected_when, expected_plan, _ = model(
+            torch.from_numpy(moments["inputs"]),
+            torch.from_numpy(moments["on_map"]),
+            headed=torch.from_numpy(headed),
+        )
+        elsewhere, _, _ = model(
+            torch.from_numpy(moments["inputs"]),
+            torch.from_numpy(moments["on_map"]),
+            headed=torch.from_numpy(headed[:, :, ::-1].copy()),
+        )
+    on_map = moments["on_map"]
+    np.testing.assert_allclose(when, expected_when.numpy(), atol=1e-5)
+    np.testing.assert_allclose(plan[on_map], expected_plan.numpy()[on_map], atol=1e-5)
+    # the planes matter: the army headed elsewhere gives another answer
+    assert not np.allclose(when, elsewhere.numpy(), atol=1e-3)
+    assert export.base_manifest(model)["headed"] is True
+    assert export.base_manifest(small_orders())["headed"] is False
+
+
+def test_a_headed_networks_vectors_are_steps_with_a_step_before_them():
+    data = SimpleNamespace(size=8, previous=torch.tensor([-1, 0, 1, -1, 3, 4, -1, 6]))
+
+    headed = export.vector_moments(data, headed=True)
+    plain = export.vector_moments(data, headed=False)
+
+    assert (data.previous[headed] >= 0).all()
+    assert plain.tolist() == [0, 1, 2, 4, 5, 7]
+
+
 def test_health_reports_every_answers_loss_by_pass():
     history = {
         "settings": {"width": 4, "channels": ["minute"]},
@@ -346,3 +390,25 @@ def test_a_pack_that_is_not_the_networks_is_refused(tmp_path, pack, message):
     (tmp_path / "validation" / "1").mkdir(parents=True)
     with pytest.raises(ValueError, match=message):
         export.start_rule(tmp_path, pack)
+
+
+def test_a_headed_networks_body_inputs_are_its_channels_then_the_planes_at_the_same_steps():
+    model = small_orders(headed=True)
+    rng = np.random.default_rng(493)
+    size = 5
+    channels = torch.from_numpy(
+        rng.random((size, len(general.CHANNELS), general.SIDE, general.SIDE), np.float32)
+    )
+    headed = torch.from_numpy(
+        rng.dirichlet(np.ones(general.CELLS), (size, model.placed_classes + 1)).astype(np.float32)
+    )
+    data = SimpleNamespace(
+        inputs=lambda moments: channels[moments], headed=lambda moments: headed[moments]
+    )
+    moments = torch.tensor([3, 1])
+
+    inputs = export.body_inputs(model, data, moments)
+
+    read = channels[moments].index_select(1, model.channel_index)
+    planes = headed[moments, : model.placed_classes].reshape(2, -1, general.SIDE, general.SIDE)
+    torch.testing.assert_close(inputs, torch.cat([read, planes], 1))

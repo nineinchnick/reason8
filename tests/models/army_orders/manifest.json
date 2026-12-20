@@ -177,6 +177,7 @@
   ]
  },
  "answers": "orders",
+ "headed": true,
  "zeroed_channels": [
   "tick"
  ],
@@ -192,7 +193,7 @@
     "plan",
     "features"
    ],
-   "sha256": "596bc8523868ccc5e7f64f562d40bf92d20e11cef50ce3562b93b65535063556"
+   "sha256": "675839462e36f722297ff2249a4da2d2576ad184e3715dc2ef9be8c0a75f6f09"
   },
   "destinations": {
    "file": "orders_destinations.onnx",
@@ -204,7 +205,7 @@
    "outputs": [
     "destinations"
    ],
-   "sha256": "33038eb9474633f4391591e734d47fba470292b47e589862650f1be108f721be"
+   "sha256": "b3ce05652bad2b06a9a84b1f4e74a2d0800c29ec0190a97110249be5f5dbf908"
   }
  },
  "unit_classes": {
@@ -217,7 +218,7 @@
  },
  "vectors": {
   "file": "vectors.json",
-  "sha256": "637e6aa5f51877ab0cf1c5e3b5b46f0b1ba1b43bcac5cd4b44b86931a9e28590",
+  "sha256": "57f899c4a28e931b8e8ff2f0c2c48d272b07a54715dcc189616c6ec20c5e227a",
   "tolerance": 0.0001
  }
 }

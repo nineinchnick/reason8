@@ -34,6 +34,10 @@ class ArmyOrders {
 public:
 	static constexpr const char* FORMAT = "reason8.army-general/4";
 
+	/* Whether the body reads, after the manifest's channels, where the player's
+	 * orders send each class (the manifest's `headed`). */
+	bool Headed() const { return headed; }
+
 	/* What the body answers for a batch of moments, each row's values one after
 	 * the other. Only `Read` makes one, so its features fit the destinations. */
 	class Reading {
@@ -71,6 +75,11 @@ public:
 			error = "the network places other classes than this library's";
 			return false;
 		}
+		const Json::Value& readsHeaded = manifest["headed"];
+		if (!readsHeaded.isNull() && !readsHeaded.isBool()) {
+			error = "the manifest's headed is not true or false";
+			return false;
+		}
 		std::int64_t readChannels = 0;
 		for (const char* group : {"cells", "static", "global"}) {
 			const Json::Value& names = manifest["channels"][group];
@@ -88,8 +97,11 @@ public:
 		}
 		body = std::move(loadedBody);
 		destinations = std::move(loadedDestinations);
-		channels = readChannels;
 		classes = static_cast<std::int64_t>(manifest["classes"].size());
+		headed = readsHeaded.isBool() && readsHeaded.asBool();
+		// a network that reads where the army is headed has a plane per class after
+		// the channels (general::HeadedShares)
+		channels = readChannels + (headed ? classes : 0);
 		return true;
 	} catch (const std::exception& exception) {
 		error = std::string("invalid army orders manifest: ") + exception.what();
@@ -272,6 +284,7 @@ private:
 	OnnxModel destinations;
 	std::int64_t channels = 0;
 	std::int64_t classes = 0;
+	bool headed = false;
 };
 
 }  // namespace reason8

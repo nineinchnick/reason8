@@ -329,6 +329,7 @@ void TestOrdersRefusals(const std::string& folder, const Json::Value& manifest)
 	EXPECT(refused([](Json::Value& changed) { changed.removeMember("answers"); }));
 	EXPECT(refused([](Json::Value& changed) { changed["classes"][0] = "fighter"; }));
 	EXPECT(refused([](Json::Value& changed) { changed["channels"]["global"] = 3; }));
+	EXPECT(refused([](Json::Value& changed) { changed["headed"] = "yes"; }));
 	EXPECT(refused([](Json::Value& changed) { changed["networks"] = Json::Value(Json::arrayValue); }));
 	EXPECT(refused([](Json::Value& changed) { changed["networks"]["body"]["file"] = Json::Value(Json::objectValue); }));
 	for (const char* graph : {"body", "destinations"}) {
@@ -369,6 +370,14 @@ void TestOrdersCalls(const std::string& folder, const Json::Value& manifest, con
 	EXPECT(!network.Read(inputs, onMap, std::numeric_limits<std::int64_t>::max(), reading, error));
 	EXPECT(!network.Read(longer, onMap, batch, reading, error));
 	EXPECT(!network.Read(inputs, std::span(onMap).first(onMap.size() - 1), batch, reading, error));
+	// the planes of where the army is headed come after the channels: a network that
+	// does not read them takes fewer inputs a moment
+	EXPECT(network.Headed() == manifest["headed"].asBool());
+	Json::Value other = manifest;
+	other["headed"] = !manifest["headed"].asBool();
+	reason8::ArmyOrders otherNetwork;
+	EXPECT(otherNetwork.Load(folder, other, error) && otherNetwork.Headed() == !network.Headed());
+	EXPECT(!otherNetwork.Read(inputs, onMap, batch, reading, error));
 	// the second moment's map loses a cell the first keeps
 	int dropped = -1;
 	for (int cell = 0; cell < CELLS; ++cell) {
@@ -1145,6 +1154,24 @@ void TestShares()
 	EXPECT(Near(sum, 1., 1e-5));
 }
 
+void TestHeadedShares()
+{
+	const Layout layout = Layout::Of(12288.f, 12288.f, 1000.f, 1000.f);
+	const int home = layout.CellOf(500.f, 500.f), forward = layout.CellOf(5500.f, 500.f);
+	std::vector<ArmyUnit> units = {{1, 500.f, 500.f, 100.f, 1}, {2, 600.f, 500.f, 300.f, 1}, {3, 700.f, 500.f, 50.f, 0},
+		{4, 700.f, 500.f, 50.f, -1}};
+	units[1].destination = std::array<float, 2>{5500.f, 600.f};
+	const std::vector<float> shares = HeadedShares(units, 3, layout);
+	EXPECT(shares.size() == 3u * CELLS);
+	// the assault's metal a quarter at home, where the unit without orders stands, and
+	// three quarters where the other is sent; the raider all at home; no artillery
+	EXPECT(Near(shares[CELLS + home], 0.25) && Near(shares[CELLS + forward], 0.75));
+	EXPECT(Near(shares[home], 1.) && Near(shares[forward], 0.));
+	EXPECT(std::ranges::all_of(std::span(shares).subspan(2 * CELLS, CELLS), [](float share) { return share == 0.f; }));
+	// a class past the ones the network places counts nowhere
+	EXPECT(Near(std::accumulate(shares.begin(), shares.end(), 0.), 2.));
+}
+
 void TestPlaces()
 {
 	std::array<float, CELLS> shares{};
@@ -1693,6 +1720,7 @@ int main(int argc, char** argv)
 	TestArrivals();
 	TestInvalidPredictions();
 	TestShares();
+	TestHeadedShares();
 	TestPlaces();
 	TestMatch();
 	TestMatchIsLeast();

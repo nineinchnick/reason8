@@ -328,6 +328,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "general_inputs": (
         "moment",
         "grid",
+        "headed",
         "enemies",
         "remembered",
     ),

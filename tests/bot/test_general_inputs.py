@@ -1,4 +1,5 @@
 import base64
+import json
 
 import duckdb
 import numpy as np
@@ -280,8 +281,21 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     # an orders network decides at its steps, between the ticks too, and never at a tick
     stepped = tmp_path / "steps"
     stepped.mkdir()
-    steps = general_inputs.GameTables.run(game, stepped, decisions, [], {4}, 150)["queried"]
+    two_steps = {3: [decision(span - 150, False, []), decision(span, False, [])], 4: decisions[4]}
+    stepped_run = general_inputs.GameTables.run(game, stepped, two_steps, [], {4}, 150)
+    steps = stepped_run["queried"]
     assert steps.height > 0 and not steps["tick"].any()
+    # the tanks are assault without orders, so each is headed where it stands; a step
+    # reads where the army was headed when it came, and a first step reads nothing
+    headed = stepped_run["headed"]
+    assert headed.shape == (3, len(general.CLASSES), general.CELLS)
+    rows = {key: row for row, key in enumerate(stepped_run["frames"].iter_rows())}
+    assert (headed[rows[(3, span - 150)]] == 0).all() and (headed[rows[(4, span)]] == 0).all()
+    later = headed[rows[(3, span)], general.CLASSES.index("assault")]
+    assert later.sum() == pytest.approx(1.0) and later.max() == pytest.approx(1.0)
+    # by then the tank had moved from (10, 10) to (1200, 10), the next cell
+    assert later[1] == pytest.approx(1.0)
+    assert result["headed"] is None
     assert (steps["frame"] % 150 == 0).all()
     assert (steps["frame"] % general_inputs.training.SETTINGS["tick_frames"] != 0).any()
 
@@ -695,6 +709,87 @@ def test_units_are_not_compared_without_logged_enemies():
     frames = pl.DataFrame({"team": [3], "frame": [300]})
 
     assert general_inputs.compare_units(logged, queried, frames, 3, (4, 4)) is None
+
+
+def logged_headed(moment: int, shares: np.ndarray) -> events.Event:
+    encoded = base64.b64encode(shares.astype("<f2").tobytes()).decode()
+    return events.make(
+        "general_inputs", frame=moment + 1, team=3, moment=moment, grid="", headed=encoded
+    )
+
+
+def test_where_the_army_is_headed_fails_beyond_the_own_units_limit():
+    frames = pl.DataFrame({"team": [3] * 20, "frame": [150 * (step + 1) for step in range(20)]})
+    theirs = np.zeros((20, 2, general.CELLS), np.float32)
+    theirs[:, 0, 5] = 1.0
+    alike = [logged_headed(150 * (step + 1), theirs[step]) for step in range(20)]
+    # at two steps of twenty, the raiders are all headed elsewhere
+    apart = theirs.copy()
+    apart[:2, 0, 5], apart[:2, 0, 6] = 0.0, 1.0
+    differ = [logged_headed(150 * (step + 1), apart[step]) for step in range(20)]
+    # at a third, the library has assault the queries do not
+    missing = apart.copy()
+    missing[2, 1, 7] = 1.0
+    more = [logged_headed(150 * (step + 1), missing[step]) for step in range(20)]
+
+    same = general_inputs.compare_headed(alike, theirs, frames, 3)
+    two = general_inputs.compare_headed(differ, theirs, frames, 3)
+    three = general_inputs.compare_headed(more, theirs, frames, 3)
+
+    assert (same["compared"], same["moments"], same["beyond_tolerance"]) == (20, 0, False)
+    assert general_inputs.headed_errors(3, same) == []
+    # 10% of the steps, but a tenth of the metal: at the limit, not beyond it
+    assert (two["moments"], two["mean_share_elsewhere"], two["beyond_tolerance"]) == (2, 0.1, False)
+    assert three["moments"] == 3 and three["beyond_tolerance"]
+    assert "beyond tolerance" in general_inputs.headed_errors(3, three)[0]
+
+
+def test_a_network_reading_where_the_army_is_headed_must_log_it():
+    frames = pl.DataFrame({"team": [3], "frame": [150]})
+    logged = [logged_grid(150, np.zeros(4, np.float32))]
+
+    found = general_inputs.compare_headed(logged, np.zeros((1, 2, general.CELLS)), frames, 3)
+
+    assert (found["compared"], found["missing"]) == (1, 1)
+    assert "logged no headed shares at 1 of 1 steps" in general_inputs.headed_errors(3, found)[0]
+
+
+def test_one_logged_step_does_not_cover_steps_logged_without_where_the_army_is_headed():
+    frames = pl.DataFrame({"team": [3] * 20, "frame": [150 * (step + 1) for step in range(20)]})
+    theirs = np.zeros((20, 2, general.CELLS), np.float32)
+    logged = [logged_headed(150, theirs[0])]
+    logged += [logged_grid(150 * (step + 1), np.zeros(4, np.float32)) for step in range(1, 20)]
+
+    found = general_inputs.compare_headed(logged, theirs, frames, 3)
+
+    assert (found["compared"], found["missing"], found["moments"]) == (20, 19, 0)
+    assert general_inputs.headed_errors(3, found) != []
+
+
+def test_a_quarter_of_every_class_headed_elsewhere_at_every_step_fails():
+    frames = pl.DataFrame({"team": [3] * 20, "frame": [150 * (step + 1) for step in range(20)]})
+    theirs = np.zeros((20, 2, general.CELLS), np.float32)
+    theirs[:, :, 5] = 1.0
+    mine = theirs.copy()
+    mine[:, :, 5], mine[:, :, 6] = 0.75, 0.25
+    logged = [logged_headed(150 * (step + 1), mine[step]) for step in range(20)]
+
+    found = general_inputs.compare_headed(logged, theirs, frames, 3)
+
+    assert (found["moments"], found["mean_share_elsewhere"]) == (20, 0.25)
+    assert "beyond tolerance" in general_inputs.headed_errors(3, found)[0]
+
+
+def test_only_a_bundle_whose_network_reads_where_the_army_is_headed_is_checked_for_it(tmp_path):
+    models = REPO_ROOT / "tests" / "models"
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    manifest = json.loads((models / "army_orders" / "manifest.json").read_text())
+    (plain / "manifest.json").write_text(json.dumps(manifest | {"headed": False}))
+
+    assert general_inputs.bundle_headed(models / "army_orders")
+    assert not general_inputs.bundle_headed(plain)
+    assert not general_inputs.bundle_headed(models / "army_general")
 
 
 def test_the_bundle_says_which_moments_its_network_decides_at():

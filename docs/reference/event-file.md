@@ -609,6 +609,8 @@ The bot's own control of the whole army, with the AI option
 `general_inputs`, `general_retreat_inputs`
 : With `log_inputs=on`, the placement grid in base64 half precision and each
   rated unit's input row and risk. Both identify the state frame as `moment`.
+  For an orders network that reads where the army is headed, `general_inputs`
+  also holds those shares (`headed`, classes by cells, the same encoding).
   `general_inputs` also lists each enemy of the general's view as the library
   placed it, for `bot check` to compare unit by unit: `enemies`, those in
   sight or on radar, as `[unit, x, z, in sight, army]`, and `remembered` as

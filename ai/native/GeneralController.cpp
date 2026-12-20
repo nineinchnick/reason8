@@ -748,7 +748,8 @@ private:
 	 * decision, which would leave the army without a general for the game. */
 	bool NetworkAnswers()
 	{
-		const Grid inputs(channelIndex.size() * CELLS, 0.f);
+		const std::size_t planes = channelIndex.size() + (orders && ordersNetwork.Headed() ? placedClasses : 0);
+		const Grid inputs(planes * CELLS, 0.f);
 		const std::vector<std::uint8_t> onMap(CELLS, 1);
 		std::vector<float> shares;
 		std::string error;
@@ -1551,7 +1552,24 @@ private:
 		largestEnemyArmy = std::max(largestEnemyArmy, enemyArmy);
 		view.economy.largestEnemyArmy = largestEnemyArmy;
 		const Grid every = general::Inputs(view, layout, mapPlanes);
-		const Grid inputs = Selected(every, channelIndex);
+		Grid inputs = Selected(every, channelIndex);
+		std::vector<ArmyUnit> army = Army(control);
+		// an orders network's answers count each unit where its orders send it
+		if (orders) {
+			for (ArmyUnit& unit : army) {
+				unit.destination = Destination(unit.x, unit.z, Heading(unit.id));
+			}
+		}
+		// where the orders of the step before send the army: none at a first step and
+		// after a step without an army, as the training's steps have no step before
+		const bool stepBefore = stateFrame - lastStepFrame == STEP_FRAMES;
+		lastStepFrame = stateFrame;
+		std::vector<float> headed;
+		if (orders && ordersNetwork.Headed()) {
+			headed = stepBefore ? HeadedShares(army, placedClasses, layout)
+								: std::vector<float>(static_cast<std::size_t>(placedClasses) * CELLS, 0.f);
+			inputs.insert(inputs.end(), headed.begin(), headed.end());
+		}
 		std::vector<std::uint8_t> onMap(CELLS);
 		for (int cell = 0; cell < CELLS; ++cell) {
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
@@ -1566,14 +1584,9 @@ private:
 		}
 		// an orders network gives no orders at a step without a reorder: units keep theirs
 		const bool gives = !orders || step.reorder;
-		std::vector<ArmyUnit> army = Army(control);
+		// the units that retreat are headed where their retreat sends them, and get no
+		// place of the network's
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
-		// an orders network's answers count each unit where its orders send it
-		if (orders && gives) {
-			for (ArmyUnit& unit : army) {
-				unit.destination = Destination(unit.x, unit.z, Heading(unit.id));
-			}
-		}
 		const std::unordered_map<int, int> cells
 			= gives ? Assign(army, acted, assigned, layout) : std::unordered_map<int, int>();
 		events::Event decision = Event(events::Kind::general_decision, frame);
@@ -1626,6 +1639,9 @@ private:
 			events::Event logged = Event(events::Kind::general_inputs, frame);
 			// every channel the library makes, those the network does not read too
 			logged.Int("moment", stateFrame).Str("grid", Base64(HalfBytes(every)));
+			if (!headed.empty()) {
+				logged.Str("headed", Base64(HalfBytes(headed)));
+			}
 			LogEnemies(logged, view);
 		}
 	}
@@ -2264,6 +2280,7 @@ private:
 	StepClock steps;
 	StepSizes sizes;  // an orders network's threats to size at their step
 	int mainTarget = -1;  // the orders network's last main target, -1 for none yet
+	int lastStepFrame = -1;  // the state frame of the last step with an army
 	std::mt19937_64 draws;  // the main targets' draws
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;

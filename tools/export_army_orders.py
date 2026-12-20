@@ -10,7 +10,9 @@ whose ``unit_kinds.parquet`` are the classes and whose enemy starts give the rul
 starts. OUT gets, format ``reason8.army-general/4`` (docs/reference/army-general-file.md):
 
 - ``orders_body.onnx``: ``inputs`` (batch x channels x 12 x 12, the channels the
-  manifest names) and ``on_map`` (batch x 144) in; ``when`` (batch, the logit that the
+  manifest names, then, with ``"headed": true``, one plane per class of the shares of its
+  metal per cell where the player's orders send it, `general.OnDevice.headed`) and
+  ``on_map`` (batch x 144) in; ``when`` (batch, the logit that the
   player gives the army new orders now), ``plan`` (batch x 144, the main target's
   log-probability per cell) and ``features`` (batch x width x 12 x 12) out. The player
   runs it at every step;
@@ -121,12 +123,10 @@ def export(out: Path, run: Path, packed: Path, games: Path) -> None:
         unit_classes=games / "unit_kinds.parquet",
         start_spots=starts == "map_spots",
     )
-    moments = torch.linspace(0, heldout.size - 1, VECTOR_MOMENTS).long()
+    moments = vector_moments(heldout, model.headed)
     cases = [
         {
-            "inputs": heldout.inputs(moments[index : index + 2])
-            .index_select(1, model.channel_index)
-            .numpy(),
+            "inputs": body_inputs(model, heldout, moments[index : index + 2]).numpy(),
             "on_map": heldout.on_map(moments[index : index + 2]).numpy(),
         }
         for index in range(0, VECTOR_MOMENTS, 2)
@@ -146,6 +146,28 @@ def export(out: Path, run: Path, packed: Path, games: Path) -> None:
     write_manifest(out, manifest)
 
 
+def vector_moments(heldout: general.OnDevice, headed: bool) -> torch.Tensor:
+    """`VECTOR_MOMENTS` held-out moments spread over the split; for a network that reads
+    where the army is headed, steps with a step before them, whose army is headed
+    somewhere."""
+    pool = torch.arange(heldout.size)
+    if headed:
+        pool = pool[heldout.previous[pool] >= 0]
+    return pool[torch.linspace(0, len(pool) - 1, VECTOR_MOMENTS).long()]
+
+
+def body_inputs(
+    model: general.ArmyOrders, data: general.OnDevice, moments: torch.Tensor
+) -> torch.Tensor:
+    """The body's ``inputs`` at `moments`: the channels the network reads, and, for one
+    that reads where the army is headed, a plane per class after them."""
+    inputs = data.inputs(moments).index_select(1, model.channel_index)
+    if not model.headed:
+        return inputs
+    headed = data.headed(moments)[:, : model.placed_classes]
+    return torch.cat([inputs, headed.reshape(len(moments), -1, general.SIDE, general.SIDE)], 1)
+
+
 def load_orders(saved: dict) -> general.ArmyOrders:
     """The network of a checkpoint of `tools.army_orders_train`, with the ``tick``
     channel's weights zeroed: the network never saw it set."""
@@ -157,6 +179,7 @@ def load_orders(saved: dict) -> general.ArmyOrders:
         channels=tuple(settings["channels"]),
         standing=settings["standing"],
         target=settings.get("target", True),
+        headed=settings.get("headed", False),
     )
     model.load_state_dict(saved["state"])
     zero_channel(model, "tick")
@@ -187,6 +210,7 @@ def base_manifest(model: general.ArmyOrders, *, starts: str | None = None) -> di
         "settings": {**layout["settings"], "step_frames": STEP_FRAMES},
         "format": FORMAT,
         "answers": "orders",
+        "headed": model.headed,
         "zeroed_channels": ["tick"] if "tick" in model.channels else [],
         "networks": {"body": dict(BODY), "destinations": dict(DESTINATIONS)},
     }
@@ -394,18 +418,19 @@ def validate_destinations(destinations: np.ndarray, on_map: np.ndarray) -> np.nd
 
 
 def write_synthetic(directory: Path = SYNTHETIC, seed: int = 378) -> None:
-    """A small random network with random inputs, for the library's tests, with format 3's
-    synthetic unit classes and maps."""
+    """A small random network that reads where the army is headed, with random inputs, for
+    the library's tests, with format 3's synthetic unit classes and maps."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     directory.mkdir(parents=True, exist_ok=True)
-    model = general.ArmyOrders(width=4, blocks=1).eval()
+    model = general.ArmyOrders(width=4, blocks=1, headed=True).eval()
     for parameter in model.parameters():
         nn.init.normal_(parameter, std=0.2)
     zero_channel(model, "tick")
+    planes = len(general.CHANNELS) + model.placed_classes
     cases = []
     for batch in (2, 1):
-        inputs = rng.normal(size=(batch, len(general.CHANNELS), general.SIDE, general.SIDE))
+        inputs = rng.normal(size=(batch, planes, general.SIDE, general.SIDE))
         on_map = np.zeros((batch, general.CELLS), bool)
         on_map.reshape(batch, general.SIDE, general.SIDE)[:, :8, :10] = True
         cases.append({"inputs": inputs.astype(np.float32), "on_map": on_map})

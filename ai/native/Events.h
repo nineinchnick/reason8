@@ -103,7 +103,7 @@ constexpr int SCHEMA_VERSION = 1;
 		"clamp_game_time retreat_cut retreat_cut_source log_inputs") \
 	KIND(general_decision, "moment tick kinds clamped army_metal army_units reorder_p reorder target_change " \
 		"main_target classes orders kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
-	KIND(general_inputs, "moment grid enemies remembered") \
+	KIND(general_inputs, "moment grid headed enemies remembered") \
 	KIND(general_threat, "moment threat_frame own x z metal enemies") \
 	KIND(general_gesture_resolved, "decision gesture held sent_later replaced gone") \
 	KIND(general_minute, "minute units metal_own_half metal_middle metal_enemy_half class_units class_metal_own_half " \
