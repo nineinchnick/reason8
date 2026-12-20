@@ -2028,6 +2028,47 @@ def check_map_inputs(
                 )
 
 
+def sample_settings(rows: str, *, look_keep_one_in: int, late_share: float) -> dict[str, Any]:
+    return {
+        "rows": rows,
+        **({"looks": _look_settings(look_keep_one_in)} if rows == LOOK_ROWS else {}),
+        "settings": {
+            "max_units": MAX_UNITS,
+            "max_features": MAX_FEATURES,
+            "max_spots": MAX_SPOTS,
+            "sequence": SEQUENCE,
+            "grid": GRID,
+            "cell": CELL,
+            "late_frame": LATE_FRAME,
+            "late_share": late_share,
+            "friendly_build_progress": True,
+            "v5_numeric": list(V5_NUMERIC),
+            "enemy_disguises": True,
+            "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
+            "idle_numeric": list(memory_views_sql.IDLE_SCALARS),
+            "wreck_numeric": list(WRECK_NUMERIC),
+            "loss_numeric": list(memory_views_sql.LOSS_NUMERIC),
+            "wreck_near": WRECK_NEAR,
+            "max_remembered": MAX_REMEMBERED,
+            "max_lost": MAX_LOST,
+            "lost_frames": memory_views_sql.LOST_FRAMES,
+            "radius_edges": list(RADIUS_EDGES),
+            "mobile_stay": {
+                "start_offset_frames": MOBILE_STAY_START,
+                "interval_frames": MOBILE_STAY_INTERVAL,
+                "subsample_mod": MOBILE_STAY_MOD,
+                "sample_weight": MOBILE_STAY_MOD,
+            },
+            "stay_idle": {
+                "start_offset_frames": factory_state.IDLE_START_OFFSET,
+                "interval_frames": factory_state.IDLE_INTERVAL,
+                "subsample_mod": factory_state.IDLE_SUBSAMPLE_MOD,
+                "sample_weight": factory_state.IDLE_SAMPLE_WEIGHT,
+            },
+        },
+    }
+
+
 def _look_settings(keep_one_in: int) -> dict[str, object]:
     return {**looks.LOOK_GRID.to_json(), "keep_one_in": keep_one_in}
 
@@ -2209,43 +2250,8 @@ def prepare(
             "players": len(sampled_players),
         },
         "inputs_and_answers": definition.name,
-        "rows": rows,
-        **({"looks": _look_settings(look_keep_one_in)} if rows == LOOK_ROWS else {}),
+        **sample_settings(rows, look_keep_one_in=look_keep_one_in, late_share=late_share),
         "inputs": inputs.to_json(),
-        "settings": {
-            "max_units": MAX_UNITS,
-            "max_features": MAX_FEATURES,
-            "max_spots": MAX_SPOTS,
-            "sequence": SEQUENCE,
-            "grid": GRID,
-            "cell": CELL,
-            "late_frame": LATE_FRAME,
-            "late_share": late_share,
-            "friendly_build_progress": True,
-            "v5_numeric": list(V5_NUMERIC),
-            "enemy_disguises": True,
-            "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
-            "idle_numeric": list(memory_views_sql.IDLE_SCALARS),
-            "wreck_numeric": list(WRECK_NUMERIC),
-            "loss_numeric": list(memory_views_sql.LOSS_NUMERIC),
-            "wreck_near": WRECK_NEAR,
-            "max_remembered": MAX_REMEMBERED,
-            "max_lost": MAX_LOST,
-            "lost_frames": memory_views_sql.LOST_FRAMES,
-            "radius_edges": list(RADIUS_EDGES),
-            "mobile_stay": {
-                "start_offset_frames": MOBILE_STAY_START,
-                "interval_frames": MOBILE_STAY_INTERVAL,
-                "subsample_mod": MOBILE_STAY_MOD,
-                "sample_weight": MOBILE_STAY_MOD,
-            },
-            "stay_idle": {
-                "start_offset_frames": factory_state.IDLE_START_OFFSET,
-                "interval_frames": factory_state.IDLE_INTERVAL,
-                "subsample_mod": factory_state.IDLE_SUBSAMPLE_MOD,
-                "sample_weight": factory_state.IDLE_SAMPLE_WEIGHT,
-            },
-        },
         "samples": {
             split: sum(
                 np.load(directory / "what.npy", mmap_mode="r").shape[0]
