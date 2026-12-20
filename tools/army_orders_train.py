@@ -72,6 +72,18 @@ def main(argv=None):
         "--standing", action="store_true", help="read the main target the army follows"
     )
     fitting.add_argument(
+        "--headed",
+        action="store_true",
+        help="read where the army's orders send each class (its standing destinations)",
+    )
+    fitting.add_argument(
+        "--redirect-weight",
+        type=float,
+        default=0.0,
+        help="weigh each class's destinations loss by 1 + this times the share of its "
+        "metal the player sent elsewhere than its standing orders",
+    )
+    fitting.add_argument(
         "--own-share",
         type=float,
         default=0.0,
@@ -118,6 +130,7 @@ def fit(arguments) -> None:
         channels=channels,
         standing=arguments.standing,
         target=not arguments.without_target,
+        headed=arguments.headed,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     train_pool = train.steps(torch.arange(train.size, device=device))
@@ -147,7 +160,9 @@ def fit(arguments) -> None:
         model.train()
         totals = torch.zeros(3, dtype=torch.float64, device=device)
         for done in range(1, per_pass + 1):
-            parts = losses(model, train, next(batches), own, arguments.own_share)
+            parts = losses(
+                model, train, next(batches), own, arguments.own_share, arguments.redirect_weight
+            )
             loss = parts.sum()
             optimizer.zero_grad()
             loss.backward()
@@ -225,16 +240,19 @@ def run_settings(arguments, train, model, placed_classes, channels, epochs) -> d
         "channels": list(channels),
         "standing": arguments.standing,
         "own_share": arguments.own_share,
+        "headed": arguments.headed,
+        "redirect_weight": arguments.redirect_weight,
         "target": not arguments.without_target,
         "train_games": arguments.train_games,
         "parameters": sum(p.numel() for p in model.parameters()),
     }
 
 
-def losses(model, data, moments, own=None, own_share=0.0) -> torch.Tensor:
+def losses(model, data, moments, own=None, own_share=0.0, redirect_weight=0.0) -> torch.Tensor:
     """The three answers' mean losses at `moments` (`loss_sums`), reading in `own_share`
     of them the network's own last target (`_fed_standing`)."""
-    sums, counts = loss_sums(model, data, moments, _fed_standing(data, moments, own, own_share))
+    standing = _fed_standing(data, moments, own, own_share)
+    sums, counts = loss_sums(model, data, moments, standing, redirect_weight=redirect_weight)
     return sums / counts.clamp_min(1)
 
 
@@ -261,24 +279,48 @@ def _own_targets(model, data, pool, seed, batch=4096) -> torch.Tensor:
     own = torch.full((data.size,), general.NO_PLAN, dtype=torch.long, device=data.device)
     for chunk in pool.split(batch):
         standing = data.standing(chunk)
-        when, plans, _ = model(data.inputs(chunk), data.on_map(chunk), standing)
+        when, plans, _ = model(
+            data.inputs(chunk), data.on_map(chunk), standing, headed=_headed(model, data, chunk)
+        )
         drawn = torch.multinomial(plans.exp(), 1, generator=draws).squeeze(1)
         own[chunk] = torch.where(when > 0, drawn, standing)
     return own
 
 
-def loss_sums(model, data, moments, standing=None) -> tuple[torch.Tensor, torch.Tensor]:
+def _headed(model, data, moments) -> torch.Tensor | None:
+    """Where the player's standing orders send each class, for a network that reads it."""
+    return data.headed(moments) if model.headed else None
+
+
+def redirected_shares(headed: torch.Tensor, actual: torch.Tensor) -> torch.Tensor:
+    """The share of each class's metal (steps x classes) that `actual` sends elsewhere
+    than `headed`, its standing orders: half their total difference, all of it for a class
+    with no standing orders."""
+    moved = 0.5 * (actual - headed).abs().sum(2)
+    return torch.where(headed.sum(2) > 0, moved, torch.ones_like(moved))
+
+
+def loss_sums(
+    model, data, moments, standing=None, *, redirect_weight=0.0
+) -> tuple[torch.Tensor, torch.Tensor]:
     """The three answers' summed losses at `moments` and how many terms each sums,
     teacher-forced on the player's main target: whether the player gave new orders
     (binary cross-entropy, every step), the main target's cell (cross-entropy, steps with
     new orders) and where each class heads (cross-entropy per class the player still has
     at the step's end, steps with new orders). Means over a pool divide the sums of all
-    its batches by their counts, so batch boundaries do not weigh them."""
+    its batches by their counts, so batch boundaries do not weigh them. With
+    `redirect_weight`, each class's destinations term weighs 1 + that times the share of
+    its metal the player sent elsewhere than its standing orders (`redirected_shares`), so
+    that the steps where the player redirects the army are not drowned by those where it
+    repeats them."""
     reordered = data.reordered(moments)
     plan = data.answer_plans[moments, 0].clamp_min(0)
     if standing is None:
         standing = data.standing(moments)
-    when, plans, destinations = model(data.inputs(moments), data.on_map(moments), standing, plan)
+    headed = _headed(model, data, moments)
+    when, plans, destinations = model(
+        data.inputs(moments), data.on_map(moments), standing, plan, headed=headed
+    )
     when_loss = functional.binary_cross_entropy_with_logits(when, reordered.float())
     answered = reordered & (data.answer_plans[moments, 0] >= 0)
     zero = when_loss * 0
@@ -293,8 +335,12 @@ def loss_sums(model, data, moments, standing=None) -> tuple[torch.Tensor, torch.
     # the classes the player had at the step's end, where its destinations are taken
     present = actual.sum(2) > 0
     heads = -(actual * destinations[answered].clamp_min(-1e4)).sum(2)
-    sums = torch.stack([when_loss * steps, plan_loss, heads[present].sum()])
-    counts = torch.stack([steps, answered.sum().float(), present.sum().float()])
+    weights = torch.ones_like(heads)
+    if redirect_weight:
+        before = data.headed(moments[answered])
+        weights = 1 + redirect_weight * redirected_shares(before, actual)
+    sums = torch.stack([when_loss * steps, plan_loss, (weights * heads)[present].sum()])
+    counts = torch.stack([steps, answered.sum().float(), weights[present].sum()])
     return sums, counts
 
 
@@ -330,6 +376,7 @@ def load_model(run, device):
         channels=tuple(settings["channels"]),
         standing=settings["standing"],
         target=settings.get("target", True),
+        headed=settings.get("headed", False),
     )
     model.load_state_dict(saved["state"])
     return model.to(device).eval(), settings
@@ -372,6 +419,8 @@ def score(packed: Path, run: Path, split: str, *, draw: bool = False) -> None:
         },
         "target_moves_at_reorders": _moves_at_reorders(table),
         "own_cell_share_at_reorders": _own_cell_shares(table),
+        "redirects_across_a_minute": _redirect_rates(table),
+        "following_at_redirects": _following_scores(_following_at_redirects(model, data, steps)),
         "drawn": draw,
         "spread": _spread(table),
         "steps": len(table),
@@ -413,6 +462,8 @@ def _play(
     rank = torch.arange(len(steps), device=data.device) - starts[group]
     own_target = torch.full((int(group.max()) + 1,), general.NO_PLAN, device=data.device)
     own_point = torch.full((len(own_target), 2), float("nan"), device=data.device)
+    placed_classes = data.destination_targets(steps[:1]).shape[1]
+    own_headed = torch.zeros((len(own_target), placed_classes, general.CELLS), device=data.device)
     found = {
         name: torch.empty(len(steps), dtype=dtype, device=data.device)
         for name, dtype in (
@@ -422,6 +473,10 @@ def _play(
             ("network_cells_effective", torch.float32),
             ("network_own_share", torch.float32),
             ("players_own_share", torch.float32),
+            ("network_redirected", torch.float32),
+            ("network_headed_across", torch.float32),
+            ("players_redirected", torch.float32),
+            ("players_headed_across", torch.float32),
         )
     }
     sent = []
@@ -431,13 +486,15 @@ def _play(
             moments = steps[chunk]
             players = group[chunk]
             standing = data.standing(moments) if k == 0 else own_target[players]
+            headed = data.headed(moments) if k == 0 else own_headed[players]
+            read = headed if model.headed else None
             inputs, on_map = data.inputs(moments), data.on_map(moments)
-            when, plans, destinations = model(inputs, on_map, standing)
+            when, plans, destinations = model(inputs, on_map, standing, headed=read)
             reorders = when > 0
             cell = plans.argmax(1)
             if draws is not None:
                 cell = torch.multinomial(plans.exp(), 1, generator=draws).squeeze(1)
-                _, _, destinations = model(inputs, on_map, standing, cell)
+                _, _, destinations = model(inputs, on_map, standing, cell, headed=read)
             point = _cell_centres(cell)
             moved = (point - own_point[players]).norm(dim=1) > CHANGED_DISTANCE
             found["network_reorders"][chunk] = reorders
@@ -466,6 +523,27 @@ def _play(
                     "share": destinations[row, placed, cell_index].exp(),
                 }
             )
+            # the network's orders send each class it has where its destinations say; the
+            # classes it does not have are headed nowhere
+            present_classes = data.class_metal[moments, :placed_classes] > 0
+            ordered = destinations.exp() * present_classes[:, :, None]
+            after = torch.where(reorders[:, None, None], ordered, headed)
+            across = _across_cells(data, moments)
+            placed_metal = data.class_metal[moments, :placed_classes]
+            (
+                found["network_redirected"][chunk],
+                found["network_headed_across"][chunk],
+            ) = _redirected_across(headed, after, placed_metal, across)
+            # the player's orders count where the player gave new ones, as the network's do
+            players_before = data.headed(moments)
+            players_after = torch.where(
+                data.reordered(moments)[:, None, None], actual, players_before
+            )
+            (
+                found["players_redirected"][chunk],
+                found["players_headed_across"][chunk],
+            ) = _redirected_across(players_before, players_after, placed_metal, across)
+            own_headed[players] = after
             own_target[players] = torch.where(reorders, cell, own_target[players])
             own_point[players] = torch.where(reorders[:, None], point, own_point[players])
     previous = data.previous[steps]
@@ -484,9 +562,134 @@ def _play(
         "target_x": point[:, 0],
         "target_z": point[:, 1],
         "army_metal": data.class_metal[steps, : len(general.CLASSES)].sum(1),
+        "minute": data.frame[steps].float() / (60 * general.SECOND),
         "players_cells_effective": 1 / (army**2).sum(1).clamp_min(1e-12),
         "second_share": data.answer_plan_shares[steps, 1],
     }, sent
+
+
+def _across_cells(data, moments) -> torch.Tensor:
+    """The map's cells on the enemy's side of the front for each of `moments`' players
+    (moments x cells)."""
+    static = data.static[data.player[moments]]
+    front = static[:, general.STATIC.index("front")] > 0.5
+    on_map = static[:, general.STATIC.index("on_map")] > 0
+    return (front & on_map).flatten(1)
+
+
+def _redirected_across(before, after, metal, across) -> tuple[torch.Tensor, torch.Tensor]:
+    """The metal headed across the front by the orders `before` (steps x classes x cells
+    of shares) that the orders `after` send elsewhere, and all the metal `before` heads
+    across, each class weighed by its `metal`. A share sent to the same cell or a cell
+    next to it is not redirected: a re-click a cell over is the same order."""
+    side = general.SIDE
+    pooled = functional.max_pool2d(
+        after.reshape(-1, 1, side, side), 3, stride=1, padding=1
+    ).reshape(after.shape)
+    inside = across[:, None, :]
+    moved = ((before - pooled).clamp_min(0) * inside).sum(2)
+    headed = (before * inside).sum(2)
+    return (moved * metal).sum(1), (headed * metal).sum(1)
+
+
+def _redirect_rates(table: pl.DataFrame) -> dict:
+    """The share of the metal headed across the front that new orders send elsewhere, a
+    minute, the network's in its own play and the players', over all steps and over
+    minutes 8 to 22, with a 95% interval over games."""
+    rates = {}
+    for window, rows in (
+        ("all", table),
+        ("minutes_8_22", table.filter(pl.col("minute").is_between(8, 22))),
+    ):
+        games = rows.group_by("match_id").agg(
+            [
+                (pl.col(f"{who}_redirected").sum() / pl.col(f"{who}_headed_across").sum()).alias(
+                    who
+                )
+                for who in ("network", "players")
+            ]
+        )
+        rates[window] = {
+            who: _with_interval(games[who].fill_nan(None).drop_nulls().to_numpy() * STEPS_A_MINUTE)
+            for who in ("network", "players")
+        }
+        ratio = games.select(pl.col("network") / pl.col("players"))["network"]
+        rates[window]["network_over_players"] = _with_interval(
+            ratio.fill_nan(None).drop_nulls().to_numpy()
+        )
+    return rates
+
+
+def _with_interval(values: np.ndarray, draws: int = 2000) -> dict:
+    """The mean of per-game `values` with a 95% interval from resampling the games."""
+    if len(values) == 0:
+        return {"mean": None, "low": None, "high": None, "games": 0}
+    generator = np.random.default_rng(0)
+    means = generator.choice(values, (draws, len(values))).mean(1)
+    low, high = np.quantile(means, [0.025, 0.975])
+    return {
+        "mean": float(values.mean()),
+        "low": float(low),
+        "high": float(high),
+        "games": len(values),
+    }
+
+
+@torch.no_grad()
+def _following_at_redirects(model, data, steps, batch=2048) -> pl.DataFrame:
+    """At the players' steps that send at least half the army's metal elsewhere than its
+    standing orders, how much of the destinations the network gives, teacher-forced on
+    the player's standing orders and main target, overlaps the player's, against
+    repeating the standing orders. Classes weigh by their metal at the step's end."""
+    chosen = steps[data.reordered(steps) & (data.previous[steps] >= 0)]
+    chosen = chosen[data.answer_plans[chosen, 0] >= 0]
+    rows = []
+    for moments in chosen.split(batch):
+        actual = data.destination_targets(moments)
+        before = data.headed(moments)
+        weights = data.class_metal[moments, : actual.shape[1]] * (actual.sum(2) > 0)
+        weights = weights / weights.sum(1, keepdim=True).clamp_min(1e-12)
+        redirected = (weights * redirected_shares(before, actual)).sum(1)
+        keep = redirected > 0.5
+        if not keep.any():
+            continue
+        moments, actual, before, weights = (
+            moments[keep],
+            actual[keep],
+            before[keep],
+            weights[keep],
+        )
+        plan = data.answer_plans[moments, 0]
+        _, _, destinations = model(
+            data.inputs(moments),
+            data.on_map(moments),
+            data.standing(moments),
+            plan,
+            headed=_headed(model, data, moments),
+        )
+        network = (weights * torch.minimum(destinations.exp(), actual).sum(2)).sum(1)
+        repeat = (weights * torch.minimum(before, actual).sum(2)).sum(1)
+        rows.append({"moment": moments, "network": network, "repeat": repeat})
+    if not rows:
+        return pl.DataFrame({"match_id": [], "network": [], "repeat": []})
+    joined = {name: torch.cat([part[name] for part in rows]).cpu().numpy() for name in rows[0]}
+    return pl.DataFrame(
+        {
+            "match_id": data.match_id[joined["moment"]],
+            "network": joined["network"],
+            "repeat": joined["repeat"],
+        }
+    )
+
+
+def _following_scores(following: pl.DataFrame) -> dict:
+    games = following.group_by("match_id").agg(pl.col("network").mean(), pl.col("repeat").mean())
+    return {
+        "steps": len(following),
+        "network": _with_interval(games["network"].to_numpy()),
+        "repeat": _with_interval(games["repeat"].to_numpy()),
+        "network_less_repeat": _with_interval((games["network"] - games["repeat"]).to_numpy()),
+    }
 
 
 #: The inputs that say where each placed class of the player's army stands.
