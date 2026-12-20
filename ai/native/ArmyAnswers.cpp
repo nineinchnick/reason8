@@ -158,6 +158,37 @@ public:
 		if (tracking && !answering) {
 			classes = army::Classes::From(ENGINE_CLASS_NAMES);  // without the model's: the engine's unit defs
 		}
+		if (tracking) {
+			ListExplosions();
+		}
+	}
+
+	/* The weapons of units' death and self-destruct explosions: unnamed, such an
+	 * explosion is no enemy's hit (EnemyHit). */
+	void ListExplosions()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int unitDefinitionCount = engine->getUnitDefs(Id(), nullptr, 0);
+		std::vector<int> ids(static_cast<std::size_t>(std::max(unitDefinitionCount, 0)));
+		engine->getUnitDefs(Id(), ids.data(), unitDefinitionCount);
+		for (const int defId : ids) {
+			for (const int weapon : {engine->UnitDef_getDeathExplosion(Id(), defId), engine->UnitDef_getSelfDExplosion(Id(), defId)}) {
+				if (weapon >= 0) {
+					explosions.insert(weapon);
+				}
+			}
+		}
+	}
+
+	Harm HarmOf(int attacker, int weaponDefId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		Harm harm;
+		harm.attackerNamed = attacker >= 0;
+		harm.attackerAlly = harm.attackerNamed && engine->Unit_getAllyTeam(Id(), attacker) == engine->Game_getMyAllyTeam(Id());
+		harm.weaponDefId = weaponDefId;
+		harm.explosion = explosions.contains(weaponDefId);
+		return harm;
 	}
 
 	/* Reads the army model; whether it answers threats. */
@@ -415,15 +446,10 @@ public:
 			return;
 		}
 		const SSkirmishAICallback* engine = Engine();
-		int attackerTeam = -1;
-		if (event->attacker >= 0) {
-			if (engine->Unit_getAllyTeam(Id(), event->attacker) == engine->Game_getMyAllyTeam(Id())) {
-				return;  // our own or an ally's
-			}
-			attackerTeam = engine->Unit_getTeam(Id(), event->attacker);
-		} else if (event->weaponDefId < 0) {
-			return;  // no unit behind it
+		if (!EnemyHit(HarmOf(event->attacker, event->weaponDefId))) {
+			return;
 		}
+		const int attackerTeam = event->attacker >= 0 ? engine->Unit_getTeam(Id(), event->attacker) : -1;
 		const int frame = engine->Game_getCurrentFrame(Id());
 		hurt.TeamDamaged(frame);
 		if (hurt.FirstHit(event->unit, attackerTeam)) {
@@ -438,17 +464,7 @@ public:
 		}
 		const SSkirmishAICallback* engine = Engine();
 		const int frame = engine->Game_getCurrentFrame(Id());
-		bool byEnemy = false;
-		if (event->attacker >= 0) {
-			byEnemy = engine->Unit_getAllyTeam(Id(), event->attacker) != engine->Game_getMyAllyTeam(Id());
-		} else if (event->weaponDefID >= 0) {
-			byEnemy = true;  // a weapon whose unit the team cannot see
-		} else {
-			// no destroyer named, as the training counts it: an aircraft that crashed
-			// or a unit blown up after an enemy hurt it
-			byEnemy = hurt.HurtWithin(event->unit, frame);
-		}
-		if (byEnemy) {
+		if (LostToTheEnemy(HarmOf(event->attacker, event->weaponDefID), hurt.HurtWithin(event->unit, frame))) {
 			AddHurt(event->unit, frame, HurtEvent::LOST, event->unit);
 			const int defId = engine->Unit_getDef(Id(), event->unit);
 			if (pinging && defId >= 0 && !engine->Unit_isBeingBuilt(Id(), event->unit)) {
@@ -2104,6 +2120,7 @@ private:
 	std::unordered_map<int, DefFacts> defFacts;
 	ThreatBook threats;
 	HurtLog hurt;
+	std::unordered_set<int> explosions;  // ListExplosions
 	OrderLog orders;
 	EnemyMemory memory;
 	bool enemyLeft = false;

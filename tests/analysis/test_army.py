@@ -1,5 +1,8 @@
 """Tests for the answers to threats (`reason8.analysis.army.response_counts`)."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 
@@ -151,6 +154,89 @@ def test_a_unit_gone_without_a_destroyer_is_lost_only_when_an_enemy_hurt_it_befo
     lost = found.filter(pl.col("how") == "lost")
     assert dict(zip(lost["unit_id"], lost["by_team"], strict=True)) == {1: 5, 4: 6}
     assert found.filter(pl.col("how") == "hit").height == 2
+
+
+LOSS_EXAMPLES = json.loads((Path(__file__).parents[1] / "models" / "army_losses.json").read_text())[
+    "examples"
+]
+
+
+def test_the_army_table_counts_losses_as_the_examples_the_library_reads_alike():
+    """tests/models/army_losses.json, which ai/native/test_army_state.cpp reads too: the
+    state export names every destroyer, in sight of the team or not."""
+    destroyed = 100 * SECOND
+    by_team = {"enemy_in_sight": 2, "enemy_out_of_sight": 2, "teammate": 1, "none": -1}
+    units = range(1, len(LOSS_EXAMPLES) + 1)
+    tables = {
+        name: pl.DataFrame([], schema=schema, orient="row") for name, schema in TIMELINES.items()
+    }
+    tables["units"] = pl.DataFrame(
+        [(0, unit, "corak", 0, 0, 0, 0, 0, destroyed, True) for unit in units],
+        schema=TIMELINES["units"],
+        orient="row",
+    )
+    events = pl.DataFrame(
+        [
+            {
+                "unit_id": unit,
+                "team": 0,
+                "frame": frame,
+                "kind": kind,
+                "by_team": by_team[example["destroyer"]] if kind == "destroyed" else -1,
+                "reclaimed": kind == "destroyed" and example["weapon"] == "reclaim",
+                "attacker": 8 if kind == "destroyed" and example["destroyer"] != "none" else -1,
+                "x": 0,
+                "z": 0,
+            }
+            for unit, example in zip(units, LOSS_EXAMPLES, strict=True)
+            for frame, kind in [(0, "created"), (destroyed, "destroyed")]
+        ]
+    )
+    hits = pl.DataFrame(
+        [
+            {
+                "unit_id": unit,
+                "frame": destroyed - example["hit_seconds_before"] * SECOND,
+                "team": 0,
+                "by_team": 2,
+                "by_def": "corak",
+                "by": 9,
+                "x": 0,
+                "z": 0,
+            }
+            for unit, example in zip(units, LOSS_EXAMPLES, strict=True)
+            if example["hit_seconds_before"] is not None
+        ]
+    )
+    game = army.Game(
+        tables,
+        {0: 0, 1: 0, 2: 1},
+        {},
+        ["corak"],
+        [],
+        pl.DataFrame(
+            schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+        ),
+        state={
+            "events": events,
+            "visibility": pl.DataFrame(
+                schema={
+                    "frame": pl.Int64,
+                    "sense": pl.String,
+                    "entered": pl.Boolean,
+                    "unit_id": pl.Int64,
+                    "ally_team": pl.Int64,
+                }
+            ),
+        },
+    )
+    damage = pl.DataFrame(schema={"team": pl.Int32, "frame": pl.Int64, "by_team": pl.Int32})
+    hurt = army.hurt_events(game, hits, events, damage, destroyed)
+    lost = set(hurt.filter(pl.col("how") == "lost")["unit_id"].to_list())
+    expected = {unit for unit, example in zip(units, LOSS_EXAMPLES, strict=True) if example["lost"]}
+    assert {LOSS_EXAMPLES[unit - 1]["name"] for unit in lost} == {
+        LOSS_EXAMPLES[unit - 1]["name"] for unit in expected
+    }
 
 
 def test_reused_id_resets_history_but_a_transfer_keeps_it():

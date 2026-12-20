@@ -11,7 +11,11 @@
 
 #include "ArmyState.h"
 
+#include "json/json.h"
+
 #include <cstdio>
+#include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -139,6 +143,46 @@ void TestHurt()
 	EXPECT(!log.HurtWithin(9, 1500));
 	log.Forget(7);
 	EXPECT(!log.HurtWithin(7, 1000));
+}
+
+/* The examples of tests/models/army_losses.json, which the army table's
+ * hurt_events gives alike (tests/analysis/test_army.py). */
+void TestLossExamples(const std::string& path)
+{
+	std::ifstream file(path, std::ios::binary);
+	Json::CharReaderBuilder builder;
+	Json::Value document;
+	std::string errors;
+	if (!file || !Json::parseFromStream(builder, file, &document, &errors)) {
+		std::fprintf(stderr, "cannot read the loss examples %s: %s\n", path.c_str(), errors.c_str());
+		++failures;
+		return;
+	}
+	constexpr int EXPLOSION = 7;
+	const std::map<std::string, int> weapons = {
+		{"weapon", 5}, {"explosion", EXPLOSION}, {"reclaim", -12 /* the engine's DAMAGE_RECLAIMED, negated */}, {"crash", -8}};
+	for (const Json::Value& example : document["examples"]) {
+		const std::string destroyer = example["destroyer"].asString();
+		Harm harm;
+		harm.attackerNamed = destroyer == "enemy_in_sight" || destroyer == "teammate";
+		harm.attackerAlly = destroyer == "teammate";
+		harm.weaponDefId = weapons.at(example["weapon"].asString());
+		harm.explosion = harm.weaponDefId == EXPLOSION;
+		constexpr int UNIT = 7;
+		constexpr int DESTROYED = 100 * army::SECOND;
+		HurtLog log;
+		if (!example["hit_seconds_before"].isNull()) {
+			HurtEvent hit;
+			hit.unitId = UNIT;
+			hit.frame = DESTROYED - example["hit_seconds_before"].asInt() * army::SECOND;
+			log.Add(hit);
+		}
+		const bool lost = LostToTheEnemy(harm, log.HurtWithin(UNIT, DESTROYED));
+		if (lost != example["lost"].asBool()) {
+			std::fprintf(stderr, "loss example \"%s\": lost %d\n", example["name"].asCString(), lost);
+			++failures;
+		}
+	}
 }
 
 GivenCommand Move(int unitId, float x, float z)
@@ -538,11 +582,19 @@ void TestReactions()
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+	if (argc > 1) {
+		TestLossExamples(argv[1]);
+	}
 	TestThreats();
 	TestKinds();
 	TestHurt();
+	EXPECT(EnemyHit({.attackerNamed = true, .weaponDefId = 5}));
+	EXPECT(EnemyHit({.weaponDefId = 5}));  // an enemy the team cannot see: the export names it
+	EXPECT(!EnemyHit({.attackerNamed = true, .attackerAlly = true, .weaponDefId = 5}));
+	EXPECT(!EnemyHit({.weaponDefId = 7, .explosion = true}));  // no enemy the export names
+	EXPECT(!EnemyHit({.weaponDefId = -8}));
 	TestOrders();
 	TestMemory();
 	TestTypeFollowsContact();
