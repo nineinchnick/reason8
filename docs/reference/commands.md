@@ -142,6 +142,10 @@ order and what each one talks to.
   exit with 1 when the plan fails a check; say `nothing to do` when everything
   is built ([workflow](workflows.md#running-a-build)).
 
+`workflow health`
+: Read the training records from saved builder, army and retreat models. Write
+  a Markdown report of training and held-out errors.
+
 `workflow compare`
 : Build the 20 comparison games of `--sample` with the code as it is, through
   the last table whose code changed since its record (the decision or the
