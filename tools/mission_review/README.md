@@ -115,6 +115,42 @@ Only locked windows include milestones in an exported review. Adding or
 refreshing milestones preserves existing annotations and pairings. They never
 enter the score.
 
+## Check what one mission cost
+
+After **Export reviews**, use the same replay cache. Clip and mission numbers
+start at 1 in the viewer's order. Both default to 1.
+
+```sh
+uv run python -m tools.mission_review.costs missions.json --clip 1 --mission 1
+```
+
+The JSON covers one locked human mission, including both boundary frames. It
+lists the marked units, player army orders that include them and deaths by
+frame and unit ID. The review does not give individual joining times. If a
+mark touches a clip edge, the mission may continue outside it. Check
+`at_clip_start`, `at_clip_end`, the replay's `last_frame` and `complete`.
+
+`own` counts finished participants lost. `named_finishes` counts finished
+enemies whose destruction names a participant as the killer. The army table
+uses the metal price from the newest available unit definition for each type.
+The replay version may have used a different price.
+
+If two missions claim the same death, both show `overlap` and neither counts
+it. The check covers one export. Do not add across exports. Reclaims,
+unfinished units and missing prices stay out of both totals.
+
+Each named finish falls into one of three totals. For `participants_only`,
+every positive damage report must name a participant during the mission and
+the final sample must confirm the killer. A known attacker can die during that
+sample. `shared` includes other recorded attackers. `uncertain` takes
+precedence when the history is incomplete, anonymous or ambiguous. Check
+`reports` for each sample's ending frame (`tick`), source and reason.
+
+The replay records the last attacker over 30-frame intervals. It can credit an
+earlier attacker for anonymous damage. It cannot prove who fired each shot,
+what the player intended or what scouting was worth. Partial damage has no
+metal value here.
+
 ## Compare detectors
 
 The raid search follows the player's ground groups inside the clip. The army
