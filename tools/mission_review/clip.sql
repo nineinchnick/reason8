@@ -6,19 +6,24 @@ create or replace temp macro in_window(tick) as tick between first_tick() and la
 create or replace temp table sides as
 select t.team,t.ally_team from (select unnest(teams) as t from game) where not t.gaia;
 
-create or replace temp table present as
+create or replace temp table history as
 select u.*,concat(unit_id,'@',from_frame) as key,
        if(u.team=player(),'own',if(a.ally_team=b.ally_team,'ally','enemy')) as side,
        t.class,t.detail,t.metal
 from units u join sides a using(team) join sides b on b.team=player()
 left join types t using(unit_def)
-where match_id=getvariable('clip_match') and u.from_frame<=last_tick()
-  and coalesce(u.until_frame,last_tick()+1)>first_tick();
+where match_id=getvariable('clip_match') and u.from_frame<=last_tick();
 
-create or replace temp table roster as
+create or replace temp table present as
+select * from history where coalesce(until_frame,last_tick()+1)>first_tick();
+
+create or replace temp table roster_history as
 select {key:key,id:unit_id,name:unit_def,team:team,side:side,air:coalesce(class='air',false),role:coalesce(detail,class,'other'),
     metal:metal,born:from_frame,gone:coalesce(until_frame,last_tick()+1),ready:finished_frame,
-    x:x,z:z,mobile:moves} as record from present;
+    x:x,z:z,mobile:moves} as record from history;
+
+create or replace temp table roster as
+select record from roster_history where record.gone>first_tick();
 
 create or replace temp table tracks as
 with points as (
@@ -33,13 +38,19 @@ from points v join present p using(unit_id)
 where p.moves and v.frame>=p.from_frame and v.frame<coalesce(p.until_frame,last_tick()+1)
 group by p.key;
 
-create or replace temp table vision as
+create or replace temp table contacts as
 select {key:p.key,fromTick:s.from_frame,toTick:coalesce(s.until_frame,last_tick()+1),sense:s.sense} as record
-from sight s join present p using(unit_id)
+from sight s join history p using(unit_id)
 where p.side='enemy' and s.match_id=getvariable('clip_match')
  and s.ally_team=(select ally_team from sides where team=player())
- and s.from_frame<=last_tick() and coalesce(s.until_frame,last_tick()+1)>first_tick()
+ and s.from_frame<=last_tick()
  and s.from_frame<coalesce(p.until_frame,last_tick()+1) and coalesce(s.until_frame,last_tick()+1)>p.from_frame;
+
+-- Keep the original bounds of the blind review. Earlier contacts travel
+-- separately so existing review and pairing IDs still identify these clips.
+create or replace temp table vision as
+select c.record from contacts c join present p on c.record.key=p.key
+where c.record.toTick>first_tick();
 
 create or replace temp table commands as
 with selected as (

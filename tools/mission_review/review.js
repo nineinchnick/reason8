@@ -21,6 +21,8 @@ let clips,
   terrain,
   fps,
   milestones,
+  originals,
+  commands,
   reviews,
   index,
   clip,
@@ -36,7 +38,13 @@ async function openBundle() {
   const bytes = Uint8Array.from(atob(el("data").textContent), (c) => c.charCodeAt(0));
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
   const bundle = await new Response(stream).json();
-  ({ clips, terrain, fps, milestones } = bundle);
+  ({ clips, terrain, fps, milestones, originals, commands } = bundle);
+  originals?.forEach((data, i) => {
+    if (!data) return;
+    clips[i].original = data.frames;
+    clips[i].losses.push(...data.allyKills);
+    clips[i].losses.sort((a, b) => a.frame - b.frame);
+  });
   reviews = clips.map(() => ({ state: "blind", missions: [], pairs: [] }));
   if (bundle.savedReview) {
     storageKey += "-" + bundle.reviewKey;
@@ -119,6 +127,7 @@ function switchClip(i) {
   el("next").disabled = i === clips.length - 1;
   el("seek").min = clip.start;
   el("seek").max = clip.end;
+  el("originalOption").disabled = !clip.original;
   el("filter").value = "orders";
   frame = clip.start;
   activeEvent = null;
@@ -167,11 +176,13 @@ function seek(tick, running = false) {
   if (!running) pause();
   frame = Math.min(clip.end, Math.max(clip.start, tick));
   el("seek").value = frame;
+  el("hover").textContent = "Click or drag a box to select. Shift adds units. Wheel zooms.";
   el("clock").textContent = clock(frame);
   const current = eventRows?.findLast((row) => row.event.frame <= frame);
   if (activeEvent !== current) {
     activeEvent?.button.classList.remove("current");
     activeEvent = current;
+    showOriginalOrder(current?.event);
     if (current) {
       current.button.classList.add("current");
       const list = el("events");
@@ -184,6 +195,9 @@ function seek(tick, running = false) {
 
 function buildEvents() {
   const filter = el("filter").value;
+  el("hidden").disabled = filter === "original";
+  if (el("hidden").disabled) el("hidden").checked = false;
+  el("orderDetail").hidden = true;
   const list = el("events");
   list.replaceChildren();
   eventRows = clip[filter].map((event) => {
@@ -227,6 +241,18 @@ function label(name) {
 }
 
 function eventText(e) {
+  if (e.orders) {
+    const commands = new Set(e.orders.map((o) => orderPrefix(o) + o.command));
+    return (
+      "Frame " +
+      e.frame +
+      " · " +
+      [...commands].join(", ") +
+      " · " +
+      e.units.length +
+      (e.units.length === 1 ? " unit" : " units")
+    );
+  }
   if (e.units) {
     const names = new Set(e.units.map((key) => label(roster.get(key).name)));
     return (
@@ -244,6 +270,8 @@ function eventText(e) {
           : "")
     );
   }
+  if (e.ally != null)
+    return label(e.name) + " #" + e.id + " lost to ally Team " + e.ally + " #" + e.killer;
   if (e.id != null)
     return label(e.name) + " #" + e.id + " lost" + (e.killer >= 0 ? " to #" + e.killer : "");
   return (
@@ -258,6 +286,71 @@ function eventText(e) {
     e.damage +
     (e.emp ? " +" + e.emp + " EMP" : "")
   );
+}
+
+function showOriginalOrder(event) {
+  const panel = el("orderDetail");
+  panel.hidden = !event?.orders;
+  if (panel.hidden) return;
+  const before = Math.max(0, event.frame - 1);
+  panel.replaceChildren(
+    node("h2", "Orders at frame " + event.frame),
+    node(
+      "small",
+      "Queues before this frame. Click the row for team sight at " +
+        before +
+        ". Hollow gold squares mark buildings seen earlier. Play to follow movement.",
+    ),
+  );
+  for (const order of event.orders) {
+    const unit = roster.get(order.key);
+    const start = originals[index].starts[order.key];
+    const pending = unit.ready == null || unit.ready > before;
+    const entry = node("div");
+    entry.className = "entry";
+    entry.append(
+      node("b", label(unit.name) + " #" + unit.id + (pending ? " · unfinished" : "")),
+      node("small", "Command " + order.seq + " · addressed to " + order.selection.join(", ")),
+      node("span", orderPrefix(order) + describeCommand(order)),
+      node(
+        "small",
+        "Prior queue" +
+          (order.prior == null
+            ? " unknown"
+            : " at " +
+              order.prior +
+              " · " +
+              (order.queue.map(describeCommand).join(" → ") || "empty")),
+      ),
+    );
+    if (!pending) {
+      const source = start?.source ?? "unknown";
+      const issued = source === "unknown" ? "" : " at " + start.frame;
+      entry.append(
+        node(
+          "small",
+          "Start · " +
+            (source === "unknown" ? source : "matches " + source) +
+            issued +
+            (start?.destination ? " · " + describeCommand(start.destination) : ""),
+        ),
+      );
+    }
+    panel.append(entry);
+  }
+}
+
+function orderPrefix(order) {
+  if (!order.inserted) return order.queued ? "Shift + " : "";
+  const position = order.byIndex ? "queue index " : "command tag ";
+  return "INSERT at " + position + order.insertPosition + " · ";
+}
+
+function describeCommand(order) {
+  const name = commands[order.command] ?? order.command;
+  const params = order.params.map((p) => Math.round(p * 100) / 100).join(", ");
+  const unknown = order.command === "MOVE" && order.x == null;
+  return name + " (" + params + ")" + (unknown ? " · destination unknown" : "");
 }
 
 function node(tag, text = "") {

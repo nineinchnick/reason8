@@ -96,7 +96,8 @@ def test_predictions_must_refer_to_own_units_alive_during_the_mission():
             review.replace_predictions([clip], [guess | invalid])
 
 
-def test_sight_and_orders_follow_ownership_across_a_transfer():
+@pytest.fixture
+def clip_tables():
     with duckdb.connect() as db:
         db.execute("""
             set variable clip_match=42;
@@ -129,11 +130,37 @@ def test_sight_and_orders_follow_ownership_across_a_transfer():
             create table features(match_id int,feature_id int,feature_def varchar,
                 created_frame int,destroyed_frame int,x int,z int);
         """)
-        db.execute((review.HERE / "clip.sql").read_text())
-        db.execute((review.HERE / "guesses.sql").read_text())
-        assert db.sql("select record.key from vision").fetchall() == [("7@60",)]
-        assert db.sql("select record.frame,record.units from orders").fetchall() == [(40, ["7@0"])]
-        assert db.sql("select record.kind from guesses").fetchall() == [("Bombing",)]
+        yield db
+
+
+def test_sight_and_orders_follow_ownership_across_a_transfer(clip_tables):
+    db = clip_tables
+    db.execute((review.HERE / "clip.sql").read_text())
+    db.execute((review.HERE / "guesses.sql").read_text())
+    assert db.sql("select record.key from vision").fetchall() == [("7@60",)]
+    assert db.sql("select record.frame,record.units from orders").fetchall() == [(40, ["7@0"])]
+    assert db.sql("select record.kind from guesses").fetchall() == [("Bombing",)]
+
+
+def test_first_decision_gets_prior_contacts_without_changing_the_blind_clip(clip_tables):
+    db = clip_tables
+    db.execute("""
+        insert into units values (42,8,1,'tower',1,2,false,0,10,26),
+            (42,9,1,'plane',1,2,true,0,10,null),(42,10,1,'tower',2,2,false,0,10,50);
+        insert into sight values (42,8,0,'los',10,25),(42,9,0,'radar',15,30),
+            (42,10,0,'los',20,30);
+        create table coverage as select 42 as match_id,0 as ally_team,1 as cell,4 as columns,
+            frame,los from (values (28,'008'),(60,'004'),(70,'002')) c(frame,los);
+    """)
+    db.execute((review.HERE / "clip.sql").read_text())
+    db.execute((review.HERE / "contacts.sql").read_text())
+    assert db.sql("select record.key from vision").fetchall() == [("7@60",)]
+    assert db.sql(
+        "select record.key, record.sense from boundary_vision order by record"
+    ).fetchall() == [("10@0", "los"), ("9@0", "radar")]
+    assert db.sql("select record.key from earlier_units").fetchall() == [("8@0",)]
+    assert dict(db.sql("from earlier_sight").fetchall()) == {"8@0": 24, "10@0": 29}
+    assert dict(db.sql("from hidden_losses").fetchall()) == {"8@0": 60, "10@0": 70}
 
 
 def test_export_embeds_data_without_executing_review_text(tmp_path: Path, monkeypatch):
@@ -187,7 +214,9 @@ def test_new_post_review_context_preserves_reference_and_pairing_ids(tmp_path, m
     clips = [dict(map="Example", guesses=[])]
     review.write_review(output, clips)
     original = output.read_text()
-    review.write_review(output, clips, milestones=[{"events": [{"kind": "tech2"}]}])
+    review.write_review(
+        output, clips, originals=[{"frames": []}], milestones=[{"events": [{"kind": "tech2"}]}]
+    )
     updated = output.read_text()
     assert original != updated
     for name in ("referenceId", "bundleId"):
@@ -246,3 +275,78 @@ def test_preloaded_reviews_need_the_same_evidence_and_keep_the_original_guesses_
     assert bundle["savedReview"] == dict(referenceId=reference, bundleId="old", reviews=[])
     with pytest.raises(ValueError, match="different replay clips"):
         review.write_review(output, [dict(map="Elsewhere")], saved_review=saved)
+
+
+@pytest.fixture
+def order_tables():
+    with duckdb.connect() as db:
+        db.execute("""
+            set variable clip_match=42;
+            set variable insert_alt=128;
+            create macro first_tick() as 30;
+            create macro last_tick() as 90;
+            create macro in_window(t) as t between first_tick() and last_tick();
+            create macro player() as 1;
+            create table sides as select 1 as team, 0 as ally_team;
+            create table history as from (values
+                ('7@10',7,1,'own','scout',true,10,40,70),
+                ('3@0',3,1,'own','factory',false,0,1,29)
+            ) p(key,unit_id,team,side,class,moves,from_frame,finished_frame,until_frame);
+            create view present as from history where until_frame>first_tick();
+            create table events as select 7 as unit_id,1 as team,10 as frame,'created' as kind,
+                3 as builder,0 as by_team,'scout' as unit_def,0 as attacker;
+            create table packets as select seq,frame,seq as gesture_seq,'MOVE' as command,
+                10 as command_id,[x,0,2] as params,queued as shift,[7] as unit_ids,1 as player_slot,
+                seq=1 as inserted,2 as insert_position,128 as insert_options
+            from (values (1,35,5,false),(2,70,6,false),(3,70,7,true)) p(seq,frame,x,queued);
+            create table replay_commands as select *,1 as team,'COMMAND' as via,[9,7] as targets
+                from packets;
+            create view move_points as select seq,7 as unit_id,params[1] as x,2 as z from packets;
+            create table queue_changes as select 'game' as replay,7 as unit_id,frame,1 as team,
+                'set' as change,0 as dropped,[{command:10,params:[x,0,2]}] as orders
+                from (values (40,3),(70,6)) q(frame,x);
+        """)
+        yield db
+
+
+def test_original_orders_keep_mixed_selections_inserts_and_prior_queues(order_tables):
+    db = order_tables
+    (first,), (last,) = original_orders(db)
+    assert first[0]["queue"] is None
+    assert first[0]["inserted"] and first[0]["byIndex"] and first[0]["insertPosition"] == 2
+    assert [(o["x"], o["queued"]) for o in last] == [(6, False), (7, True)]
+    for order in last:
+        assert order["selection"] == [9, 7]
+        assert order["queue"] == [{"command": 10, "params": [3, 0, 2]}]
+    assert db.sql("select record.source from starts").fetchall() == [("unknown",)]
+
+
+def test_transferred_unit_keeps_inherited_orders_before_and_after_an_append(order_tables):
+    db = order_tables
+    db.execute("""
+        update history set key='7@32',from_frame=32,finished_frame=20 where unit_id=7;
+        update queue_changes set frame=20,team=2 where frame=40;
+        insert into queue_changes values ('game',7,45,1,'drop',0,[{command:10,params:[5,0,2]}]);
+    """)
+    (first,), (last,) = original_orders(db)
+    assert first[0]["queue"] == [{"command": 10, "params": [3, 0, 2]}]
+    assert last[0]["queue"] == [*first[0]["queue"], {"command": 10, "params": [5, 0, 2]}]
+
+
+def test_rally_point_survives_trimming_the_factory_out_of_the_clip(order_tables):
+    db = order_tables
+    db.execute("""
+        update history set finished_frame=20 where unit_id=7;
+        update queue_changes set frame=20 where frame=40;
+        update replay_commands set frame=5,targets=[3],params=[2,0,2],inserted=false where seq=1;
+        delete from packets where seq=1;
+    """)
+    original_orders(db)
+    assert db.sql("select record.source,record.frame from starts").fetchall() == [("factory", 5)]
+
+
+def original_orders(db):
+    changes = db.sql((review.HERE / "queues.sql").read_text()).pl()
+    db.register("snapshots", review.expand_queues(changes).to_arrow())
+    db.execute((review.HERE / "original.sql").read_text())
+    return db.sql("select record.orders from original_orders order by record.frame").fetchall()

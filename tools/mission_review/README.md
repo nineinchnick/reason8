@@ -84,6 +84,43 @@ and the team's recorded sight and radar intervals. The combat log can reveal
 hidden units. The activity menu shows player army gestures and sampled reclaim
 work. It omits automated widget orders, factory queues and other builder work.
 
+## Inspect an order before and after the player gives it
+
+With parsed commands and selections in `tables/` and army queues in
+`state-v8/`, choose **Original orders** under **Player activity**. Without
+those files the exporter reports the missing evidence and leaves the other
+views available. Existing reviews still load.
+
+Click a frame to select all the army recipients. The map shows the preceding
+frame with a dotted line for each unambiguous move. Hover over a hollow gold
+square to see when the team last saw that building. If the building falls
+outside sight, the marker stays until the recorded sight grid shows its square
+again. A diamond shows radar alone. **Unseen enemies** stays off in this view.
+Press **Play** to follow recorded positions. This remains a spectator tool.
+Radar uses recorded positions and the combat log can reveal hidden enemies.
+
+Read commands in replay order. A click keeps the full selection, including
+non-army and stale IDs. A formation gives each recipient its own command.
+**Prior queue** shows the last snapshot before the frame, including inherited
+orders after a transfer. Two commands on the same frame share that snapshot.
+**Shift** adds a waypoint. **INSERT** shows the queue index or command tag. If
+the preceding point is uncertain, the viewer marks the destination without
+drawing a route. At completion the last queued destination can match an
+earlier direct order or the factory rally point. **Unknown** means the viewer
+could not match the source.
+
+To check both scout trips, run
+
+```sh
+uv run python -m tools.mission_review scouts.html --random 0 \
+  --clip 10272391:8:130:265 --clip 9973535:2:50:135
+```
+
+In the first clip, compare the Twin Guard's position at frames 7328 and 7347.
+In the second, inspect the remembered extractor at 3024, the four destinations
+at 3049 and the Shift waypoint at 3621. For attacked targets, **Losses &
+kills** also shows which ally got the kill.
+
 ## Check the outcome after locking
 
 The gold marks and **Game milestones** appear only after you lock a clip. Jump
@@ -224,6 +261,7 @@ and the actual counts before interpreting a percentage. Keep a separate set of
 games away from anyone developing the detectors. A practice session cannot
 certify an error rate.
 
-Run the scoring tests with `node --test tools/mission_review/scores.test.cjs`
-and the exporter tests with
-`uv run pytest tests/analysis/test_mission_review.py`.
+Run the viewer tests with `node --test tools/mission_review/*.test.cjs` and
+the exporter tests with `uv run pytest tests/analysis/test_mission_review.py`.
+Set `REASON8_DATA_DIR` to the validation cache to include both saved scout
+clips in the viewer tests.

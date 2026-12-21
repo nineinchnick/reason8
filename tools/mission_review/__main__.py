@@ -14,12 +14,18 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
+import polars as pl
 
+from reason8.analysis import unit_classes
+from reason8.army import orders
 from reason8.context import army, policy, table
 from reason8.game.package import game_packages, read_package
 from reason8.game.terrain import map_heights
+from reason8.headless.tables import expand_queues
 from reason8.paths import REPO_ROOT, data_dir, partitioned_path
+from reason8.replays.codes import BAR_CUSTOM_COMMANDS, ENGINE_COMMANDS
 from reason8.replays.replay import GAME_SPEED
+from reason8.replays.tables import OPTION
 
 HERE = Path(__file__).parent
 
@@ -70,12 +76,17 @@ def main():
             parser.error("Choose at least one random or selected clip")
         if len({window.match for window in windows}) != len(windows):
             parser.error("Use a separate export for repeated games to keep reviews independent")
-        clips = [read_clip(db, window) for window in windows]
+        clips, originals = [], []
+        for window in windows:
+            clips.append(read_clip(db, window))
+            originals.append(read_original_orders(db, window))
         milestones = read_milestones(db, windows, directory=args.objectives)
     if args.predictions:
         replace_predictions(clips, json.loads(args.predictions.read_text()))
     reference = json.loads(args.reference.read_text()) if args.reference else None
-    write_review(args.output, clips, milestones=milestones, saved_review=reference)
+    write_review(
+        args.output, clips, originals=originals, milestones=milestones, saved_review=reference
+    )
 
 
 def use_shared_cache():
@@ -171,6 +182,49 @@ def read_clip(db, window):
     return clip
 
 
+def read_original_orders(db, window):
+    [(replay,)] = db.sql("select replay from game").fetchall()
+    path = partitioned_path(data_dir() / table.STATE_AREA, f"{replay}.army_queues.parquet")
+    if not path.is_file():
+        print(f"No original orders. Missing {path}")
+        return None
+    try:
+        raw = orders.replay_commands(data_dir() / "tables", replay, window.end)
+    except ValueError as error:
+        print(f"No original orders. {error}")
+        return None
+    lives = db.sql("from units where match_id=getvariable('clip_match')").pl()
+    types = db.sql("select unit_def,class from types").fetchall()
+    army_types = [name for name, kind in types if kind in unit_classes.ARMY]
+    packets = orders.player_orders(raw, lives, army_types).with_columns(
+        match_id=pl.lit(window.match)
+    )
+    db.register("replay_commands", raw.to_arrow())
+    db.register("packets", packets.to_arrow())
+    db.register("move_points", orders.move_targets(packets).to_arrow())
+    db.read_parquet(str(path)).create_view("queue_changes", replace=True)
+    changes = db.sql((HERE / "queues.sql").read_text()).pl()
+    db.register("snapshots", expand_queues(changes).to_arrow())
+    db.execute("set variable insert_alt=?", [OPTION["alt"]])
+    coverage = policy.dataset_dir() / "timelines/coverage/validation.parquet"
+    read_table(db, coverage).create_view("coverage", replace=True)
+    db.execute((HERE / "contacts.sql").read_text())
+    db.execute((HERE / "original.sql").read_text())
+
+    def records(name):
+        return [r for (r,) in db.sql(f"select record from {name} order by record").fetchall()]
+
+    return dict(
+        frames=records("original_orders"),
+        starts=dict(db.sql("from starts order by key").fetchall()),
+        memory=dict(db.sql("from earlier_sight order by key").fetchall()),
+        forget=dict(db.sql("from hidden_losses order by key").fetchall()),
+        boundaryVision=records("boundary_vision"),
+        earlierUnits=records("earlier_units"),
+        allyKills=records("ally_kills"),
+    )
+
+
 def read_milestones(db, windows, *, directory=None):
     source = directory or data_dir() / "player-objectives"
     for name in ("players", "milestones"):
@@ -233,11 +287,13 @@ def replace_predictions(clips, predictions):
         clip["guesses"].append({key: prediction[key] for key in ("kind", "start", "end", "units")})
 
 
-def write_review(path, clips, *, milestones=None, saved_review=None):
+def write_review(path, clips, *, originals=None, milestones=None, saved_review=None):
     terrain = {name: relief(name) for name in sorted({c["map"] for c in clips})}
     bundle = dict(clips=clips, terrain=terrain, fps=GAME_SPEED)
     # Post-review context must not invalidate existing blind reviews or their pairings.
     bundle_id = hashlib.sha256(encode(bundle)).hexdigest()
+    bundle["originals"] = originals
+    bundle["commands"] = ENGINE_COMMANDS | BAR_CUSTOM_COMMANDS
     bundle["milestones"] = milestones if milestones is not None else [None] * len(clips)
     reference = [{k: v for k, v in c.items() if k != "guesses"} for c in clips]
     reference_id = hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest()
