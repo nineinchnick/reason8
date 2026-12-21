@@ -30,6 +30,15 @@ class Assignment:
     objective: str | None
     area: Point | None
     members: tuple[str, ...]
+    known_frame: int | None = None
+
+    def __post_init__(self):
+        if self.known_frame is None:
+            return
+        if type(self.known_frame) is not int or not 0 <= self.known_frame < self.frame:
+            raise ValueError(
+                f"Expected assignment evidence before frame {self.frame} in match {self.match}"
+            )
 
 
 @dataclass(frozen=True, kw_only=True)

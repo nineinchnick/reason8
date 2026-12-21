@@ -31,14 +31,12 @@ class Scores:
 
 
 class Execution(nn.Module):
-    def __init__(self, objectives: tuple[str, ...], *, assigned: bool):
+    def __init__(self, *, assigned: bool):
         super().__init__()
-        self.objectives = objectives
         self.assigned = assigned
-        self.objective = nn.Embedding(len(objectives) + 1, WIDTH, padding_idx=0)
         self.queue = nn.GRU(len(COMMANDS) + 1 + 3, WIDTH, batch_first=True)
         self.contact = _mlp(network.CLASSES + 1 + 8 + 6, WIDTH, WIDTH)
-        self.unit = _mlp(network.CLASSES + 8 + 3 + 3 * WIDTH, WIDTH, WIDTH)
+        self.unit = _mlp(network.CLASSES + 8 + 4 + 3 * WIDTH, WIDTH, WIDTH)
         self.start = nn.Linear(2 * WIDTH, WIDTH)
         self.sequence = nn.GRU(WIDTH, WIDTH, batch_first=True)
         self.mode = nn.Linear(WIDTH, 3)
@@ -53,13 +51,12 @@ class Execution(nn.Module):
         assignment = scene.assignment
         points = torch.tensor([u.point for u in scene.army], dtype=torch.float32)
         members = torch.tensor([u.key in assignment.members for u in scene.army])
-        area = torch.zeros(2)
-        objective = 0
-        if self.assigned:
-            if assignment.area is not None:
-                area = torch.tensor(assignment.area, dtype=torch.float32)
-            if assignment.objective in self.objectives:
-                objective = self.objectives.index(assignment.objective) + 1
+        area = assignment.area if self.assigned else None
+        origin = torch.tensor(area if area is not None else (0, 0), dtype=torch.float32)
+        locations = _offsets(points, origin[None])[0]
+        if area is None:
+            # Keep absolute positions, but no direction or distance to an invented goal.
+            locations[:, :4] = 0
 
         # A dummy row keeps pooling defined even with no contacts.
         contacts = scene.contacts
@@ -91,17 +88,14 @@ class Execution(nn.Module):
                     u.health if math.isfinite(u.health) else -1,
                     u.queue is not None,
                     self.assigned and u.key in assignment.members,
+                    area is not None,
                 ]
                 for u in scene.army
             ]
         )
-        units = self.unit(
-            torch.cat(
-                [own, _offsets(points, area[None])[0], state, self._queues(scene), context], 1
-            )
-        )
+        units = self.unit(torch.cat([own, locations, state, self._queues(scene), context], 1))
         pooled = _pool(units[None], torch.ones(1, len(points), dtype=torch.bool))
-        initial = self.start(pooled) + self.objective(torch.tensor([objective]))
+        initial = self.start(pooled)
         sequence, _ = self.sequence(initial.expand(steps, -1), initial)
         selection = sequence @ self.unit_key(units).T / math.sqrt(WIDTH) + self.unit_bias(units).T
         query = self.query(

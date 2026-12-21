@@ -28,7 +28,13 @@ from tools.raid_execution.score import count, report
 @pytest.fixture
 def scene():
     assignment = Assignment(
-        match=1, team=2, frame=30, objective="destroy eco", area=(510, 740), members=("4@1", "6@3")
+        match=1,
+        team=2,
+        frame=30,
+        objective="scout and raid",
+        known_frame=29,
+        area=(510, 740),
+        members=("4@1", "6@3"),
     )
     scout = Unit(
         key="4@1",
@@ -130,12 +136,10 @@ def test_mismatched_unit_life_cannot_issue_orders(scene):
 def test_assignment_only_changes_conditioned_scores_and_legal_recipients(scene):
     changed = replace(
         scene,
-        assignment=replace(
-            scene.assignment, area=(0, 0), objective="other", members=("4@1", "8@27")
-        ),
+        assignment=replace(scene.assignment, area=(0, 0), members=("4@1", "8@27")),
     )
     for assigned in (False, True):
-        model = Execution(("destroy eco", "other"), assigned=assigned)
+        model = Execution(assigned=assigned)
         original = model(scene, 2)
         later = model(changed, 2)
         assert original.units[0, 2] == later.units[0, 1] == NEGATIVE
@@ -148,8 +152,21 @@ def test_assignment_only_changes_conditioned_scores_and_legal_recipients(scene):
         torch.testing.assert_close(original.anchors, later.anchors)
 
 
+def test_unknown_area_is_distinct_from_a_reviewed_map_corner(scene):
+    unknown = replace(scene, assignment=replace(scene.assignment, area=None))
+    corner = replace(scene, assignment=replace(scene.assignment, area=(0, 0)))
+    for assigned in (False, True):
+        model = Execution(assigned=assigned)
+        before = model(unknown, 1)
+        after = model(corner, 1)
+        if assigned:
+            assert not torch.equal(before.mode, after.mode)
+        else:
+            torch.testing.assert_close(before.mode, after.mode)
+
+
 def test_only_sight_permits_direct_attack_and_queue_order_matters(scene):
-    model = Execution(("destroy eco",), assigned=True)
+    model = Execution(assigned=True)
     for hidden in [5, 7]:
         assert (
             label(scene, [packet(1, [4], [hidden], command="ATTACK")]).excluded
@@ -184,6 +201,26 @@ def test_scoring_penalizes_misses_extra_gestures_and_wrong_recipients(scene):
     assert report(count(Example(scene, ()), ()))["route_recall"] is None
 
 
+def test_extractor_attacks_are_distinct_from_other_targets_and_runs_without_attacks(scene):
+    tower = scene.contacts[1]
+    extractor = replace(tower, id=12, extractor=True)
+    visible = replace(scene, contacts=(tower, extractor))
+    attack = packet(1, [4], [12], command="ATTACK")
+    example = label(visible, [attack])
+    assert report(count(example, example.gestures))["extractor_target_recall"] == 1
+    other = label(visible, [packet(1, [4], [9], command="ATTACK")])
+    assert report(count(example, other.gestures))["extractor_target_recall"] == 0
+    assert report(count(other, other.gestures))["extractor_target_recall"] is None
+    assert report(count(label(visible, []), ()))["extractor_target_recall"] is None
+
+
+@pytest.mark.parametrize("known", [30, 31, -1, True, 29.5])
+def test_evidence_must_precede_the_first_order_in_a_span(scene, known):
+    row = dict(vars(scene.assignment), known_frame=known, through_frame=32)
+    with pytest.raises(ValueError, match="before frame 30"):
+        experiment.read_spans([json.dumps(row)], comparison=True)
+
+
 def test_spans_only_expand_explicit_members_and_areas(scene):
     row = vars(scene.assignment)
     lines = [
@@ -213,7 +250,7 @@ def test_invalid_spans_fail_before_expansion(scene, first, last):
 
 def test_span_end_is_inclusive_and_budget_counts_all_games(scene):
     row = vars(scene.assignment)
-    full = json.dumps(dict(row, frame=1, through_frame=20_000))
+    full = json.dumps(dict(row, frame=1, known_frame=0, through_frame=20_000))
     edge = json.dumps(dict(row, frame=20_000))
     with pytest.raises(ValueError, match="Overlapping"):
         experiment.read_spans([full, edge], comparison=False)
@@ -225,8 +262,13 @@ def test_span_end_is_inclusive_and_budget_counts_all_games(scene):
 
 def test_comparison_requires_dense_reviewed_separate_games(scene):
     a = scene.assignment
-    with pytest.raises(ValueError, match="objective and area"):
-        experiment.compare({1: [replace(a, area=None)]})
+    for unknown in (
+        replace(a, known_frame=None),
+        replace(a, objective=None),
+        replace(a, objective="destroy eco"),
+    ):
+        with pytest.raises(ValueError, match="scout and raid"):
+            experiment.compare({1: [unknown]})
     with pytest.raises(ValueError, match="including waits"):
         experiment.compare({1: [a, replace(a, frame=32)]})
     with pytest.raises(ValueError, match="separate"):
@@ -257,7 +299,8 @@ def test_paired_fit_and_free_decode_on_invented_games(monkeypatch, scene):
 
     monkeypatch.setattr(experiment, "read_game", fixtures)
     lines = [
-        json.dumps(dict(vars(scene.assignment), match=m, through_frame=34)) for m in (1, 13, 16)
+        json.dumps(dict(vars(scene.assignment), match=m, through_frame=34, area=None))
+        for m in (1, 13, 16)
     ]
     groups = experiment.read_spans(lines, comparison=True)
     result = experiment.compare({m: list(experiment.expand(spans)) for m, spans in groups.items()})
@@ -268,6 +311,7 @@ def test_paired_fit_and_free_decode_on_invented_games(monkeypatch, scene):
         assert sorted(result["games"][model]) == [13, 16]
         assert result["scores"][model]["outsiders"] == 0
         assert result["scores"][model]["actions"] == 4
+        assert result["scores"][model]["frames_with_area"] == 0
         assert result["loss"][-1][model]["train"] < result["loss"][0][model]["train"]
 
 
@@ -306,7 +350,7 @@ def test_wrong_shift_destination_blocks_gain_on_other_orders(scene):
 
 @torch.no_grad()
 def test_decode_keeps_formation_queue_order_and_cannot_attack_memory(scene, monkeypatch):
-    model = Execution(("destroy eco",), assigned=True)
+    model = Execution(assigned=True)
     scores = model(scene, 3)
     scores.mode.copy_(torch.tensor([[0, 20, 0], [0, 0, 20], [20, 0, 0]]))
     scores.command.copy_(torch.tensor([[20, 0, 0, 0], [0, 0, 0, 20], [0, 0, 0, 0]]))
@@ -338,9 +382,7 @@ def test_verified_departures_with_saved_replays():
     examples = experiment.read_game(assignments)
     examples += experiment.read_game(
         [
-            Assignment(
-                match=10272391, team=8, frame=f, objective="destroy eco", area=None, members=rascals
-            )
+            Assignment(match=10272391, team=8, frame=f, objective=None, area=None, members=rascals)
             for f in (4054, 4055, 5435, 7328, 7347)
         ]
     )
@@ -352,12 +394,38 @@ def test_verified_departures_with_saved_replays():
     assert [g.shift for g in by_frame[3621].gestures] == [False, True]
     assert len(by_frame[4054].gestures[0].destinations) == 3
     assert not by_frame[4055].gestures
-    assert set(by_frame[5435].gestures[0].destinations.values()) == {19966}
+    attack = by_frame[5435]
+    assert set(attack.gestures[0].destinations.values()) == {19966}
+    assert count(attack, attack.gestures)["correct_extractor_targets"] == 3
     assert not any(c.id == 31661 for c in by_frame[7328].scene.contacts)
     assert any(c.id == 31661 and c.sense == "sight" for c in by_frame[7347].scene.contacts)
     for assigned in (False, True):
-        model = Execution(("destroy eco",), assigned=assigned)
+        model = Execution(assigned=assigned)
         for e in examples:
             assert not e.excluded
             assert all(u.queue is not None for u in e.scene.army if u.id in e.scene.members)
             assert all(g.destinations.keys() <= e.scene.members for g in model.predict(e.scene))
+
+
+def test_replay_selection_can_include_a_reinforcement_before_it_is_ready():
+    if not (army.dataset_dir() / "games.parquet").exists():
+        pytest.skip("Set REASON8_DATA_DIR to the reviewed games cache")
+    first = Assignment(
+        match=10334018,
+        team=10,
+        frame=3785,
+        known_frame=3780,
+        objective="scout and raid",
+        area=(6930, 4980),
+        members=("10103@2709", "24238@3327", "8029@2863"),
+    )
+    reinforced = replace(
+        first, frame=3804, known_frame=3801, members=(*first.members, "14180@3583")
+    )
+    earlier, later = experiment.read_game([first, reinforced])
+    assert earlier.excluded == "mixed selection"
+    assert 14180 not in earlier.scene.members
+    assert later.excluded is None
+    assert set(later.gestures[0].destinations) == {8029, 10103, 14180, 24238}
+    with pytest.raises(ValueError, match="ready owned lives"):
+        replace(earlier.scene, assignment=replace(first, members=reinforced.members))

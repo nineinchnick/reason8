@@ -18,7 +18,7 @@ from tools.raid_execution.score import count, passes, report
 
 FRAME_BUDGET = 20_000
 EPOCHS = 3
-OBJECTIVE = "destroy eco"
+OBJECTIVE = "scout and raid"
 
 
 def main():
@@ -27,7 +27,7 @@ def main():
     parser.add_argument(
         "--recognition-verified",
         action="store_true",
-        help="Fit and compare only after fresh blind review passes both targets",
+        help="Fit and compare only after fresh blind review confirms the execution examples",
     )
     args = parser.parse_args()
     torch.set_num_threads(1)
@@ -41,7 +41,7 @@ def main():
         return
     torch.manual_seed(0)
     with torch.no_grad():
-        models = [Execution((OBJECTIVE,), assigned=a) for a in (False, True)]
+        models = [Execution(assigned=a) for a in (False, True)]
         for spans in groups.values():
             for batch in batched(expand(spans), FRAME_BUDGET, strict=False):
                 check_inputs(models, list(batch))
@@ -73,11 +73,11 @@ def read_spans(lines, *, comparison):
     frames = 0
     for number, line in enumerate(lines, 1):
         row = json.loads(line)
-        last = row.pop("through_frame", row["frame"])
-        assignment = Assignment(**row)
-        first = assignment.frame
+        first = row["frame"]
+        last = row.pop("through_frame", first)
         if type(first) is not int or type(last) is not int or not 1 <= first <= last:
             raise ValueError(f"Invalid frame range on line {number}: {first} through {last}")
+        assignment = Assignment(**row)
         spans = groups[assignment.match]
         if spans and assignment.team != spans[-1][0].team:
             raise ValueError(f"Expected one player for match {assignment.match} on line {number}")
@@ -98,8 +98,8 @@ def expand(spans):
 
 def compare(groups):
     for group in groups.values():
-        if any(a.objective != OBJECTIVE or a.area is None for a in group):
-            raise ValueError("Comparison requires reviewed destroy eco objective and area")
+        if any(a.objective != OBJECTIVE or a.known_frame is None for a in group):
+            raise ValueError(f"Comparison requires reviewed '{OBJECTIVE}' and known_frame")
         if any(b.frame != a.frame + 1 for a, b in pairwise(group)):
             raise ValueError("Include every decision frame, including waits")
     if {split_of(m) for m in groups} != {"train", "validation"}:
@@ -110,7 +110,7 @@ def compare(groups):
     optimizers = {}
     for name in ("without", "assigned"):
         torch.manual_seed(0)
-        model = Execution((OBJECTIVE,), assigned=name == "assigned")
+        model = Execution(assigned=name == "assigned")
         models[name] = model
         optimizers[name] = torch.optim.AdamW(model.parameters(), lr=0.001)
     history = []

@@ -1,31 +1,34 @@
-# Can the player carry out an assigned ground raid?
+# Can the player steer a ground scouting trip and raid along the way?
 
-**Replay fitting is on hold.** A fresh blind review must confirm at least 90%
-of suggested raids. Report missed raids too. Finding at least 80% of marked
-raids matters when learning when to send scouts. This comparison starts with
-the assignment already given.
+**The comparison starts after the player sends scouts deep.** An early
+scouting trip can turn into an attack on an exposed extractor. The player may
+find nothing, detour around a laser tower or turn back. Keep all of these
+cases. Requiring a known economy target would leave out part of the job and
+give the model information the player may have learned later.
 
-Check the range of examples, including failed attempts, reinforcements and
-withdrawals. A deep scout run alone does not establish an order to destroy
-economy. A later waypoint cannot supply the area for the order that set it.
-The final list of units can include scouts still in production at departure.
+**Training is on hold.** A fresh blind review must confirm at least 90% of
+suggested runs. Check which players, maps, failures, reinforcements and
+withdrawals the examples cover. Report missed raids too. Finding at least 80%
+of marked raids matters when learning when to send scouts.
 
 ## Check the inputs
 
 Point `REASON8_DATA_DIR` at the saved tables and state exports. Run
 `uv run python -m tools.raid_execution snapshots.jsonl` for forward passes
 without fitting or scoring. Each line gives one assignment. This example
-covers the departure and the next frame with an unknown area.
+checks the next decisions after three scouts received a deep move at frame
+`4733`. The destination of a move alone cannot establish the intended area.
 
 ```json
 {
-  "match": 10272391,
-  "team": 8,
-  "frame": 4054,
-  "through_frame": 4055,
-  "objective": "destroy eco",
+  "match": 10020815,
+  "team": 2,
+  "known_frame": 4733,
+  "frame": 4734,
+  "through_frame": 4795,
+  "objective": "scout and raid",
   "area": null,
-  "members": ["21328@2844", "29148@3342", "7387@3088"]
+  "members": ["13456@3118", "15824@3373", "8562@2875"]
 }
 ```
 
@@ -35,19 +38,25 @@ within each match without overlaps. Start a new row when a member joins or
 leaves or the area changes. The reader never fills gaps. Comparisons reject
 gaps and totals over 20,000 frames across all matches before fitting.
 
-Supply the assignment known before the order at `frame`. Use a reviewed
-`[x, z]` in map units and current `unit_id@from_frame` lives. Use `null` for
-an unknown objective or area. Never use a later destination, kill, outcome
-note or the eventual roster. The reader checks readiness and ownership. Only
-the reviewer can establish when a ready unit joins or leaves.
+Set `known_frame` to the last frame of evidence needed to establish the
+current assignment. Comparisons require it to precede the first decision in
+the row. The model never sees that timestamp. The reader checks the dates,
+ownership and readiness. A reviewer still needs to check what the orders
+establish. A queued move may be replaced before the scouts take that route.
 
-Use one continuous raid per match. Include every frame from departure through
-the last supported decision, including waits. Drop a member at the first
-decision after death. End the input before the player changes objective. For
-input checks alone, sparse snapshots are fine.
+Use current `unit_id@from_frame` lives. Include reinforcements only after they
+join. Drop a member at the first decision after death. Use a reviewed `[x, z]`
+in map units for the area. Keep it `null` while unknown. Never fill it from a
+later waypoint, attack or kill. Never copy the final roster back to departure.
+
+Use one continuous stretch per match, including waits. Start the frame after
+the assignment becomes clear. A turn toward home alone cannot tell us the
+player abandoned the trip. Stop before a different job or when the assignment
+becomes uncertain. Sparse snapshots and unknown objectives are for input
+checks only.
 
 Run `uv run pytest tests/models/test_raid_execution.py` with that cache to
-check both saved games. The fitting test substitutes invented observations.
+check saved games. The training test uses invented observations.
 
 ## Comparison plan
 
@@ -56,19 +65,22 @@ validation game split. Keep the original openings out. Include the flag
 `--recognition-verified` only for this run. The flag attests to the review
 result. The command cannot verify human judgments.
 
-**Hypothesis.** Current membership and the assigned area help the player steer
-around visible defences without wasting orders.
+**Hypothesis.** Knowing which units share the scouting job and where the
+player wants them to go helps the model steer around defences and attack
+visible targets without wasting orders.
 
-**Change.** Give the model the objective, position relative to the area and a
-membership flag for each unit. Only `destroy eco` has support here. One
-objective cannot test generalization across objectives.
+**Change.** Give the model a membership flag per unit. When the area is known,
+also supply each unit's position relative to it. An explicit flag
+distinguishes an unknown area from the map corner. The objective
+`scout and raid` identifies eligible examples. Since every example has the
+same job, the model cannot learn anything from its name.
 
-**Baseline.** Hide all three inputs. Keep the same initialization, training
-order, army, queues and contacts in both runs. Both models use the reviewed
-roster to restrict orders and to score which units the player selected during
-training. Both can attack only enemies in sight. The comparison measures what
-explicit assignment features add given a known roster. It cannot tell us the
-value of assigning units in the first place.
+**Baseline.** Hide the membership flags and area. Keep the same
+initialization, training order, army, queues and contacts in both runs. Both
+models use the reviewed roster to restrict orders and score the units the
+player selected. Both can attack only enemies in sight. The comparison
+measures steering with a known group. It cannot tell us when to launch or who
+to send.
 
 **Pass rule.** Require at least two percentage points more complete gesture F1
 on unseen games, the project's floor for an offline screen. F1 divides twice
@@ -84,10 +96,10 @@ actions or Shift orders block a pass. On failure stop before fitting the
 general. On success review the per-game differences before testing launch
 decisions. This cannot establish survival in play.
 
-**Budget.** Start with at most 20,000 frames across complete raids, up to 15
-minutes on three CPU threads, 6 GB RAM and no GPU. This allows about 7 ms per
-frame per model per pass plus replay loading. The sparse two-game check used
-about 1 GB. Dense training cost remains an estimate. Limit the process to
+**Budget.** Start with at most 20,000 frames across reviewed stretches, up to
+15 minutes on three CPU threads, 6 GB RAM and no GPU. This allows about 7 ms
+per frame per model per pass plus replay loading. The sparse two-game check
+used about 1 GB. Dense training cost remains an estimate. Limit the process to
 three cores and set `POLARS_MAX_THREADS=3`. Stop at the budget. If coverage
 falls short, report the missing cases before expanding.
 
@@ -100,6 +112,12 @@ during each pass and validation error after it, parameter count and frame
 counts. This screen does not vary size, training length or seed.
 
 ## How to read the scores
+
+`frames_with_area` counts scored frames with a reviewed area.
+`extractor_target_recall` is the share of explicit attacks on visible
+extractors where the model chose the same target for the same unit. With no
+such attacks the result is `null`. It misses automatic fire and does not
+measure damage.
 
 Each frame uses observations through the previous frame. The reader
 reconstructs actual queues and keeps sight, radar and memory separate. The

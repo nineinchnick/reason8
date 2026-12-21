@@ -26,8 +26,10 @@ def count(example: Example, predicted: tuple[Gesture, ...]) -> Counter:
         for u in scene.army
         if u.id in members
     )
+    extractors = {c.id for c in scene.contacts if c.sense == "sight" and c.extractor}
     actual = example.gestures
     totals = Counter(frames=1, actions=len(actual), predicted_actions=len(predicted))
+    totals["frames_with_area"] += int(scene.assignment.area is not None)
     if not actual:
         totals.update(waits=1, kept=int(not predicted))
     if exposed:
@@ -56,6 +58,9 @@ def count(example: Example, predicted: tuple[Gesture, ...]) -> Counter:
                 totals["targets"] += 1
                 same = same_command and given.get(uid) == destination
                 totals["correct_targets"] += int(same)
+                if destination in extractors:
+                    totals["extractor_targets"] += 1
+                    totals["correct_extractor_targets"] += int(same)
             else:
                 totals["routes"] += 1
                 same = same_command and uid in given and math.dist(given[uid], destination) <= CELL
@@ -83,6 +88,9 @@ def report(totals: Counter):
         ),
         route_recall=ratio(totals["correct_routes"], totals["routes"]),
         target_recall=ratio(totals["correct_targets"], totals["targets"]),
+        extractor_target_recall=ratio(
+            totals["correct_extractor_targets"], totals["extractor_targets"]
+        ),
         apm=ratio(totals["actions"] * 60 * GAME_SPEED, totals["frames"]),
         predicted_apm=ratio(totals["predicted_actions"] * 60 * GAME_SPEED, totals["frames"]),
     )
