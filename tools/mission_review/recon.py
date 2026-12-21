@@ -1,4 +1,4 @@
-"""Look for deep ground reconnaissance without using targets, damage or discoveries."""
+"""Look for ground scout advances without requiring an attack or a successful trip."""
 
 from collections import defaultdict
 from pathlib import Path

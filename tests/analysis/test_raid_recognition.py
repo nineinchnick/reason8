@@ -181,6 +181,12 @@ def test_a_deep_waypoint_needs_two_scouts_moving_closer_before_the_route_changes
         query = (review.HERE / "raid_routes.sql").read_text()
         assert db.sql(query).fetchall() == [(1, 20, 60)]
 
+        db.execute(
+            "insert into issued values ('b',3,3,45,false,false,'UNIT_SET_TARGET',34923,[123])"
+        )
+        assert db.sql(query).fetchall() == [(1, 20, 60)]
+        db.execute("delete from issued where seq=3")
+
         # Replacement at the second position sample invalidates that sample.
         db.execute("insert into issued values ('b',3,3,60,false,false,'STOP',0,[])")
         assert db.sql(query).fetchall() == []

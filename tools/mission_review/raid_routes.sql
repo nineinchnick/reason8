@@ -9,6 +9,7 @@ with commands as (
            min(frame) filter(not shift and not inserted)
                over (by_unit rows between 1 following and unbounded following) as replaced
     from issued i
+    where command not in ('UNIT_SET_TARGET','UNIT_SET_TARGET_NO_GROUND')
     window by_unit as (partition by key order by seq)
 ), waypoints as (
     select c.key,c.frame,c.gesture_seq,c.anchor,c.replaced,c.command_id,

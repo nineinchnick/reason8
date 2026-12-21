@@ -22,13 +22,14 @@ def opening():
             create table raid_orders(
                 frame int,gesture_seq int,command varchar,shift boolean,members varchar[],
                 advancing boolean,across boolean,deep boolean,inward boolean,
-                travel struct(key varchar,since int,tick int)[] default []
+                travel struct(key varchar,since int,tick int)[] default [],
+                targeted boolean default false
             );
             insert into raid_orders values
-                (10,1,'MOVE',false,['a'],true,true,true,false,default),
-                (15,2,'MOVE',false,['b'],true,true,true,false,default),
-                (15,3,'MOVE',false,['c'],true,true,true,false,default),
-                (100,4,'MOVE',false,['a','b'],false,false,false,true,default);
+                (10,1,'MOVE',false,['a'],true,true,true,false,default,false),
+                (15,2,'MOVE',false,['b'],true,true,true,false,default,false),
+                (15,3,'MOVE',false,['c'],true,true,true,false,default,false),
+                (100,4,'MOVE',false,['a','b'],false,false,false,true,default,false);
         """)
         yield db
 
@@ -47,9 +48,9 @@ def test_holding_the_front_does_not_make_an_earlier_raid(opening):
     opening.execute("""
         update raid_orders set deep=false;
         insert into raid_orders values
-            (160,5,'MOVE',false,['a'],true,true,true,false,default),
-            (200,6,'GUARD',false,['a'],false,null,null,null,default),
-            (220,7,'MOVE',false,['a','b'],true,true,false,false,default);
+            (160,5,'MOVE',false,['a'],true,true,true,false,default,false),
+            (200,6,'GUARD',false,['a'],false,null,null,null,default,false),
+            (220,7,'MOVE',false,['a','b'],true,true,false,false,default,false);
     """)
     report = recon.recognize(opening)
     [trip] = report["deep"]
@@ -75,8 +76,72 @@ def test_a_second_push_after_return_starts_a_new_trip(opening):
     opening.execute("""
         delete from raid_orders where gesture_seq in (2,3);
         insert into raid_orders values
-            (160,5,'MOVE',false,['a'],true,true,true,false,default);
+            (160,5,'MOVE',false,['a'],true,true,true,false,default,false);
     """)
     first, second = recon.recognize(opening)["deep"]
     assert (first["start"], first["end"]) == (10, 120)
     assert (second["start"], second["end"]) == (160, 300)
+
+
+def test_corrected_click_needs_another_deep_order_or_a_position_sample(opening):
+    opening.execute("""
+        delete from raid_orders where gesture_seq<>1;
+        insert into raid_orders values
+            (20,3,'MOVE',false,['a'],true,true,false,false,default,false);
+    """)
+    assert recon.recognize(opening)["deep"] == []
+
+    opening.execute("""
+        insert into raid_orders values
+            (15,2,'MOVE',false,['a'],true,true,true,false,default,false);
+    """)
+    [trip] = recon.recognize(opening)["deep"]
+    assert trip["routes"][0]["evidence"] == 15
+
+    opening.execute("""
+        delete from raid_orders where gesture_seq=2;
+        update raid_orders set command='UNIT_SET_TARGET',advancing=false,across=null
+        where gesture_seq=3;
+    """)
+    [trip] = recon.recognize(opening)["deep"]
+    assert trip["routes"][0]["evidence"] == 30
+
+
+def test_visible_extractor_can_confirm_an_advance_but_cannot_start_one(opening):
+    opening.execute("""
+        delete from raid_orders;
+        insert into raid_orders values
+            (10,1,'MOVE',false,['a','b'],true,true,false,false,default,false),
+            (20,2,'UNIT_SET_TARGET',false,['a','c'],false,null,null,null,default,true),
+            (25,3,'ATTACK',true,['b'],false,null,null,null,default,true);
+    """)
+    [trip] = recon.recognize(opening)["deep"]
+    assert trip["units"] == ["a", "b"]
+    [route] = trip["routes"]
+    assert (route["key"], route["evidence"]) == ("a", 20)
+
+    opening.execute("update raid_orders set targeted=false")
+    assert recon.recognize(opening)["deep"] == []
+
+
+def test_tanks_can_continue_only_the_advance_they_shared_with_a_scout(opening):
+    opening.execute("""
+        update raid_ground set scout=false where key<>'a';
+        update raid_ground set until_frame=50 where key='a';
+        delete from raid_orders;
+        insert into raid_orders values
+            (10,1,'MOVE',false,['b','c'],true,true,true,false,default,false),
+            (40,2,'MOVE',false,['a','b'],true,true,false,false,default,false),
+            (55,3,'MOVE',false,['b'],true,true,true,false,default,false),
+            (70,4,'MOVE',false,['c'],true,true,true,false,default,false);
+    """)
+    [trip] = recon.recognize(opening)["deep"]
+    assert trip["units"] == ["a", "b"]
+    assert trip["start"] == 40
+    assert trip["routes"][0]["evidence"] == 60
+
+    opening.execute("""
+        insert into raid_orders values
+            (52,5,'MOVE',false,['b'],false,false,false,true,default,false);
+    """)
+    assert recon.recognize(opening)["deep"] == []

@@ -199,7 +199,7 @@ player never attacks. These can be stages of one trip.
 
 Use the same command with a manifest containing the viewer's `windows` array
 or an exported review. Use one opening per game. The HTML shows suggestions
-for deep trips. The adjacent JSON also records possible front coverage, the
+for raid attempts. The adjacent JSON also records possible front coverage, the
 earlier detector's results under `baseline` and separate outcomes for locked
 marks in review order.
 
@@ -208,11 +208,19 @@ uv run python -m tools.mission_review.raids review.json comparison.html
 ```
 
 - **Deep trips.** Midfield has depth zero. The mirror of the allied start line
-  has depth one. A destination past halfway between them is deep. `furthest`
-  reports how far a scout actually got during its trip. A queued move needs a
-  recorded second of progress before replacement. Scouts can travel together
-  under separate orders if their sight circles overlap as they cross. Parallel
-  trips can still look like one trip.
+  has depth one. A destination past halfway between them is deep. A direct
+  order counts when it lasts through the next recorded position or the player
+  repeats the deep order during the advance. A queued move needs a recorded
+  second of progress before replacement. Setting target priority leaves the
+  route intact. `furthest` reports the depth the unit reached.
+- **Opportunistic raids.** After ordering an advance across midfield, the
+  player can also confirm the attempt by targeting a visible extractor. The
+  tool requires neither damage nor a kill. A target order alone cannot start a
+  raid.
+- **Mixed groups.** After a joint advance across midfield, tanks can carry on
+  when the scout dies. Separate orders can form one trip when the units' sight
+  circles overlap as they cross. Parallel trips can still look like one trip.
+  A survivor can extend the estimate past the end of the job.
 - **Front coverage.** `front` reports intervals when a scout outside a deep
   trip came within sight range of midfield. It cannot distinguish scouting
   from reinforcement or defence. These intervals are for inspection only.
