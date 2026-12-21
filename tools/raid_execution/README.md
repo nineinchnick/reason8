@@ -1,9 +1,14 @@
 # Can the player carry out an assigned ground raid?
 
-**Replay fitting is on hold.** First require fresh blind review to confirm at
-least 90% of suggested raids and recover at least 80% of reviewed raids. The
-original openings only check reconstruction. Their final unit lists do not
-establish membership at departure. Their notes do not supply a reviewed area.
+**Replay fitting is on hold.** A fresh blind review must confirm at least 90%
+of suggested raids. Report missed raids too. Finding at least 80% of marked
+raids matters when learning when to send scouts. This comparison starts with
+the assignment already given.
+
+Check the range of examples, including failed attempts, reinforcements and
+withdrawals. A deep scout run alone does not establish an order to destroy
+economy. A later waypoint cannot supply the area for the order that set it.
+The final list of units can include scouts still in production at departure.
 
 ## Check the inputs
 
