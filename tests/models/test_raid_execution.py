@@ -12,6 +12,7 @@ from reason8.context.views_sql import temporary_database
 from reason8.headless.tables import expand_queues
 from tools.raid_execution import __main__ as experiment
 from tools.raid_execution.data import (
+    COMMANDS,
     HERE,
     Assignment,
     Contact,
@@ -165,17 +166,24 @@ def test_unknown_area_is_distinct_from_a_reviewed_map_corner(scene):
             torch.testing.assert_close(before.mode, after.mode)
 
 
-def test_only_sight_permits_direct_attack_and_queue_order_matters(scene):
+@pytest.mark.parametrize("command", ["ATTACK", "UNIT_SET_TARGET"])
+def test_only_sight_permits_unit_targets(scene, command):
     model = Execution(assigned=True)
-    for hidden in [5, 7]:
+    for params in [[5], [7], [9, 0, 400], [9, 0, 400, 50]]:
         assert (
-            label(scene, [packet(1, [4], [hidden], command="ATTACK")]).excluded
-            == "no visible target"
+            label(scene, [packet(1, [4], params, command=command)]).excluded == "no visible target"
         )
     scores = model(scene, 2)
     assert (scores.targets[:, :, [0, 2]] == NEGATIVE).all()
     assert (scores.targets[:, :, 1] > NEGATIVE).all()
-    assert model(replace(scene, contacts=()), 1).command[0, 3] == NEGATIVE
+    for contacts in ((), (scene.contacts[0], scene.contacts[2])):
+        hidden = replace(scene, contacts=contacts)
+        assert model(hidden, 1).command[0, COMMANDS.index(command)] == NEGATIVE
+
+
+def test_queue_order_matters(scene):
+    model = Execution(assigned=True)
+    scores = model(scene, 2)
     scout = scene.army[0]
     reversed_queue = replace(scout, queue=scout.queue[::-1])
     revised = replace(scene, army=(reversed_queue, *scene.army[1:]))
@@ -212,6 +220,27 @@ def test_extractor_attacks_are_distinct_from_other_targets_and_runs_without_atta
     assert report(count(example, other.gestures))["extractor_target_recall"] == 0
     assert report(count(other, other.gestures))["extractor_target_recall"] is None
     assert report(count(label(visible, []), ()))["extractor_target_recall"] is None
+
+
+@pytest.mark.parametrize("shift", [False, True])
+def test_priority_on_a_visible_extractor_keeps_the_route_and_requires_the_right_command(
+    scene, shift
+):
+    extractor = replace(scene.contacts[1], id=12, extractor=True)
+    visible = replace(scene, contacts=(*scene.contacts, extractor))
+    focus = packet(1, [4], [12], command="UNIT_SET_TARGET", shift=shift)
+    example = label(visible, [focus])
+    assert example.gestures == (
+        Gesture(command="UNIT_SET_TARGET", shift=shift, destinations={4: 12}),
+    )
+    correct = count(example, example.gestures)
+    assert correct["priority"] == correct["correct_priority"] == 1
+    assert correct["queue"] == correct["replace"] == correct["attacks"] == 0
+    assert report(correct)["extractor_target_recall"] == 1
+    attack = label(visible, [dict(focus, command="ATTACK")])
+    for truth, guess in ((example, attack), (attack, example)):
+        wrong = report(count(truth, guess.gestures))
+        assert wrong["action_f1"] == wrong["target_recall"] == wrong["extractor_target_recall"] == 0
 
 
 @pytest.mark.parametrize("known", [30, 31, -1, True, 29.5])
@@ -287,6 +316,7 @@ def test_paired_fit_and_free_decode_on_invented_games(monkeypatch, scene):
                     [
                         packet(1, [4], [0, 0, 1024], command="PATROL"),
                         packet(2, [6], [9], command="ATTACK", shift=True),
+                        packet(3, [4], [9], command="UNIT_SET_TARGET"),
                     ],
                     [],
                     [],
@@ -310,7 +340,8 @@ def test_paired_fit_and_free_decode_on_invented_games(monkeypatch, scene):
     for model in ("without", "assigned"):
         assert sorted(result["games"][model]) == [13, 16]
         assert result["scores"][model]["outsiders"] == 0
-        assert result["scores"][model]["actions"] == 4
+        assert result["scores"][model]["actions"] == 6
+        assert result["scores"][model]["priority"] == 2
         assert result["scores"][model]["frames_with_area"] == 0
         assert result["loss"][-1][model]["train"] < result["loss"][0][model]["train"]
 
@@ -325,6 +356,7 @@ def test_missing_evidence_and_off_mission_orders_block_a_pass(scene):
     assert not experiment.passes(good, good, games=games)
     assert not experiment.passes(dict(good, outsiders=1), bad, games=games)
     assert not experiment.passes(dict(good, exposed_actions=0), bad, games=games)
+    assert not experiment.passes(dict(good, attacks=0), bad, games=games)
     games["assigned"][2] = bad
     assert not experiment.passes(good, bad, games=games)
     games["assigned"][3] = good
@@ -349,17 +381,19 @@ def test_wrong_shift_destination_blocks_gain_on_other_orders(scene):
 
 
 @torch.no_grad()
-def test_decode_keeps_formation_queue_order_and_cannot_attack_memory(scene, monkeypatch):
+@pytest.mark.parametrize("command", ["ATTACK", "UNIT_SET_TARGET"])
+def test_decode_keeps_formation_queue_order_and_cannot_target_memory(scene, monkeypatch, command):
     model = Execution(assigned=True)
     scores = model(scene, 3)
     scores.mode.copy_(torch.tensor([[0, 20, 0], [0, 0, 20], [20, 0, 0]]))
-    scores.command.copy_(torch.tensor([[20, 0, 0, 0], [0, 0, 0, 20], [0, 0, 0, 0]]))
+    scores.command[0, COMMANDS.index("MOVE")] = 20
+    scores.command[1, COMMANDS.index(command)] = 20
     scores.units[:, :2] = torch.tensor([[20, 20], [-20, 20], [0, 0]])
     monkeypatch.setattr(model, "forward", lambda scene, steps: scores)
-    move, attack = model.predict(scene)
+    move, target = model.predict(scene)
     assert move.command == "MOVE" and not move.shift
     assert move.destinations.keys() == {4, 6}
-    assert attack == Gesture(command="ATTACK", shift=True, destinations={6: 9})
+    assert target == Gesture(command=command, shift=True, destinations={6: 9})
 
 
 @torch.no_grad()
@@ -405,6 +439,29 @@ def test_verified_departures_with_saved_replays():
             assert not e.excluded
             assert all(u.queue is not None for u in e.scene.army if u.id in e.scene.members)
             assert all(g.destinations.keys() <= e.scene.members for g in model.predict(e.scene))
+
+
+def test_saved_extractor_priority_preserves_all_six_move_queues():
+    if not (army.dataset_dir() / "games.parquet").exists():
+        pytest.skip("Set REASON8_DATA_DIR to the reviewed games cache")
+    ticks = ("2028@3194", "22374@1723", "25944@3094", "30439@1798", "30576@1649", "4651@1552")
+    before, after = experiment.read_game(
+        [
+            Assignment(match=11144110, team=14, frame=f, objective=None, area=None, members=ticks)
+            for f in (3993, 3994)
+        ]
+    )
+    assert count(before, before.gestures)["correct_extractor_targets"] == 6
+    assert before.gestures == (
+        Gesture(
+            command="UNIT_SET_TARGET",
+            shift=False,
+            destinations=dict.fromkeys(before.scene.members, 25752),
+        ),
+    )
+    queues = {u.id: u.queue for u in before.scene.army if u.key in ticks}
+    assert all(queue[0][0] == "MOVE" for queue in queues.values())
+    assert queues == {u.id: u.queue for u in after.scene.army if u.key in ticks}
 
 
 def test_replay_selection_can_include_a_reinforcement_before_it_is_ready():

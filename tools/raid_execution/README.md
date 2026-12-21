@@ -78,9 +78,9 @@ same job, the model cannot learn anything from its name.
 **Baseline.** Hide the membership flags and area. Keep the same
 initialization, training order, army, queues and contacts in both runs. Both
 models use the reviewed roster to restrict orders and score the units the
-player selected. Both can attack only enemies in sight. The comparison
-measures steering with a known group. It cannot tell us when to launch or who
-to send.
+player selected. Both can attack or prioritize only enemies in sight. The
+comparison measures steering with a known group. It cannot tell us when to
+launch or who to send.
 
 **Pass rule.** Require at least two percentage points more complete gesture F1
 on unseen games, the project's floor for an offline screen. F1 divides twice
@@ -90,10 +90,10 @@ least two validation games. A game with no supported orders cannot count as a
 win. This prevents a single long raid from deciding the result.
 
 Require no drop in unit F1, route or target recall, exposed gesture F1 or the
-number of fully matched Shift orders. Require zero outside recipients and no
-larger absolute error in actions per minute. Missing routes, attacks, exposed
-actions or Shift orders block a pass. On failure stop before fitting the
-general. On success review the per-game differences before testing launch
+number of fully matched Shift appends. Require zero outside recipients and no
+larger absolute error in actions per minute. Missing routes, direct attacks,
+exposed actions or Shift appends block a pass. On failure stop before fitting
+the general. On success review the per-game differences before testing launch
 decisions. This cannot establish survival in play.
 
 **Budget.** Start with at most 20,000 frames across reviewed stretches, up to
@@ -114,32 +114,35 @@ counts. This screen does not vary size, training length or seed.
 ## How to read the scores
 
 `frames_with_area` counts scored frames with a reviewed area.
-`extractor_target_recall` is the share of explicit attacks on visible
-extractors where the model chose the same target for the same unit. With no
-such attacks the result is `null`. It misses automatic fire and does not
+`extractor_target_recall` counts both direct attacks (`ATTACK`) and target
+priorities (`UNIT_SET_TARGET`) on visible extractors. It measures the share
+where the model chose the same command and target for the same unit. With no
+such orders the result is `null`. It misses automatic fire and does not
 measure damage.
 
 Each frame uses observations through the previous frame. The reader
 reconstructs actual queues and keeps sight, radar and memory separate. The
-model predicts an ordered sequence of replacements and Shift appends. Stopping
-immediately keeps the queues. The offline decoder allows eight gestures in one
-frame to bound computation while allowing multiple waypoints. Longer reference
-sequences stop the run.
+model predicts an ordered sequence of gestures. A priority tells units what to
+fire at while keeping their movement queues. The score counts it under
+`priority` even with Shift. Only other orders replace or append to a queue.
+Stopping immediately keeps the queues. The offline decoder allows eight
+gestures in one frame to bound computation while allowing multiple waypoints.
+Longer reference sequences stop the run.
 
 Compare gestures by frame and order within the frame. Count a formation once,
 with one destination per recipient. Count held updates at their actual frames.
 Actions per minute measure replay gestures on supported frames, not physical
 clicks. The reader excludes a whole frame for mixed selections, ambiguous
-orders or hidden attack targets. Same-frame formations with identical sender,
-command and options lack reliable drag boundaries. They can appear as one
-formation. If the combined selection mixes jobs or repeats a recipient, the
-reader excludes the frame. The report counts exclusions by reason. They can
-bias the action rate.
+orders, hidden targets or attacks and priorities aimed at ground points or
+areas. Same-frame formations with identical sender, command and options lack
+reliable drag boundaries. They can appear as one formation. If the combined
+selection mixes jobs or repeats a recipient, the reader excludes the frame.
+The report counts exclusions by reason. They can bias the action rate.
 
-A complete match requires the same recipients, command and queue mode, with
+A complete match requires the same recipients, command and Shift flag, with
 each route point within one army cell (64 map units) or the exact visible
-target. Route and target recall count correct recipient destinations among all
-expected ones, including missed orders in the denominator. Detours and
+target. Route and target recall require the correct command and destination
+per recipient, including missed orders in the denominator. Detours and
 withdrawals remain ordered route points. The tool assigns no private intent.
 Exposed frames have a member within the listed weapon range of a defence in
 team sight. Range alone cannot establish that the defence could fire or

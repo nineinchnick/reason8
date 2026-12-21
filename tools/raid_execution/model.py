@@ -11,7 +11,14 @@ from torch.nn.utils.rnn import pad_sequence
 from reason8.army import network
 from reason8.policy.network import _mlp, _pool
 from reason8.replays.replay import GAME_SPEED
-from tools.raid_execution.data import COMMANDS, Example, Gesture, Scene
+from tools.raid_execution.data import (
+    COMMANDS,
+    QUEUE_COMMANDS,
+    TARGET_COMMANDS,
+    Example,
+    Gesture,
+    Scene,
+)
 
 WIDTH = 32
 # Protect offline decoding from a model that never predicts the end of a frame.
@@ -34,7 +41,7 @@ class Execution(nn.Module):
     def __init__(self, *, assigned: bool):
         super().__init__()
         self.assigned = assigned
-        self.queue = nn.GRU(len(COMMANDS) + 1 + 3, WIDTH, batch_first=True)
+        self.queue = nn.GRU(len(QUEUE_COMMANDS) + 1 + 3, WIDTH, batch_first=True)
         self.contact = _mlp(network.CLASSES + 1 + 8 + 6, WIDTH, WIDTH)
         self.unit = _mlp(network.CLASSES + 8 + 4 + 3 * WIDTH, WIDTH, WIDTH)
         self.start = nn.Linear(2 * WIDTH, WIDTH)
@@ -109,7 +116,8 @@ class Execution(nn.Module):
         anchors = torch.einsum("sud,uad->sua", query, self.anchor_key(relations)) / math.sqrt(WIDTH)
         command = self.command(sequence)
         if not seen.any():
-            command[:, COMMANDS.index("ATTACK")] = network.NEGATIVE
+            for name in TARGET_COMMANDS:
+                command[:, COMMANDS.index(name)] = network.NEGATIVE
         return Scores(
             mode=self.mode(sequence),
             command=command,
@@ -139,7 +147,7 @@ class Execution(nn.Module):
                 F.cross_entropy(scores.command[step], torch.tensor(COMMANDS.index(g.command)))
             )
             goals = [g.destinations[u.id] for u in scene.army if u.id in g.destinations]
-            if g.command == "ATTACK":
+            if g.command in TARGET_COMMANDS:
                 indices = {c.id: i for i, c in enumerate(scene.contacts) if c.sense == "sight"}
                 target = torch.tensor([indices[uid] for uid in goals])
                 losses.append(F.cross_entropy(scores.targets[step, selected], target))
@@ -170,7 +178,7 @@ class Execution(nn.Module):
             chosen = logits > 0
             chosen[logits.argmax()] = True
             units = [u for u, keep in zip(scene.army, chosen.tolist(), strict=True) if keep]
-            if command == "ATTACK":
+            if command in TARGET_COMMANDS:
                 indices = scores.targets[step, chosen].argmax(-1)
                 goals = [scene.contacts[int(i)].id for i in indices]
             else:
@@ -204,14 +212,14 @@ class Execution(nn.Module):
                 x, z = point or unit.point
                 rows.append(
                     [
-                        *(command == name for name in COMMANDS),
-                        command not in COMMANDS,
+                        *(command == name for name in QUEUE_COMMANDS),
+                        command not in QUEUE_COMMANDS,
                         point is not None,
                         (x - unit.point[0]) / SCALE,
                         (z - unit.point[1]) / SCALE,
                     ]
                 )
-            queues.append(torch.tensor(rows or [[0.0] * (len(COMMANDS) + 4)]))
+            queues.append(torch.tensor(rows or [[0.0] * (len(QUEUE_COMMANDS) + 4)]))
         encoded, _ = self.queue(pad_sequence(queues, batch_first=True))
         return encoded[range(len(queues)), [len(q) - 1 for q in queues]]
 

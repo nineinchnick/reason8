@@ -8,7 +8,7 @@ from reason8.analysis.unit_classes import DEFENCE
 from reason8.army.network import CELL
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.replays.replay import GAME_SPEED
-from tools.raid_execution.data import Example, Gesture
+from tools.raid_execution.data import PRIORITY, TARGET_COMMANDS, Example, Gesture
 
 MIN_GAIN = 0.02
 
@@ -49,12 +49,16 @@ def count(example: Example, predicted: tuple[Gesture, ...]) -> Counter:
             continue
         same_command = bool(guess and guess.command == truth.command)
         same_mode = bool(guess and guess.shift == truth.shift)
-        mode = "queue" if truth.shift else "replace"
+        if truth.command == PRIORITY:
+            mode = "priority"
+        else:
+            mode = "queue" if truth.shift else "replace"
+        totals["attacks"] += int(truth.command == "ATTACK")
         totals[mode] += 1
         exact = same_mode and same_command and given.keys() == expected.keys()
         for uid, destination in expected.items():
             same = False
-            if truth.command == "ATTACK":
+            if truth.command in TARGET_COMMANDS:
                 totals["targets"] += 1
                 same = same_command and given.get(uid) == destination
                 totals["correct_targets"] += int(same)
@@ -109,7 +113,7 @@ def passes(assigned, baseline, *, games):
     if 2 * wins <= len(paired):
         return False
     metrics = ("unit_f1", "route_recall", "target_recall", "exposed_f1")
-    if any(not assigned.get(key) for key in ("routes", "targets", "exposed_actions", "queue")):
+    if any(not assigned.get(key) for key in ("routes", "attacks", "exposed_actions", "queue")):
         return False
     return (
         assigned["outsiders"] == baseline["outsiders"] == 0

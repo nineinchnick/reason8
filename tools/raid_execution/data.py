@@ -18,7 +18,10 @@ from reason8.paths import data_dir, partitioned_path
 from reason8.replays.codes import ENGINE_COMMANDS
 
 HERE = Path(__file__).parent
-COMMANDS = ("MOVE", "FIGHT", "PATROL", "ATTACK")
+PRIORITY = "UNIT_SET_TARGET"
+QUEUE_COMMANDS = ("MOVE", "FIGHT", "PATROL", "ATTACK")
+TARGET_COMMANDS = ("ATTACK", PRIORITY)
+COMMANDS = (*QUEUE_COMMANDS, PRIORITY)
 type Point = tuple[float, float]
 
 
@@ -214,7 +217,7 @@ def label(scene: Scene, packets: list[dict]) -> Example:
             params = p["params"]
             if p["inserted"] or command not in COMMANDS:
                 return Example(scene, (), "unsupported command")
-            if command == "ATTACK":
+            if command in TARGET_COMMANDS:
                 if len(params) != 1 or params[0] not in visible:
                     return Example(scene, (), "no visible target")
                 destination = int(params[0])
@@ -244,6 +247,6 @@ def _on_map(point, size):
 def _queue_entry(entry):
     command = ENGINE_COMMANDS.get(entry["command"], "other")
     params = entry["params"]
-    if command in COMMANDS and len(params) >= 3 and all(map(math.isfinite, params[:3])):
+    if command in QUEUE_COMMANDS and len(params) >= 3 and all(map(math.isfinite, params[:3])):
         return command, (params[0], params[2])
     return command, None
