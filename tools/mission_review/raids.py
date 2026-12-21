@@ -9,6 +9,7 @@ from pathlib import Path
 import duckdb
 
 from tools.mission_review import __main__ as review
+from tools.mission_review import recon, recon_outcomes
 
 
 def main():
@@ -28,21 +29,49 @@ def main():
         or args.output.with_suffix(".json").resolve() == args.manifest.resolve()
     ):
         parser.error("Choose an HTML output with a separate name for the evidence JSON")
+    reviews = saved.get("reviews", [None] * len(windows))
+    if len(reviews) != len(windows):
+        parser.error("Expected one review per opening")
     review.use_shared_cache()
     clips = []
     originals = []
     evidence = []
     with duckdb.connect(config={"threads": 2, "memory_limit": "2GB"}) as db:
         review.register(db)
-        for window in windows:
+        for window, marks in zip(windows, reviews, strict=True):
             clip = review.read_clip(db, window)
-            original, missions = read_opening(db, window)
+            original, baseline = read_opening(db, window)
             originals.append(original)
-            clip["guesses"] = [m["guess"] for m in missions if m["guess"]["kind"] == "Raid"]
+            report = recon.recognize(db)
+            missions = [
+                dict(
+                    guess=dict(kind="Raid", start=t["start"], end=t["end"], units=t["units"]),
+                    routes=t["routes"],
+                )
+                for t in report["deep"]
+            ]
+            clip["guesses"] = [m["guess"] for m in missions]
             clips.append(clip)
-            evidence.append(dict(**vars(window), missions=missions))
+            measured = marks["missions"] if marks and marks["state"] == "locked" else []
+            version = db.sql("select game from game").fetchall()[0][0]
+            outcomes = recon_outcomes.measure(db, measured, version=version)
+            evidence.append(
+                dict(
+                    **vars(window),
+                    missions=missions,
+                    front=report["front"],
+                    baseline=baseline,
+                    reviewed_outcomes=outcomes,
+                )
+            )
         milestones = review.read_milestones(db, windows)
-    review.write_review(args.output, clips, originals=originals, milestones=milestones)
+    review.write_review(
+        args.output,
+        clips,
+        originals=originals,
+        milestones=milestones,
+        saved_review=saved if "reviews" in saved else None,
+    )
     args.output.with_suffix(".json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 

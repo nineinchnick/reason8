@@ -188,28 +188,53 @@ earlier attacker for anonymous damage. It cannot prove who fired each shot,
 what the player intended or what scouting was worth. Partial damage has no
 metal value here.
 
-## Review early ground raids
+## Review early ground reconnaissance
 
-Use the original orders to check a scout's route. A player can queue a move
-deep into enemy territory, then lose the scouts before they reach that leg.
-The scout detector looks for two scouts that get closer to the deep waypoint
-over the same second while it remains queued for both. It checks the same
-group received the active move and the queued destination. A replacement order
-ends the evidence for that scout. The evidence records the frame of the queued
-move and the later frame that supports it.
+A player can send scouts deep, find wind turbines instead of extractors or
+withdraw without finding anything. Keep the existing review names. Use `Scout`
+for watching the front and `Raid` for attempting to go deep, even when the
+player never attacks. These can be stages of one trip.
 
-This can still be scouting. A return to defend alone cannot establish an
-earlier raid. Check the objective, start and participants separately. Never
-use a later position as information the player had at departure.
-
-To check a frozen set of suggestions, use a manifest with the viewer's
-`windows` array, one opening per game. Run the first command before reviewing
-any clips. Lock your marks in a separate blind viewer of the same openings.
-Import that export into the comparison, judge each suggestion and export the
-pairings. The second command checks that your marks did not change.
+Use the same command with a manifest containing the viewer's `windows` array
+or an exported review. Use one opening per game. The HTML shows suggestions
+for deep trips. The adjacent JSON also records possible front coverage, the
+earlier detector's results under `baseline` and separate outcomes for locked
+marks in review order.
 
 ```sh
-uv run python -m tools.mission_review.raids sample.json comparison.html
+uv run python -m tools.mission_review.raids review.json comparison.html
+```
+
+- **Deep trips.** Midfield has depth zero. The mirror of the allied start line
+  has depth one. A destination past halfway between them is deep. `furthest`
+  reports how far a scout actually got during its trip. A queued move needs a
+  recorded second of progress before replacement. Scouts can travel together
+  under separate orders if their sight circles overlap as they cross. Parallel
+  trips can still look like one trip.
+- **Front coverage.** `front` reports intervals when a scout outside a deep
+  trip came within sight range of midfield. It cannot distinguish scouting
+  from reinforcement or defence. These intervals are for inspection only.
+- **Personal cost and damage.** `reviewed_outcomes` counts orders to marked
+  units, their deaths and enemy economy damage in hit points. Wind and
+  extractor damage are subsets. The replay names the last attacker in each
+  one-second report. The tool excludes partial reports and ambiguous changes
+  of ownership. A final list of participants cannot date every join.
+- **Team intelligence.** First visual sightings exclude radar and repeat
+  sightings. The tool checks distance at the first position sample within the
+  next second while the contact remains visible. Compare
+  `team_new_in_scout_range` with `team_new_positions_checked` and
+  `team_new_enemies`. Terrain and allies prevent assigning credit to a
+  particular scout. The first mobile T2 and T3 sighting fields approximate the
+  game's alerts from unit definitions. Overlapping marks can share outcomes.
+  Do not sum them.
+
+For a fresh blind check, generate the comparison from a manifest before
+watching the openings. Lock the marks in a separate blind viewer of the same
+clips. Import the export into the comparison, judge each suggestion and export
+the pairings. The following command checks that the original marks did not
+change. It scores the deep `Raid` suggestions only.
+
+```sh
 node tools/mission_review/scores_raids.cjs comparison.html blind.json paired.json
 ```
 
