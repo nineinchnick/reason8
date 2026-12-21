@@ -113,3 +113,5 @@ function tally(clips, reviews, sample) {
   }
   return { scored, total, uncertain, rows };
 }
+
+if (typeof module !== "undefined") module.exports = { checkReviews, compareMissions, tally };

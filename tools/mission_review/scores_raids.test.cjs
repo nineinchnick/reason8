@@ -1,0 +1,98 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { gzipSync } = require("node:zlib");
+const { scoreRaids } = require("./scores_raids.cjs");
+
+const raid = { kind: "Raid", start: 20, end: 90, units: ["a", "b"], note: "" };
+const guess = { ...raid, start: 10, end: 85, units: ["a", "c"] };
+const clip = {
+  sample: "random",
+  start: 0,
+  end: 100,
+  guesses: [guess],
+  roster: ["a", "b", "c"].map((key) => ({ key, side: "own", born: 0, gone: 101 })),
+};
+const locked = { state: "locked", missions: [raid], pairs: [] };
+const uncertain = { state: "uncertain", missions: [], pairs: [] };
+
+function compare(clips, original, reviews) {
+  const payload = gzipSync(JSON.stringify({ clips, fps: 30 })).toString("base64");
+  const html = `<script id="data">${payload}</script>const referenceId = "a"; const bundleId = "b";`;
+  const blind = {
+    referenceId: "a",
+    reviews: original,
+    windows: clips.map(() => ({ guesses: [] })),
+  };
+  const paired = {
+    referenceId: "a",
+    bundleId: "b",
+    reviews,
+    windows: clips.map((c, i) => ({ guesses: reviews[i].state === "locked" ? c.guesses : [] })),
+  };
+  return scoreRaids(html, blind, paired);
+}
+
+test("only human pairings count, including an explicit rejection despite overlap", () => {
+  const report = compare(
+    [clip, clip, clip],
+    [locked, locked, uncertain],
+    [{ ...locked, pairs: [0] }, { ...locked, pairs: [-1] }, uncertain],
+  );
+  assert.deepEqual(report, {
+    total: 3,
+    scored: 2,
+    uncertainClips: [3],
+    matched: 1,
+    suggested: 2,
+    reviewed: 2,
+    falseAlarms: 1,
+    missed: 1,
+    precision: 0.5,
+    recall: 0.5,
+    meetsRates: false,
+    fps: 30,
+    errors: [
+      {
+        clip: 1,
+        suggestion: 1,
+        mission: 1,
+        startFrames: -10,
+        endFrames: -5,
+        missing: ["b"],
+        extra: ["c"],
+      },
+    ],
+  });
+});
+
+test("incomplete or changed reviews cannot satisfy the gate", () => {
+  assert.throws(() => compare([clip], [locked], [{ ...locked, pairs: [null] }]), /Finish/);
+  assert.throws(
+    () => compare([clip], [locked], [{ ...locked, missions: [], pairs: [-1] }]),
+    /Changed/,
+  );
+  const report = compare([{ ...clip, guesses: [] }], [locked], [locked]);
+  assert.equal(report.precision, null);
+  assert.equal(report.recall, 0);
+  assert.equal(report.meetsRates, null);
+});
+
+test("the two rate cutoffs are inclusive and independent", () => {
+  const run = (hits, extras, misses) => {
+    const blank = { ...locked, missions: [] };
+    const original = [...Array(hits + misses).fill(locked), ...Array(extras).fill(blank)];
+    const reviews = original.map((review, i) => ({
+      ...review,
+      pairs: i < hits ? [0] : i < hits + misses ? [] : [-1],
+    }));
+    return compare(
+      reviews.map((r) => (r.pairs.length ? clip : { ...clip, guesses: [] })),
+      original,
+      reviews,
+    );
+  };
+  assert.equal(run(9, 1, 2).meetsRates, true);
+  assert.equal(run(8, 0, 2).meetsRates, true);
+  assert.equal(run(8, 1, 1).meetsRates, false);
+  assert.equal(run(7, 0, 2).meetsRates, false);
+});
