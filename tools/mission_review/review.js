@@ -592,7 +592,7 @@ function showGuesses() {
       "h2",
       clip.guesses.length === 1 ? "1 detector guess" : clip.guesses.length + " detector guesses",
     ),
-    node("small", "Pair only the same objective. Count duplicate guesses as false alarms."),
+    node("small", "Pair distinct parts of a raid with the same mark. Reject duplicates."),
   );
   clip.guesses.forEach((g, i) => {
     const row = node("div");
@@ -611,7 +611,7 @@ function showGuesses() {
     select.add(new Option("Review this guess…", ""));
     select.add(new Option("False alarm / duplicate", -1));
     review.missions.forEach((m, j) => {
-      if (canPair(g, m) && (!review.pairs.includes(j) || review.pairs[i] === j))
+      if (canAssignGuess(clip.guesses, review, i, j))
         select.add(new Option("Match " + (j + 1) + " · " + m.kind + " at " + clock(m.start), j));
     });
     select.value = review.pairs[i] ?? "";
@@ -647,19 +647,28 @@ function showResults() {
     );
     const table = node("table");
     const header = table.insertRow();
-    for (const name of ["Mission", "Matched", "False alarms", "Missed", "Precision", "Recall"])
+    for (const name of [
+      "Mission",
+      "Found",
+      "Confirmed",
+      "False alarms",
+      "Missed",
+      "Precision",
+      "Recall",
+    ])
       header.append(node("th", name));
-    for (const [kind, { matched, falseAlarms, missed }] of stats.rows) {
+    for (const [kind, { matched, confirmed, falseAlarms, missed }] of stats.rows) {
       const row = table.insertRow();
-      const percent = (errors) =>
-        matched + errors ? ((100 * matched) / (matched + errors)).toFixed(1) + "%" : "—";
+      const percent = (hits, errors) =>
+        hits + errors ? ((100 * hits) / (hits + errors)).toFixed(1) + "%" : "—";
       for (const value of [
         kind,
         matched,
+        confirmed,
         falseAlarms,
         missed,
-        percent(falseAlarms),
-        percent(missed),
+        percent(confirmed, falseAlarms),
+        percent(matched, missed),
       ])
         row.insertCell().textContent = value;
     }

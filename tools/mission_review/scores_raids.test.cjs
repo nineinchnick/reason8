@@ -43,6 +43,7 @@ test("only human pairings count, including an explicit rejection despite overlap
     scored: 2,
     uncertainClips: [3],
     matched: 1,
+    confirmed: 1,
     suggested: 2,
     reviewed: 2,
     falseAlarms: 1,
@@ -102,4 +103,27 @@ test("missed raids affect the launch decision but do not invalidate execution ex
   const noisy = run(8, 1, 1);
   assert.equal(noisy.meetsExecutionPrecision, false);
   assert.equal(noisy.meetsGeneralRates, false);
+});
+
+test("two advances can be correct while finding just one of two raids", () => {
+  const parts = [
+    { ...guess, end: 55 },
+    { ...guess, start: 51 },
+    { ...guess, start: 45, end: 46 },
+  ];
+  const marks = { ...locked, missions: [raid, { ...raid, start: 91, end: 99 }] };
+  const report = compare([{ ...clip, guesses: parts }], [marks], [{ ...marks, pairs: [0, 0, -1] }]);
+  assert.equal(report.confirmed, 2);
+  assert.equal(report.suggested, 3);
+  assert.equal(report.matched, 1);
+  assert.equal(report.precision, 2 / 3);
+  assert.equal(report.recall, 1 / 2);
+  assert.deepEqual(
+    report.errors.map((e) => e.mission),
+    [1, 1],
+  );
+  assert.throws(
+    () => compare([{ ...clip, guesses: parts }], [marks], [{ ...marks, pairs: [0, 0, 0] }]),
+    /pairing/,
+  );
 });

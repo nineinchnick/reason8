@@ -69,10 +69,10 @@ function scoreRaids(html, blind, paired) {
     }
   }
   const { scored, total, rows } = tally(clips, paired.reviews, "random");
-  const { matched = 0, falseAlarms = 0, missed = 0 } = rows.get("Raid") ?? {};
-  const suggested = matched + falseAlarms,
+  const { matched = 0, confirmed = 0, falseAlarms = 0, missed = 0 } = rows.get("Raid") ?? {};
+  const suggested = confirmed + falseAlarms,
     reviewed = matched + missed;
-  const precision = suggested ? matched / suggested : null;
+  const precision = suggested ? confirmed / suggested : null;
   const recall = reviewed ? matched / reviewed : null;
   const meetsExecutionPrecision = precision === null ? null : precision >= 0.9;
   return {
@@ -80,6 +80,7 @@ function scoreRaids(html, blind, paired) {
     scored,
     uncertainClips,
     matched,
+    confirmed,
     suggested,
     reviewed,
     falseAlarms,
@@ -88,7 +89,9 @@ function scoreRaids(html, blind, paired) {
     recall,
     meetsExecutionPrecision,
     meetsGeneralRates:
-      meetsExecutionPrecision === null || recall === null ? null : meetsExecutionPrecision && recall >= 0.8,
+      meetsExecutionPrecision === null || recall === null
+        ? null
+        : meetsExecutionPrecision && recall >= 0.8,
     fps,
     errors,
   };

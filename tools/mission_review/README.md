@@ -74,7 +74,9 @@ unrepresentative.
 5. Check every guess against the recorded objectives. Pair it once with a
    mission of the same type that shares a unit and overlaps in time. Reject
    guesses that describe another purpose, even when the units match. Mark
-   duplicate guesses as false alarms.
+   duplicate guesses as false alarms. You can pair separate parts of one raid
+   with the same mark. Each part must cover some time within that raid that
+   the other parts do not cover.
 6. Open **Scores** and **Export reviews**. Import the JSON to resume on
    another machine. Browser storage for local files varies. Export before
    replacing a file or moving to a different browser.
@@ -316,11 +318,12 @@ a zero-based human mission index, `-1` for a false alarm or `null` for an
 unresolved guess.
 
 Precision is the share of guesses confirmed. Recall is the share of human
-missions found. The tool excludes unfinished and uncertain clips, reports
-their coverage and leaves empty denominators blank. Inspect those exclusions
-and the actual counts before interpreting a percentage. Keep a separate set of
-games away from anyone developing the detectors. A practice session cannot
-certify an error rate.
+missions found. Two confirmed parts count as two correct suggestions
+(`confirmed`) and one raid found (`matched`). The tool excludes unfinished and
+uncertain clips, reports their coverage and leaves empty denominators blank.
+Inspect those exclusions and the actual counts before interpreting a
+percentage. Keep a separate set of games away from anyone developing the
+detectors. A practice session cannot certify an error rate.
 
 Run the viewer tests with `node --test tools/mission_review/*.test.cjs` and
 the exporter tests with `uv run pytest tests/analysis/test_mission_review.py`.

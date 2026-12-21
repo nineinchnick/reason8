@@ -134,3 +134,18 @@ test("split candidates stay visible regardless of pairing and show timing and un
   assert.equal(comparisons[1].timeOverlap, 0);
   assert.equal(scoring.compareMissions([raid], raid)[0].timeOverlap, 1);
 });
+
+test("a split needs unique time inside the mark and applies only to raids", () => {
+  const parts = [
+    [60, 110],
+    [10, 52],
+    [40, 75],
+  ].map(([start, end]) => ({ ...raid, start, end }));
+  const paired = { ...review, pairs: [0, 0, 0] };
+  scoring.checkReviews([{ ...clip, guesses: parts }], [paired]);
+  const covered = [parts[0], { ...parts[1], end: 60 }, parts[2]];
+  assert.throws(() => scoring.checkReviews([{ ...clip, guesses: covered }], [paired]), /pairing/);
+  const scout = parts.map((p) => ({ ...p, kind: "Scout" }));
+  assert.equal(scoring.canAssignGuess(scout, { ...review, pairs: [1, null, null] }, 1, 1), false);
+  assert.equal(scoring.canAssignGuess([raid, raid], review, 1, 0), false);
+});

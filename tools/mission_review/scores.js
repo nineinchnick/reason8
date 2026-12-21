@@ -2,6 +2,23 @@ function canPair(guess, mission) {
   return sharesEvidence(guess, mission) && !pointInsideRaid(guess, mission);
 }
 
+function canAssignGuess(guesses, review, index, missionIndex) {
+  const mission = review.missions[missionIndex];
+  if (!mission || !canPair(guesses[index], mission)) return false;
+  const parts = guesses.filter((_, i) => i === index || review.pairs[i] === missionIndex);
+  if (parts.length === 1) return true;
+  if (mission.kind !== "Raid") return false;
+
+  // A turn can briefly overlap the next advance. Each part still needs some
+  // time inside the reviewed raid that no other accepted part covers.
+  parts.sort((a, b) => a.start - b.start);
+  return parts.every((part, i) => {
+    const start = Math.max(mission.start, part.start, parts[i - 1]?.end ?? mission.start);
+    const end = Math.min(mission.end, part.end, parts[i + 1]?.start ?? mission.end);
+    return start < end;
+  });
+}
+
 function pointInsideRaid(guess, mission) {
   return (
     mission.kind === "Raid" &&
@@ -72,17 +89,10 @@ function checkReviews(clips, reviews) {
         throw Error("Check the type, times and selected units for clip " + (index + 1));
       }
     }
-    const used = new Set();
     review.pairs.forEach((value, i) => {
       if (value === null || value === -1) return;
-      if (
-        !Number.isInteger(value) ||
-        !review.missions[value] ||
-        used.has(value) ||
-        !canPair(c.guesses[i], review.missions[value])
-      )
+      if (!Number.isInteger(value) || !canAssignGuess(c.guesses, review, i, value))
         throw Error("Invalid mission pairing");
-      used.add(value);
     });
   }
 }
@@ -90,7 +100,7 @@ function checkReviews(clips, reviews) {
 function tally(clips, reviews, sample) {
   const rows = new Map();
   function counts(kind) {
-    if (!rows.has(kind)) rows.set(kind, { matched: 0, falseAlarms: 0, missed: 0 });
+    if (!rows.has(kind)) rows.set(kind, { matched: 0, confirmed: 0, falseAlarms: 0, missed: 0 });
     return rows.get(kind);
   }
   let scored = 0,
@@ -109,9 +119,11 @@ function tally(clips, reviews, sample) {
     });
     c.guesses.forEach((g, j) => {
       if (review.pairs[j] === -1) counts(g.kind).falseAlarms++;
+      else counts(g.kind).confirmed++;
     });
   }
   return { scored, total, uncertain, rows };
 }
 
-if (typeof module !== "undefined") module.exports = { checkReviews, compareMissions, tally };
+if (typeof module !== "undefined")
+  module.exports = { canAssignGuess, checkReviews, compareMissions, tally };
