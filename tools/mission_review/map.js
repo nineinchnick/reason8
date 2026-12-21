@@ -30,7 +30,11 @@ function attachMap() {
 function initMap() {
   el("hover").textContent = "Click or drag a box to select. Shift adds units. Wheel zooms.";
   for (const track of clip.tracks) roster.get(track.key).path = track.path;
-  for (const v of clip.vision) (roster.get(v.key).vision ??= []).push(v);
+  const evidence = originals?.[index];
+  for (const unit of evidence?.earlierUnits ?? []) roster.set(unit.key, unit);
+  for (const unit of roster.values()) unit.vision = [];
+  for (const v of evidence?.boundaryVision ?? []) roster.get(v.key).vision.push(v);
+  for (const v of clip.vision) roster.get(v.key).vision.push(v);
   base = null;
   const terrainData = terrain[clip.map];
   if (terrainData) {
@@ -136,33 +140,56 @@ function draw() {
   }
   markers = [];
   const visible = new Map();
-  for (const u of clip.roster) {
-    if (u.born > frame || u.gone <= frame || (u.side === "ally" && !el("allies").checked)) continue;
-    let sense = u.side;
+  const original = el("filter").value === "original" ? originals[index] : null;
+  const decision = original && activeEvent?.event.frame === frame ? activeEvent.event : null;
+  const tick = decision ? Math.max(0, frame - 1) : frame;
+  for (const u of roster.values()) {
+    if (u.born > tick || (u.side === "ally" && !el("allies").checked)) continue;
+    if (u.side !== "enemy" && u.gone <= tick) continue;
+    let sense = u.side,
+      lastSeen;
     if (u.side === "enemy") {
-      sense = "unknown";
-      for (const s of u.vision || []) {
-        if (s.fromTick <= frame && frame < s.toTick) {
-          sense = s.sense;
-          if (sense === "los") break;
-        }
-      }
-      if (sense === "unknown" && !el("hidden").checked) continue;
+      const contact = contactAt(u, tick, original);
+      if (!contact) continue;
+      ({ sense, lastSeen } = contact);
+      if (sense === "unknown" && (original || !el("hidden").checked)) continue;
     }
-    const position = u.path?.findLast((p) => p[0] <= frame);
-    const point = { unit: u, sense, x: X(position?.[1] ?? u.x), y: Z(position?.[2] ?? u.z) };
-    visible.set(u.id, point);
+    const position = u.path?.findLast((p) => p[0] <= tick);
+    const point = {
+      unit: u,
+      sense,
+      lastSeen,
+      x: X(position?.[1] ?? u.x),
+      y: Z(position?.[2] ?? u.z),
+    };
+    if (sense !== "memory") visible.set(u.id, point);
     markers.push(point);
   }
   for (const hit of clip.hits) {
-    if (hit.frame > frame || hit.frame <= frame - fps) continue;
+    if (hit.frame > tick || hit.frame <= tick - fps) continue;
     const a = visible.get(hit.source),
       b = visible.get(hit.target);
     if (!a || !b) continue;
     ctx.strokeStyle = hit.emp ? "#df99ff" : "#ff8468";
     line(a.x, a.y, b.x, b.y);
   }
-  const last = clip.orders.findLast((order) => order.frame <= frame);
+  if (decision) {
+    ctx.strokeStyle = "#ffeda4";
+    ctx.setLineDash([4, 4]);
+    const project = (x, z) => ({ x: X(x), y: Z(z) });
+    const destinations = new Map();
+    for (const order of decision.orders) {
+      const unit = visible.get(roster.get(order.key).id);
+      const origin = moveOrigin(order, destinations, unit, project);
+      if (order.x == null) continue;
+      const to = project(order.x, order.z);
+      if (origin) line(origin.x, origin.y, to.x, to.y);
+      circle(to.x, to.y, 6);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+  const last = !original && clip.orders.findLast((order) => order.frame <= frame);
   if (last && last.x != null && last.z != null && last.frame > frame - 3 * fps) {
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = "#f4efaeaa";
@@ -178,7 +205,7 @@ function draw() {
   for (const side of ["ally", "enemy", "own"]) {
     for (const p of markers) {
       if (p.unit.side === side && p.x >= -10 && p.x < width + 10 && p.y >= -10 && p.y < height + 10)
-        drawUnit(p);
+        drawUnit(p, tick);
     }
   }
   if (drag && !drag.pan && drag.w != null) {
@@ -187,10 +214,47 @@ function draw() {
   }
 }
 
-function drawUnit({ unit: u, x, y, sense }) {
+function contactAt(unit, tick, original) {
+  if (tick >= (original?.forget[unit.key] ?? unit.gone)) return null;
+  let lastSeen = original?.memory[unit.key];
+  let radar = false;
+  for (const s of unit.vision || []) {
+    if (s.fromTick > tick) continue;
+    if (s.toTick <= tick) {
+      if (s.sense === "los") lastSeen = Math.max(lastSeen ?? -1, s.toTick - 1);
+      continue;
+    }
+    if (tick >= unit.gone) continue;
+    if (s.sense === "los") return { sense: "los" };
+    radar = true;
+  }
+  if (radar) return { sense: "radar" };
+  if (original && !unit.mobile && lastSeen != null) return { sense: "memory", lastSeen };
+  return { sense: "unknown" };
+}
+
+function moveOrigin(order, destinations, unit, project) {
+  const prior = destinations.get(order.key);
+  // An insert or an unknown destination leaves no reliable tail to chain from.
+  destinations.set(order.key, order.inserted || order.x == null ? null : order);
+  if (order.inserted) return null;
+  if (!order.queued) return unit;
+  if (prior !== undefined) return prior && project(prior.x, prior.z);
+  if (order.queue?.length === 0) return unit;
+  const tail = order.queue?.at(-1);
+  if (commands[tail?.command] !== "MOVE" || ![3, 6].includes(tail.params.length)) return null;
+  return project(tail.params[0], tail.params[2]);
+}
+
+function drawUnit({ unit: u, x, y, sense }, tick) {
   const own = sense === "own";
   const r = (own ? 3.5 : 2.4) * Math.min(1.7, Math.sqrt(camera.scale / camera.min));
   ctx.beginPath();
+  if (sense === "memory") {
+    ctx.strokeStyle = "#ffd279";
+    ctx.strokeRect(x - r, y - r, 2 * r, 2 * r);
+    return;
+  }
   if (sense === "radar") {
     ctx.moveTo(x, y - r - 1);
     ctx.lineTo(x + r + 1, y);
@@ -212,7 +276,7 @@ function drawUnit({ unit: u, x, y, sense }) {
     sense
   ];
   ctx.strokeStyle = "#112129aa";
-  if (u.ready != null && u.ready <= frame) ctx.fill();
+  if (u.ready != null && u.ready <= tick) ctx.fill();
   else ctx.strokeStyle = ctx.fillStyle;
   ctx.stroke();
   if (selected.has(u.key)) {
@@ -272,7 +336,9 @@ function movePointer(e) {
         " · Team " +
         p.unit.team +
         " · " +
-        p.sense +
+        (p.sense === "memory"
+          ? "last seen " + p.lastSeen + " · outside sight and radar"
+          : p.sense) +
         " · " +
         p.unit.metal +
         " metal";

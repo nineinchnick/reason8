@@ -428,6 +428,7 @@
                 <h2>Player activity</h2>
                 <select id="filter" aria-label="Filter activity">
                   <option value="orders">Orders</option>
+                  <option id="originalOption" value="original">Original orders</option>
                   <option value="hits">Combat</option>
                   <option value="losses">Losses & kills</option>
                   <option value="tasks">Reclaim work</option>
@@ -440,6 +441,7 @@
               <div id="events"></div>
               <small>Click an event to jump and select its units. Shift adds them.</small>
             </article>
+            <article id="orderDetail" hidden></article>
             <article id="milestones" hidden></article>
             <article id="missionPanel">
               <div class="between">
