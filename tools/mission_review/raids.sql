@@ -13,17 +13,19 @@ from present p join types t using(unit_def)
 where side='own' and p.moves and p.class in
     ('scout','raider','assault','artillery','support','antiair');
 
-create or replace temp table raid_orders as
+create or replace temp table raid_direction as
 with starts as (
     select team,x,z from units
     where match_id=getvariable('clip_match') and from_frame=0 and moves
         and team in (select team from sides where ally_team=(
             select ally_team from sides where team=player()))
-), direction as (
-    select map_x/2 as cx,map_z/2 as cz,cx-avg(x) as dx,cz-avg(z) as dz,
-           avg(x) filter(team=player()) as home_x,avg(z) filter(team=player()) as home_z
-    from starts cross join game group by map_x,map_z
-), points as (
+)
+select map_x/2 as cx,map_z/2 as cz,cx-avg(x) as dx,cz-avg(z) as dz,
+       avg(x) filter(team=player()) as home_x,avg(z) filter(team=player()) as home_z
+from starts cross join game group by map_x,map_z;
+
+create or replace temp table raid_orders as
+with direction as (from raid_direction), points as (
     select record.key as key,pt[1] as tick,pt[2] as x,pt[3] as z
     from tracks,unnest(record.path) as u(pt)
 ), motion as (

@@ -1,6 +1,7 @@
 -- A player can queue a deep destination and then turn back or lose the group
 -- before that leg starts. Look for travel while the destination is still in
 -- the engine queue, not just an instruction to append it.
+create or replace temp table raid_waypoints as
 with commands as (
     select i.*,
            last_value(if(not shift and not inserted,gesture_seq,null) ignore nulls)
@@ -14,9 +15,7 @@ with commands as (
            c.params[1] as x,c.params[3] as z
     from commands c join raid_ground g using(key)
     join raid_orders plan on plan.gesture_seq=c.gesture_seq
-    join raid_orders departure on departure.gesture_seq=c.anchor
     where c.shift and not c.inserted and c.command='MOVE' and plan.deep and g.scout
-        and departure.command in ('MOVE','FIGHT') and departure.members=plan.members
         and list_contains(plan.members,c.key)
 ), checked as (
     -- The queue rounds to integers and command coordinates to hundredths.
@@ -40,9 +39,15 @@ with commands as (
         and (r.replaced is null or p.tick<r.replaced)
     window by_waypoint as (partition by r.key,r.gesture_seq order by p.tick)
     qualify p.tick-lag(p.tick) over by_waypoint=30 and distance<lag(distance) over by_waypoint
-), joint as (
-    select anchor,gesture_seq,frame,tick from travel
-    group by all having count(distinct key)>=2
+)
+select * from travel;
+
+with joint as (
+    select w.anchor,w.gesture_seq,w.frame,w.tick
+    from raid_waypoints w join raid_orders plan using(gesture_seq)
+    join raid_orders departure on departure.gesture_seq=w.anchor
+    where departure.command in ('MOVE','FIGHT') and departure.members=plan.members
+    group by all having count(distinct w.key)>=2
 )
 select anchor,frame as queued,tick as confirmed from joint
 qualify row_number() over(partition by anchor order by tick,gesture_seq)=1
