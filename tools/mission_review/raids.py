@@ -8,9 +8,6 @@ from pathlib import Path
 
 import duckdb
 
-from reason8.analysis import unit_classes
-from reason8.army import orders
-from reason8.paths import data_dir
 from tools.mission_review import __main__ as review
 
 
@@ -33,31 +30,26 @@ def main():
         parser.error("Choose an HTML output with a separate name for the evidence JSON")
     review.use_shared_cache()
     clips = []
+    originals = []
     evidence = []
     with duckdb.connect(config={"threads": 2, "memory_limit": "2GB"}) as db:
         review.register(db)
         for window in windows:
             clip = review.read_clip(db, window)
-            missions = detect(db, window)
+            original, missions = read_opening(db, window)
+            originals.append(original)
             clip["guesses"] = [m["guess"] for m in missions if m["guess"]["kind"] == "Raid"]
             clips.append(clip)
             evidence.append(dict(**vars(window), missions=missions))
         milestones = review.read_milestones(db, windows)
-    review.write_review(args.output, clips, milestones=milestones)
+    review.write_review(args.output, clips, originals=originals, milestones=milestones)
     args.output.with_suffix(".json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 
-def detect(db, window):
-    [(replay,)] = db.execute("select replay from games where match_id=?", [window.match]).fetchall()
-    commands = orders.replay_commands(data_dir() / "tables", replay, window.end)
-    lives = db.table("units").filter(f"match_id={window.match}").pl()
-    kinds = [
-        name
-        for name, kind in db.sql("select unit_def,class from types").fetchall()
-        if kind in unit_classes.ARMY
-    ]
-    packets = orders.player_orders(commands, lives, kinds)
-    db.register("packets", packets.to_arrow())
+def read_opening(db, window):
+    original = review.read_original_orders(db, window)
+    if original is None:
+        raise ValueError(f"Cannot check scout routes without original orders for {window.match}")
     db.execute((review.HERE / "raids.sql").read_text())
     gestures = db.sql("from raid_orders order by frame,gesture_seq").pl().to_dicts()
     ground = {u["key"]: u for u in db.table("raid_ground").pl().to_dicts()}
@@ -68,7 +60,7 @@ def detect(db, window):
             missions, db.sql((review.HERE / "raid_damage.sql").read_text()).fetchall(), strict=True
         ):
             mission["extractor_damage"] = damage
-    return missions
+    return original, missions
 
 
 @dataclass(eq=False, kw_only=True)
