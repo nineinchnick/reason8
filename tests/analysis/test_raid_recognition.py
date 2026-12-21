@@ -23,7 +23,7 @@ def test_individual_moves_keep_the_raid_and_reinforcements_join_when_selected():
     ]
 
 
-def test_an_interrupted_advance_changes_objective_only_with_new_contacts_and_return_home():
+def test_returning_to_defend_does_not_prove_a_previous_raid():
     units = {"a": scout(), "b": scout()}
     route = [
         move(10, "ab"),
@@ -32,11 +32,23 @@ def test_an_interrupted_advance_changes_objective_only_with_new_contacts_and_ret
         move(45, "ab", advancing=False, at_home=True),
     ]
     assert not recognize(route[:-1], units, 50)
-    raid, defence = recognize(route, units, 50)
-    assert raid["guess"] == dict(kind="Raid", start=10, end=20, units=["a", "b"])
+    [defence] = recognize(route, units, 50)
     assert defence["guess"] == dict(kind="Defend economy", start=40, end=45, units=["a", "b"])
     route[2]["incoming"] = 19
     assert not recognize(route, units, 50)
+
+
+def test_queued_route_evidence_must_precede_the_switch_to_defence():
+    units = {"a": scout(), "b": scout()}
+    route = [
+        move(10, "ab", route=dict(queued=15, frame=60)),
+        move(70, "ab", advancing=False, inward=True, incoming=65, at_home=True),
+    ]
+    raid, defence = recognize(route, units, 90)
+    assert raid["guess"] == dict(kind="Raid", start=10, end=60, units=["a", "b"])
+    assert raid["support"] == dict(reason="travel on queued route", queued=15, frame=60)
+    route[0]["route"]["frame"] = 70
+    assert recognize(route, units, 90) == [defence]
 
 
 def test_an_extractor_sighting_then_a_return_precedes_a_reinforced_attack():
@@ -150,6 +162,45 @@ def test_deaths_can_extend_a_run_but_cannot_select_it_for_review():
     assert not recognize([move(10, "ab", across=True)], {"a": scout(30), "b": scout(40)}, 50)
 
 
+def test_a_deep_waypoint_needs_two_scouts_moving_closer_before_the_route_changes():
+    with duckdb.connect() as db:
+        db.execute("""
+            create table raid_ground as select k as key,true as scout from unnest(['a','b']) u(k);
+            create table raid_orders as select gesture_seq,'MOVE' as command,gesture_seq=2 as deep,
+                ['a','b'] as members from range(1,3) u(gesture_seq);
+            create table issued as
+            select key,gesture_seq as seq,gesture_seq,gesture_seq*10 as frame,
+                gesture_seq=2 as shift,false as inserted,command,10 as command_id,
+                [100.5,0,50] as params from raid_orders cross join raid_ground;
+            create table queues as select key,20 as frame,
+                [{command:10,params:[20,0,50]},{command:10,params:[101,0,50]}] as queue
+                from raid_ground;
+            create table tracks as select {key:key,path:[[0,0,50],[30,10,50],[60,20,50]]} as record
+                from raid_ground;
+        """)
+        query = (review.HERE / "raid_routes.sql").read_text()
+        assert db.sql(query).fetchall() == [(1, 20, 60)]
+
+        # Replacement at the second position sample invalidates that sample.
+        db.execute("insert into issued values ('b',3,3,60,false,false,'STOP',0,[])")
+        assert db.sql(query).fetchall() == []
+        db.execute("delete from issued where seq=3")
+
+        # Removing the destination briefly breaks the route even if it returns.
+        db.execute("""
+            insert into queues select key,55,queue from queues where key='b';
+            insert into queues values ('b',45,[]);
+        """)
+        assert db.sql(query).fetchall() == []
+        db.execute("delete from queues where frame>20")
+
+        db.execute("""
+            update tracks set record={key:'b',path:[[0,0,50],[30,10,50],[60,10,50]]}
+            where record.key='b'
+        """)
+        assert db.sql(query).fetchall() == []
+
+
 def test_incoming_scouts_can_cross_midfield_without_leaving_sight():
     with duckdb.connect() as db:
         db.execute("""
@@ -226,7 +277,7 @@ def move(frame, members, **changes):
         dict(
             frame=frame,
             members=list(members),
-            assembled=True,
+            route=None,
             command="MOVE",
             shift=False,
             advancing=True,

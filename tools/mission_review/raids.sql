@@ -75,7 +75,6 @@ with starts as (
            list(distinct key order by key) filter(ready) as members,
            list({key:key,since:since,tick:tick} order by key)
                filter(ready and since<tick and frame-tick<=30) as travel,
-           bool_and(ready) as assembled,
            bool_and(goal is not null and position is not null) filter(ready)
                and avg(goal) filter(ready)>avg(position) filter(ready) as advancing,
            avg(goal) filter(ready)>0 as across,

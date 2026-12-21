@@ -188,13 +188,38 @@ earlier attacker for anonymous damage. It cannot prove who fired each shot,
 what the player intended or what scouting was worth. Partial damage has no
 metal value here.
 
+## Review early ground raids
+
+Use the original orders to check a scout's route. A player can queue a move
+deep into enemy territory, then lose the scouts before they reach that leg.
+The scout detector looks for two scouts that get closer to the deep waypoint
+over the same second while it remains queued for both. It checks the same
+group received the active move and the queued destination. A replacement order
+ends the evidence for that scout. The evidence records the frame of the queued
+move and the later frame that supports it.
+
+This can still be scouting. A return to defend alone cannot establish an
+earlier raid. Check the objective, start and participants separately. Never
+use a later position as information the player had at departure.
+
+To check a frozen set of suggestions, use a manifest with the viewer's
+`windows` array, one opening per game. Run the first command before reviewing
+any clips. Lock your marks in a separate blind viewer of the same openings.
+Import that export into the comparison, judge each suggestion and export the
+pairings. The second command checks that your marks did not change.
+
+```sh
+uv run python -m tools.mission_review.raids sample.json comparison.html
+node tools/mission_review/scores_raids.cjs comparison.html blind.json paired.json
+```
+
 ## Compare detectors
 
-The raid search follows the player's ground groups inside the clip. The army
-table links orders up to a minute apart when the selections share at least
-half of their combined units. A stop, guard, patrol, wait or complete change
-of participants breaks the sequence. An attack or target order against an
-enemy extractor marks the sequence as a possible raid.
+The default raid search follows the player's ground groups inside the clip.
+The army table links orders up to a minute apart when the selections share at
+least half of their combined units. A stop, guard, patrol, wait or complete
+change of participants breaks the sequence. An attack or target order against
+an enemy extractor marks the sequence as a possible raid.
 
 The guess spans the group's first and last orders and includes everyone
 selected in that sequence. If all units in the final selection die or leave

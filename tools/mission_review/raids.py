@@ -52,6 +52,14 @@ def read_opening(db, window):
         raise ValueError(f"Cannot check scout routes without original orders for {window.match}")
     db.execute((review.HERE / "raids.sql").read_text())
     gestures = db.sql("from raid_orders order by frame,gesture_seq").pl().to_dicts()
+    routes = {
+        anchor: dict(queued=queued, frame=confirmed)
+        for anchor, queued, confirmed in db.sql(
+            (review.HERE / "raid_routes.sql").read_text()
+        ).fetchall()
+    }
+    for gesture in gestures:
+        gesture["route"] = routes.get(gesture["gesture_seq"])
     ground = {u["key"]: u for u in db.table("raid_ground").pl().to_dicts()}
     missions = recognize(gestures, ground, window.end)
     if missions:
@@ -76,12 +84,13 @@ def recognize(gestures, ground, clip_end):
     missions = []
     for group in _groups(gestures, ground, scouts):
         offset = 0
-        for switch, home, resume in _defences(group.orders, scouts):
+        for switch, resume in _defences(group.orders, scouts):
             before = group.orders[offset:switch]
-            evidence = _raid_evidence(before, scouts, returned=group.orders[home]["frame"])
+            evidence = _raid_evidence(before, scouts, until=group.orders[switch]["frame"])
             if evidence:
                 start, support = evidence
-                raid = _record("Raid", before[start:], group, ground, before[-1]["frame"])
+                end = max(before[-1]["frame"], support["frame"])
+                raid = _record("Raid", before[start:], group, ground, end)
                 missions.append(raid | {"support": support})
             defence = group.orders[switch:resume]
             missions.append(_record("Defend economy", defence, group, ground, defence[-1]["frame"]))
@@ -106,21 +115,17 @@ def recognize(gestures, ground, clip_end):
             for key in participants
             if ground[key]["lost"] and ground[key]["until_frame"] <= group.left.get(key, clip_end)
         ]
-        end = max(raid[-1]["frame"], max(losses, default=0))
+        end = max(raid[-1]["frame"], support["frame"], max(losses, default=0))
         missions.append(_record("Raid", raid, group, ground, end) | {"support": support})
     return missions
 
 
-def _raid_evidence(route, scouts, *, returned=None):
+def _raid_evidence(route, scouts, *, until=None):
     crossing = None
-    assembled = None
     for i, order in enumerate(route):
         selected = scouts.intersection(order["members"])
-        if order["advancing"] and selected:
-            if order["across"] and crossing is None:
-                crossing = i
-            if order["assembled"] and assembled is None:
-                assembled = i
+        if order["advancing"] and selected and order["across"] and crossing is None:
+            crossing = i
         if order["targeted"] and (selected or crossing is not None):
             anchor = i if crossing is None else crossing
             support = dict(reason="visible extractor target", frame=order["frame"])
@@ -130,10 +135,10 @@ def _raid_evidence(route, scouts, *, returned=None):
         if crossing is not None and order["deep"] and len(selected) >= 2:
             support = dict(reason="joint deep advance", frame=order["frame"])
             return _departure(route, crossing), support
-    # An interrupted assembly may have no enemy target to date the commitment.
-    # Preserve the assembled group's first advance through later reinforcements.
-    if returned is not None and assembled is not None:
-        return assembled, dict(reason="return after scout contacts", frame=returned)
+        plan = order["route"]
+        if plan and (until is None or plan["frame"] < until):
+            anchor = i if crossing is None else crossing
+            return _departure(route, anchor), dict(reason="travel on queued route", **plan)
     return None
 
 
@@ -157,8 +162,8 @@ def _groups(gestures, ground, scouts):
     assigned = {}
     outbound = {}
     for order in gestures:
-        # A queued waypoint can execute later or be cancelled. Its issue time
-        # cannot establish a change of active membership or a mission boundary.
+        # Only the active selection assigns members. A corroborated waypoint
+        # can support that group's objective without reassigning its units.
         if order["shift"]:
             continue
         keys = order["members"]
@@ -270,7 +275,7 @@ def _defences(route, scouts):
             ),
             len(route),
         )
-        yield i, home, resume
+        yield i, resume
         offset = resume
 
 
