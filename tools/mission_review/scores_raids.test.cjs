@@ -49,7 +49,8 @@ test("only human pairings count, including an explicit rejection despite overlap
     missed: 1,
     precision: 0.5,
     recall: 0.5,
-    meetsRates: false,
+    meetsExecutionPrecision: false,
+    meetsGeneralRates: false,
     fps: 30,
     errors: [
       {
@@ -74,10 +75,11 @@ test("incomplete or changed reviews cannot satisfy the gate", () => {
   const report = compare([{ ...clip, guesses: [] }], [locked], [locked]);
   assert.equal(report.precision, null);
   assert.equal(report.recall, 0);
-  assert.equal(report.meetsRates, null);
+  assert.equal(report.meetsExecutionPrecision, null);
+  assert.equal(report.meetsGeneralRates, null);
 });
 
-test("the two rate cutoffs are inclusive and independent", () => {
+test("missed raids affect the launch decision but do not invalidate execution examples", () => {
   const run = (hits, extras, misses) => {
     const blank = { ...locked, missions: [] };
     const original = [...Array(hits + misses).fill(locked), ...Array(extras).fill(blank)];
@@ -91,8 +93,13 @@ test("the two rate cutoffs are inclusive and independent", () => {
       reviews,
     );
   };
-  assert.equal(run(9, 1, 2).meetsRates, true);
-  assert.equal(run(8, 0, 2).meetsRates, true);
-  assert.equal(run(8, 1, 1).meetsRates, false);
-  assert.equal(run(7, 0, 2).meetsRates, false);
+  const sparse = run(9, 1, 3);
+  assert.equal(sparse.meetsExecutionPrecision, true);
+  assert.equal(sparse.meetsGeneralRates, false);
+  assert.equal(sparse.missed, 3);
+  assert.equal(run(9, 1, 2).meetsGeneralRates, true);
+  assert.equal(run(8, 0, 2).meetsGeneralRates, true);
+  const noisy = run(8, 1, 1);
+  assert.equal(noisy.meetsExecutionPrecision, false);
+  assert.equal(noisy.meetsGeneralRates, false);
 });

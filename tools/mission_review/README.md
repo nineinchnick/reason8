@@ -238,6 +238,17 @@ change. It scores the deep `Raid` suggestions only.
 node tools/mission_review/scores_raids.cjs comparison.html blind.json paired.json
 ```
 
+If the player has already assigned the raid, a missed example costs us a
+chance to learn the orders. `meetsExecutionPrecision` checks that the reviewer
+confirmed at least 90% of suggestions. Check the area, timing and participants
+separately. Count how many different games and maps remain and look for failed
+attempts, withdrawals and reinforcements before using the examples.
+
+When learning when to send scouts, missing raids can make it look like the
+player chose to wait. `meetsGeneralRates` also requires the detector to find
+at least 80% of marked raids. Leave unknown decisions unscored. A missing
+denominator gives `null`. Neither result alone authorizes training.
+
 ## Compare detectors
 
 The default raid search follows the player's ground groups inside the clip.

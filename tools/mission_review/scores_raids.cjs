@@ -74,6 +74,7 @@ function scoreRaids(html, blind, paired) {
     reviewed = matched + missed;
   const precision = suggested ? matched / suggested : null;
   const recall = reviewed ? matched / reviewed : null;
+  const meetsExecutionPrecision = precision === null ? null : precision >= 0.9;
   return {
     total,
     scored,
@@ -85,7 +86,9 @@ function scoreRaids(html, blind, paired) {
     missed,
     precision,
     recall,
-    meetsRates: precision === null || recall === null ? null : precision >= 0.9 && recall >= 0.8,
+    meetsExecutionPrecision,
+    meetsGeneralRates:
+      meetsExecutionPrecision === null || recall === null ? null : meetsExecutionPrecision && recall >= 0.8,
     fps,
     errors,
   };
