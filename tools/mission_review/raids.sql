@@ -26,6 +26,16 @@ with starts as (
 ), points as (
     select record.key as key,pt[1] as tick,pt[2] as x,pt[3] as z
     from tracks,unnest(record.path) as u(pt)
+), motion as (
+    select key,tick,progress(direction,x,z) as position,
+           tick-lag(tick) over by_unit=30 and position>lag(position) over by_unit as outward
+    from points semi join raid_ground using(key) cross join direction
+    window by_unit as (partition by key order by tick)
+), travel as (
+    select *,max(tick) filter(outward is not true) over (
+        partition by key order by tick rows unbounded preceding
+    ) as since
+    from motion
 ), recipients as (
     select gesture_seq,frame,command,shift,unnest(unit_ids) as unit_id,
         case when command in ('MOVE','FIGHT') and (len(params)=3
@@ -39,9 +49,9 @@ with starts as (
                         'STOP','GUARD','PATROL','WAIT')
 ), orders as (
     select r.*,g.key,coalesce(g.finished_frame<frame,false) as ready,
-           progress(direction,p.x,p.z) as position,progress(direction,home_x,home_z) as home
+           p.tick,p.since,p.position,progress(direction,home_x,home_z) as home
     from recipients r join raid_ground g using(unit_id)
-    asof left join points p on p.key=g.key and p.tick<r.frame
+    asof left join travel p on p.key=g.key and p.tick<r.frame
     cross join direction
     where r.frame>g.from_frame and r.frame<=coalesce(g.until_frame,last_tick())
 ), sightings as (
@@ -55,12 +65,16 @@ with starts as (
     where v.record.sense='los' and (t.extractor or p.class='scout')
       and v.record.fromTick>=p.from_frame
       and (pt.tick is not null or t.extractor)
-    qualify row_number() over (
+    -- A scout can cross midfield within one sight interval. Only a change
+    -- of side or a new sighting gives fresh evidence of an arrival.
+    qualify threat is distinct from lag(threat) over (
         partition by p.key,v.record.fromTick,v.record.toTick order by pt.tick
-    )=1
+    ) or t.extractor
 ), gestures as (
     select gesture_seq,frame,command,shift,
            list(distinct key order by key) filter(ready) as members,
+           list({key:key,since:since,tick:tick} order by key)
+               filter(ready and since<tick and frame-tick<=30) as travel,
            bool_and(ready) as assembled,
            bool_and(goal is not null and position is not null) filter(ready)
                and avg(goal) filter(ready)>avg(position) filter(ready) as advancing,
@@ -74,11 +88,13 @@ with starts as (
               and s.seen<frame and s.gone>=frame)) filter(ready) as targeted
     from orders group by gesture_seq,frame,command,shift
 )
-select g.*, (select max(seen) from sightings where extractor and seen<g.frame) as last_extractor,
+select g.* exclude(travel),coalesce(travel,[]) as travel,
+       (select max(seen) from sightings where extractor and seen<g.frame) as last_extractor,
        -- The second most recent distinct scout distinguishes an incoming group
        -- from repeated sight of a single scout.
        (select max(tick,2)[2] from (
            select max(s.tick) as tick from sightings s
-           where threat and s.tick<g.frame group by s.key
+           where s.tick<g.frame group by s.key
+           having arg_max(s.threat,s.tick)
        )) as incoming
 from gestures g where members is not null order by frame,gesture_seq;

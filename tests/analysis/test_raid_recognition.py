@@ -7,7 +7,7 @@ from tools.mission_review.raids import recognize
 def test_individual_moves_keep_the_raid_and_reinforcements_join_when_selected():
     units = {"a": scout(40), "b": scout(60), "c": scout(80)}
     route = [
-        move(1, "ab"),
+        move(1, "ab", across=True),
         move(3, "abc"),
         move(5, "a"),
         move(12, "c", targeted=True),
@@ -66,7 +66,125 @@ def test_reassigned_members_do_not_contribute_later_losses():
     [raid] = recognize(route, units, 100)
     assert raid["guess"]["end"] == 80
     assert raid["participants"][0] == dict(key="a", join=10, leave=30, reason="reassigned")
-    assert recognize(route, units | {"b": scout()}, 100) == []
+    [survivors] = recognize(route, units | {"b": scout()}, 100)
+    assert survivors["guess"]["end"] == 80
+
+
+def test_a_shared_move_by_reinforcements_keeps_the_established_raid():
+    units = {key: scout() for key in "abcd"}
+    route = [
+        move(10, "ab", across=True),
+        move(11, "ab", targeted=True),
+        move(12, "cd"),
+        move(14, "abcd", across=True),
+        move(20, "abcd", targeted=True),
+    ]
+    [raid] = recognize(route, units, 30)
+    assert [raid] == recognize(route[:2] + route[3:], units, 30)
+    assert raid["guess"] == dict(kind="Raid", start=10, end=20, units=list("abcd"))
+    assert [p["join"] for p in raid["participants"]] == [10, 10, 14, 14]
+
+
+def test_combining_two_attacks_cannot_retroactively_share_their_participants():
+    units = {key: scout() for key in "abcd"}
+    route = [
+        move(10, "ab", across=True),
+        move(11, "ab", targeted=True),
+        move(12, "cd", across=True),
+        move(13, "cd", targeted=True),
+        move(14, "abcd"),
+    ]
+    first, second = recognize(route, units, 30)
+    assert first["guess"] == dict(kind="Raid", start=10, end=11, units=list("ab"))
+    assert second["guess"] == dict(kind="Raid", start=12, end=13, units=list("cd"))
+
+
+def test_solo_steering_cannot_mask_the_groups_return_after_a_new_sighting():
+    units = {key: scout() for key in "abc"}
+    route = [
+        move(10, "ab", across=True),
+        move(11, "ab", targeted=True),
+        move(20, "abc", advancing=False),
+        move(35, "a"),
+        move(40, "abc", advancing=False, inward=True, incoming=30),
+        move(45, "abc", advancing=False, at_home=True),
+    ]
+    raid, defence = recognize(route, units, 50)
+    assert raid["guess"] == dict(kind="Raid", start=10, end=35, units=list("abc"))
+    assert [p["join"] for p in raid["participants"]] == [10, 10, 20]
+    assert defence["guess"] == dict(kind="Defend economy", start=40, end=45, units=list("abc"))
+    earlier, same_defence = recognize(route[:3] + route[4:], units, 50)
+    assert earlier["guess"] == raid["guess"] | {"end": 20}
+    assert same_defence == defence
+
+
+def test_only_continuous_travel_connects_an_earlier_home_move_to_the_raid():
+    units = {key: scout() for key in "abc"}
+    travel = [dict(key="a", since=0, tick=60), dict(key="b", since=30, tick=60)]
+    route = [
+        move(10, "ab"),
+        move(35, "ab"),
+        move(65, "abc", across=True, travel=travel),
+        move(75, "abc", targeted=True),
+    ]
+    [raid] = recognize(route, units, 90)
+    assert raid["guess"] == dict(kind="Raid", start=35, end=75, units=list("abc"))
+    assert [p["join"] for p in raid["participants"]] == [35, 35, 65]
+    assert raid["support"] == dict(reason="visible extractor target", frame=75)
+
+
+def test_a_single_visible_attack_has_no_invented_duration():
+    units = {"a": scout(), "b": scout()}
+    attack = move(20, "ab", command="ATTACK", advancing=False, targeted=True)
+    [raid] = recognize([attack], units, 50)
+    assert raid["guess"] == dict(kind="Raid", start=20, end=20, units=["a", "b"])
+    assert recognize([move(5, "ab"), attack, move(30, "ab", shift=True)], units, 50) == [raid]
+
+
+def test_deaths_can_extend_a_run_but_cannot_select_it_for_review():
+    route = [move(10, "ab", across=True, deep=True), move(20, "ab", across=True)]
+    [survived] = recognize(route, {"a": scout(), "b": scout()}, 50)
+    [lost] = recognize(route, {"a": scout(30), "b": scout(40)}, 50)
+    assert survived["guess"] == dict(kind="Raid", start=10, end=20, units=["a", "b"])
+    assert lost["guess"] == survived["guess"] | {"end": 40}
+    assert not recognize([move(10, "ab", across=True)], {"a": scout(30), "b": scout(40)}, 50)
+
+
+def test_incoming_scouts_can_cross_midfield_without_leaving_sight():
+    with duckdb.connect() as db:
+        db.execute("""
+            set variable clip_match=42;
+            create macro player() as 0;
+            create macro last_tick() as 120;
+            create macro in_window(t) as t between 0 and last_tick();
+            create table sides as select 0 as team,0 as ally_team;
+            create table game as select 100 as map_x,100 as map_z;
+            create table units as select 42 as match_id,0 as team,0 as x,50 as z,
+                0 as from_frame,true as moves;
+            create table events(kind varchar,unit_id int,team int,frame int);
+            create table types as select 'rover' as unit_def,100 as range,false as extractor;
+            create table present as select id as unit_id,id::varchar as key,'rover' as unit_def,
+                'scout' as class,0 as from_frame,1 as finished_frame,null::int as until_frame,
+                if(id=1,'own','enemy') as side,true as moves from range(1,4) u(id);
+            create table tracks as select {key:key,path:if(side='own',
+                [[0,0,50],[30,10,50],[60,10,50],[90,30,50]],
+                [[0,80,50],[30,40,50],[60,30,50],[90,80,50]])} as record from present;
+            create table vision as select {key:key,fromTick:0,toTick:90,sense:'los'} as record
+                from present where side='enemy';
+            create table packets as select frame as gesture_seq,frame,'MOVE' as command,
+                false as shift,[1] as unit_ids,[10,0,50] as params,'COMMAND' as via,
+                1 as selection_size,0 as player_slot,false as inserted
+                from (values (30),(31),(61),(91)) t(frame);
+        """)
+        db.execute((review.HERE / "raids.sql").read_text())
+        assert db.sql(
+            "select incoming,travel[1].since from raid_orders order by frame"
+        ).fetchall() == [
+            (None, None),
+            (30, 0),
+            (30, None),
+            (30, 60),
+        ]
 
 
 def test_damage_counts_only_the_marked_life_on_the_enemy_side_during_participation():
@@ -85,9 +203,18 @@ def test_damage_counts_only_the_marked_life_on_the_enemy_side_during_participati
             ) d(attacker_team,attacker,attacker_def,team,unit_def,frame,damage);
             set variable participation=[
                 [{key:'7@5','join':20,leave:65}],
-                [{key:'7@80','join':0,leave:90}]];
+                [{key:'7@80','join':0,leave:90}],
+                [{key:'7@5','join':31,leave:60}],
+                [{key:'7@5','join':32,leave:60}],
+                [{key:'7@5','join':31,leave:59}]];
         """)
-        assert db.sql((review.HERE / "raid_damage.sql").read_text()).fetchall() == [(2,), (0,)]
+        assert db.sql((review.HERE / "raid_damage.sql").read_text()).fetchall() == [
+            (2,),
+            (0,),
+            (2,),
+            (0,),
+            (0,),
+        ]
 
 
 def scout(death=None):
@@ -108,6 +235,7 @@ def move(frame, members, **changes):
             deep=False,
             at_home=False,
             targeted=False,
+            travel=[],
             incoming=None,
             last_extractor=None,
         )

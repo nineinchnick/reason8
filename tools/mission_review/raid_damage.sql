@@ -9,7 +9,7 @@ with missions as (
     select m.number,sum(d.damage) as amount
     from members m join raid_ground g on g.key=m.member.key
     join unit_damage d on d.attacker=g.unit_id and d.attacker_def=g.unit_def
-        and d.attacker_team=player() and d.frame-30>=m.member.join and d.frame<=m.member.leave
+        and d.attacker_team=player() and d.frame-30+1>=m.member.join and d.frame<=m.member.leave
     join types t on t.unit_def=d.unit_def and t.extractor
     join sides enemy on enemy.team=d.team
     join sides own on own.team=player() and own.ally_team<>enemy.ally_team

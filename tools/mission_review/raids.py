@@ -83,66 +83,81 @@ def recognize(gestures, ground, clip_end):
     scouts = {key for key, unit in ground.items() if unit["scout"]}
     missions = []
     for group in _groups(gestures, ground, scouts):
-        route = group.orders
-        for switch, resume in _defences(route, scouts):
-            before = route[:switch]
-            # An interrupted assembly has no enemy target to date the commitment.
-            # Use the first advance of the assembled selection that turned back.
-            start = next(
-                (
-                    i
-                    for i, o in enumerate(before)
-                    if o["advancing"]
-                    and o["assembled"]
-                    and o["members"] == route[switch]["members"]
-                ),
-                None,
-            )
-            if start is not None:
-                missions.append(_record("Raid", before[start:], group, ground, before[-1]["frame"]))
-            defence = route[switch:resume]
+        offset = 0
+        for switch, home, resume in _defences(group.orders, scouts):
+            before = group.orders[offset:switch]
+            evidence = _raid_evidence(before, scouts, returned=group.orders[home]["frame"])
+            if evidence:
+                start, support = evidence
+                raid = _record("Raid", before[start:], group, ground, before[-1]["frame"])
+                missions.append(raid | {"support": support})
+            defence = group.orders[switch:resume]
             missions.append(_record("Defend economy", defence, group, ground, defence[-1]["frame"]))
-            route = route[resume:]
-        if not route:
-            continue
-        direct = any(o["targeted"] for o in route)
-        if direct and route is group.orders:
+            offset = resume
+
+        route = group.orders[offset:]
+        if not offset and any(order["targeted"] for order in route):
             probe = _probe(group, scouts)
             if probe:
                 turn, reinforced = probe
                 scouting = group.approach + route[: turn + 1]
                 missions.append(_record("Scout", scouting, group, ground, route[turn]["frame"]))
                 route = route[reinforced:]
-        start = next(
-            (
-                i
-                for i, o in enumerate(route)
-                if o["targeted"]
-                or (
-                    o["advancing"] and (direct or o["across"]) and scouts.intersection(o["members"])
-                )
-            ),
-            None,
-        )
-        if start is None:
+        evidence = _raid_evidence(route, scouts)
+        if evidence is None:
             continue
+        start, support = evidence
         raid = route[start:]
-        participants = {k for o in raid for k in o["members"]}
-        losses = {
-            k: ground[k]["until_frame"]
-            for k in participants
-            if ground[k]["lost"] and ground[k]["until_frame"] <= group.left.get(k, clip_end)
-        }
-        # Without a direct target, require a deep run and the loss of a scout
-        # group. A lone scout dying or firing on the way is ambiguous.
-        if not direct and not (
-            len(scouts.intersection(losses)) >= 2 and any(o["deep"] for o in raid)
-        ):
-            continue
-        end = max(raid[-1]["frame"], max(losses.values(), default=0))
-        if raid[0]["frame"] < end and scouts.intersection(participants):
-            missions.append(_record("Raid", raid, group, ground, end))
+        participants = {key for order in raid for key in order["members"]}
+        losses = [
+            ground[key]["until_frame"]
+            for key in participants
+            if ground[key]["lost"] and ground[key]["until_frame"] <= group.left.get(key, clip_end)
+        ]
+        end = max(raid[-1]["frame"], max(losses, default=0))
+        missions.append(_record("Raid", raid, group, ground, end) | {"support": support})
     return missions
+
+
+def _raid_evidence(route, scouts, *, returned=None):
+    crossing = None
+    assembled = None
+    for i, order in enumerate(route):
+        selected = scouts.intersection(order["members"])
+        if order["advancing"] and selected:
+            if order["across"] and crossing is None:
+                crossing = i
+            if order["assembled"] and assembled is None:
+                assembled = i
+        if order["targeted"] and (selected or crossing is not None):
+            anchor = i if crossing is None else crossing
+            support = dict(reason="visible extractor target", frame=order["frame"])
+            return _departure(route, anchor), support
+        # Without a target, require a joint deep run. A lone scout dying or
+        # firing on the way is ambiguous. Losses only bound the engagement.
+        if crossing is not None and order["deep"] and len(selected) >= 2:
+            support = dict(reason="joint deep advance", frame=order["frame"])
+            return _departure(route, crossing), support
+    # An interrupted assembly may have no enemy target to date the commitment.
+    # Preserve the assembled group's first advance through later reinforcements.
+    if returned is not None and assembled is not None:
+        return assembled, dict(reason="return after scout contacts", frame=returned)
+    return None
+
+
+def _departure(route, anchor):
+    # A later order cannot establish the purpose of an earlier move at home.
+    # Require continuous outward motion of the earlier selection up to that order.
+    travel = {p["key"]: p for p in route[anchor]["travel"]}
+    for i, order in enumerate(route[:anchor]):
+        if not order["advancing"]:
+            continue
+        if all(
+            key in travel and travel[key]["since"] <= order["frame"] < travel[key]["tick"]
+            for key in order["members"]
+        ):
+            return i
+    return anchor
 
 
 def _groups(gestures, ground, scouts):
@@ -150,6 +165,10 @@ def _groups(gestures, ground, scouts):
     assigned = {}
     outbound = {}
     for order in gestures:
+        # A queued waypoint can execute later or be cancelled. Its issue time
+        # cannot establish a change of active membership or a mission boundary.
+        if order["shift"]:
+            continue
         keys = order["members"]
         frame = order["frame"]
         previous = {assigned[k] for k in keys if k in assigned}
@@ -166,30 +185,26 @@ def _groups(gestures, ground, scouts):
                     assigned.pop(key).left[key] = frame
             previous.remove(group)
         boundary = order["command"] in {"STOP", "GUARD", "PATROL", "WAIT"}
-        if boundary and order["shift"]:
-            continue
         # A returning member starts a new group so the old assignment cannot
         # silently span the time spent on another job.
         rejoined = any(k in group.left for group in previous for k in keys)
-        if boundary or len(previous) > 1 or rejoined:
+        group = None if boundary or rejoined else _continuing_group(previous)
+        for key in keys:
+            if key in assigned and assigned[key] is not group:
+                prior = assigned.pop(key)
+                prior.left[key] = frame
+                prior.scouts.discard(key)
+        if boundary:
             for key in keys:
                 outbound.pop(key, None)
-                if key in assigned:
-                    prior = assigned.pop(key)
-                    prior.left[key] = frame
-                    prior.scouts.discard(key)
-            if boundary:
-                continue
-            previous.clear()
-        if len(previous) == 1:
-            group = next(iter(previous))
-        elif scouts.intersection(keys) and (len(keys) > 1 or order["targeted"]):
+            continue
+        if group is None and scouts.intersection(keys) and (len(keys) > 1 or order["targeted"]):
             approach = [outbound[k] for k in keys if k in outbound]
             group = _Group(approach=sorted(approach, key=lambda o: o["frame"]))
             if len(keys) == 1:
                 group.orders.extend(approach)
             groups.append(group)
-        else:
+        if group is None:
             if len(keys) == 1 and keys[0] in scouts:
                 if order["across"]:
                     outbound.setdefault(keys[0], order)
@@ -204,13 +219,26 @@ def _groups(gestures, ground, scouts):
     return groups
 
 
+def _continuing_group(previous):
+    if len(previous) <= 1:
+        return next(iter(previous), None)
+    # A shared move by reinforcements is not a second objective. Preserve a
+    # uniquely supported raid, but do not merge two independent attacks.
+    attacking = [group for group in previous if any(o["targeted"] for o in group.orders)]
+    if not attacking:
+        attacking = [
+            group for group in previous if any(o["advancing"] and o["across"] for o in group.orders)
+        ]
+    return attacking[0] if len(attacking) == 1 else None
+
+
 def _probe(group, scouts):
     if not group.approach:
         return None
     for i, order in enumerate(group.orders):
         if order["targeted"] or not set(order["members"]) <= scouts:
             return None
-        if not order["inward"] or order["shift"] or order["last_extractor"] is None:
+        if not order["inward"] or order["last_extractor"] is None:
             continue
         if order["last_extractor"] < group.approach[0]["frame"]:
             continue
@@ -225,12 +253,13 @@ def _probe(group, scouts):
 
 def _defences(route, scouts):
     offset = 0
-    for i, (previous, order) in enumerate(pairwise(route), 1):
-        if i <= offset or not order["inward"] or order["shift"] or not order["incoming"]:
+    joint = ((i, order) for i, order in enumerate(route) if len(order["members"]) > 1)
+    for (prior, previous), (i, order) in pairwise(joint):
+        if prior < offset or not order["inward"] or order["incoming"] is None:
             continue
         if order["incoming"] < previous["frame"] or not scouts.intersection(order["members"]):
             continue
-        if previous["members"] != order["members"]:
+        if set(previous["members"]).isdisjoint(order["members"]):
             continue
         home = next(
             (j for j in range(i, len(route)) if route[j]["at_home"] or route[j]["across"]), None
@@ -249,7 +278,7 @@ def _defences(route, scouts):
             ),
             len(route),
         )
-        yield i - offset, resume - offset
+        yield i, home, resume
         offset = resume
 
 
