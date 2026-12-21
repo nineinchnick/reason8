@@ -56,7 +56,17 @@ def replay(monkeypatch, tmp_path):
                 (60,3,'aa',5,5,'mex',99),(90,2,'scout',8,5,'mex',99),
                 (120,1,'scout',8,5,'wind',99)
             ) d(frame,attacker,attacker_def,attacker_team,team,unit_def,damage);
-            create table contacts as select {key:k,fromTick:f,sense:s} as record from (values
+            alter table history add column x int default 500;
+            alter table history add column z int default 0;
+            alter table history add column moves boolean default false;
+            alter table history add column finished_frame int default 0;
+            update history set moves=true where unit_def='tank';
+            create table types as
+            select 'scout' as unit_def,'scout' as class,600 as sight,10 as range;
+            create table tracks as select {key:k,path:[[60,x,0]]} as record
+                from (values ('1@0',0),('2@0',0),('6@0',800)) t(k,x);
+            create table contacts as
+            select {key:k,fromTick:f,toTick:130,sense:s} as record from (values
                 ('3@0',15,'los'),('3@32',45,'los'),('4@0',12,'los'),('4@40',50,'los'),
                 ('5@0',31,'los'),('6@0',10,'radar'),('6@0',60,'los'),('6@0',80,'los'),
                 ('7@0',30,'los'),('8@0',40,'los'),('9@0',90,'los'),('10@0',80,'radar')
@@ -76,6 +86,8 @@ def test_overlapping_windows_keep_personal_costs_separate_from_team_discoveries(
         extractor_damage=14,
         unclassified_damage=3,
         team_new_enemies=5,
+        team_new_positions_checked=4,
+        team_new_in_scout_range=3,
         team_new_unknown=0,
         team_new_aa=0,
         team_new_antinukes=1,
@@ -111,3 +123,14 @@ def test_ambiguous_victim_and_partial_damage_reports_stay_out(replay):
     """)
     [result] = recon_outcomes.measure(replay, [MISSION], version="test")
     assert result["economy_damage"] == 9
+
+
+def test_a_contact_gone_before_the_first_sample_cannot_be_credited_to_a_scout(replay):
+    replay.execute("""
+        update contacts set record={key:'5@0',fromTick:31,toTick:59,sense:'los'}
+        where record.key='5@0'
+    """)
+    [result] = recon_outcomes.measure(replay, [MISSION], version="test")
+    assert result["team_new_factories"] == 1
+    assert result["team_new_positions_checked"] == 3
+    assert result["team_new_in_scout_range"] == 2
