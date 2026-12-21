@@ -1,0 +1,363 @@
+import json
+from dataclasses import replace
+
+import pytest
+import torch
+
+from reason8.analysis.unit_classes import DEFENCE, SCOUT
+from reason8.army.network import NEGATIVE
+from reason8.context import army
+from reason8.context.army_loader import CLASS_INDEX
+from reason8.context.views_sql import temporary_database
+from reason8.headless.tables import expand_queues
+from tools.raid_execution import __main__ as experiment
+from tools.raid_execution.data import (
+    HERE,
+    Assignment,
+    Contact,
+    Example,
+    Gesture,
+    Scene,
+    Unit,
+    label,
+)
+from tools.raid_execution.model import Execution
+from tools.raid_execution.score import count, report
+
+
+@pytest.fixture
+def scene():
+    assignment = Assignment(
+        match=1, team=2, frame=30, objective="destroy eco", area=(510, 740), members=("4@1", "6@3")
+    )
+    scout = Unit(
+        key="4@1",
+        role=CLASS_INDEX[SCOUT],
+        point=(350.0, 390.0),
+        health=0.9,
+        queue=(("MOVE", (910.0, 700.0)), ("PATROL", (450.0, 380.0))),
+    )
+    tower = Contact(
+        id=9,
+        role=CLASS_INDEX[DEFENCE],
+        point=(300.0, 400.0),
+        sense="sight",
+        age=0,
+        reach=400.0,
+        extractor=False,
+    )
+    return Scene(
+        assignment=assignment,
+        size=(1024, 1024),
+        army=(
+            scout,
+            replace(scout, key="6@3", point=(430.0, 380.0), queue=()),
+            replace(scout, key="8@27", queue=None),
+        ),
+        contacts=(
+            replace(tower, id=7, sense="memory", age=15),
+            tower,
+            replace(tower, id=5, sense="radar", role=-1, reach=0.0),
+        ),
+    )
+
+
+def packet(seq, targets, params, *, command="MOVE", shift=False):
+    return dict(
+        gesture_seq=seq,
+        targets=targets,
+        params=params,
+        x=params[0] if len(params) == 3 or (len(params) == 6 and len(targets) == 1) else None,
+        z=params[2] if len(params) >= 3 else None,
+        command=command,
+        shift=shift,
+        inserted=False,
+    )
+
+
+def test_one_formation_then_a_shift_waypoint(scene):
+    rows = [
+        packet(1, [4], [300, 0, 490]),
+        packet(1, [6], [480, 0, 500]),
+        packet(2, [8], [0, 0, 0]),
+        packet(3, [6], [100, 0, 600, 0, 0, 700], shift=True),
+    ]
+    assert label(scene, rows).gestures == (
+        Gesture(command="MOVE", shift=False, destinations={4: (300, 490), 6: (480, 500)}),
+        Gesture(command="MOVE", shift=True, destinations={6: (100, 600)}),
+    )
+    assert label(scene, [rows[2]]) == Example(scene, ())
+    assert label(scene, [*rows, packet(4, [4, 8], [0, 0, 0])]).excluded == "mixed selection"
+    assert label(scene, [packet(1, [4, 6], [1] * 6)]).excluded == "ambiguous destination"
+
+
+def test_queue_survives_transfer_and_append_but_not_id_reuse():
+    with temporary_database() as db:
+        db.execute("""
+            set variable last_frame=41;
+            create table view_army as
+            select frame, 4 as unit_id, 2 as team, 3 as class, 1 as x, 2 as z,
+                   1 as health, if(frame<40,11,12) as unit_order
+            from (values (25),(29),(40)) t(frame);
+            create table units (unit_order int, unit_id int, team int, from_frame int,
+                                until_frame int, finished_frame int);
+            insert into units values (10,4,3,1,25,5),(11,4,2,25,35,5),(12,4,2,36,null,40);
+            create table raw_queues as
+            select 'game' as replay, 4 as unit_id, team, frame, change, 0 as dropped,
+                   list_transform(points,lambda x: {command:10, params:[x,0,10]}) as orders
+            from (values (3,20,'set',[100,200]),(2,26,'drop',[300]),
+                         (2,30,'set',[400])) t(team,frame,change,points);
+        """)
+        queues = expand_queues(db.sql((HERE / "queues.sql").read_text()).pl())
+        db.register("queues", queues.to_arrow())
+        rows = db.sql((HERE / "inputs.sql").read_text()).fetchall()
+        assert [(frame, key) for frame, key, *_ in rows] == [
+            (26, "4@25"),
+            (30, "4@25"),
+            (41, "4@36"),
+        ]
+        assert [o["params"][0] for o in rows[0][-1]] == [100, 200]
+        assert [o["params"][0] for o in rows[1][-1]] == [100, 200, 300]
+        assert rows[2][-1] is None
+
+
+def test_mismatched_unit_life_cannot_issue_orders(scene):
+    for members in ((), ("4@0",), ("4@1", "4@1")):
+        with pytest.raises(ValueError, match="ready owned lives"):
+            replace(scene, assignment=replace(scene.assignment, members=members))
+
+
+def test_assignment_only_changes_conditioned_scores_and_legal_recipients(scene):
+    changed = replace(
+        scene,
+        assignment=replace(
+            scene.assignment, area=(0, 0), objective="other", members=("4@1", "8@27")
+        ),
+    )
+    for assigned in (False, True):
+        model = Execution(("destroy eco", "other"), assigned=assigned)
+        original = model(scene, 2)
+        later = model(changed, 2)
+        assert original.units[0, 2] == later.units[0, 1] == NEGATIVE
+        assert later.units[0, 2] > NEGATIVE
+        if assigned:
+            assert not torch.equal(original.mode, later.mode)
+            continue
+        torch.testing.assert_close(original.mode, later.mode)
+        torch.testing.assert_close(original.units[:, 0], later.units[:, 0])
+        torch.testing.assert_close(original.anchors, later.anchors)
+
+
+def test_only_sight_permits_direct_attack_and_queue_order_matters(scene):
+    model = Execution(("destroy eco",), assigned=True)
+    for hidden in [5, 7]:
+        assert (
+            label(scene, [packet(1, [4], [hidden], command="ATTACK")]).excluded
+            == "no visible target"
+        )
+    scores = model(scene, 2)
+    assert (scores.targets[:, :, [0, 2]] == NEGATIVE).all()
+    assert (scores.targets[:, :, 1] > NEGATIVE).all()
+    assert model(replace(scene, contacts=()), 1).command[0, 3] == NEGATIVE
+    scout = scene.army[0]
+    reversed_queue = replace(scout, queue=scout.queue[::-1])
+    revised = replace(scene, army=(reversed_queue, *scene.army[1:]))
+    assert not torch.equal(model(revised, 2).units, scores.units)
+
+
+def test_scoring_penalizes_misses_extra_gestures_and_wrong_recipients(scene):
+    expected = label(
+        scene, [packet(1, [4, 6], [500, 0, 600]), packet(2, [4], [9], command="ATTACK", shift=True)]
+    )
+    wrong = Gesture(command="MOVE", shift=False, destinations={4: (564, 600), 8: (500, 600)})
+    totals = count(expected, (wrong,))
+    totals.update(count(Example(scene, ()), (wrong,)))
+    scores = report(totals)
+    assert scores["outsiders"] == 2
+    assert scores["route_recall"] == 0.5
+    assert scores["target_recall"] == scores["action_f1"] == scores["exposed_f1"] == 0
+    assert scores["correct_queue"] == scores["kept"] == 0
+    assert scores["unit_f1"] == pytest.approx(2 / 7)
+    correct = report(count(expected, expected.gestures))
+    assert correct["action_f1"] == correct["exposed_f1"] == correct["target_recall"] == 1
+    assert correct["apm"] == correct["predicted_apm"] == 3600
+    assert report(count(Example(scene, ()), ()))["route_recall"] is None
+
+
+def test_spans_only_expand_explicit_members_and_areas(scene):
+    row = vars(scene.assignment)
+    lines = [
+        json.dumps(dict(row, through_frame=31, members=["4@1"], area=None)),
+        json.dumps(dict(row, frame=32, through_frame=33)),
+        json.dumps(dict(row, frame=35, members=["6@3"], area=None)),
+    ]
+    spans = experiment.read_spans(lines, comparison=False)
+    frames = list(experiment.expand(spans[1]))
+    assert [(a.frame, a.members, a.area) for a in frames] == [
+        (30, ["4@1"], None),
+        (31, ["4@1"], None),
+        (32, ["4@1", "6@3"], [510, 740]),
+        (33, ["4@1", "6@3"], [510, 740]),
+        (35, ["6@3"], None),
+    ]
+    with pytest.raises(ValueError, match="including waits"):
+        experiment.compare({1: [replace(a, area=(510, 740)) for a in frames]})
+
+
+@pytest.mark.parametrize(("first", "last"), [(0, 1), (3, 2), (1, 1.5), (True, 2), (1, None)])
+def test_invalid_spans_fail_before_expansion(scene, first, last):
+    line = json.dumps(dict(vars(scene.assignment), frame=first, through_frame=last))
+    with pytest.raises(ValueError, match="Invalid frame range"):
+        experiment.read_spans([line], comparison=False)
+
+
+def test_span_end_is_inclusive_and_budget_counts_all_games(scene):
+    row = vars(scene.assignment)
+    full = json.dumps(dict(row, frame=1, through_frame=20_000))
+    edge = json.dumps(dict(row, frame=20_000))
+    with pytest.raises(ValueError, match="Overlapping"):
+        experiment.read_spans([full, edge], comparison=False)
+    other = json.dumps(dict(row, match=13))
+    assert experiment.read_spans([full], comparison=True)
+    with pytest.raises(ValueError, match="20,000 frame budget"):
+        experiment.read_spans([full, other], comparison=True)
+
+
+def test_comparison_requires_dense_reviewed_separate_games(scene):
+    a = scene.assignment
+    with pytest.raises(ValueError, match="objective and area"):
+        experiment.compare({1: [replace(a, area=None)]})
+    with pytest.raises(ValueError, match="including waits"):
+        experiment.compare({1: [a, replace(a, frame=32)]})
+    with pytest.raises(ValueError, match="separate"):
+        experiment.compare({1: [a]})
+    with pytest.raises(ValueError, match="two validation games"):
+        experiment.compare({1: [a], 13: [replace(a, match=13)]})
+
+
+def test_paired_fit_and_free_decode_on_invented_games(monkeypatch, scene):
+    def fixtures(group):
+        return [
+            label(replace(scene, assignment=a), rows)
+            for a, rows in zip(
+                group,
+                [
+                    [
+                        packet(1, [4], [0, 0, 1024], command="PATROL"),
+                        packet(2, [6], [9], command="ATTACK", shift=True),
+                    ],
+                    [],
+                    [],
+                    [packet(1, [4], [300, 0, 490]), packet(1, [8], [500, 0, 490])],
+                    [packet(1, [4], [300, 0, 490]), packet(1, [4], [500, 0, 490])],
+                ],
+                strict=True,
+            )
+        ]
+
+    monkeypatch.setattr(experiment, "read_game", fixtures)
+    lines = [
+        json.dumps(dict(vars(scene.assignment), match=m, through_frame=34)) for m in (1, 13, 16)
+    ]
+    groups = experiment.read_spans(lines, comparison=True)
+    result = experiment.compare({m: list(experiment.expand(spans)) for m, spans in groups.items()})
+    assert result["frames"] == {"train": 3, "validation": 6}
+    assert result["excluded"]["validation: mixed selection"] == 2
+    assert result["excluded"]["validation: repeated recipient"] == 2
+    for model in ("without", "assigned"):
+        assert sorted(result["games"][model]) == [13, 16]
+        assert result["scores"][model]["outsiders"] == 0
+        assert result["scores"][model]["actions"] == 4
+        assert result["loss"][-1][model]["train"] < result["loss"][0][model]["train"]
+
+
+def test_missing_evidence_and_off_mission_orders_block_a_pass(scene):
+    rows = [packet(1, [4], [300, 0, 490]), packet(2, [4], [9], command="ATTACK", shift=True)]
+    replay = label(scene, rows)
+    good = report(count(replay, replay.gestures))
+    bad = report(count(replay, ()))
+    games = {"assigned": {1: good, 2: good}, "without": {1: bad, 2: bad}}
+    assert experiment.passes(good, bad, games=games)
+    assert not experiment.passes(good, good, games=games)
+    assert not experiment.passes(dict(good, outsiders=1), bad, games=games)
+    assert not experiment.passes(dict(good, exposed_actions=0), bad, games=games)
+    games["assigned"][2] = bad
+    assert not experiment.passes(good, bad, games=games)
+    games["assigned"][3] = good
+    games["without"][3] = bad
+    assert experiment.passes(good, bad, games=games)
+
+
+def test_wrong_shift_destination_blocks_gain_on_other_orders(scene):
+    move = packet(1, [4], [300, 0, 490])
+    shift = packet(2, [4], [400, 0, 550], shift=True)
+    attack = packet(3, [4], [9], command="ATTACK")
+    example = label(scene, [move, shift, attack])
+    first, queued, target = example.gestures
+    wrong = replace(queued, destinations={4: (900, 900)})
+    assigned = report(count(example, (first, wrong, target)))
+    baseline = report(count(example, (wrong, queued)))
+    assert assigned["correct_queue"] == 0 and baseline["correct_queue"] == 1
+    assert assigned["action_f1"] > baseline["action_f1"]
+    games = {"assigned": {1: assigned, 2: assigned}, "without": {1: baseline, 2: baseline}}
+    assert not experiment.passes(assigned, baseline, games=games)
+    assert experiment.passes(dict(assigned, correct_queue=1), baseline, games=games)
+
+
+@torch.no_grad()
+def test_decode_keeps_formation_queue_order_and_cannot_attack_memory(scene, monkeypatch):
+    model = Execution(("destroy eco",), assigned=True)
+    scores = model(scene, 3)
+    scores.mode.copy_(torch.tensor([[0, 20, 0], [0, 0, 20], [20, 0, 0]]))
+    scores.command.copy_(torch.tensor([[20, 0, 0, 0], [0, 0, 0, 20], [0, 0, 0, 0]]))
+    scores.units[:, :2] = torch.tensor([[20, 20], [-20, 20], [0, 0]])
+    monkeypatch.setattr(model, "forward", lambda scene, steps: scores)
+    move, attack = model.predict(scene)
+    assert move.command == "MOVE" and not move.shift
+    assert move.destinations.keys() == {4, 6}
+    assert attack == Gesture(command="ATTACK", shift=True, destinations={6: 9})
+
+
+@torch.no_grad()
+def test_verified_departures_with_saved_replays():
+    if not (army.dataset_dir() / "games.parquet").exists():
+        pytest.skip("Set REASON8_DATA_DIR to the reviewed games cache")
+    rovers_and_blitzes = ("29206@1767", "31637@1544", "3490@2427", "6080@1993")
+    rascals = ("21328@2844", "29148@3342", "7387@3088")
+    assignments = [
+        Assignment(
+            match=9973535,
+            team=2,
+            frame=f,
+            objective=None,
+            area=None,
+            members=rovers_and_blitzes if f < 3621 else ("3490@2427",),
+        )
+        for f in (3024, 3049, 3621)
+    ]
+    examples = experiment.read_game(assignments)
+    examples += experiment.read_game(
+        [
+            Assignment(
+                match=10272391, team=8, frame=f, objective="destroy eco", area=None, members=rascals
+            )
+            for f in (4054, 4055, 5435, 7328, 7347)
+        ]
+    )
+    by_frame = {e.scene.assignment.frame: e for e in examples}
+    assert any(
+        c.id == 352 and c.sense == "memory" and c.extractor for c in by_frame[3024].scene.contacts
+    )
+    assert len(set(by_frame[3049].gestures[0].destinations.values())) == 4
+    assert [g.shift for g in by_frame[3621].gestures] == [False, True]
+    assert len(by_frame[4054].gestures[0].destinations) == 3
+    assert not by_frame[4055].gestures
+    assert set(by_frame[5435].gestures[0].destinations.values()) == {19966}
+    assert not any(c.id == 31661 for c in by_frame[7328].scene.contacts)
+    assert any(c.id == 31661 and c.sense == "sight" for c in by_frame[7347].scene.contacts)
+    for assigned in (False, True):
+        model = Execution(("destroy eco",), assigned=assigned)
+        for e in examples:
+            assert not e.excluded
+            assert all(u.queue is not None for u in e.scene.army if u.id in e.scene.members)
+            assert all(g.destinations.keys() <= e.scene.members for g in model.predict(e.scene))
