@@ -36,6 +36,7 @@ from reason8.army.general_data import (
     FIGHTER,
     FILES,
     HORIZONS,
+    INPUT_FILES,
     KNOWLEDGE_FILES,
     KNOWLEDGE_SETTINGS,
     MOMENT_KINDS,
@@ -186,6 +187,7 @@ def extraction_sha256(*, steps: bool = False) -> str:
             )
         ),
         *(SQL / name for name in (*FILES, *KNOWLEDGE_FILES, *BIRTH_FILES)),
+        *(SQL / name for name in INPUT_FILES),
         # the answers' SQL shapes only step builds: editing it leaves tick builds' recipe as is
         *(SQL / name for name in (ANSWER_FILES if steps else ())),
     ]
@@ -380,9 +382,6 @@ class Sources:
             "moves",
         ).write_parquet(self.folder / "hurt.parquet")
 
-    def submerged(self):
-        return pl.read_parquet(self.folder / "submerged.parquet")
-
     def variables(self):
         files = {
             f"{name}_file": str(self.folder / f"{name}.parquet")
@@ -468,18 +467,16 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
         variables["rows"] = map_size[1] // CELL
         for name, value in variables.items():
             connection.execute(f"set variable {name} = ?", [value])
-        load_sight_entries(
-            connection, pl.read_parquet(sources.state_file(game["replay"], "visibility"))
-        )
+        load_sight_entries(connection, sources.state_file(game["replay"], "visibility"))
         run_files(connection, FILES)
         load_knowledge(
             connection,
             variables,
             game["match_id"],
             variables["end_frame"],
-            army_queues=pl.read_parquet(sources.state_file(game["replay"], "army_queues")),
-            resources=pl.read_parquet(sources.state_file(game["replay"], "resources")),
-            submerged=sources.submerged(),
+            army_queues=sources.state_file(game["replay"], "army_queues"),
+            resources=sources.state_file(game["replay"], "resources"),
+            submerged=sources.folder / "submerged.parquet",
         )
         run_files(connection, KNOWLEDGE_FILES + BIRTH_FILES + (ANSWER_FILES if steps else ()))
 

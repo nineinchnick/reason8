@@ -64,6 +64,15 @@ KNOWLEDGE_SETTINGS = {
     "clear_reach": 350,
     "commander_reach": 1000,
 }
+#: Orders that put a place at the end of a unit's queue, and those that send a new unit
+#: somewhere (MOVE, PATROL, FIGHT; ATTACK and AREA_ATTACK on the ground).
+PLACE_COMMANDS = frozenset((10, 15, 16, 20, 21))
+SEND_COMMANDS = frozenset((10, 15, 16))
+SIGHT_FILES = ("sight_entries.sql",)
+KNOWLEDGE_INPUT_FILES = ("knowledge_inputs.sql",)
+QUEUE_FILES = ("queue_ends.sql",)
+SONAR_FILES = ("coverage_sonar.sql",)
+INPUT_FILES = SIGHT_FILES + KNOWLEDGE_INPUT_FILES + SONAR_FILES + QUEUE_FILES
 FILES = (
     "01_timelines.sql",
     views_sql.SHARED_SQL / "lives.sql",
@@ -162,11 +171,11 @@ def start_spots(
     )
 
 
-def load_sight_entries(connection: duckdb.DuckDBPyConnection, visibility: pl.DataFrame) -> None:
-    entries = visibility.filter("entered").select(
-        "unit_id", "ally_team", (pl.col("sense") == "los").alias("in_sight"), "frame", "x", "z"
-    )
-    views_sql.table_of(connection, "sight_entries", entries)
+def load_sight_entries(
+    connection: duckdb.DuckDBPyConnection, visibility: Path | pl.DataFrame
+) -> None:
+    _source(connection, "visibility", visibility)
+    run_files(connection, SIGHT_FILES)
 
 
 def load_knowledge(
@@ -174,9 +183,10 @@ def load_knowledge(
     variables: dict,
     match_id: int,
     end_frame: int,
-    army_queues: pl.DataFrame,
-    resources: pl.DataFrame,
-    submerged: pl.DataFrame,
+    *,
+    army_queues: Path | pl.DataFrame,
+    resources: Path | pl.DataFrame,
+    submerged: Path | pl.DataFrame,
 ) -> None:
     """The tables `KNOWLEDGE_FILES` read besides those of `FILES`: the timelines' places,
     coverage (its sight, and its radar as ``coverage_sonar`` where it has one: without,
@@ -184,34 +194,41 @@ def load_knowledge(
     (the files `variables` names), each unit's queue (`queue_ends` of the state table
     ``army_queues``), the teams' income (of the state table ``resources``) and the
     structures under water (`submerged_structures`)."""
-    for table in ("places", "coverage"):
-        connection.execute(
-            f"create or replace temp table {table} as select * from read_parquet(?) "
-            "where match_id = ? and frame <= ?",
-            [variables[f"{table}_file"], match_id, end_frame],
-        )
-    columns = {row[0] for row in connection.execute("describe coverage").fetchall()}
-    if "radar" in columns:
-        connection.execute(
-            "create or replace temp table coverage_sonar as "
-            "select match_id, ally_team, frame, radar from coverage"
-        )
-    views_sql.table_of(connection, "submerged_structures", submerged)
-    for table, order in (("features", "feature_order"), ("reclaim", "reclaim_order")):
-        connection.execute(
-            f"create or replace temp table {table} as "
-            f"select * exclude (file_row_number), file_row_number as {order} "
-            "from read_parquet(?, file_row_number = true) where match_id = ?",
-            [variables[f"{table}_file"], match_id],
-        )
-    views_sql.table_of(connection, "queue_ends", queue_ends(army_queues))
-    views_sql.table_of(
-        connection,
-        "resources",
-        resources.select("frame", "team", "metal_income", "energy_income").filter(
-            pl.col("frame") <= end_frame
-        ),
-    )
+    for name in ("places_file", "coverage_file", "features_file", "reclaim_file"):
+        connection.execute(f"set variable {name} = ?", [variables[name]])
+    connection.execute("set variable game = ?", [match_id])
+    connection.execute("set variable end_frame = ?", [end_frame])
+    _source(connection, "source_resources", resources)
+    _source(connection, "submerged", submerged)
+    run_files(connection, KNOWLEDGE_INPUT_FILES)
+    if "radar" in connection.table("coverage").columns:
+        run_files(connection, SONAR_FILES)
+    load_queue_ends(connection, army_queues)
+
+
+def load_queue_ends(
+    connection: duckdb.DuckDBPyConnection, army_queues: Path | pl.DataFrame
+) -> None:
+    _source(connection, "army_queues", army_queues, numbered=True)
+    connection.execute("set variable place_commands = ?", [sorted(PLACE_COMMANDS)])
+    connection.execute("set variable send_commands = ?", [sorted(SEND_COMMANDS)])
+    run_files(connection, QUEUE_FILES)
+
+
+def _source(
+    connection: duckdb.DuckDBPyConnection,
+    name: str,
+    source: str | Path | pl.DataFrame,
+    *,
+    numbered: bool = False,
+) -> None:
+    # Live input checks also run on state read from JSON lines, without Parquet files.
+    if isinstance(source, pl.DataFrame):
+        if numbered:
+            source = source.with_row_index("file_row_number")
+        connection.register(name, source.to_arrow())
+        return
+    connection.read_parquet(str(source), file_row_number=numbered).create_view(name)
 
 
 def general_kinds(
@@ -374,53 +391,6 @@ def unit_classes_json(kinds: pl.DataFrame) -> str:
 
 def unit_classes_sha256(kinds: pl.DataFrame) -> str:
     return hashlib.sha256(unit_classes_json(kinds).encode()).hexdigest()
-
-
-#: Orders that put a place at the end of a unit's queue, and those that send a new unit
-#: somewhere (MOVE, PATROL, FIGHT; ATTACK and AREA_ATTACK on the ground).
-PLACE_COMMANDS = frozenset((10, 15, 16, 20, 21))
-SEND_COMMANDS = frozenset((10, 15, 16))
-
-
-def queue_ends(army_queues: pl.DataFrame) -> pl.DataFrame:
-    """Each unit's order queue after every change of the state table ``army_queues``
-    (``set`` replaces it, ``head`` replaces its first order, ``drop`` takes ``dropped``
-    from its front and adds ``orders``), as the last place in it (``end_x``,
-    ``end_z``) and the last place of a MOVE, PATROL or FIGHT (``sent_x``, ``sent_z``):
-    null where the queue has none. One row per unit and frame, the last change of it."""
-    rows = army_queues.with_row_index("row").sort("unit_id", "frame", "row")
-    queues: dict[int, list] = {}
-    found = {name: [] for name in ("end_x", "end_z", "sent_x", "sent_z")}
-    for unit_id, change, dropped, orders in rows.select(
-        "unit_id", pl.col("change").cast(pl.String), "dropped", "orders"
-    ).iter_rows():
-        before = queues.get(unit_id, [])
-        if change == "set":
-            queue = list(orders)
-        elif change == "head":
-            queue = list(orders) + before[1:]
-        else:
-            queue = before[dropped or 0 :] + list(orders)
-        queues[unit_id] = queue
-        end = _last_place(queue, PLACE_COMMANDS)
-        sent = _last_place(queue, SEND_COMMANDS)
-        found["end_x"].append(end[0])
-        found["end_z"].append(end[1])
-        found["sent_x"].append(sent[0])
-        found["sent_z"].append(sent[1])
-    return (
-        rows.select("unit_id", "frame")
-        .with_columns(pl.Series(name, values, pl.Float32) for name, values in found.items())
-        .unique(["unit_id", "frame"], keep="last", maintain_order=True)
-    )
-
-
-def _last_place(queue: list, commands: frozenset) -> tuple[float | None, float | None]:
-    for order in reversed(queue):
-        params = order["params"] or []
-        if order["command"] in commands and len(params) >= 3:
-            return float(params[0]), float(params[2])
-    return None, None
 
 
 def cached_structure_shapes(

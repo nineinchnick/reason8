@@ -1,3 +1,4 @@
+import shutil
 from types import SimpleNamespace
 
 import numpy as np
@@ -5,6 +6,7 @@ import polars as pl
 import pytest
 
 from reason8.army import general, general_data
+from reason8.context import views_sql
 from reason8.game import terrain
 from reason8.game.unitdefs import UnitDef
 from tools import army_general_data
@@ -388,11 +390,11 @@ def build(
         kinds=kinds,
         variables=lambda: files,
         state_file=lambda replay, table: state[table],
-        submerged=lambda: pl.DataFrame(
-            [(MATCH, 11, 0)] if submerged else [],
-            schema={"match_id": pl.Int64, "unit_id": pl.Int32, "from_frame": pl.Int32},
-            orient="row",
-        ),
+    )
+    write(
+        tmp_path / "submerged.parquet",
+        [(MATCH, 11, 0)] if submerged else [],
+        {"match_id": pl.Int64, "unit_id": pl.Int32, "from_frame": pl.Int32},
     )
     monkeypatch.setattr(army_general_data, "team_pings", lambda sources, replay: empty_pings())
     record = {"match_id": MATCH, "replay": "r", "until_frame": END, "map": "Map"}
@@ -692,7 +694,8 @@ def test_every_input_channel_has_a_name_of_its_own():
     assert knowledge_names.isdisjoint(general.BASE_CHANNELS)
 
 
-def test_queue_ends_follow_set_head_and_drop():
+@pytest.mark.parametrize("from_file", [True, False])
+def test_queue_ends_follow_set_head_and_drop(tmp_path, from_file):
     queues = pl.DataFrame(
         [
             (10, 1, "set", None, orders((100, 100), (200, 200))),
@@ -700,6 +703,12 @@ def test_queue_ends_follow_set_head_and_drop():
             (30, 1, "drop", 1, []),
             (40, 1, "drop", 1, orders((400, 400), command=20)),
             (50, 1, "drop", 1, []),
+            (60, 1, "set", None, orders((10, 20))),
+            (60, 1, "head", None, orders((30, 40), command=15)),
+            (60, 1, "drop", 0, orders((50, 60), command=21)),
+            (70, 1, "head", None, [{"command": 20, "params": [12]}]),
+            (80, 1, "set", None, []),
+            (10, 2, "set", None, orders((70, 80), command=16)),
         ],
         schema={
             "frame": pl.Int32,
@@ -710,10 +719,38 @@ def test_queue_ends_follow_set_head_and_drop():
         },
         orient="row",
     )
-    ends = general_data.queue_ends(queues)
-    assert ends["end_x"].to_list() == [200, 200, 200, 400, None]
+    source = queues
+    if from_file:
+        source = tmp_path / "queues.parquet"
+        queues.write_parquet(source)
+    with views_sql.temporary_database() as connection:
+        general_data.load_queue_ends(connection, source)
+        ends = connection.table("queue_ends").fetchall()
     # an ATTACK on the ground is a place in the queue but does not send the unit
-    assert ends["sent_x"].to_list() == [200, 200, 200, None, None]
+    assert ends == [
+        (1, 10, 200, 200, 200, 200),
+        (1, 20, 200, 200, 200, 200),
+        (1, 30, 200, 200, 200, 200),
+        (1, 40, 400, 400, None, None),
+        (1, 50, None, None, None, None),
+        (1, 60, 50, 60, 30, 40),
+        (1, 70, 50, 60, None, None),
+        (1, 80, None, None, None, None),
+        (2, 10, 70, 80, 70, 80),
+    ]
+
+
+@pytest.mark.parametrize("steps", [False, True])
+@pytest.mark.parametrize(
+    "query", ["sight_entries", "knowledge_inputs", "coverage_sonar", "queue_ends"]
+)
+def test_input_queries_invalidate_general_examples(tmp_path, monkeypatch, steps, query):
+    sql = shutil.copytree(general_data.SQL, tmp_path / "sql")
+    monkeypatch.setattr(army_general_data, "SQL", sql)
+    previous = army_general_data.extraction_sha256(steps=steps)
+    path = sql / f"{query}.sql"
+    path.write_text(path.read_text() + "-- changed\n")
+    assert army_general_data.extraction_sha256(steps=steps) != previous
 
 
 def test_buildings_are_told_apart_by_what_builds_them():
