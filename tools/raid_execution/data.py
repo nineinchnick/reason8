@@ -109,6 +109,11 @@ class Example:
 
 
 def read_game(assignments: list[Assignment]) -> list[Example]:
+    scenes, packets = _read_game(assignments, with_orders=True)
+    return [label(scene, packets[scene.assignment.frame]) for scene in scenes]
+
+
+def _read_game(assignments: list[Assignment], *, with_orders: bool):
     first = assignments[0]
     match, team = first.match, first.team
     frames = [a.frame for a in assignments]
@@ -132,10 +137,8 @@ def read_game(assignments: list[Assignment]) -> list[Example]:
     size = pl.read_parquet(state("game"), columns=["map_x", "map_z"]).row(0)
     dataset = ArmyDataset(directory, split, match_ids=[match])
     classes = pl.read_parquet(directory / "unit_classes.parquet")
-    raw = orders.replay_commands(data_dir() / "tables", replay, frames[-1])
     own = defaultdict(list)
     contacts = defaultdict(list)
-    packets = defaultdict(list)
     with views_sql.temporary_database(threads=2, memory_limit="2GB") as db:
         army_views_sql.load_games(db, dataset, [match])
         views_sql.table_of(
@@ -182,24 +185,29 @@ def read_game(assignments: list[Assignment]) -> list[Example]:
                     extractor=extractor,
                 )
             )
-        # Keep non-army recipients too so a mixed gesture cannot look like a raid order.
-        issued = orders.player_orders(raw, db.sql("from units").pl(), classes["unit_def"].to_list())
-        issued = issued.filter(pl.col("player_slot") == team).with_columns(match_id=pl.lit(match))
-        moves = orders.move_targets(issued).select("seq", "x", "z").unique()
-        issued = (
-            issued.join(raw.select("seq", "targets"), on="seq")
-            .join(moves, on="seq", how="left")
-            .sort("gesture_seq", "seq")
-        )
-        for p in issued.iter_rows(named=True):
-            packets[p["frame"]].append(p)
-    examples = []
-    for a in assignments:
-        scene = Scene(
-            assignment=a, size=size, army=tuple(own[a.frame]), contacts=tuple(contacts[a.frame])
-        )
-        examples.append(label(scene, packets[a.frame]))
-    return examples
+        packets = _orders(db, match, team, replay, frames[-1], classes) if with_orders else None
+    scenes = [
+        Scene(assignment=a, size=size, army=tuple(own[a.frame]), contacts=tuple(contacts[a.frame]))
+        for a in assignments
+    ]
+    return scenes, packets
+
+
+def _orders(db, match, team, replay, last_frame, classes):
+    raw = orders.replay_commands(data_dir() / "tables", replay, last_frame)
+    packets = defaultdict(list)
+    # Keep non-army recipients too so a mixed gesture cannot look like a raid order.
+    issued = orders.player_orders(raw, db.sql("from units").pl(), classes["unit_def"].to_list())
+    issued = issued.filter(pl.col("player_slot") == team).with_columns(match_id=pl.lit(match))
+    moves = orders.move_targets(issued).select("seq", "x", "z").unique()
+    issued = (
+        issued.join(raw.select("seq", "targets"), on="seq")
+        .join(moves, on="seq", how="left")
+        .sort("gesture_seq", "seq")
+    )
+    for p in issued.iter_rows(named=True):
+        packets[p["frame"]].append(p)
+    return packets
 
 
 def label(scene: Scene, packets: list[dict]) -> Example:
