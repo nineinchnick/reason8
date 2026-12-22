@@ -113,12 +113,19 @@ def test_progress_is_scored_against_original_area(rows, monkeypatch):
         torch, "randperm", lambda n, device: torch.arange(n - 1, -1, -1, device=device)
     )
 
-    def displaced(shuffled):
+    draws = []
+
+    def displaced(shuffled, *, draw, movement_only):
+        assert movement_only
+        if shuffled is state:
+            draws.append(draw)
+            return perfect
+        torch.testing.assert_close(draw, draws[0])
         assert shuffled.units is state.units
         torch.testing.assert_close(shuffled.goal, state.goal.flip(0))
         return replace(perfect, offset=perfect.offset + 10)
 
-    score = compare_goals(displaced, state, target, perfect)
+    score = compare_goals(displaced, state, target)
     assert score["observed"] == 3 and score["true_error"] == 0
     assert gate({"a": score}, {"a"})
     assert not gate({"a": score}, {"a", "b"})
@@ -148,3 +155,21 @@ def test_unknown_governor_delay_is_distinct_from_immediate_dispatch(rows):
     units = pack(rows).inputs["units"]
     np.testing.assert_array_equal(units[:3, FEATURES.index("delay_known")], [0, 1, 1])
     np.testing.assert_array_equal(units[:3, FEATURES.index("governor_delay")], [0, 0, 0.5])
+
+
+def test_timing_selects_the_whole_gesture_without_changing_forecasts(rows):
+    state, target = next(pack(rows).batches("cpu"))
+    model = Officer()
+    with torch.no_grad():
+        model.timing.weight.zero_()
+        model.timing.bias.zero_()
+    step = model(state, timing=torch.full_like(target.timing, Timing.STEP))
+    resume = model(state, draw=torch.full_like(target.timing, 0.7, dtype=torch.float))
+    assert torch.all(step.chosen == Timing.STEP)
+    assert torch.all(resume.chosen == Timing.RESUME)
+    for name in ("command", "shift", "selection", "offset", "correction"):
+        assert not torch.equal(getattr(step, name), getattr(resume, name))
+    for name in ("timing", "movement", "damage", "death"):
+        torch.testing.assert_close(getattr(step, name), getattr(resume, name))
+    with pytest.raises(ValueError, match="observed timing"):
+        model(state, timing=target.timing, draw=resume.chosen)

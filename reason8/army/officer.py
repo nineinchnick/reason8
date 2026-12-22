@@ -79,6 +79,7 @@ class Targets:
 @dataclass(frozen=True, kw_only=True)
 class Prediction:
     timing: Tensor
+    chosen: Tensor
     command: Tensor
     shift: Tensor
     selection: Tensor
@@ -100,10 +101,14 @@ class Officer(nn.Module):
             nn.Linear(width + 4, width), nn.SiLU(), nn.Linear(width, width), nn.SiLU()
         )
         self.timing = nn.Linear(width, len(Timing))
-        self.gesture = nn.Linear(width, len(COMMANDS) + 5)
-        self.member = nn.Sequential(nn.Linear(width * 2, width), nn.SiLU(), nn.Linear(width, 7))
+        self.gesture = nn.Linear(width, len(Timing) * (len(COMMANDS) + 5))
+        self.member = nn.Sequential(
+            nn.Linear(width * 2, width), nn.SiLU(), nn.Linear(width, len(Timing) * 3 + 4)
+        )
 
-    def forward(self, state: State) -> Prediction:
+    def forward(self, state: State, *, timing=None, draw=None, movement_only=False) -> Prediction:
+        if timing is not None and draw is not None:
+            raise ValueError("Supply observed timing or a random draw")
         units = self.encode(state.units)
         pooled = units.new_zeros(len(state.goal), units.size(1)).index_add_(0, state.group, units)
         counts = units.new_zeros(len(state.goal), 1).index_add_(
@@ -113,12 +118,26 @@ class Officer(nn.Module):
         plan = self.plan(
             torch.cat((pooled / counts, goal - state.center, state.precise, counts.log()), dim=1)
         )
-        command, shift, offset, scale = self.gesture(plan).split((len(COMMANDS), 1, 2, 2), dim=1)
-        selection, correction, movement, damage, death = self.member(
-            torch.cat((units, plan[state.group]), dim=1)
-        ).split((1, 2, 2, 1, 1), dim=1)
+        logits = self.timing(plan)
+        if timing is not None:
+            chosen = timing.clamp_min(0)
+        elif draw is not None:
+            scores = logits[:, 1:4] if movement_only else logits
+            cumulative = scores.softmax(1).cumsum(1)[:, :-1]
+            chosen = (draw[:, None] >= cumulative).sum(1) + int(movement_only)
+        else:
+            chosen = logits.argmax(1)
+        gesture = _condition(self.gesture(plan), chosen)
+        command, shift, offset, scale = gesture.split((len(COMMANDS), 1, 2, 2), dim=1)
+        members = self.member(torch.cat((units, plan[state.group]), dim=1))
+        selection, correction = _condition(members[:, :-4], chosen[state.group]).split(
+            (1, 2), dim=1
+        )
+        # Auxiliary forecasts must never receive the replay answer.
+        movement, damage, death = members[:, -4:].split((2, 1, 1), dim=1)
         return Prediction(
-            timing=self.timing(plan),
+            timing=logits,
+            chosen=chosen.float(),
             command=command,
             shift=shift.squeeze(1),
             selection=selection.squeeze(1),
@@ -129,6 +148,12 @@ class Officer(nn.Module):
             damage=damage.squeeze(1),
             death=death.squeeze(1),
         )
+
+
+def _condition(values, chosen):
+    heads = values.reshape(-1, len(Timing), values.shape[1] // len(Timing))
+    index = chosen[:, None, None].expand(-1, 1, heads.shape[2])
+    return heads.gather(1, index).squeeze(1)
 
 
 def losses(pred: Prediction, state: State, target: Targets) -> dict[str, Tensor]:

@@ -72,7 +72,7 @@ def run(bundle: Path, mode: str, device="cpu", seed=0, *, width=64, epochs=3, sa
                 replay = read_replay(path, terrain[name], training=training)
                 for state, target in replay.batches(device):
                     with torch.set_grad_enabled(training):
-                        pred = model(state)
+                        pred = model(state, timing=target.timing)
                         parts = losses(pred, state, target)
                         loss = sum(parts.values())
                         if not torch.isfinite(loss):
@@ -98,7 +98,7 @@ def run(bundle: Path, mode: str, device="cpu", seed=0, *, width=64, epochs=3, sa
                                 return True
                             optimizer.step()
                         else:
-                            progress[name].update(compare_goals(model, state, target, pred))
+                            progress[name].update(compare_goals(model, state, target))
                     size = len(state.goal)
                     examples += size
                     totals.update(
@@ -154,11 +154,15 @@ def run(bundle: Path, mode: str, device="cpu", seed=0, *, width=64, epochs=3, sa
     return result
 
 
-def compare_goals(model, state, target, pred):
+def compare_goals(model, state, target):
     # Keep the reference goal fixed when scoring both predictions. Use
     # cell-only goals even for assignments with a known replay point.
     order = torch.randperm(len(state.goal), device=state.goal.device)
-    shuffled = model(replace(state, goal=state.goal[order]))
+    # Score destinations conditional on issuing a movement order. Neither
+    # arm sees the human timing. Couple the draws to isolate the goal.
+    draw = torch.rand(len(state.goal), device=state.goal.device)
+    pred = model(state, draw=draw, movement_only=True)
+    shuffled = model(replace(state, goal=state.goal[order]), draw=draw, movement_only=True)
     goal = state.goal.floor() + 0.5
     relative = (goal - state.center)[state.group]
     observed = target.point[state.group] + target.correction
