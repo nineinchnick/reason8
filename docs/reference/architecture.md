@@ -171,7 +171,7 @@ flowchart TB
         policy["policy evaluation"]
         orders["own orders:<br/>places, targets, commands"]
         governor["command governor:<br/>action budget, reaction delays"]
-        rules["rules on top:<br/>sharing builders, team pings"]
+        rules["rules on top:<br/>sharing builders"]
         army["BARb's military manager"]
         armymodel["army model<br/>(off by default)"]
         events["event file"]
@@ -219,8 +219,8 @@ Command governor
 
 Rules on top
 : Few and small: giving second-tier builders to teammates
-  ([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md))
-  and map pings about big fights
+  ([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md)).
+  Team map pings now come from the army general's learned heads
   ([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)).
 
 The army

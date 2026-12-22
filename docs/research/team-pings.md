@@ -32,8 +32,9 @@ What can be used from it:
 
 The study measured the player's losses and the enemy seen at the start of the
 threat. Whether a ping helped or how much the enemy lost remains open.
-[ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md) records the
-rules the bot uses.
+[ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md) records how
+the bot decides its pings (now learned by the army general rather than fixed
+fight thresholds).
 
 ## Context
 

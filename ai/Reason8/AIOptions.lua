@@ -29,8 +29,9 @@
 --                        at or above the cut goes back to a haven until
 --                        repaired.
 --   general_retreat_cut  The learned retreat's cut; empty: the manifest's.
---   team_pings           Whether the bot marks big fights on the map for its
---                        team; on unless turned off.
+--   team_pings           Whether a ping-enabled general marks predicted team
+--                        situations on the map for its team; on unless turned
+--                        off.
 --   share_builders       Whether the bot gives second-tier builders to its
 --                        team, pays for one and takes the tech role of a
 --                        side without a tech seat (ADR 0021); on unless
@@ -246,14 +247,14 @@ local options = {
 	{
 		key = 'team_pings',
 		name = 'Team pings',
-		desc = 'Whether the bot marks big fights on the map for its allies: Bot: Need help, Bot: Held here, Bot: Lost here.\nkey: team_pings',
+		desc = 'Whether the army general marks tactical situations on the map for its allies: Bot: Need help, Bot: Enemy weak here, Bot: Enemy coming.\nkey: team_pings',
 		type = 'list',
 		def = 'on',
 		items = {
 			{
 				key = 'on',
 				name = 'On',
-				desc = 'A marker when a big fight goes badly, and when one is held or lost',
+				desc = 'Learned markers from the army general when a fight goes badly, the enemy is weak, or an enemy force approaches economy',
 			},
 			{
 				key = 'off',

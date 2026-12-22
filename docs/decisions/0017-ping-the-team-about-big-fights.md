@@ -1,71 +1,78 @@
-# 0017. Ping the team about big fights on the map
+# 0017. Ping the team about tactical situations on the map
 
 - **Status:** Accepted
-- **Date:** 2026-12-01
+- **Date:** 2026-12-22
 
 ## Context
 
 The bot plays in teams
-([ADR 0006](0006-one-network-decides-building-and-the-army.md)) and says
-nothing to them: a teammate cannot tell where its fights go badly, where the
-enemy just lost an army, or where a side is open. Players tell each other with
-map pings, a marker at a place with a short label, and seldom in chat about a
-fight. They ping rarely: 1.7 times a player in 20 minutes, a third of players
-at all, and a threat has a ping of the team near it only somewhat more often
-than chance, more for the big ones
-([`team-pings.md`](../research/team-pings.md)). A bot that pinged every threat
-would ping ten times as often as a player and be ignored.
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)) and needs to
+tell teammates—whether humans or bots—where fights are going badly, where an
+enemy force has just been broken, or where an attack is approaching allied
+economy. Players communicate these situations with short map markers rather
+than chat, averaging 4.3 pings per player in the first 20 minutes with four
+players in five pinging at least once
+([`team-pings.md`](../research/team-pings.md)).
 
-The library already follows every threat to its team from what the team sees
-([ADR 0006](0006-one-network-decides-building-and-the-army.md)). The engine
-sends an AI's map marker as the marker of the player who hosts the AI: that
-player's allies see it, or only spectators when the host spectates.
+An earlier fixed-threshold fight rule pinged only retrospectively after losses
+accumulated and did not produce calibrated predictions that could be checked
+against outcomes. The engine sends an AI's map marker as the marker of the
+player who hosts the AI: that player's allies see it, or only spectators when
+the host spectates.
 
 ## Decision
 
-Each bot pings its allies on the map about its big fights, on unless the AI
-option `team_pings` is off, with the army model on or off:
+The army general predicts three per-cell tactical pings jointly with its army
+placement maps, replacing the fixed-threshold rule outright (there are no team
+pings when the general does not hold the army, or when the AI option
+`team_pings` is off):
 
-- **What it says:** "Bot: Need help" as soon as a fight goes badly while it
-  goes on: the enemy seen there now at least twice the bot's army there, the
-  bot has started to lose there (500 metal), and the fight is on course to be
-  big (3,000 metal of enemy army seen now; 94% of the bot's fights in that
-  state ended big) or is big and the bot has lost more there than the enemy.
-  "Bot: Held here" where a big fight ended with the enemy's losses at least
-  twice the bot's (and at least 1,500); "Bot: Lost here" where one ended with
-  the bot's losses at least twice the enemy's (and at least 2,500). "Bot:"
-  comes first because the engine shows a marker as its host's: teammates of a
-  human host must tell the bot's pings from the host's. A fight is the events
-  of a threat of ADR 0006 at one place (within 1,000 map units), until 30 s
-  after its latest; it is big when the most enemy army seen there, the value
-  lost there and the enemy's value seen destroyed there add up to 5,000 metal,
-  about one of a player's fights in five.
-- **What it knows:** only what the team saw: its own losses, the enemy army in
-  sight, and the enemy destroyed in its sight or radar of a type it saw.
-- **Map pings, not chat:** a marker points at the place, and players use
-  markers for this.
-- **It must not spam:** at most one "Need help" and one closing ping a fight,
-  30 s between two pings of a bot (but for how a fight ended after the bot
-  asked for help with it), two pings in any minute for an ally team, no ping
-  of a fight a teammate's bot pinged the same way within 1,500 map units and 2
-  minutes (the first wins), and none before 2:00. The bots of a process share
-  their team's pings.
-- **Never to the enemy:** a bot pings only when its host plays on its ally
-  team or spectates, as the start script says.
+- **What it predicts and says:** Evaluated at every decision moment of the
+  general (every 30 s and at events) over its 12 x 12 grid of 1,024-unit cells
+  and logged as events so every prediction can be scored against what
+  happened:
+  - `need_help` (**"Bot: Need help"**): in the next 60 s, the ally team loses
+    at least 1,000 metal in this cell and its 8 neighbours and at least twice
+    what the enemy loses there.
+  - `enemy_weak` (**"Bot: Enemy weak here"**): the enemy lost at least 1,000
+    metal of army in this cell and its 8 neighbours in the last 60 s, and over
+    the next 60 s its army there stays worth at most half of the allied army
+    there.
+  - `enemy_coming` (**"Bot: Enemy coming"**): enemy army units standing in
+    this cell and its 8 neighbours now (not already within 1,000 map units of
+    allied economy), worth at least 1,000 metal together, come within 1,000
+    map units of an allied extractor, factory, or builder in the next 60 s.
+  - "Bot:" comes first because the engine shows a marker under its host's
+    name, so teammates of a human host can tell the bot's markers from the
+    host's own.
+- **Thresholds and selection:** A kind qualifies only when its highest on-map
+  cell probability reaches its manifest threshold (always at least 50%;
+  calibrated defaults `0.50` for `need_help`, `0.60` for `enemy_weak`, and
+  `0.80` for `enemy_coming` so frequent approach predictions do not starve
+  help calls). When several kinds qualify at one moment, the one with the
+  largest margin above its threshold wins.
+- **Burst rate limiter and 20-minute cap:** Each bot is capped at 12 pings in
+  any rolling 20-minute window (~3x players' rate), paced by an exact integer
+  frame-credit burst bucket of capacity 3 refilling 1 every 100 s. Each ally
+  team shares a burst bucket of capacity 6 refilling 1 every 15 s (4 per
+  minute) across bots in the same process. The earlier 2:00 guard and
+  no-repeat guard are dropped.
+- **Never visible to the enemy:** A bot pings only when its host plays on its
+  ally team or spectates, as the start script says.
+- **Map pings, not chat:** A marker points at the cell centre on the map,
+  using BAR's native map-point channel so human teammates and bots receive it
+  alike. Direct plan sharing between bots stays off by default.
 
 ## Consequences
 
-- One line per ping and per held-back ping in the engine log, and
-  `reason8 bot check` counts them per team
-  ([`in-game.md`](../reference/in-game.md#pinging-the-team)).
-- The library follows threats whenever pings are on, also without the army
-  model: its unit classes then come from the engine's unit defs.
-- A marker shows under the hosting player's name; the "Bot:" in its label says
-  whose it is.
-- In a game hosted by a spectator, as the evaluation's are, only spectators
-  and the replay see the markers.
-- Pings are not actions of the budget of
-  [ADR 0004](0004-play-under-human-like-limits.md): a few a game do not change
-  what the bot can do.
-- Revisit when players can be asked whether the pings help, when the bot plays
-  with people on a server, or when it answers what its allies ping.
+- Each decision with a ping-enabled general writes a `general_ping_eval` event
+  with all three heads' peak probabilities, canonical cells, chosen kind, and
+  limiter outcome, alongside `pings_state`, `ping`, and `ping_held_back`
+  ([`event-file.md`](../reference/event-file.md)).
+- Thresholds and limiter parameters live in `manifest.json`, allowing
+  re-calibration without recompiling the native library
+  ([`army-general-file.md`](../reference/army-general-file.md)).
+- Pings are not actions of the command budget
+  ([ADR 0004](0004-play-under-human-like-limits.md)).
+- Invalid optional ping outputs at runtime disable pings with a notice without
+  interrupting army placement orders.

@@ -386,30 +386,40 @@ gone only `unit`:
   `search_ms` and `search_places` of BARb's site finder, `write_ms` of the
   event file, `draws`, `answer`.
 
-The pings to the team about big fights
-([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)), whose
-`tally` holds what the fight was: `enemy_most` (the most enemy army seen near
-it), `own_at_most` (the own army then), `enemy_now`, `own_now`, `own_lost`,
-`structures_lost`, `enemy_lost`:
+Team pings ([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)):
 
 `pings_state`
 : At the start: `on`, and `text` saying why (the AI option `team_pings`, who
   would see the markers).
 
+`general_ping_eval`
+: Written at every decision moment when the general has learned ping heads:
+  `moment` (state frame), `probs` (array of 3 peak on-map probabilities in
+  order `need_help`, `enemy_weak`, `enemy_coming`), `cells` (array of 3
+  corresponding canonical grid cells in `0..143`, or `-1`), `ping` (chosen
+  kind name or empty string), `cell` (chosen canonical cell or `-1`), `p`
+  (chosen probability), `limit` (`allowed`, `off`, `below_threshold`,
+  `bot_cap`, `bot_bucket`, or `team_bucket`), `label` (emitted marker label or
+  empty string), and world coordinates `x`, `z` (cell centre when chosen).
+
 `ping`
-: A marker put on the map: `ping` (`need_help`, `held`, `lost`), `label`, `x`,
-  `z`, `fight`, `threat`, `threat_kind`, `after_s` (since the fight began),
-  `tally`.
+: A marker put on the map: `ping` (`need_help`, `enemy_weak`, `enemy_coming`;
+  older rule logs also used `held`, `lost`), `label`, `x`, `z`. Legacy
+  rule-based logs also include optional `fight`, `threat`, `threat_kind`,
+  `after_s`, and `tally`.
 
 `ping_held_back`
-: A ping a limit held back: `ping`, `limit`, its place `x`, `z` (none for a
-  `need_help`), `fight`, `threat`, `threat_kind`, `tally`.
+: A ping a limit held back: `ping`, `limit`, and its place `x`, `z`. Legacy
+  rule-based logs also include optional `fight`, `threat`, `threat_kind`, and
+  `tally`.
 
 `fight_over`
-: `fight`, `threat`, `threat_kind`, `seconds`, `big`, `tally`.
+: Legacy rule-based logs only: `fight`, `threat`, `threat_kind`, `seconds`,
+  `big`, `tally`.
 
 `ping_totals`
-: At the end: `pings` and `held_back` by kind, `fights` over, `big`.
+: Legacy rule-based logs only: `pings` and `held_back` by kind, `fights` over,
+  `big`.
 
 Sharing second-tier builders
 ([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md)):
