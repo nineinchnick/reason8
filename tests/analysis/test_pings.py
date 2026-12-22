@@ -148,6 +148,89 @@ def test_threats_pinged_near_and_at_the_control_moment(tmp_path):
     assert found_threats["control"].to_list() == [True, None]
 
 
+def test_threat_window_excludes_threats_at_or_after_report_limit(tmp_path):
+    limit = pings.REPORT_FRAMES
+    control_edge = limit - (pings.CONTROL_SECONDS + pings.AFTER_SECONDS) * S
+    replay = write_replay(
+        tmp_path,
+        [
+            (limit - 5 * S, 5, "point", 1000, "", False),
+            (limit - 1, 5, "point", 4000, "", False),
+            (limit, 5, "point", 4000, "", False),
+        ],
+    )
+    threats = tmp_path / "threats.parquet"
+    pl.DataFrame(
+        {
+            "match_id": [1] * 5,
+            "player_slot": [1] * 5,
+            "threat_index": [0, 1, 2, 3, 4],
+            "frame": [control_edge - 10, control_edge - 5, limit - 1, limit, limit + 60 * S],
+            "last_frame": [
+                control_edge - 1,
+                control_edge,
+                limit + 10 * S,
+                limit + 10 * S,
+                limit + 70 * S,
+            ],
+            "event_x": [[4000.0], [4000.0], [1000.0], [1000.0], [1000.0]],
+            "event_z": [[8380.0], [8380.0], [8380.0], [8380.0], [8380.0]],
+            "metal_lost": [100.0, 100.0, 2000.0, 5000.0, 9000.0],
+            "enemy_metal": [0.0, 0.0, 1000.0, 5000.0, 9000.0],
+        }
+    ).write_parquet(threats)
+    with views_sql.temporary_database() as connection:
+        connection.execute(
+            "create temp table ping_games as select 1 as match_id, ? as replay", [replay]
+        )
+        pings.load_pings(connection, tmp_path, [replay], max_frame=limit - 1)
+        found_pings = connection.sql(
+            "select * exclude (team_id, seq) from player_pings order by replay, player, frame, seq"
+        ).pl()
+        found_threats = pings.threat_pings(connection, [threats])
+    assert found_threats["threat_index"].to_list() == [0, 1, 2]
+    assert found_threats["pinged"].to_list() == [False, False, True]
+    assert found_threats["control"].to_list() == [True, None, None]
+    joined = pings.fights(found_threats)
+    assert joined["start"].to_list() == [control_edge - 10, limit - 1]
+    assert joined["involved"].to_list() == [200.0, 3000.0]
+    output = "\n".join(pings.report(found_pings, found_threats, player_games=2))
+    assert "Fights per player: 1.00 (1.5 threats a fight)." in output
+    assert "| 8,000 and more |" not in output
+
+
+def test_empty_threats_when_all_start_after_report_limit(tmp_path):
+    limit = pings.REPORT_FRAMES
+    replay = write_replay(tmp_path, [(60 * S, 5, "point", 1000, "", False)])
+    threats = tmp_path / "threats.parquet"
+    pl.DataFrame(
+        {
+            "match_id": [1],
+            "player_slot": [1],
+            "threat_index": [0],
+            "frame": [limit],
+            "last_frame": [limit + 10 * S],
+            "event_x": [[1000.0]],
+            "event_z": [[8380.0]],
+            "metal_lost": [500.0],
+            "enemy_metal": [500.0],
+        }
+    ).write_parquet(threats)
+    with views_sql.temporary_database() as connection:
+        connection.execute(
+            "create temp table ping_games as select 1 as match_id, ? as replay", [replay]
+        )
+        pings.load_pings(connection, tmp_path, [replay], max_frame=limit - 1)
+        found_pings = connection.sql(
+            "select * exclude (team_id, seq) from player_pings order by replay, player, frame, seq"
+        ).pl()
+        found_threats = pings.threat_pings(connection, [threats])
+    assert found_threats.height == 0
+    assert pings.fights(found_threats).height == 0
+    output = "\n".join(pings.report(found_pings, found_threats, player_games=2))
+    assert "Fights per player: 0.00 (0.0 threats a fight)." in output
+
+
 def test_threats_join_into_fights():
     threats = pl.DataFrame(
         {
