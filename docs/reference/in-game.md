@@ -243,8 +243,8 @@ In CI
   CI caches the engine sources separately, including BARb's jsoncpp for the
   tests. It saves them after `build.sh --sources-only`, before adding our
   files, and fetches them again when `ai/native/engine.sh` changes. When a
-  pull request closes, CI runs a best-effort cleanup of caches scoped to that
-  pull request
+  same-repo pull request closes, CI runs a best-effort cleanup of caches
+  scoped to that pull request
   ([`cleanup-pr-caches.yml`](../../.github/workflows/cleanup-pr-caches.yml)).
   CI downloads the toolchain and Windows image on each build. The Python tests
   check that the committed vectors match the exports. CI plays no games, so it
