@@ -67,3 +67,44 @@ def test_check_infolog_counts_pings(tmp_path):
     assert result["pings_by_team"][0]["pings"] == 3
     assert result["pings"]["pings_by_kind"]["held"] == 1
     assert result["errors"] == []
+
+
+def test_general_ping_eval_advances_last_frame_for_rate_denominator():
+    from reason8.bot import events
+
+    teams: dict[int, dict] = {}
+    team_pings.count_event(teams, events.make("pings_state", 0, 0, 0, on=True, text="on"))
+    team_pings.count_event(
+        teams,
+        events.make("ping", 1800, 0, 0, ping="need_help", label="Bot: Need help", x=100, z=200),
+    )
+    team_pings.count_event(
+        teams,
+        events.make(
+            "general_ping_eval",
+            36000,
+            0,
+            0,
+            moment=35999,
+            probs=[0.1, 0.1, 0.1],
+            cells=[0, 0, 0],
+            ping="",
+            cell=-1,
+            p=0.0,
+            limit="below_threshold",
+            label="",
+            x=0,
+            z=0,
+        ),
+    )
+    found = team_pings.summary(teams[0])
+    assert found["pings"] == 1
+    assert found["pings_per_minute"] == 0.05
+
+    quiet: dict[int, dict] = {}
+    team_pings.count_event(quiet, events.make("pings_state", 0, 1, 0, on=True, text="on"))
+    team_pings.count_event(
+        quiet,
+        events.make("general_ping_eval", 18000, 1, 0, moment=17999, limit="below_threshold"),
+    )
+    assert team_pings.summary(quiet[1])["pings_per_minute"] == 0.0

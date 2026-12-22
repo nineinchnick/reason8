@@ -17,6 +17,7 @@
 #include "ArmyOrders.h"
 #include "ArmyState.h"
 #include "GeneralInputs.h"
+#include "GeneralPings.h"
 #include "SightMap.h"
 #include "TeamNews.h"
 #include "OnnxModel.h"
@@ -285,11 +286,19 @@ void TestExport(const std::string& folder)
 		std::vector<std::vector<std::int64_t>> outputShapes;
 		const std::vector<std::int64_t> expectedShape = {
 			batch, static_cast<std::int64_t>(manifest["classes"].size()), static_cast<std::int64_t>(manifest["horizons"].size()), CELLS};
+		bool hasPings = false;
+		for (const Json::Value& outputName : manifest["general"]["outputs"]) {
+			if (outputName.asString() == "ping_logits") {
+				hasPings = true;
+			}
+		}
+		const std::vector<std::string> requestedOutputs =
+			hasPings ? std::vector<std::string>{"log_shares", "ping_logits"} : std::vector<std::string>{"log_shares"};
 		const auto started = std::chrono::steady_clock::now();
 		EXPECT(inputs.size() == static_cast<std::size_t>(batch * read) * CELLS);
 		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, read, SIDE, SIDE}),
 										 OnnxModel::Bools("on_map", onMap, {batch, CELLS})},
-			{"log_shares"}, outputs, error, &outputShapes);
+			requestedOutputs, outputs, error, &outputShapes);
 		slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 		if (!ran || outputShapes[0] != expectedShape || outputs[0].size() != expected.size()) {
 			Fail("the general did not run: " + error);
@@ -305,6 +314,28 @@ void TestExport(const std::string& folder)
 			EXPECT(std::isfinite(expected[index]) && std::isfinite(outputs[0][index]));
 			const double difference = std::fabs(outputs[0][index] - expected[index]) / std::max(1., std::fabs(double(expected[index])));
 			worst = std::max(worst, difference);
+		}
+		if (hasPings) {
+			EXPECT(manifest.isMember("pings"));
+			EXPECT(SameNames(manifest["pings"]["kinds"], learned_pings::KIND_NAMES));
+			EXPECT(SameNames(manifest["pings"]["labels"], learned_pings::LABELS));
+			const std::vector<float> expectedPings = Values(item["ping_logits"]);
+			const std::vector<std::int64_t> expectedPingShape = {batch, learned_pings::KINDS, CELLS};
+			if (outputShapes.size() < 2 || outputShapes[1] != expectedPingShape
+				|| outputs[1].size() != expectedPings.size()) {
+				Fail("unexpected ping_logits output shape or size");
+				continue;
+			}
+			for (std::size_t index = 0; index < expectedPings.size(); ++index) {
+				const auto row = index / (expectedPings.size() / batch);
+				if (!onMap[row * CELLS + index % CELLS]) {
+					continue;
+				}
+				EXPECT(std::isfinite(expectedPings[index]) && std::isfinite(outputs[1][index]));
+				const double difference =
+					std::fabs(outputs[1][index] - expectedPings[index]) / std::max(1., std::fabs(double(expectedPings[index])));
+				worst = std::max(worst, difference);
+			}
 		}
 	}
 	if (!(worst <= tolerance)) {
@@ -1560,6 +1591,87 @@ void TestMoveThreat()
 	EXPECT(!MoveThreat(bigOnly, 5, 870, 90.f, 180.f));
 }
 
+void TestGeneralPings()
+{
+	using namespace learned_pings;
+	Config config;
+	EXPECT(config.Valid());
+	Config bad = config;
+	bad.thresholds[0] = 0.49f;
+	EXPECT(!bad.Valid());
+
+	// Evaluate: off-map logits are ignored, margin above threshold picks the kind.
+	std::vector<float> logits(static_cast<std::size_t>(KINDS * CELLS), -5.f);
+	std::vector<std::uint8_t> onMap(CELLS, 0);
+	onMap[10] = 1;
+	onMap[20] = 1;
+	// Huge logit off the map must be ignored.
+	logits[0 * CELLS + 5] = 20.f;
+	// need_help at cell 10: sigmoid(0.4) ~ 0.5987 -> margin ~ +0.0987 above 0.50.
+	// enemy_coming at cell 20: sigmoid(1.7) ~ 0.8455 -> margin ~ +0.0455 above 0.80.
+	logits[0 * CELLS + 10] = 0.4f;
+	logits[2 * CELLS + 20] = 1.7f;
+	const Evaluation chosen = Evaluate(logits, onMap, config);
+	EXPECT(chosen.maxCell[0] == 10 && Near(chosen.maxProb[0], Sigmoid(0.4f), 1e-5));
+	EXPECT(chosen.maxCell[2] == 20 && Near(chosen.maxProb[2], Sigmoid(1.7f), 1e-5));
+	EXPECT(chosen.chosenKind == 0 && chosen.chosenCell == 10);
+
+	// Non-finite on-map logit fails validation.
+	logits[1 * CELLS + 10] = std::numeric_limits<float>::quiet_NaN();
+	EXPECT(!ValidLogits(logits, onMap));
+
+	// BotLimiter: burst of 3 allowed immediately, 4th held by bot_bucket, refills after 100 s.
+	BotLimiter bot;
+	EXPECT(bot.Check(0, config) == Limit::allowed);
+	bot.Consume(0, config);
+	EXPECT(bot.Check(0, config) == Limit::allowed);
+	bot.Consume(0, config);
+	EXPECT(bot.Check(0, config) == Limit::allowed);
+	bot.Consume(0, config);
+	EXPECT(bot.Check(0, config) == Limit::bot_bucket);
+	EXPECT(bot.Check(99 * SECOND, config) == Limit::bot_bucket);
+	EXPECT(bot.Check(100 * SECOND, config) == Limit::allowed);
+	// Check alone does not consume a token if team bucket refuses.
+	EXPECT(bot.Check(100 * SECOND, config) == Limit::allowed);
+	bot.Consume(100 * SECOND, config);
+	EXPECT(bot.Check(100 * SECOND, config) == Limit::bot_bucket);
+
+	// Fragmented refill regression: sends at 900, 1050, 1200 with checks at
+	// 1800, 2700, 3600 must allow an exact refill at 3900 (900 + 3000 frames).
+	BotLimiter fragmented;
+	fragmented.Consume(900, config);
+	fragmented.Consume(1050, config);
+	fragmented.Consume(1200, config);
+	EXPECT(fragmented.Check(1800, config) == Limit::bot_bucket);
+	EXPECT(fragmented.Check(2700, config) == Limit::bot_bucket);
+	EXPECT(fragmented.Check(3600, config) == Limit::bot_bucket);
+	EXPECT(fragmented.Check(3899, config) == Limit::bot_bucket);
+	EXPECT(fragmented.Check(3900, config) == Limit::allowed);
+
+	// Rolling 20-minute cap of 12 blocks 13th ping even with tokens available,
+	// then allows again once the first ping ages out after 20 minutes.
+	BotLimiter capped;
+	for (int index = 0; index < 12; ++index) {
+		const int frame = index * 95 * SECOND;  // 12 pings in 17.4 min, steady enough to have tokens
+		EXPECT(capped.Check(frame, config) == Limit::allowed);
+		capped.Consume(frame, config);
+	}
+	EXPECT(capped.Check(19 * 60 * SECOND, config) == Limit::bot_cap);
+	EXPECT(capped.Check(20 * 60 * SECOND, config) == Limit::allowed);
+
+	// TeamLimiter: shared burst of 6, 7th blocked, refills after 15 s, resets on new game.
+	TeamLimiter team;
+	for (int index = 0; index < 6; ++index) {
+		EXPECT(team.TryConsume(300, config));
+	}
+	EXPECT(!team.TryConsume(300, config));
+	EXPECT(!team.TryConsume(300 + 14 * SECOND, config));
+	EXPECT(team.TryConsume(300 + 15 * SECOND, config));
+	EXPECT(!team.TryConsume(300 + 15 * SECOND, config));
+	// New game at frame 0 resets tokens to full burst.
+	EXPECT(team.TryConsume(0, config));
+}
+
 int main(int argc, char** argv)
 {
 	TestHalf();
@@ -1590,6 +1702,7 @@ int main(int argc, char** argv)
 	TestPlacing();
 	TestGuards();
 	TestMoveThreat();
+	TestGeneralPings();
 	for (int index = 1; index < argc; ++index) {
 		TestFolder(argv[index]);
 	}

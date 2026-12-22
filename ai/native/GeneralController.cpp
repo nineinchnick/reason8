@@ -11,6 +11,7 @@
 #include "EnemyUnits.h"
 #include "Events.h"
 #include "GeneralInputs.h"
+#include "GeneralPings.h"
 #include "Governor.h"
 #include "Model.h"
 #include "OnnxModel.h"
@@ -18,6 +19,7 @@
 #include "RetreatOrders.h"
 #include "Sha256.h"
 #include "TeamNews.h"
+#include "TeamPings.h"
 #include "TeamSight.h"
 
 #include "CircuitAI.h"
@@ -31,6 +33,7 @@
 #include "unit/CircuitUnit.h"
 #include "util/math/Geometry.h"
 
+#include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 #include "ExternalAI/Interface/SSkirmishAILibrary.h"
 
@@ -46,6 +49,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -177,6 +181,22 @@ std::vector<Start> ScriptStarts(const char* script)
 	return starts;
 }
 
+/* Process-wide ally-team burst token buckets for learned team pings. */
+std::mutex pingTeamsMutex;
+std::map<int, learned_pings::TeamLimiter> pingTeams;
+
+bool TryTeamPing(int allyTeam, int frame, const learned_pings::Config& config)
+{
+	const std::lock_guard<std::mutex> lock(pingTeamsMutex);
+	return pingTeams[allyTeam].TryConsume(frame, config);
+}
+
+void EraseTeamPing(int allyTeam)
+{
+	const std::lock_guard<std::mutex> lock(pingTeamsMutex);
+	pingTeams.erase(allyTeam);
+}
+
 class GeneralController final : public ArmyController {
 public:
 	explicit GeneralController(CCircuitAI* circuit) : circuit(circuit)
@@ -209,6 +229,9 @@ public:
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
 			subscribed = true;
+			if (hasPings) {
+				pingsOn = StartLearnedPings();
+			}
 			LogModels();
 		}
 	}
@@ -392,6 +415,7 @@ public:
 	{
 		if (subscribed && --news::Of(allyTeam).subscribers == 0) {
 			news::Boards().erase(allyTeam);
+			EraseTeamPing(allyTeam);
 		}
 		subscribed = false;
 		if (learnedOn) {
@@ -546,6 +570,10 @@ private:
 			&& settings["event_half_life_frames"].asInt() == EVENT_HALF_LIFE_FRAMES;
 		if (!layout) {
 			Notice("general_unknown", "the army general's manifest does not match the inputs this library builds");
+			return false;
+		}
+		if (!LoadPingConfig()) {
+			Notice("general_unknown", "the army general's ping configuration does not match this library");
 			return false;
 		}
 		for (const char* key : {"general", "unit_classes", "maps"}) {
@@ -707,6 +735,57 @@ private:
 			&& std::ranges::all_of(ground, [columns](const auto& row) { return row.size() == columns; });
 	}
 
+	/* Loads optional learned ping configuration from manifest["pings"],
+	 * rejecting booleans, fractional counts, and out-of-range values. */
+	bool LoadPingConfig()
+	{
+		hasPings = manifest.isMember("pings");
+		if (!hasPings) {
+			return true;
+		}
+		const Json::Value& config = manifest["pings"];
+		const Json::Value& outputs = manifest["general"]["outputs"];
+		bool hasPingOutput = false;
+		for (const Json::Value& name : outputs) {
+			if (name.isString() && name.asString() == "ping_logits") {
+				hasPingOutput = true;
+			}
+		}
+		if (!hasPingOutput || !config.isObject() || !SameNames(config["kinds"], learned_pings::KIND_NAMES)
+			|| !SameNames(config["labels"], learned_pings::LABELS)
+			|| !config["thresholds"].isArray()
+			|| config["thresholds"].size() != static_cast<Json::ArrayIndex>(learned_pings::KINDS)) {
+			return false;
+		}
+		const auto readPositiveInt = [&config](const char* key, int& out) {
+			const Json::Value& value = config[key];
+			if (!value.isIntegral() || value.isBool()) {
+				return false;
+			}
+			const Json::Int64 raw = value.asInt64();
+			if (raw <= 0 || raw > std::numeric_limits<int>::max()) {
+				return false;
+			}
+			out = static_cast<int>(raw);
+			return true;
+		};
+		for (int kind = 0; kind < learned_pings::KINDS; ++kind) {
+			const Json::Value& threshold = config["thresholds"][static_cast<Json::ArrayIndex>(kind)];
+			if (!threshold.isNumeric() || threshold.isBool()) {
+				return false;
+			}
+			pingConfig.thresholds[static_cast<std::size_t>(kind)] = threshold.asFloat();
+		}
+		if (!readPositiveInt("bot_cap_20m", pingConfig.botCap20m)
+			|| !readPositiveInt("bot_bucket_cap", pingConfig.botBucketCap)
+			|| !readPositiveInt("bot_refill_frames", pingConfig.botRefillFrames)
+			|| !readPositiveInt("team_bucket_cap", pingConfig.teamBucketCap)
+			|| !readPositiveInt("team_refill_frames", pingConfig.teamRefillFrames)) {
+			return false;
+		}
+		return pingConfig.Valid();
+	}
+
 	/* The network answers a grid of the size its manifest names: run once at
 	 * the start on a grid of zeros, so that a bundle whose network reads
 	 * another size is refused at once instead of failing at its first
@@ -716,24 +795,35 @@ private:
 		const Grid inputs(channelIndex.size() * CELLS, 0.f);
 		const std::vector<std::uint8_t> onMap(CELLS, 1);
 		std::vector<float> shares;
+		std::vector<float> pingLogits;
+		bool pingsValid = false;
 		std::string error;
-		if (!RunNetwork(inputs, onMap, shares, error)) {
+		if (!RunNetwork(inputs, onMap, shares, pingLogits, pingsValid, error)) {
 			Notice("general_unreadable", "the army general does not answer a grid of its manifest's inputs: " + error);
+			return false;
+		}
+		if (hasPings && !pingsValid) {
+			Notice("general_unreadable", "the army general's ping_logits output is invalid");
 			return false;
 		}
 		return true;
 	}
 
-	/* The network's log shares of every placed class, horizon and cell; false
-	 * with `error` when it fails or answers in another shape. */
-	bool RunNetwork(const Grid& inputs, const std::vector<std::uint8_t>& onMap, std::vector<float>& shares, std::string& error)
+	/* The network's log shares of every placed class, horizon and cell, and
+	 * optional ping logits when the manifest includes learned pings. Placement
+	 * failure returns false with `error`; an invalid optional ping output sets
+	 * `pingsValid = false` without aborting valid placement. */
+	bool RunNetwork(const Grid& inputs, const std::vector<std::uint8_t>& onMap, std::vector<float>& shares,
+		std::vector<float>& pingLogits, bool& pingsValid, std::string& error)
 	{
 		std::vector<std::vector<float>> outputs;
 		std::vector<std::vector<std::int64_t>> outputShapes;
 		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
+		const std::vector<std::string> outputNames =
+			hasPings ? std::vector<std::string>{"log_shares", "ping_logits"} : std::vector<std::string>{"log_shares"};
 		const auto read = static_cast<std::int64_t>(channelIndex.size());
 		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, read, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
-				{"log_shares"}, outputs, error, &outputShapes)
+				outputNames, outputs, error, &outputShapes)
 			|| outputShapes[0] != expectedShape
 			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
 			if (error.empty()) {
@@ -745,8 +835,137 @@ private:
 			error = "invalid log_shares values for the map";
 			return false;
 		}
+		pingsValid = false;
+		pingLogits.clear();
+		if (hasPings) {
+			const std::vector<std::int64_t> expectedPingShape = {1, learned_pings::KINDS, CELLS};
+			if (outputShapes.size() >= 2 && outputShapes[1] == expectedPingShape
+				&& learned_pings::ValidLogits(outputs[1], onMap)) {
+				pingLogits = std::move(outputs[1]);
+				pingsValid = true;
+			}
+		}
 		shares = std::move(outputs[0]);
 		return true;
+	}
+
+	/* Learned pings obey only the AI option `team_pings` and the "never visible
+	 * to the enemy" host guard (PingHost::Of). */
+	bool StartLearnedPings()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "team_pings");
+		const bool wanted = option == nullptr || *option == '\0' || std::strcmp(option, "off") != 0;
+		if (!wanted) {
+			return ReportPingState(false, "off (the AI option team_pings)");
+		}
+		const char* script = engine->Game_getSetupScript(Id());
+		const PingHost::Seen seen = PingHost::Of(script == nullptr ? "" : script, Team(), allyTeam,
+			[engine, this](int team) {
+				return team >= 0 && team < engine->Game_getTeams(Id()) ? engine->Game_getTeamAllyTeam(Id(), team) : -1;
+			});
+		switch (seen) {
+			case PingHost::ALLIES:
+				return ReportPingState(true,
+					"on: the markers are the AI's host's, a player of this ally team, and its allies see them");
+			case PingHost::SPECTATORS:
+				return ReportPingState(true,
+					"on: the markers are the AI's host's, a spectator, and only spectators see them");
+			case PingHost::ENEMIES:
+				return ReportPingState(false,
+					"off: the AI's host plays in another ally team, which would see the markers");
+			case PingHost::UNKNOWN:
+				break;
+		}
+		return ReportPingState(false,
+			"off: the start script does not say who hosts the AI, so who would see the markers is not known");
+	}
+
+	bool ReportPingState(bool enabled, const std::string& reason) const
+	{
+		const std::string line = "Reason8 pings: team " + std::to_string(Team()) + ": " + reason;
+		Engine()->Log_log(Id(), line.c_str());
+		Event(events::Kind::pings_state).Bool("on", enabled).Str("text", reason);
+		return enabled;
+	}
+
+	void EvaluatePings(int frame, int stateFrame, std::span<const std::uint8_t> onMap,
+		std::span<const float> pingLogits)
+	{
+		const learned_pings::Evaluation eval = learned_pings::Evaluate(pingLogits, onMap, pingConfig);
+		news::Point point{.team = Team(), .frame = frame, .x = 0.f, .z = 0.f, .label = {}};
+		bool validPoint = false;
+		if (eval.chosenCell >= 0) {
+			layout.Centre(eval.chosenCell, point.x, point.z);
+			validPoint = point.ClampToMap(Engine()->Map_getWidth(Id()), Engine()->Map_getHeight(Id()));
+			if (!validPoint) {
+				point.x = 0.f;
+				point.z = 0.f;
+			}
+		}
+		learned_pings::Limit limit = learned_pings::Limit::below_threshold;
+		if (!pingsOn) {
+			limit = learned_pings::Limit::off;
+		} else if (eval.chosenKind >= 0 && validPoint) {
+			limit = botPingLimiter.Check(frame, pingConfig);
+			if (limit == learned_pings::Limit::allowed) {
+				if (TryTeamPing(allyTeam, frame, pingConfig)) {
+					botPingLimiter.Consume(frame, pingConfig);
+				} else {
+					limit = learned_pings::Limit::team_bucket;
+				}
+			}
+		}
+		const char* kindName = eval.chosenKind >= 0
+			? learned_pings::KIND_NAMES[static_cast<std::size_t>(eval.chosenKind)]
+			: "";
+		const char* label = limit == learned_pings::Limit::allowed && eval.chosenKind >= 0
+			? learned_pings::LABELS[static_cast<std::size_t>(eval.chosenKind)]
+			: "";
+		const float x = point.x;
+		const float z = point.z;
+		if (limit == learned_pings::Limit::allowed && eval.chosenKind >= 0) {
+			point.label = label;
+			SendPingMarker(std::move(point));
+			Event(events::Kind::ping, frame)
+				.Str("ping", kindName)
+				.Str("label", label)
+				.Num("x", x)
+				.Num("z", z);
+		} else if (pingsOn && eval.chosenKind >= 0 && validPoint) {
+			Event(events::Kind::ping_held_back, frame)
+				.Str("ping", kindName)
+				.Str("limit", learned_pings::LimitName(limit))
+				.Num("x", x)
+				.Num("z", z);
+		}
+		events::Event logged = Event(events::Kind::general_ping_eval, frame);
+		logged.Int("moment", stateFrame).Array("probs");
+		for (const float prob : eval.maxProb) {
+			logged.Item(prob);
+		}
+		logged.End().Array("cells");
+		for (const int cell : eval.maxCell) {
+			logged.Item(cell);
+		}
+		logged.End()
+			.Str("ping", kindName)
+			.Int("cell", eval.chosenCell)
+			.Num("p", eval.chosenProb)
+			.Str("limit", learned_pings::LimitName(limit))
+			.Str("label", label)
+			.Num("x", x)
+			.Num("z", z);
+	}
+
+	void SendPingMarker(news::Point point)
+	{
+		float position[3] = {point.x, 0.f, point.z};
+		SAddPointDrawCommand command = {position, point.label.c_str()};
+		Engine()->Engine_handleCommand(Id(), COMMAND_TO_ID_ENGINE, -1, COMMAND_DRAWER_POINT_ADD, &command);
+		if (auto* board = news::Subscribers(allyTeam)) {
+			board->Sent(std::move(point));
+		}
 	}
 
 	void LogModels()
@@ -1409,11 +1628,22 @@ private:
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
 		}
 		std::vector<float> shares;
+		std::vector<float> pingLogits;
+		bool pingsValid = false;
 		std::string error;
-		if (!RunNetwork(inputs, onMap, shares, error)) {
+		if (!RunNetwork(inputs, onMap, shares, pingLogits, pingsValid, error)) {
 			ready = false;
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
 			return;
+		}
+		if (hasPings) {
+			if (pingsValid) {
+				EvaluatePings(frame, stateFrame, onMap, pingLogits);
+			} else {
+				hasPings = false;
+				pingsOn = false;
+				Notice("general_pings_failed", "the army general produced invalid ping logits: pings disabled for this game");
+			}
 		}
 		std::vector<std::array<float, CELLS>> acted(placedClasses);
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
@@ -2099,6 +2329,10 @@ private:
 	int placedClasses = CLASSES;
 	std::vector<int> channelIndex;  // the channels the network reads, among every channel
 	bool wholeGames = false;
+	bool hasPings = false;
+	bool pingsOn = false;
+	learned_pings::Config pingConfig;
+	learned_pings::BotLimiter botPingLimiter;
 	OnnxModel network;
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;

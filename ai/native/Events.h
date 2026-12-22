@@ -118,6 +118,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \
+	KIND(general_ping_eval, "moment probs cells ping cell p limit label x z") \
 	KIND(fight_over, "fight threat threat_kind seconds big tally") \
 	KIND(ping_totals, "pings held_back fights big") \
 	KIND(tech_role, "position x z distance was") \

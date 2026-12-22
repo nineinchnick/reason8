@@ -219,6 +219,7 @@ native_sources=(
 	"$here/ControlSetup.h"
 	"$here/TeamNews.h"
 	"$here/GeneralInputs.h"
+	"$here/GeneralPings.h"
 	"$here/SightMap.h"
 	"$here/TeamSight.h"
 	"$here/RetreatInputs.h"
