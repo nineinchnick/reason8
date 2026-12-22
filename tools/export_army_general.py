@@ -67,6 +67,16 @@ FORMAT = "reason8.army-general/3"
 SYNTHETIC = Path(__file__).resolve().parents[1] / "tests" / "models" / "army_general"
 INPUTS = ("inputs", "on_map")
 OUTPUTS = ("log_shares",)
+OUTPUTS_WITH_PINGS = ("log_shares", "ping_logits")
+PING_LABELS = ("Bot: Need help", "Bot: Enemy weak here", "Bot: Enemy coming")
+DEFAULT_PING_THRESHOLDS = (0.5, 0.65, 0.9)
+DEFAULT_PING_LIMITER = {
+    "bot_cap_20m": 12,
+    "bot_bucket_cap": 3,
+    "bot_refill_frames": 100 * general.SECOND,
+    "team_bucket_cap": 6,
+    "team_refill_frames": 15 * general.SECOND,
+}
 #: The horizon the library plays: the one the stop rule judged (60 s).
 PLAYED_HORIZON = 2
 #: ONNX Runtime must give PyTorch's log-shares within this much, relative to values above one.
@@ -81,8 +91,13 @@ class Exported(nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
-        return self.model.forward_read(inputs, on_map)[0]
+    def forward(
+        self, inputs: torch.Tensor, on_map: torch.Tensor
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        placed, _, ping_logits = self.model.forward_read_all(inputs, on_map)
+        if self.model.pings:
+            return placed, ping_logits
+        return placed
 
 
 def main():
@@ -109,6 +124,13 @@ def main():
         type=Path,
         help="the examples PACKED was made of, for the start rule of a pack without its record",
     )
+    parser.add_argument(
+        "--ping-thresholds",
+        type=float,
+        nargs=len(general.PING_KINDS),
+        default=list(DEFAULT_PING_THRESHOLDS),
+        help="per-head firing probabilities for need_help, enemy_weak, enemy_coming",
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     torch.set_num_threads(4)
@@ -119,6 +141,7 @@ def main():
         unit_classes=args.unit_classes,
         games=args.games,
         policy=args.policy,
+        ping_thresholds=tuple(args.ping_thresholds),
     )
     if args.retreat:
         carry_retreat(args.out, args.retreat)
@@ -148,6 +171,7 @@ def export(
     policy: Path | None = None,
     unit_classes: Path | None = None,
     games: Path | None = None,
+    ping_thresholds: tuple[float, ...] = DEFAULT_PING_THRESHOLDS,
 ) -> None:
     saved = torch.load(run / "model.pt", map_location="cpu")
     settings = saved["settings"]
@@ -158,6 +182,7 @@ def export(
         placed_classes=settings.get("placed_classes", len(general.CLASSES)),
         channels=channels,
         births=settings.get("births", 0) > 0,
+        pings=settings.get("pings", 0) > 0,
     )
     model.load_state_dict(saved["state"])
     heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))
@@ -189,6 +214,8 @@ def export(
             channels,
             whole_games=trained_on_whole_games(settings),
             starts=starts,
+            pings=model.pings,
+            ping_thresholds=ping_thresholds,
         ),
         "general": {
             **write_network(out, model, cases),
@@ -244,6 +271,8 @@ def base_manifest(
     *,
     whole_games: bool = True,
     starts: str | None = None,
+    pings: bool = False,
+    ping_thresholds: tuple[float, ...] = DEFAULT_PING_THRESHOLDS,
 ) -> dict:
     """The manifest's layout: the classes, the channels the network reads in its order
     (cells, then the map's, then the moment's), the settings. A network trained on whole
@@ -255,6 +284,14 @@ def base_manifest(
         if name in channels
     ):
         raise ValueError("The network's channels are not in the order cells, map, moment")
+    if pings and (
+        len(ping_thresholds) != len(general.PING_KINDS)
+        or any(
+            not (0.5 <= threshold < 1.0 and 0.5 <= float(np.float32(threshold)) < 1.0)
+            for threshold in ping_thresholds
+        )
+    ):
+        raise ValueError("Ping thresholds must have one value in [0.5, 1.0) per ping kind")
     return {
         "format": FORMAT,
         # a general without the key reads the script's starts, the rule it trained on
@@ -267,6 +304,18 @@ def base_manifest(
         "settings": {**SETTINGS, "last_frame": None if whole_games else SETTINGS["last_frame"]},
         "knowledge": KNOWLEDGE_SETTINGS,
         "moment_kinds": list(MOMENT_KINDS),
+        **(
+            {
+                "pings": {
+                    "kinds": list(general.PING_KINDS),
+                    "labels": list(PING_LABELS),
+                    "thresholds": [float(t) for t in ping_thresholds],
+                    **DEFAULT_PING_LIMITER,
+                }
+            }
+            if pings
+            else {}
+        ),
         "channels": {
             "cells": [name for name in general.CELL_CHANNELS if name in channels],
             "static": [name for name in general.STATIC if name in channels],
@@ -277,31 +326,40 @@ def base_manifest(
 
 def write_network(directory: Path, model: general.General, cases: list[dict]) -> dict:
     module = Exported(model).eval()
+    outputs = OUTPUTS_WITH_PINGS if model.pings else OUTPUTS
     sample = tuple(torch.from_numpy(cases[0][name]) for name in INPUTS)
     export_onnx(
         module,
         sample,
         directory / "general.onnx",
         list(INPUTS),
-        list(OUTPUTS),
+        list(outputs),
         {"inputs": {0: "batch"}, "on_map": {0: "batch"}},
     )
     vectors = []
     for case in cases:
         with torch.no_grad():
-            log_shares = module(*(torch.from_numpy(case[name]) for name in INPUTS)).numpy()
+            found = module(*(torch.from_numpy(case[name]) for name in INPUTS))
+        if model.pings:
+            log_shares, ping_logits = (part.numpy() for part in found)
+            validate_ping_logits(ping_logits, case["on_map"])
+        else:
+            log_shares, ping_logits = found.numpy(), None
         validate_predictions(log_shares, case["on_map"])
         # cells off the map are -inf, which JSON cannot hold: written as missing
         log_shares = np.where(np.isfinite(log_shares), log_shares, np.nan)
-        vectors.append(
+        entry = (
             {"inputs": as_tensor(case["inputs"].astype(np.float32))}
             | {"on_map": as_tensor(case["on_map"])}
             | {"log_shares": as_tensor(log_shares)}
         )
+        if ping_logits is not None:
+            entry["ping_logits"] = as_tensor(ping_logits.astype(np.float32))
+        vectors.append(entry)
     (directory / "vectors.json").write_text(
         json.dumps({"general": vectors}, separators=(",", ":")) + "\n"
     )
-    return {"file": "general.onnx", "inputs": list(INPUTS), "outputs": list(OUTPUTS)}
+    return {"file": "general.onnx", "inputs": list(INPUTS), "outputs": list(outputs)}
 
 
 def write_tables(
@@ -405,19 +463,32 @@ def check(directory: Path) -> dict:
             raise ValueError(f"{entry['file']}: SHA-256 differs from the manifest")
     vectors = json.loads((directory / "vectors.json").read_text())
     network = evaluator(directory / manifest["general"]["file"])
+    has_pings = "ping_logits" in manifest["general"]["outputs"]
     worst = 0.0
     for case in vectors["general"]:
-        (log_shares,) = network.run(
+        raw_outputs = network.run(
             None, {"inputs": tensor(case["inputs"]), "on_map": tensor(case["on_map"])}
         )
+        log_shares = raw_outputs[0]
         expected = tensor(case["log_shares"])
         classes = tuple(manifest["classes"])
         if classes != general.PLACED_CLASSES[: len(classes)] or log_shares.shape[1] != len(classes):
             raise ValueError("general: classes do not match the output")
-        on_map = validate_predictions(log_shares, tensor(case["on_map"]))
+        on_map_tensor = tensor(case["on_map"])
+        on_map = validate_predictions(log_shares, on_map_tensor)
         if not np.isfinite(expected[on_map]).all() or not np.isnan(expected[~on_map]).all():
             raise ValueError("general: invalid reference shares")
         worst = max(worst, difference(log_shares[on_map], expected[on_map]))
+        if has_pings:
+            ping_logits = raw_outputs[1]
+            expected_pings = tensor(case["ping_logits"])
+            ping_kinds = tuple(manifest["pings"]["kinds"])
+            if ping_kinds != general.PING_KINDS or ping_logits.shape[1] != len(ping_kinds):
+                raise ValueError("general: ping kinds do not match the output")
+            ping_mask = validate_ping_logits(ping_logits, on_map_tensor)
+            if not np.isfinite(expected_pings[ping_mask]).all():
+                raise ValueError("general: invalid reference ping logits")
+            worst = max(worst, difference(ping_logits[ping_mask], expected_pings[ping_mask]))
     return {"general": require(worst, "general", TOLERANCE)}
 
 
@@ -430,17 +501,25 @@ def validate_predictions(log_shares: np.ndarray, on_map: np.ndarray) -> np.ndarr
     return mask
 
 
+def validate_ping_logits(ping_logits: np.ndarray, on_map: np.ndarray) -> np.ndarray:
+    mask = np.broadcast_to(on_map[:, None, :], ping_logits.shape)
+    if not np.isfinite(ping_logits[mask]).all():
+        raise ValueError("general: non-finite ping logit on the map")
+    return mask
+
+
 def write_synthetic(
     directory: Path = SYNTHETIC,
     seed: int = 378,
     *,
     placed_classes: int = len(general.PLACED_CLASSES),
+    pings: bool = True,
 ) -> None:
     """A small random network with random inputs, for the library's tests."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     directory.mkdir(parents=True, exist_ok=True)
-    model = general.General(width=4, blocks=1, placed_classes=placed_classes).eval()
+    model = general.General(width=4, blocks=1, placed_classes=placed_classes, pings=pings).eval()
     for parameter in model.parameters():
         nn.init.normal_(parameter, std=0.2)
     cases = []
@@ -450,7 +529,7 @@ def write_synthetic(
         on_map.reshape(batch, general.SIDE, general.SIDE)[:, :8, :10] = True
         cases.append({"inputs": inputs.astype(np.float32), "on_map": on_map})
     manifest = {
-        **base_manifest(model.placed_classes, starts="map_spots"),
+        **base_manifest(model.placed_classes, starts="map_spots", pings=pings),
         "general": write_network(directory, model, cases),
     }
     (directory / "unit_classes.json").write_text(
