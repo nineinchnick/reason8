@@ -43,6 +43,7 @@ from reason8.paths import REPO_ROOT, data_dir
 
 NATIVE_DIR = REPO_ROOT / "ai" / "native"
 BUILD_SCRIPT = NATIVE_DIR / "build.sh"
+ENGINE_PINS = NATIVE_DIR / "engine.sh"
 MANIFEST_NAME = "reason8_library.json"
 LINUX = "linux"
 WINDOWS = "windows"
@@ -79,11 +80,11 @@ def engine_platform(engine_dir: Path) -> str:
 
 def script_defaults(script: str | None = None) -> tuple[str, str]:
     """(engine tag, its commit) that build.sh builds when given no tag."""
-    text = script if script is not None else BUILD_SCRIPT.read_text(encoding="utf-8")
+    text = script if script is not None else ENGINE_PINS.read_text(encoding="utf-8")
     tag = re.search(r"^default_tag=(\S+)$", text, re.M)
     commit = re.search(r"^default_commit=([0-9a-f]{40})$", text, re.M)
     if not tag or not commit:
-        raise SystemExit(f"{BUILD_SCRIPT} has no default_tag or default_commit")
+        raise SystemExit(f"{ENGINE_PINS} has no default_tag or default_commit")
     return tag.group(1), commit.group(1)
 
 

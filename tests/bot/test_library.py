@@ -52,7 +52,7 @@ def test_sources_hash_is_the_one_build_sh_writes(tmp_path):
 
 
 def test_sources_hash_ignores_test_files(tmp_path):
-    for name in ("Budget.h", "Governor.cpp", "build.sh", "test_budget.cpp", "test.sh"):
+    for name in ("Budget.h", "Governor.cpp", "build.sh", "engine.sh", "test_budget.cpp", "test.sh"):
         (tmp_path / name).write_text("initial")
     initial_hash = library.sources_sha256(tmp_path)
 
@@ -65,7 +65,7 @@ def test_sources_hash_ignores_test_files(tmp_path):
     (tmp_path / "test.sh").write_text("edited test runner")
     assert library.sources_sha256(tmp_path) == initial_hash
 
-    for production_name in ("Budget.h", "Governor.cpp", "build.sh"):
+    for production_name in ("Budget.h", "Governor.cpp", "build.sh", "engine.sh"):
         before = library.sources_sha256(tmp_path)
         (tmp_path / production_name).write_text(f"edited {production_name}")
         assert library.sources_sha256(tmp_path) != before
@@ -350,8 +350,9 @@ def test_runtime_library_is_checked_when_listed(tmp_path):
 
 def test_build_sh_knows_the_libraries_of_both_platforms():
     script = library.BUILD_SCRIPT.read_text(encoding="utf-8")
+    pins = library.ENGINE_PINS.read_text(encoding="utf-8")
     for platform_name, name in library.LIBRARY_NAMES.items():
         assert f"library_name={name}" in script
         assert f"runtime_library_name={library.RUNTIME_LIBRARY_NAMES[platform_name]}" in script
     # the image is pinned by digest, not by a tag that can move
-    assert "recoil-build-amd64-windows@sha256:" in script
+    assert "recoil-build-amd64-windows@sha256:" in pins

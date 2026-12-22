@@ -440,7 +440,7 @@ anchor and a cell around it.
 
 Read at
 [`f4a6ca3`](https://github.com/rlcevg/CircuitAI/tree/f4a6ca3ae096631894e194cfa9b4e8e53f4fb78c),
-the commit the pinned engine tag uses (`ai/native/build.sh`). Zero-K's AI is
+the commit the pinned engine tag uses (`ai/native/engine.sh`). Zero-K's AI is
 built from the same codebase; its branch was not read separately.
 
 Choosing a job (`CBuilderManager::MakeBuilderTask`)
