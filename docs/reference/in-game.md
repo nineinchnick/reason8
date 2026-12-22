@@ -1308,7 +1308,8 @@ military manager, scouts and Fleas included, but not the commander, builders,
 factories or static weapons. They go into one task of BARb's player-controlled
 type, which BARb's managers skip when they reconsider tasks and its military
 manager's watchdog skips when it looks for idle units. The army model's
-answers to threats are off in this mode; the pings to the team are not.
+answers to threats are off in these modes; team pings run only under
+`army_control=general` with a ping-enabled general.
 
 - **When a unit is taken.** BARb gives a finished unit its idle task, and the
   idle task gives it a fighting one 20 frames later at the earliest. The
@@ -1533,70 +1534,53 @@ ambiguities.
 
 ### Pinging the team
 
-Each bot marks its big fights on the map for its allies
-([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)), with the
-army model on or off; the AI option `team_pings` off turns it off. The rule,
-its thresholds and the limits are in `ai/native/TeamPings.h`, the game's side
-in `ai/native/ArmyAnswers.cpp`; why these numbers is in
-[`team-pings.md`](../research/team-pings.md).
-
-Fights
-: The events of a threat of [Answering threats](#answering-threats) at one
-  place: an event joins the threat's fight that has an event within 1,000 of
-  it and is not over, or begins another. A threat goes on while events of its
-  kind come within a minute, anywhere on the map; a fight is over 30 s after
-  its latest event (however long it lasted), and a later event of the threat
-  there begins another. What the team knows of it: every 5 s, the enemy army
-  in sight within 1,200 of its latest event and the bot's own army within
-  1,000 (the most enemy seen, and the own army then); the value of the bot's
-  finished units the enemy destroyed within 1,000 of any of its events, and
-  how many were structures; the value of enemy units destroyed there while in
-  its sight or radar, of a type it knew then: the type the engine gave it, or
-  a structure's once seen ([the army's memory](#answering-threats)). A loss
-  counts for every fight it lies in. Without the army model the unit classes
-  come from the engine's unit defs (commander, builders, factories, defences
-  and other structures; every other mobile unit is army, scouts by a category
-  named with "scout", weapons that only aim or show a range left out).
+When `army_control=general` runs a general exported with learned ping heads,
+each bot marks predicted tactical situations on the map for its allies
+([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)); the AI
+option `team_pings=off` turns markers off, and there are no pings when the
+general does not hold the army. Evaluation and rate limiting live in
+`ai/native/GeneralPings.h`, live emission and event logging in
+`ai/native/GeneralController.cpp`, and host-visibility checks in
+`ai/native/TeamPings.h` (`PingHost`).
 
 When it pings
-: "Bot: Need help", checked every 5 s while the fight goes on (its latest
-  event at most 10 s old): the enemy in sight now at least twice the own army
-  near it, at least 500 lost there, and the fight on course to be big (3,000
-  metal of enemy army in sight now) or big (the most enemy seen, the value
-  lost and the enemy's value lost add up to 5,000 metal) with the bot losing
-  more there than the enemy. "Bot: Held here" when a big fight is over and the
-  enemy lost at least 1,500 and twice what the bot lost; "Bot: Lost here" when
-  it lost at least 2,500 and twice what it saw the enemy lose. The marker goes
-  at the fight's latest event.
+: At each decision moment of the general (every 30 s and at events), the ONNX
+  model outputs per-cell `ping_logits` over the 12 x 12 grid for three kinds:
+  `need_help` ("Bot: Need help"), `enemy_weak` ("Bot: Enemy weak here"), and
+  `enemy_coming` ("Bot: Enemy coming"). On-map logits pass through sigmoid; a
+  kind qualifies when its peak on-map cell reaches the manifest's threshold
+  (at least 0.50; calibrated defaults `0.50`, `0.65`, `0.90`). When multiple
+  kinds qualify, the kind with the largest margin above its threshold is
+  selected, placed at that cell's centre on the map.
 
 Limits
-: At most one "Need help" and one closing ping a fight; 30 s between two pings
-  of a bot, but for how a fight ended after the bot asked for help with it;
-  two pings in any minute of game time for an ally team; no ping of the same
-  sort (help, or how a fight ended) within 1,500 map units and 2 minutes of a
-  teammate's; none before 2:00. The bots of an ally team in one process share
-  these (the first wins); bots in other processes do not see each other's
-  pings. A "Need help" held back is tried again every 5 s while the fight
-  qualifies; a closing ping held back is dropped.
+: Each bot is limited by a rolling 20-minute cap (default 12 pings) and an
+  exact integer frame-credit burst bucket (default capacity 3, refilling 1
+  every 100 s). Bots of the same ally team in one process share a team burst
+  bucket (default capacity 6, refilling 1 every 15 s). Limiter parameters and
+  thresholds are read from `manifest.json`. There is no 2:00 start delay and
+  no spatial repeat guard.
 
 Who sees them
 : The engine sends an AI's marker as its host's, the player who runs it (in
   the start script, `Host` of the AI's section): it shows under that player's
   name, to that player's allies, and to spectators only when the host
-  spectates. The bot reads its host from the start script at the start and
-  pings only when the host plays on its ally team or spectates; when the host
-  plays for the enemy, or the script does not say, it does not ping. In the
-  evaluation's games the host spectates: the markers are in the replay, and
+  spectates. The bot reads its host from the start script at startup and pings
+  only when the host plays on its ally team or spectates; when the host plays
+  for the enemy, or the script does not say, it does not ping. In headless
+  evaluation games the host spectates, so markers appear in the replay and
   only spectators would see them.
 
 What it logs
 : With the prefix `Reason8 pings: team <id>:`, whether it pings and who sees
-  the markers; every fight when it is over, with what the team knew of it;
-  every ping, and every ping the rule wanted and a limit held back, with the
-  limit; the totals when the AI is released. `reason8 bot check` counts them
+  the markers (`pings_state`). In the event file, every decision moment of a
+  ping-enabled general writes `general_ping_eval` with all three heads' peak
+  probabilities, canonical cells, chosen kind, and limiter outcome; emitted
+  markers also write `ping` and limiter rejections write `ping_held_back`
+  ([`event-file.md`](event-file.md)). `reason8 bot check` summarizes them
   (`reason8/bot/team_pings.py`): pings by kind, per game minute and in the
-  busiest minute, the pings held back by kind and by limit, and the fights
-  over and big; a team that pinged with the option off is an error.
+  busiest minute, and pings held back by kind and limit; a team that pinged
+  with the option off is an error.
 
 ### Sharing second-tier builders
 

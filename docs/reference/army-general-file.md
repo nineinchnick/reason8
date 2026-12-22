@@ -35,6 +35,14 @@ learned. The
 [training recipe](../research/learned-retreat.md#train-with-the-same-games-and-settings)
 uses the same unit definitions for placement and retreat.
 
+A format 3 general trained with `--pings` exports a second ONNX output
+`ping_logits` of shape `(batch, 3, 144)` alongside `log_shares`, includes
+`ping_logits` in `vectors.json`, and adds a `pings` object to `manifest.json`
+listing `kinds`, `labels`, per-kind `thresholds` (each in `[0.5, 1.0)`),
+`bot_cap_20m`, `bot_bucket_cap`, `bot_refill_frames`, `team_bucket_cap`, and
+`team_refill_frames`. Models exported without `--pings` omit both the output
+and the `pings` manifest key.
+
 ## Format 4
 
 The network that decides the player's orders to the army
