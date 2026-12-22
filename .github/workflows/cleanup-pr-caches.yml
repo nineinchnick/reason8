@@ -1,0 +1,21 @@
+name: Clean up PR caches
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete caches for closed pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: >-
+          gh cache delete --repo "$GITHUB_REPOSITORY"
+          --all --ref "$BRANCH" --succeed-on-no-caches
