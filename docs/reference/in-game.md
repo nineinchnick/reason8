@@ -1485,6 +1485,45 @@ retreat can start. Use `general_retreat=off` to play without retreat,
 including with a general-only export. See the
 [training commands and evidence](../research/learned-retreat.md).
 
+### Receiving allied points on a trusted host
+
+Use this temporary relay only in a controlled game. **Every Lua widget on the
+host must be trusted.** Recoil 2026.09.03 gives local drawings and network
+points the same `MapDrawCmd` callback. A local-only point can name another
+player. Any local widget can also send an unauthenticated message to the AI.
+Disable widgets that draw private plans or local markers. Public lobbies do
+not supply this widget and cannot guarantee these conditions.
+
+1. Install the matching native library and select `army_control=general`.
+2. On the machine running the AI, copy
+   [reason8_markers.lua](../../ai/lua/reason8_markers.lua) into
+   `LuaUI/Widgets/`. Allow user widgets and enable **Reason8 markers** before
+   or during play. Use the standard `Reason8` AI name and one AI per team.
+3. From an allied team, mark a point with an empty label and another with
+   `Need help`. With `event_file=on`, check the first two counts in `events`
+   of the next `general_minute` event (ordinary points and requests for help).
+
+The widget forwards only points the host sees from active players. It targets
+one local Reason8 team in the sender's ally team. The library checks the
+player's team and alliance again, rejects spectators and keeps the public
+world coordinates and receipt frame on the shared board. The general ignores
+its own team's points. A word starting with `need` or `help` marks a request
+for help. Other labels and empty labels have the same ordinary meaning. The
+relay sends no orders, task choices, lines or erasures.
+
+After a reload, the widget registers again. If the host resigns, switches
+sides or disables the widget, the old board resumes direct sharing.
+
+When the host plays on the same side, the board waits for the public echo of
+each local ping. Recoil sends it under the host's player ID. The oldest
+pending point with the same integer coordinates and label supplies the
+original team. An identical host point in flight can take that attribution. If
+the host misses the echo, the general misses the point. Without the widget,
+local bots still share their points directly. A spectator host also uses that
+direct path for its own bots because Recoil marks their echoes as spectator
+drawings. Only an engine event with sender and echo identity can remove these
+ambiguities.
+
 ### Pinging the team
 
 Each bot marks its big fights on the map for its allies

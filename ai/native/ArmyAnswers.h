@@ -78,6 +78,7 @@ void StartArmy(circuit::CCircuitAI* circuit, ArmyWorld* world);
 
 /* Called on every frame of an AI, after the governor and the next orders. */
 void ArmyUpdate(int skirmishAIId, int frame);
+void ArmyMarker(int skirmishAIId, const char* message);
 
 /* The enemies the team of the AI remembers at `stateFrame`, the frame before `frame`
  * (EnemyMemory::At), less `friendly`: the team's and its allies' units, among them

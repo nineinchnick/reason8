@@ -32,11 +32,13 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +85,64 @@
+@@ -77,6 +85,66 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
 +		reason8::GovernorUnitEvent(skirmishAIId, topic, data);  // Reason8: before new orders
++		if (topic == EVENT_LUA_MESSAGE)
++			reason8::ArmyMarker(skirmishAIId, static_cast<const SLuaMessageEvent*>(data)->inData);
 +		if (topic == EVENT_UPDATE) {  // Reason8: send held commands first; the model's economy
 +			reason8::UpdateGovernor(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
 +			reason8::NextOrderUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);

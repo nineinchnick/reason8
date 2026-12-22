@@ -18,6 +18,7 @@
 #include "ArmyState.h"
 #include "GeneralInputs.h"
 #include "SightMap.h"
+#include "TeamNews.h"
 #include "OnnxModel.h"
 #include "Sha256.h"
 
@@ -36,6 +37,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using reason8::OnnxModel;
@@ -105,6 +107,135 @@ bool SameNames(const Json::Value& given, const std::array<const char*, N>& expec
 	return true;
 }
 
+struct MarkerEngine {
+	int frame = 2378;
+
+	int Game_getPlayerTeam(int, int player) const
+	{
+		switch (player) {
+			case 0: return 8;
+			case 1: return 13;
+			case 2: return 15;
+			default: return -1;  // spectator or invalid
+		}
+	}
+	int Game_getTeamAllyTeam(int, int team) const { return team == 15 ? 1 : 0; }
+	int Game_getMyAllyTeam(int) const { return 0; }
+	int Game_getCurrentFrame(int) const { return frame; }
+	int Map_getWidth(int) const { return 768; }
+	int Map_getHeight(int) const { return 1280; }
+};
+
+void TestMarkers()
+{
+	reason8::news::Board board;
+	const MarkerEngine engine;
+	for (const auto message : {"R8POINT1 2 1 2 help", "R8POINT1 3 1 2 help", "R8POINT1 1 nan 2 ",
+			 "R8POINT1 1 inf 0 ", "R8POINT1 1 0 -inf ", "R8POINT1 -1 0 0 ", "R8POINT1 256 0 0 ",
+			 "R8POINT1 1 6144 0 ", "R8POINT1 1 0 -1 ", "R8POINT1 1 20", "plan 1 2 3"}) {
+		board.Receive(engine, 0, message);
+	}
+	EXPECT(board.Next() == 0);
+	for (const auto message : {"R8RELAY1 2", "R8RELAY1 3", "R8RELAY1 0 extra", "R8RELAY1 0 "}) {
+		reason8::news::Board direct;
+		direct.Receive(engine, 0, message);
+		direct.Sent({.team = 9, .frame = 2375, .x = 0, .z = 0, .label = ""});
+		EXPECT(direct.pings.size() == 1);
+	}
+	board.Receive(engine, 0, "R8RELAY1 0");
+	board.Sent({.team = 9, .frame = 2376, .x = 3405.5f, .z = 8380.75f, .label = "Bot: Need help"});
+	EXPECT(board.pings.empty());
+	board.Receive(engine, 0, "R8POINT1 1 3405 8380 Bot: Need help");
+	board.Receive(engine, 0, "R8POINT1 0 3405 8380 Bot: Need help");
+	board.Receive(engine, 0, "R8POINT1 0 3405 8380 Bot: Need help");
+	EXPECT(board.pings.size() == 3);
+	EXPECT(board.pings.at(0).team == 13 && board.pings.at(1).team == 9 && board.pings.at(2).team == 8);
+	EXPECT(board.pings.at(1).frame == 2378 && board.pings.at(1).help);
+	board.Receive(engine, 0, "R8POINT1 1 1.25 2.5 ");
+	EXPECT(!board.pings.back().help && board.pings.back().x == 1.25f && board.pings.back().z == 2.5f);
+	board.Receive(engine, 0, "R8POINT1 1 1 2 unhelpful");
+	EXPECT(!board.pings.back().help);
+	board.Receive(engine, 0, "R8POINT1 1 1 2 I NEED air");
+	EXPECT(board.pings.back().help);
+	board.Receive(engine, 0, "R8RELAY1 off");
+	board.Sent({.team = 9, .frame = 2380, .x = 1.25f, .z = 2.5f, .label = ""});
+	EXPECT(board.pings.back().frame == 2380 && board.pings.back().x == 1.f && board.pings.back().z == 2.f);
+}
+
+void TestMarkerEchoes()
+{
+	const MarkerEngine engine{.frame = reason8::news::KEPT_FRAMES + 2};
+	reason8::news::Board board;
+	board.Receive(engine, 0, "R8RELAY1 0");
+	reason8::news::Point point{.team = 7, .frame = 0, .x = -42, .z = 10400, .label = "help"};
+	EXPECT(point.ClampToMap(engine.Map_getWidth(0), engine.Map_getHeight(0)));
+	EXPECT(point.x == 0 && point.z == 10239);
+	board.Sent(point);
+	for (int team : {9, 10}) {
+		point.team = team;
+		point.frame = reason8::news::KEPT_FRAMES + 1;
+		board.Sent(point);
+	}
+	for (int team : {9, 10, 8}) {
+		board.Receive(engine, 0, "R8POINT1 0 0 10239 help");
+		EXPECT(board.pings.back().team == team);
+	}
+	point.x = 7000;
+	point.z = -3;
+	EXPECT(point.ClampToMap(engine.Map_getWidth(0), engine.Map_getHeight(0)));
+	EXPECT(point.x == 6143 && point.z == 0);
+	point.x = std::numeric_limits<float>::infinity();
+	EXPECT(!point.ClampToMap(engine.Map_getWidth(0), engine.Map_getHeight(0)));
+	point.x = 1;
+	point.z = std::numeric_limits<float>::quiet_NaN();
+	EXPECT(!point.ClampToMap(engine.Map_getWidth(0), engine.Map_getHeight(0)));
+}
+
+void TestMarkerDecisions(OnnxModel& network, const std::vector<int>& channels)
+{
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 1, 5000.f, 9000.f}};
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
+	std::vector<std::uint8_t> onMap(CELLS);
+	for (int cell = 0; cell < CELLS; ++cell) {
+		onMap[cell] = layout.OnMap(cell);
+	}
+	std::mt19937 random(200);
+	std::vector<ArmyUnit> army;
+	for (int id = 0; id < 12; ++id) {
+		army.push_back({id, float(random() % 6144), float(random() % 10240), 100.f, 0});
+	}
+	const auto decide = [&](const reason8::news::Ping& ping) {
+		View view;
+		view.frame = view.timeFrame = 2379;
+		const int kind = ping.help ? HELP : PING;
+		MomentClock clock;
+		clock.Heard(MomentKindOf(kind), ping.frame, view.frame);
+		EXPECT(clock.Due(view.frame, view.tick, view.kinds));
+		view.happenings.push_back({ping.frame, kind, ping.x, ping.z});
+		const Grid inputs = Selected(Inputs(view, layout, map), channels);
+		std::vector<std::vector<float>> outputs;
+		std::string error;
+		const auto count = static_cast<std::int64_t>(channels.size());
+		EXPECT(network.Run({OnnxModel::Tensor("inputs", inputs, {1, count, SIDE, SIDE}),
+							   OnnxModel::Bools("on_map", onMap, {1, CELLS})},
+			{"log_shares"}, outputs, error));
+		const auto shares = Shares(outputs.at(0).data() + CELLS, map);
+		const auto orders = Assign(army, std::span(&shares, 1), {}, layout);
+		EXPECT(orders.size() == army.size());
+		return std::make_tuple(inputs, outputs, orders);
+	};
+	for (const char* label : {"", "Need help"}) {
+		reason8::news::Board direct, relayed;
+		direct.Sent({.team = 13, .frame = 2378, .x = 3405, .z = 8380, .label = label});
+		relayed.Receive(MarkerEngine{}, 0, std::string("R8POINT1 1 3405 8380 ") + label);
+		const auto& point = relayed.pings.at(0);
+		EXPECT(point.team == 13 && point.frame == 2378 && point.x == 3405 && point.z == 8380);
+		EXPECT(point.help == (label[0] != '\0'));
+		EXPECT(decide(direct.pings.at(0)) == decide(point));
+	}
+}
+
 void TestExport(const std::string& folder)
 {
 	Json::Value manifest, vectors;
@@ -137,6 +268,7 @@ void TestExport(const std::string& folder)
 		Fail("cannot load the general: " + error);
 		return;
 	}
+	TestMarkerDecisions(network, channels);
 	const double tolerance = manifest["vectors"]["tolerance"].asDouble();
 	double worst = 0.;
 	double slowest = 0.;
@@ -1435,6 +1567,8 @@ int main(int argc, char** argv)
 	TestMirroredStart();
 	TestStarts();
 	TestStartSpots();
+	TestMarkers();
+	TestMarkerEchoes();
 	TestInputs();
 	TestKnowledge();
 	TestMapWeaponReach();

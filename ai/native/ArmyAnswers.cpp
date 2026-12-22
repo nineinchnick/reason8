@@ -1100,8 +1100,13 @@ private:
 	{
 		FightTally& tally = fight.tally;
 		const int known = std::max(fight.KnownAt(frame), 1);
-		const float x = fight.xs[known - 1];
-		const float z = fight.zs[known - 1];
+		news::Point point{.team = circuit->GetTeamId(), .frame = frame,
+			.x = fight.xs[known - 1], .z = fight.zs[known - 1], .label = pings::LABELS[kind]};
+		if (!point.ClampToMap(Engine()->Map_getWidth(Id()), Engine()->Map_getHeight(Id()))) {
+			return;
+		}
+		const float x = point.x;
+		const float z = point.z;
 		int limit = pings::ALLOWED;
 		if (frame < pings::FIRST_PING) {
 			limit = pings::TOO_EARLY;
@@ -1131,13 +1136,7 @@ private:
 		SAddPointDrawCommand command = {position, pings::LABELS[kind]};
 		Engine()->Engine_handleCommand(Id(), COMMAND_TO_ID_ENGINE, -1, COMMAND_DRAWER_POINT_ADD, &command);
 		if (auto* board = news::Subscribers(allyTeam)) {
-			news::Ping told;
-			told.team = circuit->GetTeamId();
-			told.frame = frame;
-			told.x = x;
-			told.z = z;
-			told.help = kind == pings::NEED_HELP;
-			board->Post(told);
+			board->Sent(std::move(point));
 		}
 		++pingTotals.pinged[kind];
 		events::Event event = Event(events::Kind::ping, frame);
@@ -2200,6 +2199,17 @@ void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 	StartArmyControl(circuit);
 	StartGeneralController(circuit);
 	armies[circuit->GetSkirmishAIId()] = std::make_unique<ArmyAnswers>(circuit, world);
+}
+
+void ArmyMarker(int skirmishAIId, const char* message)
+{
+	const auto* engine = EngineCallback(skirmishAIId);
+	if (!engine || !message) {
+		return;
+	}
+	if (auto* board = news::Subscribers(engine->Game_getMyAllyTeam(skirmishAIId))) {
+		board->Receive(*engine, skirmishAIId, message);
+	}
 }
 
 void ArmyUpdate(int skirmishAIId, int frame)
