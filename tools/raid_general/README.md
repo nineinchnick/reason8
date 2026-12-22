@@ -74,8 +74,12 @@ shows a player adding a second unit to an existing raid.
   decision. Each entry describes one frame, in chronological order. Supply
   `joined` and `destroyed` lists of life keys, and `completed` or
   `changed_objective` when supported. Include the initial members in the first
-  entry. The first supported ending counts. Ties and unknown endings stay
-  unscored. These events never enter the network.
+  entry. Only mark `uncompensated_loss` when the attempt ended with a poor
+  trade and no offsetting achievement. If sight or distraction could change
+  the verdict, leave it open. The first supported ending counts. Conflicting
+  and unknown endings stay unscored. Record losing most of the group
+  separately. Even the last scout can destroy the objective as it dies. These
+  events never enter the network.
 
 ## Comparison
 

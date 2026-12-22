@@ -14,6 +14,7 @@ class Review:
     state: Opportunity
     answer: Assignment | None
     ending: str | None
+    majority_lost: bool = False
 
     def __post_init__(self):
         self.state.check(self.answer)
@@ -64,10 +65,12 @@ def reviews(split, rows):
         state = Opportunity(
             view=view, current=_assignment(row["current"]), other_jobs=frozenset(row["other_jobs"])
         )
+        result = outcome(row["events"]) if "events" in row else None
         yield Review(
             state=state,
             answer=_assignment(row["answer"]),
-            ending=(outcome(row["events"]) or "unscored") if "events" in row else None,
+            ending=(result.ending or "unscored") if result else None,
+            majority_lost=result.majority_lost if result else False,
         )
     if indexed:
         raise ValueError(f"Missing decisions: {list(indexed)}")
@@ -80,6 +83,7 @@ def score(reviews, choices):
         state.check(choice)
         if review.ending is not None:
             counts[f"ending_{review.ending}"] += 1
+            counts["majority_lost"] += int(review.majority_lost)
         if not state.eligible:
             counts["no_ready_scout"] += 1
             continue

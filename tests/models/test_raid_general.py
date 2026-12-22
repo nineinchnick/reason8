@@ -4,7 +4,14 @@ import pytest
 import torch
 
 from reason8.army import general
-from tools.raid_general.choices import Assignment, Objective, Opportunity, RaidGeneral, outcome
+from tools.raid_general.choices import (
+    Assignment,
+    Objective,
+    Opportunity,
+    RaidGeneral,
+    Result,
+    outcome,
+)
 from tools.raid_general.comparison import Review, compare, score
 from tools.raid_general.observations import Observation
 
@@ -63,11 +70,16 @@ def test_no_future_reinforcements_or_reused_ids():
 
 def test_outcome_stops_at_first_evidence_and_counts_each_member_once():
     half = [{"joined": ["a", "b", "a"]}, {"destroyed": ["b"]}]
-    assert outcome(half) is None
-    assert outcome([*half, {"completed": True}, {"destroyed": ["a"]}]) == "succeeded"
-    assert outcome([*half, {"changed_objective": True}]) == "aborted"
-    assert outcome([*half, {"joined": ["c"]}, {"destroyed": ["c"]}]) == "failed"
-    assert outcome([*half, {"destroyed": ["a"], "completed": True}]) is None
+    assert outcome(half) == Result(None, False)
+    assert outcome([*half, {"completed": True}, {"destroyed": ["a"]}]) == Result("succeeded", False)
+    assert outcome([*half, {"changed_objective": True}]) == Result("aborted", False)
+    losses = [*half, {"joined": ["c"]}, {"destroyed": ["c"]}]
+    assert outcome(losses) == Result(None, True)
+    assert outcome([*losses, {"uncompensated_loss": True}]) == Result("failed", True)
+    assert outcome([*half, {"destroyed": ["a"], "completed": True}]) == Result("succeeded", True)
+    assert outcome([*half, {"completed": True, "changed_objective": True}]) == Result(None, False)
+    with pytest.raises(ValueError, match="Loss before joining"):
+        outcome([{"destroyed": ["a"]}])
 
 
 def test_area_and_roster_are_legal_after_mirroring():
@@ -152,7 +164,7 @@ def test_review_does_not_count_each_waypoint_as_an_ending(monkeypatch):
         frame=60,
         current=assignment,
         answer=None,
-        events=[{"joined": ["15@1"]}, {"completed": True}],
+        events=[{"joined": ["15@1"]}, {"destroyed": ["15@1"], "completed": True}],
     )
 
     def observations(split, rows):
@@ -162,23 +174,20 @@ def test_review_does_not_count_each_waypoint_as_an_ending(monkeypatch):
     monkeypatch.setattr(comparison, "observations", observations)
     reviews = list(comparison.reviews("validation", [first, second]))
     counts = score(reviews, [RAID, None])
-    assert counts["ending_succeeded"] == 1
+    assert counts["ending_succeeded"] == counts["majority_lost"] == 1
     assert "ending_unscored" not in counts
     assert counts["correct"] == 2
 
 
-def test_reinforcement_cannot_retroactively_save_a_failed_mission():
-    assert (
-        outcome(
-            [
-                {"joined": ["a", "b", "c"]},
-                {"destroyed": ["b"]},
-                {"joined": ["d"], "destroyed": ["a"]},
-                {"completed": True},
-            ]
-        )
-        is None
-    )
+def test_reinforcements_can_finish_a_raid_after_most_original_scouts_die():
+    assert outcome(
+        [
+            {"joined": ["a", "b", "c"]},
+            {"destroyed": ["a", "b"]},
+            {"joined": ["d"]},
+            {"completed": True},
+        ]
+    ) == Result("succeeded", True)
 
 
 def test_same_cell_means_keep_for_both_training_and_scoring():

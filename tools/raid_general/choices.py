@@ -86,28 +86,32 @@ class Opportunity:
         return "continue"
 
 
-def outcome(events):
-    """First supported ending. Death and completion in the same frame are ambiguous."""
+@dataclass(frozen=True)
+class Result:
+    ending: str | None
+    majority_lost: bool
+
+
+def outcome(events) -> Result:
+    """Only a review of the whole trade can establish an uncompensated loss."""
     committed, lost = set(), set()
+    majority_lost = False
     for event in events:
-        previous = len(committed)
         committed.update(event.get("joined", ()))
         lost.update(event.get("destroyed", ()))
         if not lost <= committed:
             raise ValueError("Loss before joining the mission")
-        # Reinforcement and the decisive death can share a recorded frame.
-        if previous and previous < 2 * len(lost) <= len(committed):
-            return None
+        majority_lost |= 2 * len(lost) > len(committed)
         endings = []
         if event.get("completed"):
             endings.append("succeeded")
         if event.get("changed_objective"):
             endings.append("aborted")
-        if 2 * len(lost) > len(committed):
+        if event.get("uncompensated_loss"):
             endings.append("failed")
         if endings:
-            return endings[0] if len(endings) == 1 else None
-    return None
+            return Result(endings[0] if len(endings) == 1 else None, majority_lost)
+    return Result(None, majority_lost)
 
 
 # Keep the standing assignment (wait when idle), release it, or select a
