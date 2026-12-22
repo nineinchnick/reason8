@@ -270,6 +270,9 @@ public:
 		if (officer && stateFrame > 0 && stateFrame % SECOND == 0) {
 			const auto allies = FriendlyUnits();
 			for (const auto& action : officer->Update({frame, allies, ListedEnemies()}, control)) {
+				if (action.replaced) {
+					Resolve(action.unit, &GestureState::replaced);
+				}
 				lastOrder[action.unit] = frame;
 				sentTo.erase(action.unit);
 				if (action.repair) {
@@ -403,6 +406,9 @@ public:
 
 	void OrderSent(int unitId, int frame) override
 	{
+		if (officer && officer->Submitting()) {
+			return;
+		}
 		Resolve(unitId, &GestureState::sentLater);
 		if (officer) {
 			officer->Resolved(unitId, frame, "sent");

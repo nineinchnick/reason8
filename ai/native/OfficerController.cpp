@@ -96,6 +96,7 @@ void OfficerController::Forget(int unit)
 	orders.erase(unit);
 	history.erase(unit);
 	queues.erase(unit);
+	damaged.erase(unit);
 }
 
 // The replay clock advances on any change to the rounded queue, including
@@ -138,6 +139,10 @@ void OfficerController::ObserveQueues(int frame, const ArmyControl& control)
 
 void OfficerController::Damaged(const UnitDamage& hit)
 {
+	if (hit.damage <= 0) {
+		return;
+	}
+	damaged.insert(hit.unitId);
 	const Type& type = types[engine->Unit_getDef(ai, hit.unitId)];
 	damage.commanderDamage += type.commander ? hit.damage : 0;
 	damage.factoryDamage += type.factory ? hit.damage : 0;
@@ -159,9 +164,6 @@ void OfficerController::Resolved(int unit, int frame, const char* outcome)
 	if (std::strcmp(outcome, "sent") != 0) {
 		found->second.tactical = false;
 	}
-	if (found->second.releaseOnDispatch && std::strcmp(outcome, "sent") == 0) {
-		orders.erase(found);
-	}
 }
 
 std::vector<OfficerController::Dispatch> OfficerController::Update(const Frame& frame, ArmyControl& control)
@@ -173,20 +175,22 @@ std::vector<OfficerController::Dispatch> OfficerController::Update(const Frame& 
 	std::erase_if(orders, [&](const auto& item) { return !control.Units().contains(item.first); });
 	// Keep the preceding second even for the first observation after assignment.
 	for (int unit : control.Units()) {
-		if ((!Owns(unit) || orders.at(unit).frame == frame.number || GovernorHolds(ai, unit))
+		if (!Owns(unit)
 			&& types[engine->Unit_getDef(ai, unit)].fighter) {
 			Member(unit, frame.number);
 		}
 	}
 	for (const auto& [unit, order] : orders) {
-		if (order.frame == frame.number || GovernorHolds(ai, unit)) {
-			continue;
-		}
 		groups[{order.frame, order.task.cellX, order.task.cellZ}].push_back(unit);
 	}
+	Batches batches;
 	for (const auto& [key, ids] : groups) {
-		Run(ids, frame, control, sent);
+		Run(ids, frame, batches);
 	}
+	for (const auto& [key, gesture] : batches) {
+		Send(gesture, std::get<0>(key), frame, control, sent);
+	}
+	damaged.clear();
 	damage = {};
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 	Log("update " + std::to_string(frame.number) + " " + std::to_string(groups.size()) + " "
@@ -217,6 +221,7 @@ void OfficerController::Observe(const Frame& frame)
 		}
 	}
 	std::set<int> sightNow, radarNow;
+	std::map<int, std::set<int>> current;
 	for (int unit : frame.enemies) {
 		const int tile = TileOf(Position(unit));
 		if (!InSight(engine, ai, unit)) {
@@ -234,9 +239,22 @@ void OfficerController::Observe(const Frame& frame)
 		if (!type.moves || engine->Unit_isBeingBuilt(ai, unit)) {
 			continue;
 		}
+		current[tile].insert(unit);
 		tiles[tile].hostile += type.metal;
 		tiles[tile].reach = std::max(tiles[tile].reach, type.range);
 	}
+	changedTiles.clear();
+	for (const auto& [tile, ids] : current) {
+		if (!threats.contains(tile) || threats.at(tile) != ids) {
+			changedTiles.insert(tile);
+		}
+	}
+	for (const auto& [tile, ids] : threats) {
+		if (!current.contains(tile)) {
+			changedTiles.insert(tile);
+		}
+	}
+	threats.swap(current);
 	visible.swap(sightNow);
 	blips.swap(radarNow);
 }
@@ -292,19 +310,28 @@ OfficerMember OfficerController::Member(int unit, int frame)
 	return member;
 }
 
-void OfficerController::Run(const std::vector<int>& ids, const Frame& frame, ArmyControl& control,
-	std::vector<Dispatch>& sent)
+void OfficerController::Run(const std::vector<int>& ids, const Frame& frame, Batches& batches)
 {
 	const Order& order = orders.at(ids.front());
 	auto task = order.task;
-	task.ageFrames = frame.number - 1 - order.frame;
+	task.ageFrames = std::max(0, frame.number - 1 - order.frame);
 	task.commanderDamage = damage.commanderDamage;
 	task.factoryDamage = damage.factoryDamage;
 	task.extractorDamage = damage.extractorDamage;
 	std::vector<OfficerMember> members;
 	members.reserve(ids.size());
+	bool changed = changedTiles.contains(task.cellX + 64 * task.cellZ);
 	for (int unit : ids) {
-		members.push_back(Member(unit, frame.number));
+		auto member = Member(unit, frame.number);
+		const int pending = orders.at(unit).pending;
+		if (pending >= 0) {
+			member.governorDelayFrames = frame.number - pending;
+		}
+		changed |= damaged.contains(unit) || changedTiles.contains(TileOf(member.position));
+		members.push_back(member);
+	}
+	if (!changed) {
+		return;
 	}
 	auto inputs = OfficerInputs::Pack(task, members);
 	OfficerPrediction prediction;
@@ -341,7 +368,9 @@ void OfficerController::Run(const std::vector<int>& ids, const Frame& frame, Arm
 	}
 	if (timing == OfficerTiming::Yield) {
 		for (int unit : ids) {
-			orders.erase(unit);
+			if (!GovernorHolds(ai, unit)) {
+				orders.erase(unit);
+			}
 		}
 		return;
 	}
@@ -353,7 +382,7 @@ void OfficerController::Run(const std::vector<int>& ids, const Frame& frame, Arm
 	gesture.queued = prediction.shift > 0;
 	for (std::size_t i = 0; i < ids.size(); ++i) {
 		const auto& member = prediction.members[i];
-		if (member.selection > 0) {
+		if (member.selection > 0 && !(gesture.queued && GovernorHolds(ai, ids[i]))) {
 			gesture.orders.push_back({ids[i], member.destination.x, member.destination.z});
 		}
 	}
@@ -366,21 +395,34 @@ void OfficerController::Run(const std::vector<int>& ids, const Frame& frame, Arm
 				+ " " + std::to_string(request.x) + " " + std::to_string(request.z));
 		}
 	}
+	auto& batch = batches[{timing, gesture.command, gesture.queued}];
+	batch.command = gesture.command;
+	batch.queued = gesture.queued;
+	batch.orders.insert(batch.orders.end(), gesture.orders.begin(), gesture.orders.end());
+}
+
+void OfficerController::Send(const Gesture& gesture, OfficerTiming timing, const Frame& frame,
+	ArmyControl& control, std::vector<Dispatch>& sent)
+{
+	// A synchronous send callback belongs to the replacement, not the held order.
+	submitting = true;
 	const auto accepted = control.Give(gesture);
+	submitting = false;
 	for (const auto& action : accepted) {
 		const bool pending = GovernorHolds(ai, action.unitId);
 		auto& active = orders.at(action.unitId);
+		const bool replaced = active.pending >= 0;
+		if (replaced) {
+			Log("replaced " + std::to_string(frame.number) + " " + std::to_string(action.unitId)
+				+ " " + std::to_string(active.pending));
+		}
 		active.pending = pending ? frame.number : -1;
-		active.releaseOnDispatch = timing == OfficerTiming::Resume;
-		active.tactical = true;
-		const bool repair = command == OfficerCommand::Move && engine->Unit_getHealth(ai, action.unitId)
+		active.tactical = timing != OfficerTiming::Resume;
+		const bool repair = gesture.command == Gesture::Command::MOVE && engine->Unit_getHealth(ai, action.unitId)
 			< engine->Unit_getMaxHealth(ai, action.unitId);
-		sent.push_back({action.unitId, repair});
+		sent.push_back({action.unitId, repair, replaced});
 		Log("given " + std::to_string(frame.number) + " " + std::to_string(action.unitId) + " "
 			+ std::to_string(action.x) + " " + std::to_string(action.z) + " " + std::to_string(pending));
-		if (timing == OfficerTiming::Resume && !pending) {
-			orders.erase(action.unitId);
-		}
 	}
 	if (accepted.size() != gesture.orders.size()) {
 		Log("rejected " + std::to_string(gesture.orders.size() - accepted.size()));

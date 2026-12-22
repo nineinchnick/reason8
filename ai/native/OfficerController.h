@@ -9,6 +9,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 struct SSkirmishAICallback;
@@ -25,11 +26,13 @@ public:
 	struct Dispatch {
 		int unit;
 		bool repair;
+		bool replaced;
 	};
 
 	bool Load(int id, const std::string& folder, std::string& error);
 	bool Owns(int unit) const { return orders.contains(unit); }
 	bool Committed(int unit) const;
+	bool Submitting() const { return submitting; }
 	void Assign(int unit, int frame, const OfficerAssignment& task);
 	void Forget(int unit);
 	void ObserveQueues(int frame, const ArmyControl& control);
@@ -55,7 +58,6 @@ private:
 		int frame;
 		OfficerAssignment task;
 		int pending = -1;
-		bool releaseOnDispatch = false;
 		bool tactical = false;
 	};
 	struct Tile {
@@ -71,7 +73,10 @@ private:
 
 	void Observe(const Frame& frame);
 	OfficerMember Member(int unit, int frame);
-	void Run(const std::vector<int>& ids, const Frame& frame, ArmyControl& control, std::vector<Dispatch>& sent);
+	using Batches = std::map<std::tuple<OfficerTiming, Gesture::Command, bool>, Gesture>;
+	void Run(const std::vector<int>& ids, const Frame& frame, Batches& batches);
+	void Send(const Gesture& gesture, OfficerTiming timing, const Frame& frame,
+		ArmyControl& control, std::vector<Dispatch>& sent);
 	OfficerPoint Position(int unit) const;
 	int Ground(OfficerPoint point) const;
 	void Log(const std::string& message) const;
@@ -93,6 +98,10 @@ private:
 	std::map<int, int> seen, radar;
 	std::set<int> visible, blips;
 	std::vector<Crew> crews;
+	std::set<int> damaged;
+	std::map<int, std::set<int>> threats;
+	std::set<int> changedTiles;
+	bool submitting = false;
 	OfficerAssignment damage;
 };
 
