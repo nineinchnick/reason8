@@ -17,7 +17,7 @@ from reason8.army.officer_data import SQL
 from reason8.army.officer_samples import read_replay
 
 
-def run(bundle: Path, mode: str, device="cpu", seed=0):
+def run(bundle: Path, mode: str, device="cpu", seed=0, *, width=64, epochs=3, save_each=False):
     start = monotonic()
     torch.manual_seed(seed)
     randomizer = random.Random(seed)
@@ -34,16 +34,15 @@ def run(bundle: Path, mode: str, device="cpu", seed=0):
         return check(files, games)
     maps = {game["map"] for game in games.values()}
     terrain = {name: dict(np.load(bundle / f"{name}.npz")) for name in maps}
-    model = Officer().to(device)
+    model = Officer(width).to(device)
     params = sum(p.numel() for p in model.parameters())
     print(
         json.dumps(
             dict(
                 parameters=params,
                 seed=seed,
-                width=64,
-                other_sizes_tried=False,
-                other_durations_tried=False,
+                width=width,
+                epochs=epochs,
             )
         ),
         flush=True,
@@ -53,7 +52,7 @@ def run(bundle: Path, mode: str, device="cpu", seed=0):
         model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True))
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
     previous = {}
-    for epoch in range(1, 4 if mode == "train" else 2):
+    for epoch in range(1, epochs + 1 if mode == "train" else 2):
         metrics = {}
         progress = defaultdict(Counter)
         for split, paths in files.items():
@@ -150,6 +149,8 @@ def run(bundle: Path, mode: str, device="cpu", seed=0):
         )
         if mode == "train":
             torch.save(model.state_dict(), checkpoint)
+            if save_each:
+                torch.save(model.state_dict(), bundle / f"officer-{width}-{epoch}.pt")
     return result
 
 
@@ -224,7 +225,12 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=("check", "dry", "train", "evaluate"))
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--width", type=int, default=64)
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--save-each", action="store_true")
     args = parser.parse_args()
+    if args.width < 1 or args.epochs < 1:
+        parser.error("Width and epochs must be positive")
     if args.mode == "dry" and args.device != "cpu":
         parser.error("The dry run is CPU only")
     if not run(**vars(args)):
