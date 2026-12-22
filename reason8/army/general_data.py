@@ -98,6 +98,15 @@ KNOWLEDGE_FILES = (
 BIRTH_FILES = ("09_births.sql",)
 #: What the player answered at each moment (`10_answers.sql`), over ``queue_ends``.
 ANSWER_FILES = ("10_answers.sql",)
+#: When each learned team ping would come true (`11_ping_targets.sql`).
+PING_FILES = ("11_ping_targets.sql",)
+#: Settings of `PING_FILES`.
+PING_SETTINGS = {
+    "ping_frames": 60 * SECOND,
+    "ping_metal": 1000,
+    "ping_reach": 1000,
+    "weak_share": 0.5,
+}
 #: The player's step and its answers: every 5 s, the human-like floor of our design.
 STEP_FRAMES = 5 * SECOND
 #: Settings of the steps and answers; the exported general reads none of them, so they
