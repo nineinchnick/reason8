@@ -92,9 +92,12 @@ win. This prevents a single long raid from deciding the result.
 Require no drop in unit F1, route or target recall, exposed gesture F1 or the
 number of fully matched Shift appends. Require zero outside recipients and no
 larger absolute error in actions per minute. Missing routes, direct attacks,
-exposed actions or Shift appends block a pass. On failure stop before fitting
-the general. On success review the per-game differences before testing launch
-decisions. This cannot establish survival in play.
+exposed actions or Shift appends block a pass. Before training, the comparison
+scans the validation games for those orders. If any kind is missing or at most
+half the games contain supported orders, it stops and reports the gap. On
+failure stop before fitting the general. On success review the per-game
+differences before testing launch decisions. This cannot establish survival in
+play.
 
 **Budget.** Start with at most 20,000 frames across reviewed stretches, up to
 15 minutes on three CPU threads, 6 GB RAM and no GPU. This allows about 7 ms

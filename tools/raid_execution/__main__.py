@@ -14,7 +14,7 @@ from reason8.army.network import weights
 from reason8.openings.dataset import split_of
 from tools.raid_execution.data import Assignment, read_game
 from tools.raid_execution.model import MAX_GESTURES, Execution
-from tools.raid_execution.score import Evaluation, passes
+from tools.raid_execution.score import Evaluation, count, missing_evidence, passes
 
 FRAME_BUDGET = 20_000
 EPOCHS = 3
@@ -106,6 +106,7 @@ def compare(groups):
         raise ValueError("Expected separate training and validation games")
     if sum(split_of(m) == "validation" for m in groups) < 2:
         raise ValueError("Expected at least two validation games to check for repeated gains")
+    _check_validation(groups)
     models = {}
     optimizers = {}
     for name in ("without", "assigned"):
@@ -157,6 +158,30 @@ def compare(groups):
         scores=results,
         games=per_game,
     )
+
+
+def _check_validation(groups):
+    # Check one game at a time to keep dense openings within the memory budget.
+    totals = Counter()
+    active = 0
+    games = 0
+    for match, group in groups.items():
+        if split_of(match) != "validation":
+            continue
+        games += 1
+        game = Counter()
+        for example in read_game(group):
+            if not example.excluded:
+                game.update(count(example, ()))
+        if not game["frames"]:
+            raise ValueError(f"No supported frames in {match}")
+        active += int(game["actions"] > 0)
+        totals.update(game)
+    missing = missing_evidence(totals)
+    if 2 * active <= games:
+        missing.append(f"orders in a majority of games ({active}/{games})")
+    if missing:
+        raise ValueError(f"Training skipped. Validation lacks {', '.join(missing)}")
 
 
 def _fit(model, optimizer, rows):

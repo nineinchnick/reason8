@@ -153,6 +153,16 @@ def report(totals: Counter, *, steering=False):
     )
 
 
+def missing_evidence(totals):
+    required = {
+        "routes": "route orders",
+        "attacks": "direct attacks",
+        "exposed_actions": "orders within visible defence range",
+        "queue": "queued waypoints",
+    }
+    return [name for key, name in required.items() if not totals.get(key)]
+
+
 def passes(assigned, baseline, *, games):
     paired = games["assigned"]
     if len(paired) < 2 or paired.keys() != games["without"].keys():
@@ -166,7 +176,7 @@ def passes(assigned, baseline, *, games):
     if 2 * wins <= len(paired):
         return False
     metrics = ("unit_f1", "route_recall", "target_recall", "exposed_f1")
-    if any(not assigned.get(key) for key in ("routes", "attacks", "exposed_actions", "queue")):
+    if missing_evidence(assigned):
         return False
     return (
         assigned["outsiders"] == baseline["outsiders"] == 0

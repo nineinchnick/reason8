@@ -379,6 +379,19 @@ def test_comparison_requires_dense_reviewed_separate_games(scene):
         experiment.compare({1: [a], 13: [replace(a, match=13)]})
 
 
+def test_moves_alone_stop_comparison_before_reading_training_examples(monkeypatch, scene):
+    def fixtures(group):
+        assert group[0].match != 1
+        if group[0].match == 13:
+            return [label(scene, [packet(1, [4], [300, 0, 490])])]
+        return [label(scene, [])]
+
+    monkeypatch.setattr(experiment, "read_game", fixtures)
+    groups = {m: [replace(scene.assignment, match=m)] for m in (1, 13, 16)}
+    with pytest.raises(ValueError, match="direct attacks, queued waypoints, orders in a majority"):
+        experiment.compare(groups)
+
+
 def test_paired_fit_and_free_decode_on_invented_games(monkeypatch, scene):
     def fixtures(group):
         return [
