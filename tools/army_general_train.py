@@ -13,11 +13,13 @@ where new units are sent at birth too, with that weight in the loss.
 import argparse
 import hashlib
 import json
+import math
 import time
 from pathlib import Path
 
 import polars as pl
 import torch
+import torch.nn.functional as F
 
 from reason8 import paths
 from reason8.army import general
@@ -78,6 +80,14 @@ def main(argv=None):
     )
     fitting.add_argument(
         "--births", type=float, default=0.0, help="weight of where units are sent at birth"
+    )
+    fitting.add_argument(
+        "--pings", type=float, default=0.0, help="weight of learned team ping predictions"
+    )
+    fitting.add_argument(
+        "--cpu-inputs",
+        action="store_true",
+        help="keep training split sparse cell inputs in CPU RAM instead of GPU VRAM",
     )
     fitting.add_argument(
         "--late-share",
@@ -241,15 +251,23 @@ def start_rule(folders) -> str:
 
 def training_arguments(arguments) -> dict:
     """The arguments of `fit` that decide what it trains: all but where it keeps its
-    checkpoint, which a resumed job can find in another folder."""
+    checkpoint or host-memory placement, which a resumed job can change."""
     return {
         name: str(value) if isinstance(value, Path) else value
         for name, value in sorted(vars(arguments).items())
-        if name not in ("checkpoint", "command")
+        if name not in ("checkpoint", "command", "cpu_inputs")
     }
 
 
 def fit(arguments) -> None:
+    if not math.isfinite(arguments.births) or arguments.births < 0:
+        raise ValueError(f"--births must be finite and >= 0, got {arguments.births}")
+    if not math.isfinite(arguments.pings) or arguments.pings < 0:
+        raise ValueError(f"--pings must be finite and >= 0, got {arguments.pings}")
+    if arguments.pings > 0 and not (arguments.hide < 1.0 and arguments.home < 1.0):
+        raise ValueError(
+            "--pings > 0 requires --hide < 1 and --home < 1 so unmasked examples exist"
+        )
     manifest = arguments.packed / "pack.json"
     if (
         not manifest.is_file()
@@ -260,7 +278,10 @@ def fit(arguments) -> None:
     pack_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
     torch.manual_seed(arguments.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    train = general.OnDevice(general.Packed.load(arguments.packed / "train"), device)
+    sparse_device = torch.device("cpu") if arguments.cpu_inputs else None
+    train = general.OnDevice(
+        general.Packed.load(arguments.packed / "train"), device, sparse_device=sparse_device
+    )
     heldout = general.OnDevice(general.Packed.load(arguments.packed / "heldout"), device)
     placed_classes = train.class_metal.shape[1]
     if heldout.class_metal.shape[1] != placed_classes:
@@ -276,6 +297,7 @@ def fit(arguments) -> None:
         placed_classes=placed_classes,
         channels=channels,
         births=arguments.births > 0,
+        pings=arguments.pings > 0,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     train_pool = train.within(arguments.last_minute)
@@ -331,12 +353,14 @@ def fit(arguments) -> None:
     for check in range(first_check, checks):
         started = time.monotonic()
         model.train()
-        total, count = 0.0, 0
+        total, count, ping_batches = 0.0, 0, 0
         for _ in range(steps * (check + 1) // checks - steps * check // checks):
             moments = next(batches)
             hidden = torch.rand(len(moments), device=device) < arguments.hide
             home = torch.rand(len(moments), device=device) < arguments.home
             unheaded = torch.rand(len(moments), device=device) < arguments.hide_heading
+            if arguments.pings > 0 and ((~hidden) & (~home)).any():
+                ping_batches += 1
             loss = _loss(
                 model,
                 train,
@@ -345,6 +369,7 @@ def fit(arguments) -> None:
                 home,
                 arguments.emd,
                 arguments.births,
+                arguments.pings,
                 unheaded=unheaded,
             )
             optimizer.zero_grad()
@@ -354,6 +379,8 @@ def fit(arguments) -> None:
             weight = int((train.class_metal[moments] > 0).sum().item())
             total += loss.item() * weight
             count += weight
+        if arguments.pings > 0 and ping_batches == 0:
+            raise RuntimeError("No unmasked (~hidden & ~home) examples trained the ping heads")
         model.eval()
         record = {
             "epoch": check + 1,
@@ -369,6 +396,16 @@ def fit(arguments) -> None:
                 for name, hide in (("visible", False), ("hidden", True))
             },
             **_sample_distances(model, heldout, heldout_pool),
+            **(
+                {
+                    "train_ping_bce": _mean_ping_loss(
+                        model, train, train_pool, limit=len(heldout_pool)
+                    ),
+                    "heldout_ping_bce": _mean_ping_loss(model, heldout, heldout_pool),
+                }
+                if arguments.pings > 0
+                else {}
+            ),
             "seconds": time.monotonic() - started,
         }
         history.append(record)
@@ -408,6 +445,7 @@ def fit(arguments) -> None:
         "without": arguments.without,
         "channels": list(channels),
         "births": arguments.births,
+        "pings": arguments.pings,
         "last_minute": arguments.last_minute,
         "train_games": arguments.train_games,
         "late_share": arguments.late_share,
@@ -440,6 +478,7 @@ def load_model(run, device):
         placed_classes=settings.get("placed_classes", len(general.CLASSES)),
         channels=tuple(settings.get("channels", general.CHANNELS)),
         births=settings.get("births", 0) > 0,
+        pings=settings.get("pings", 0) > 0,
     )
     model.load_state_dict(saved["state"])
     return model.to(device).eval(), settings
@@ -453,28 +492,75 @@ def _batches(pool, batch):
             yield order[begin : begin + batch]
 
 
-def _loss(model, data, moments, hidden, home=None, emd=0.0, births=0.0, *, unheaded=None):
+def _loss(
+    model,
+    data,
+    moments,
+    hidden,
+    home=None,
+    emd=0.0,
+    births=0.0,
+    pings=0.0,
+    *,
+    unheaded=None,
+):
     """Cross-entropy of each class's predicted shares against where its metal stood,
     summed over the horizons, averaged over the classes the player had at the moments;
     with `emd`, that weight of the earth mover's distance (in cells) instead. Each class
     counts the same, so that the small ones are learned too. With `births`, that weight
     of the cross-entropy of where each class's new units are sent, averaged over the
-    classes born in the minute after the moments. Where `unheaded`, the example is shown
-    without where the player's army is heading."""
+    classes born in the minute after the moments. With `pings`, that weight of the
+    per-cell binary cross-entropy of `PING_KINDS` summed over heads on unmasked
+    (`~hidden & ~home`) moments. Where `unheaded`, the example is shown without where
+    the player's army is heading."""
     inputs = data.inputs(moments, hidden, home)
     if unheaded is not None:
         # the player's queues are a hint the network must not lean on: without them in
         # part of the examples it learns to place the army from the rest as well
         inputs[:, general.CHANNELS.index("own_heading")] *= (~unheaded)[:, None, None]
-    predicted, sent = model.forward_births(inputs, data.on_map(moments))
-    placement = _placement_loss(data, moments, predicted, emd)
-    if not births:
-        return placement
-    born = data.birth_metal[moments] > 0
-    if not born.any():
-        return placement
-    actual = data.birth_targets(moments)[born]
-    return placement + births * -(actual * sent[born].clamp_min(-1e4)).sum(1).mean()
+    on_map = data.on_map(moments)
+    predicted, sent, ping_logits = model.forward_all(inputs, on_map)
+    loss = _placement_loss(data, moments, predicted, emd)
+    if births > 0:
+        born = data.birth_metal[moments] > 0
+        if born.any():
+            actual = data.birth_targets(moments)[born]
+            loss = loss + births * -(actual * sent[born].clamp_min(-1e4)).sum(1).mean()
+    if pings > 0:
+        clean = torch.ones(len(moments), dtype=torch.bool, device=on_map.device)
+        if hidden is not None:
+            clean &= ~hidden
+        if home is not None:
+            clean &= ~home
+        if clean.any():
+            targets = data.ping_targets(moments[clean])
+            bce = F.binary_cross_entropy_with_logits(ping_logits[clean], targets, reduction="none")
+            mask = on_map[clean][:, None, :].float()
+            per_head = (bce * mask).sum(dim=(0, 2)) / mask.sum(dim=(0, 2)).clamp_min(1.0)
+            loss = loss + pings * per_head.sum()
+    return loss
+
+
+@torch.no_grad()
+def _mean_ping_loss(model, data, pool, limit=None, batch=2048):
+    moments = pool
+    if limit is not None and limit < len(pool):
+        generator = torch.Generator(device="cpu").manual_seed(0)
+        moments = pool[torch.randperm(len(pool), generator=generator)[:limit].to(data.device)]
+    total = torch.zeros(len(general.PING_KINDS), dtype=torch.float64, device=data.device)
+    cells = 0.0
+    for begin in range(0, len(moments), batch):
+        chunk = moments[begin : begin + batch]
+        hidden = torch.zeros(len(chunk), dtype=torch.bool, device=data.device)
+        on_map = data.on_map(chunk)
+        _, _, ping_logits = model.forward_all(data.inputs(chunk, hidden), on_map)
+        targets = data.ping_targets(chunk)
+        bce = F.binary_cross_entropy_with_logits(ping_logits, targets, reduction="none")
+        mask = on_map[:, None, :].float()
+        total += (bce * mask).sum(dim=(0, 2)).double()
+        cells += float(mask.sum().item())
+    per = (total / max(cells, 1.0)).tolist()
+    return {name: value for name, value in zip(general.PING_KINDS, per, strict=True)}
 
 
 def _placement_loss(data, moments, predicted, emd):

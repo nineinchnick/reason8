@@ -40,6 +40,8 @@ from reason8.army.general_data import (
     KNOWLEDGE_FILES,
     KNOWLEDGE_SETTINGS,
     MOMENT_KINDS,
+    PING_FILES,
+    PING_SETTINGS,
     SETTINGS,
     SQL,
     STEP_FRAMES,
@@ -189,7 +191,7 @@ def extraction_sha256(*, steps: bool = False) -> str:
         ),
         ping_analysis.PINGS_SQL,
         TEAM_PINGS_SQL,
-        *(SQL / name for name in (*FILES, *KNOWLEDGE_FILES, *BIRTH_FILES)),
+        *(SQL / name for name in (*FILES, *KNOWLEDGE_FILES, *BIRTH_FILES, *PING_FILES)),
         *(SQL / name for name in INPUT_FILES),
         # the answers' SQL shapes only step builds: editing it leaves tick builds' recipe as is
         *(SQL / name for name in (ANSWER_FILES if steps else ())),
@@ -432,6 +434,7 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
             **SETTINGS,
             **KNOWLEDGE_SETTINGS,
             **ANSWER_SETTINGS,
+            **PING_SETTINGS,
             "game": game["match_id"],
             "game_end_frame": game["until_frame"],
             "horizons": list(HORIZONS),
@@ -463,13 +466,16 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
             resources=sources.state_file(game["replay"], "resources"),
             submerged=sources.folder / "submerged.parquet",
         )
-        run_files(connection, KNOWLEDGE_FILES + BIRTH_FILES + (ANSWER_FILES if steps else ()))
+        run_files(
+            connection, KNOWLEDGE_FILES + BIRTH_FILES + PING_FILES + (ANSWER_FILES if steps else ())
+        )
 
         def read(query):
             return pl.from_arrow(connection.sql(query).to_arrow_table())
 
         moments = read(
-            "select moment.team, moment.frame, moment.tick, moment.kinds, army.metal, army.units, "
+            "select moment.team, side.ally_team, moment.frame, moment.tick, moment.kinds, "
+            "army.metal, army.units, "
             "list_contains(getvariable('winners')::integer[], side.ally_team) as won "
             "from candidate_moments as moment "
             "join moment_army as army using (team, frame) "
@@ -505,6 +511,9 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
             "knowledge": read("select * from knowledge_cells order by team, frame"),
             "globals": read("select * from knowledge_globals order by team, frame"),
             "births": read("select * from births order by team, frame, finished_frame"),
+            "ping_targets": read(
+                "select * from ping_targets order by name, ally_team, frame, cx, cz"
+            ),
         }
 
 
