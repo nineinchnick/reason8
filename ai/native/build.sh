@@ -19,24 +19,22 @@
 #
 # Everything downloaded is checked before it runs: micromamba and the
 # toolchain packages against the SHA-256 recorded here and in toolchain.lock,
-# the build image against the digest recorded here, the sources against the
-# commits recorded here. A different engine tag needs its commit as the third
-# argument; for Windows, check that windows_image is still the one that
-# engine's release used.
+# the build image against the digest recorded in engine.sh, the sources
+# against the commits recorded in engine.sh. A different engine tag needs its
+# commit as the third argument; for Windows, check that windows_image is still
+# the one that engine's release used.
 #
 # --sources-only stops after downloading and checking the sources (step 2),
 # before any file of ours goes into them: the state to keep in a cache.
 set -euo pipefail
 
+here=$(dirname "$(realpath "$0")")
+# shellcheck source=engine.sh
+source "$here/engine.sh"
+
 micromamba_version=2.10.0-0
 micromamba_package_sha256=9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b
 micromamba_sha256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd
-default_tag=2026.09.03
-default_commit=8688dcc2690a8db4e6624dd516ef5da8cf3c5ec8
-static_libs_commit=25a1f8685b3e60fc09aa111a70a1f6a8c89c8154
-# image_version[amd64-windows] of docker-build-v2/images_versions.sh in the
-# engine at default_tag: the image its release built the Windows engine in
-windows_image=ghcr.io/beyond-all-reason/recoil-build-amd64-windows@sha256:3ba630ac0c181a95dde522c3a4a81df2302914c7c4e6674e6bde0d4f6bf058ef
 
 platform=linux
 sources_only=
@@ -81,7 +79,6 @@ if [ "$tag" = "$default_tag" ]; then
 else
 	commit=${3:?the commit of engine tag $tag}
 fi
-here=$(dirname "$(realpath "$0")")
 jobs=${JOBS:-4}
 mkdir -p "$work_dir"
 cd "$work_dir"
@@ -152,14 +149,12 @@ if [ ! -d recoil ]; then
 	verify_commit recoil.download "$commit"
 	mv recoil.download recoil
 	git -C recoil submodule update -q --init --recursive --depth 1 --jobs 4 \
-		AI/Skirmish/BARb rts/lib/tracy rts/lib/gflags rts/lib/entt rts/lib/cereal \
-		rts/lib/RmlUi rts/lib/lunasvg rts/lib/fastgltf rts/lib/simdjson rts/lib/nowide \
-		rts/lib/fmt rts/lib/mimalloc rts/lib/sse2neon rts/lib/streflop tools/pr-downloader
+		"${engine_submodules[@]}"
 fi
 verify_commit recoil "$commit"
 if [ "$platform" = linux ]; then
 	if [ ! -d spring-static-libs ]; then
-		git clone -q --depth 1 --branch 18.04 \
+		git clone -q --depth 1 --branch "$static_libs_branch" \
 			https://github.com/beyond-all-reason/spring-static-libs.git spring-static-libs.download
 		verify_commit spring-static-libs.download "$static_libs_commit"
 		mv spring-static-libs.download spring-static-libs
