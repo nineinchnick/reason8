@@ -14,6 +14,7 @@
 #include "Governor.h"
 #include "Model.h"
 #include "OnnxModel.h"
+#include "OfficerController.h"
 #include "RetreatInputs.h"
 #include "RetreatOrders.h"
 #include "Sha256.h"
@@ -206,6 +207,17 @@ public:
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
 		learnedOn = learnedOn && ready && LoadRetreat();
+		const char* execution = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "general_officer");
+		if (ready && execution && std::strcmp(execution, "on") == 0) {
+			std::string error;
+			officer.emplace();
+			if (!officer->Load(Id(), Folder() + "/officer", error)) {
+				officer.reset();
+				Notice("officer_unreadable", error);
+			} else {
+				Log("learned officer active");
+			}
+		}
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
 			subscribed = true;
@@ -224,6 +236,9 @@ public:
 			mapFeatures = FeatureIds();
 		}
 		const int stateFrame = frame - 1;  // the moment, as the state export has it
+		if (officer) {
+			officer->ObserveQueues(frame, control);
+		}
 		if (stateFrame >= 0 && IsPositionLineFrame(stateFrame)) {
 			KnowFriends(frame);
 			SamplePositions(stateFrame);
@@ -251,6 +266,16 @@ public:
 		unsigned kinds = 0;
 		if (stateFrame > 0 && moments.Due(stateFrame, tick, kinds)) {
 			Decide(frame, stateFrame, tick, kinds, control);
+		}
+		if (officer && stateFrame > 0 && stateFrame % SECOND == 0) {
+			const auto allies = FriendlyUnits();
+			for (const auto& action : officer->Update({frame, allies, ListedEnemies()}, control)) {
+				lastOrder[action.unit] = frame;
+				sentTo.erase(action.unit);
+				if (action.repair) {
+					RequestRepair(action.unit);
+				}
+			}
 		}
 	}
 
@@ -292,6 +317,9 @@ public:
 				lastOrder.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
 				hits.erase(unitId);
+				if (officer) {
+					officer->Forget(unitId);
+				}
 				if (const int since = retreats.Forget(unitId); since >= 0) {
 					retreatFrames += frame - since;
 					++retreatsLost;
@@ -354,6 +382,9 @@ public:
 	 * out of sight is -1 to the AI; a weapon's hit then counts as the enemy's. */
 	void UnitDamaged(const UnitDamage& damage, int frame) override
 	{
+		if (officer && !damage.paralyzer) {
+			officer->Damaged(damage);
+		}
 		if (!learnedOn || damage.paralyzer || !(damage.damage > 0.f)) {
 			return;
 		}
@@ -370,16 +401,29 @@ public:
 		}
 	}
 
-	void OrderSent(int unitId, int /*frame*/) override { Resolve(unitId, &GestureState::sentLater); }
+	void OrderSent(int unitId, int frame) override
+	{
+		Resolve(unitId, &GestureState::sentLater);
+		if (officer) {
+			officer->Resolved(unitId, frame, "sent");
+		}
+	}
 
 	void OrderRejected(int unitId, int frame) override
 	{
+		if (officer) {
+			officer->Resolved(unitId, frame, "rejected");
+		}
 		Resolve(unitId, &GestureState::gone);
 		RecordFailure(retreats.Failed(unitId, frame), frame);
 	}
 
 	void MoveFailed(int unitId, ArmyControl& control) override
 	{
+		if (officer && officer->Owns(unitId)) {
+			officer->Resolved(unitId, Engine()->Game_getCurrentFrame(Id()), "move_failed");
+			return;
+		}
 		if (!retreats.Contains(unitId)) {
 			return;
 		}
@@ -1422,7 +1466,7 @@ private:
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
 		}
 		std::vector<ArmyUnit> army = Army(control);
-		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
+		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id) || (officer && officer->Owns(unit.id)); });
 		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
 		events::Event decision = Event(events::Kind::general_decision, frame);
 		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
@@ -1691,7 +1735,7 @@ private:
 				unitHits.Second(stateFrame);
 			}
 			unitHits.Forget(stateFrame);
-			if (Retreating(unitId, *unit, frame) || retreats.CoolingDown(unitId, frame) || !unitHits.Hit(stateFrame)) {
+			if ((officer && officer->Owns(unitId)) || Retreating(unitId, *unit, frame) || retreats.CoolingDown(unitId, frame) || !unitHits.Hit(stateFrame)) {
 				continue;
 			}
 			rated.push_back({unitId, defId, healthPercent, unit});
@@ -1910,6 +1954,14 @@ private:
 		decision.Array("orders");
 		for (const Gesture::Order& order : orders) {
 			const int cell = assigned[order.unitId];
+			if (officer) {
+				float x = 0.f, z = 0.f;
+				layout.Centre(cell, x, z);
+				OfficerAssignment task;
+				task.cellX = static_cast<int>(x / OfficerInputs::cellSize);
+				task.cellZ = static_cast<int>(z / OfficerInputs::cellSize);
+				officer->Assign(order.unitId, frame, task);
+			}
 			const auto last = sentTo.find(order.unitId);
 			first += last == sentTo.end();
 			elsewhere += last != sentTo.end() && last->second.cell != cell;
@@ -2146,6 +2198,7 @@ private:
 	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0, retreatsFailed = 0;
 	long long retreatFrames = 0;
 	bool learnedOn = false;
+	std::optional<OfficerController> officer;
 	bool unknownRetreat = false;
 	ArmyTrees retreatTrees;
 	retreat::Cut retreatCut;

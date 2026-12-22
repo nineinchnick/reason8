@@ -230,6 +230,13 @@ local options = {
 		},
 	},
 	{
+		key = 'general_officer',
+		name = 'Experimental officer',
+		desc = 'Use the learned officer for assigned ground groups with army_control=general.\nkey: general_officer',
+		type = 'string',
+		def = 'off',
+	},
+	{
 		key = 'general_retreat',
 		name = 'General\'s retreat',
 		desc = 'With army control by the general: off leaves hit units in the matching, learned sends a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above the cut back to a haven, out of the matching until it is repaired.\nkey: general_retreat',

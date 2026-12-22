@@ -1,15 +1,18 @@
 """Export a single assignment with a dynamic roster for the native officer."""
 
 import argparse
+import hashlib
 import json
 from dataclasses import fields
 from pathlib import Path
 
+import numpy as np
 import onnx
+import pyarrow.parquet as pq
 import torch
 from torch import nn
 
-from reason8.army.officer import CELL, FEATURES, Officer, Prediction, State
+from reason8.army.officer import CELL, COMMANDS, FEATURES, Officer, Prediction, State, Timing
 
 INPUTS = ("units", "center", "goal", "precise")
 OUTPUTS = tuple(field.name for field in fields(Prediction))
@@ -32,11 +35,19 @@ class Assignment(nn.Module):
         return tuple(getattr(prediction, name) for name in OUTPUTS)
 
 
-def export(checkpoint: Path, directory: Path):
+def export(
+    checkpoint: Path,
+    directory: Path,
+    *,
+    bundle: Path | None = None,
+    unit_classes: Path | None = None,
+):
     weights = torch.load(checkpoint, map_location="cpu", weights_only=True)
     model = Officer(width=weights["encode.0.weight"].shape[0])
     model.load_state_dict(weights)
     write_model(model, directory)
+    if bundle is not None and unit_classes is not None:
+        write_observations(directory, bundle, unit_classes)
 
 
 @torch.no_grad()
@@ -57,6 +68,18 @@ def write_model(model: Officer, directory: Path):
     onnx.checker.check_model(proto)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "officer.onnx").write_bytes(proto.SerializeToString())
+    manifest = dict(
+        format="reason8.officer/1",
+        file="officer.onnx",
+        sha256=hashlib.sha256((directory / "officer.onnx").read_bytes()).hexdigest(),
+        width=model.encode[0].out_features,
+        cell=CELL,
+        features=FEATURES,
+        commands=COMMANDS,
+        timing=[kind.name.lower() for kind in Timing],
+        outputs=OUTPUTS,
+    )
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     vectors = []
     for args in examples:
         outputs = graph(*args)
@@ -69,6 +92,29 @@ def write_model(model: Officer, directory: Path):
             }
         )
     (directory / "vectors.json").write_text(json.dumps(vectors, indent=2, allow_nan=False) + "\n")
+
+
+def write_observations(directory: Path, bundle: Path, unit_classes: Path):
+    maps = {}
+    for path in sorted(bundle.glob("*.npz")):
+        with np.load(path) as data:
+            ground = data["ground"]
+            maps[path.stem] = dict(
+                columns=ground.shape[1],
+                rows=ground.shape[0],
+                ground=ground.ravel().tolist(),
+                regions=data["regions"].ravel().tolist(),
+            )
+    units = {
+        row["unit_def"]: row
+        for row in pq.read_table(
+            unit_classes,
+            columns=["unit_def", "class", "metal", "range", "speed", "extractor", "moves"],
+        ).to_pylist()
+    }
+    (directory / "observations.json").write_text(
+        json.dumps(dict(maps=maps, units=units), allow_nan=False) + "\n"
+    )
 
 
 def examples_for_export():
@@ -84,4 +130,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("directory", type=Path)
-    export(**vars(parser.parse_args()))
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--unit-classes", type=Path)
+    args = parser.parse_args()
+    if (args.bundle is None) != (args.unit_classes is None):
+        parser.error("Supply both --bundle and --unit-classes for live play")
+    export(**vars(args))
