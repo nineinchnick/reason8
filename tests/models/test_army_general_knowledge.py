@@ -399,7 +399,7 @@ def build(
     return army_general_data.build_game(sources, record, threads=1, steps=steps)
 
 
-def empty_pings(connection, sources, replay):
+def empty_pings(connection, sources, replay, *, max_frame):
     connection.execute(
         "create temp table pings (team integer, frame integer, x float, z float, help boolean)"
     )

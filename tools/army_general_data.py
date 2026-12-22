@@ -410,9 +410,9 @@ def in_policy(clean: pl.DataFrame, directory: Path) -> pl.DataFrame:
     )
 
 
-def team_pings(connection, sources, replay):
+def team_pings(connection, sources, replay, *, max_frame):
     """Hand-drawn pings of a game with the team that drew them and whether they ask for help."""
-    ping_analysis.load_pings(connection, sources.tables, [replay])
+    ping_analysis.load_pings(connection, sources.tables, [replay], max_frame=max_frame)
     connection.execute("set variable help_words = ?", [list(HELP_WORDS)])
     connection.execute(TEAM_PINGS_SQL.read_text())
 
@@ -428,7 +428,6 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
         ]
         set_numbering(connection, vocabulary, type_class)
         views_sql.table_of(connection, "kinds", sources.kinds)
-        team_pings(connection, sources, game["replay"])
         variables = {
             **sources.variables(),
             **SETTINGS,
@@ -442,6 +441,7 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
         }
         if whole_games:
             variables["last_frame"] = variables["end_frame"] = game["until_frame"]
+        team_pings(connection, sources, game["replay"], max_frame=variables["last_frame"])
         if steps:
             variables["step_frames"] = STEP_FRAMES
         variables["winners"] = winners(sources, game)

@@ -12,7 +12,7 @@ with points as (
         ) as last_click
     from read_parquet(getvariable('drawing_files'))
     where replay in (select unnest(getvariable('ping_replays')))
-        and action = 'point' and frame >= 0 and frame < getvariable('ping_end_frame')
+        and action = 'point' and frame between 0 and getvariable('ping_max_frame')
 ),
 -- Widgets can label a blank click after another click elsewhere. Match the original
 -- position before joining nearby clicks so the delayed label cannot start a new ping.
