@@ -25,6 +25,7 @@ int TileOf(OfficerPoint point)
 bool OfficerController::Load(int id, const std::string& folder, std::string& error) try
 {
 	ai = id;
+	timingDraws.seed(164u + static_cast<unsigned>(id));
 	engine = EngineCallback(ai);
 	const char* logging = engine->SkirmishAI_OptionValues_getValueByKey(ai, "log_inputs");
 	logInputs = logging && std::strcmp(logging, "on") == 0;
@@ -34,7 +35,7 @@ bool OfficerController::Load(int id, const std::string& folder, std::string& err
 		|| !ReadJson(folder + "/observations.json", observations, error)) {
 		return false;
 	}
-	if (manifest["format"] != "reason8.officer/1" || manifest["features"].size() != OfficerInputs::features
+	if (manifest["format"] != "reason8.officer/2" || manifest["features"].size() != OfficerInputs::features
 		|| manifest["cell"].asInt() != OfficerInputs::cellSize || HashOf(path).sha256 != manifest["sha256"].asString()) {
 		error = "officer manifest mismatch in " + folder;
 		return false;
@@ -77,6 +78,12 @@ bool OfficerController::Load(int id, const std::string& folder, std::string& err
 	return false;
 }
 
+bool OfficerController::Committed(int unit) const
+{
+	const auto found = orders.find(unit);
+	return found != orders.end() && (GovernorHolds(ai, unit) || found->second.tactical);
+}
+
 void OfficerController::Assign(int unit, int frame, const OfficerAssignment& task)
 {
 	if (types[engine->Unit_getDef(ai, unit)].fighter) {
@@ -100,6 +107,9 @@ void OfficerController::ObserveQueues(int frame, const ArmyControl& control)
 		commands.clear();
 		std::optional<OfficerPoint> heading;
 		const int count = engine->Unit_getCurrentCommands(ai, unit);
+		if (count == 0 && Owns(unit) && !GovernorHolds(ai, unit)) {
+			orders.at(unit).tactical = false;
+		}
 		for (int index = 0; index < count; ++index) {
 			const int cmd = engine->Unit_CurrentCommand_getId(ai, unit, index);
 			const int size = engine->Unit_CurrentCommand_getParams(ai, unit, index, nullptr, 0);
@@ -146,6 +156,9 @@ void OfficerController::Resolved(int unit, int frame, const char* outcome)
 			+ std::to_string(pending < 0 ? 0 : frame - pending));
 	}
 	pending = -1;
+	if (std::strcmp(outcome, "sent") != 0) {
+		found->second.tactical = false;
+	}
 	if (found->second.releaseOnDispatch && std::strcmp(outcome, "sent") == 0) {
 		orders.erase(found);
 	}
@@ -296,16 +309,20 @@ void OfficerController::Run(const std::vector<int>& ids, const Frame& frame, Arm
 	auto inputs = OfficerInputs::Pack(task, members);
 	OfficerPrediction prediction;
 	std::string error;
-	if (!model.Predict(inputs, prediction, error)) {
+	// Use exactly 24 bits so the logged float stays in [0, 1) on every runtime.
+	const auto bits = timingDraws() >> 8;
+	const float draw = static_cast<float>(bits) * 0x1p-24f;
+	if (!model.Predict(inputs, draw, prediction, error)) {
 		Log("failed " + error);
 		for (int unit : ids) {
 			orders.erase(unit);
 		}
 		return;
 	}
-	const auto timing = static_cast<OfficerTiming>(std::ranges::max_element(prediction.timing) - prediction.timing.begin());
+	const auto timing = prediction.chosen;
 	const auto command = static_cast<OfficerCommand>(std::ranges::max_element(prediction.command) - prediction.command.begin());
 	if (logInputs) {
+		Log("draw " + std::to_string(frame.number) + " " + std::to_string(bits));
 		for (std::size_t i = 0; i < ids.size(); ++i) {
 			std::ostringstream row;
 			row.precision(9);
@@ -355,6 +372,7 @@ void OfficerController::Run(const std::vector<int>& ids, const Frame& frame, Arm
 		auto& active = orders.at(action.unitId);
 		active.pending = pending ? frame.number : -1;
 		active.releaseOnDispatch = timing == OfficerTiming::Resume;
+		active.tactical = true;
 		const bool repair = command == OfficerCommand::Move && engine->Unit_getHealth(ai, action.unitId)
 			< engine->Unit_getMaxHealth(ai, action.unitId);
 		sent.push_back({action.unitId, repair});

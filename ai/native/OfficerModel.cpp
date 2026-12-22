@@ -8,9 +8,9 @@
 namespace reason8 {
 namespace {
 
-const std::vector<std::string> inputNames{"units", "center", "goal", "precise"};
+const std::vector<std::string> inputNames{"units", "center", "goal", "precise", "draw"};
 const std::vector<std::string> outputNames{
-	"timing", "command", "shift", "selection", "offset", "log_scale", "correction", "movement", "damage", "death",
+	"timing", "command", "shift", "selection", "offset", "log_scale", "correction", "movement", "damage", "death", "chosen",
 };
 
 bool Finite(const std::vector<float>& values)
@@ -26,7 +26,9 @@ bool OfficerModel::Load(const std::string& path, std::string& error)
 	if (!candidate.Load(path, error)) {
 		return false;
 	}
-	if (candidate.InputNames() != inputNames || candidate.OutputNames() != outputNames) {
+	const auto inputs = candidate.InputNames();
+	const auto outputs = candidate.OutputNames();
+	if (inputs != inputNames || !std::ranges::is_permutation(outputs, outputNames)) {
 		error = "unexpected officer tensors in " + path;
 		return false;
 	}
@@ -34,8 +36,12 @@ bool OfficerModel::Load(const std::string& path, std::string& error)
 	return true;
 }
 
-bool OfficerModel::Predict(const OfficerInputs& inputs, OfficerPrediction& prediction, std::string& error) const
+bool OfficerModel::Predict(const OfficerInputs& inputs, float draw, OfficerPrediction& prediction, std::string& error) const
 {
+	if (!(draw >= 0.f && draw < 1.f)) {
+		error = "expected a timing draw in [0, 1)";
+		return false;
+	}
 	constexpr float cell = OfficerInputs::cellSize;
 	const auto count = static_cast<std::int64_t>(inputs.units.size() / OfficerInputs::features);
 	const std::vector<float> center{inputs.center.x / cell, inputs.center.z / cell};
@@ -46,11 +52,13 @@ bool OfficerModel::Predict(const OfficerInputs& inputs, OfficerPrediction& predi
 		error = "empty, incomplete or nonfinite officer assignment";
 		return false;
 	}
+	const std::vector<float> sample{draw};
 	const std::vector<OnnxModel::Input> tensors{
 		OnnxModel::Tensor("units", inputs.units, {count, OfficerInputs::features}),
 		OnnxModel::Tensor("center", center, {1, 2}),
 		OnnxModel::Tensor("goal", goal, {1, 2}),
 		OnnxModel::Bools("precise", precise, {1, 1}),
+		OnnxModel::Tensor("draw", sample, {1}),
 	};
 	std::vector<std::vector<float>> outputs;
 	std::vector<std::vector<std::int64_t>> shapes;
@@ -58,13 +66,19 @@ bool OfficerModel::Predict(const OfficerInputs& inputs, OfficerPrediction& predi
 		return false;
 	}
 	const std::vector<std::vector<std::int64_t>> expected{
-		{1, 5}, {1, 4}, {1}, {count}, {1, 2}, {1, 2}, {count, 2}, {count, 2}, {count}, {count},
+		{1, 5}, {1, 4}, {1}, {count}, {1, 2}, {1, 2}, {count, 2}, {count, 2}, {count}, {count}, {1},
 	};
 	if (shapes != expected || !std::ranges::all_of(outputs, Finite)) {
 		error = "invalid officer output shape or nonfinite score";
 		return false;
 	}
 	std::ranges::copy(outputs[0], prediction.timing.begin());
+	const float chosen = outputs.back()[0];
+	if (chosen < 0 || chosen >= prediction.timing.size() || std::floor(chosen) != chosen) {
+		error = "invalid sampled officer timing";
+		return false;
+	}
+	prediction.chosen = static_cast<OfficerTiming>(static_cast<int>(chosen));
 	std::ranges::copy(outputs[1], prediction.command.begin());
 	prediction.shift = outputs[2][0];
 	prediction.destination = {inputs.center.x + outputs[4][0] * cell, inputs.center.z + outputs[4][1] * cell};

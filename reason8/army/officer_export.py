@@ -14,7 +14,7 @@ from torch import nn
 
 from reason8.army.officer import CELL, COMMANDS, FEATURES, Officer, Prediction, State, Timing
 
-INPUTS = ("units", "center", "goal", "precise")
+INPUTS = ("units", "center", "goal", "precise", "draw")
 OUTPUTS = tuple(field.name for field in fields(Prediction))
 
 
@@ -23,7 +23,7 @@ class Assignment(nn.Module):
         super().__init__()
         self.officer = officer
 
-    def forward(self, units, center, goal, precise):
+    def forward(self, units, center, goal, precise, draw):
         state = State(
             units=units,
             center=center,
@@ -31,7 +31,7 @@ class Assignment(nn.Module):
             precise=precise,
             group=torch.zeros_like(units[:, 0], dtype=torch.long),
         )
-        prediction = self.officer(state)
+        prediction = self.officer(state, draw=draw)
         return tuple(getattr(prediction, name) for name in OUTPUTS)
 
 
@@ -62,14 +62,14 @@ def write_model(model: Officer, directory: Path):
         opset_version=18,
         dynamo=True,
         external_data=False,
-        dynamic_shapes=({0: torch.export.Dim("members", min=1)}, None, None, None),
+        dynamic_shapes=({0: torch.export.Dim("members", min=1)}, None, None, None, None),
     )
     proto = program.model_proto
     onnx.checker.check_model(proto)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "officer.onnx").write_bytes(proto.SerializeToString())
     manifest = dict(
-        format="reason8.officer/1",
+        format="reason8.officer/2",
         file="officer.onnx",
         sha256=hashlib.sha256((directory / "officer.onnx").read_bytes()).hexdigest(),
         width=model.encode[0].out_features,
@@ -122,8 +122,14 @@ def examples_for_export():
     units = torch.randn(3, len(FEATURES), generator=generator)
     goal = torch.tensor([[3111.25, 2120.5]]) / CELL
     center = torch.tensor([[1024.0, 1536.0]]) / CELL
-    for roster, precise in ((units, False), (units, True), (units[:1], True)):
-        yield roster, center, goal, torch.tensor([[precise]])
+    for roster, precise, draw in (
+        (units, False, 0.1),
+        (units, True, 0.3),
+        (units[:1], True, 0.5),
+        (units, True, 0.7),
+        (units, True, 0.9),
+    ):
+        yield roster, center, goal, torch.tensor([[precise]]), torch.tensor([draw])
 
 
 if __name__ == "__main__":

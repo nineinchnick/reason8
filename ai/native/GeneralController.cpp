@@ -1466,7 +1466,7 @@ private:
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
 		}
 		std::vector<ArmyUnit> army = Army(control);
-		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id) || (officer && officer->Owns(unit.id)); });
+		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id) || (officer && officer->Committed(unit.id)); });
 		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
 		events::Event decision = Event(events::Kind::general_decision, frame);
 		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
@@ -1933,7 +1933,8 @@ private:
 			}
 			const int cell = found->second;
 			const auto before = assigned.find(unit.id);
-			reassigned += before != assigned.end() && before->second != cell;
+			const bool changed = before != assigned.end() && before->second != cell;
+			reassigned += changed;
 			assigned[unit.id] = cell;
 			const auto last = sentTo.find(unit.id);
 			const Placing placing = PlacingOf(cell, layout.CellOf(ExportPlace(unit.x), ExportPlace(unit.z)), unit.idle,
@@ -1941,6 +1942,9 @@ private:
 			kept += placing == Placing::KEPT;
 			onTheWay += placing == Placing::ON_THE_WAY;
 			if (placing != Placing::ORDER) {
+				if (officer && officer->Owns(unit.id) && changed) {
+					officer->Assign(unit.id, frame, OfficerGoal(cell));
+				}
 				continue;
 			}
 			float x = 0.f, z = 0.f;
@@ -1955,12 +1959,7 @@ private:
 		for (const Gesture::Order& order : orders) {
 			const int cell = assigned[order.unitId];
 			if (officer) {
-				float x = 0.f, z = 0.f;
-				layout.Centre(cell, x, z);
-				OfficerAssignment task;
-				task.cellX = static_cast<int>(x / OfficerInputs::cellSize);
-				task.cellZ = static_cast<int>(z / OfficerInputs::cellSize);
-				officer->Assign(order.unitId, frame, task);
+				officer->Assign(order.unitId, frame, OfficerGoal(cell));
 			}
 			const auto last = sentTo.find(order.unitId);
 			first += last == sentTo.end();
@@ -1999,6 +1998,16 @@ private:
 			counts->sentElsewhere += elsewhere;
 			counts->sentAgain += again;
 		}
+	}
+
+	OfficerAssignment OfficerGoal(int cell) const
+	{
+		float x = 0.f, z = 0.f;
+		layout.Centre(cell, x, z);
+		OfficerAssignment task;
+		task.cellX = static_cast<int>(x / OfficerInputs::cellSize);
+		task.cellZ = static_cast<int>(z / OfficerInputs::cellSize);
+		return task;
 	}
 
 	/* A held order to `unitId` is over: sent, replaced or its unit gone. */

@@ -5,6 +5,7 @@
 #include "OfficerModel.h"
 
 #include <map>
+#include <random>
 #include <set>
 #include <span>
 #include <string>
@@ -28,6 +29,7 @@ public:
 
 	bool Load(int id, const std::string& folder, std::string& error);
 	bool Owns(int unit) const { return orders.contains(unit); }
+	bool Committed(int unit) const;
 	void Assign(int unit, int frame, const OfficerAssignment& task);
 	void Forget(int unit);
 	void ObserveQueues(int frame, const ArmyControl& control);
@@ -54,6 +56,7 @@ private:
 		OfficerAssignment task;
 		int pending = -1;
 		bool releaseOnDispatch = false;
+		bool tactical = false;
 	};
 	struct Tile {
 		OfficerPoint front;
@@ -77,6 +80,7 @@ private:
 	int ai = -1;
 	bool logInputs = false;
 	OfficerModel model;
+	std::mt19937 timingDraws;
 	int columns = 0, rows = 0;
 	std::vector<float> passable;
 	std::vector<int> regions;

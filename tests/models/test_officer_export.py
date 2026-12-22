@@ -33,8 +33,10 @@ def test_dynamic_roster_matches_the_training_network(exported, size, precise):
         precise=torch.tensor([[precise]]),
     )
     with torch.no_grad():
-        expected = model(state)
-    outputs = graph.run(None, {key: getattr(state, key).numpy() for key in INPUTS})
+        draw = torch.tensor([0.75])
+        expected = model(state, draw=draw)
+    inputs = {key: getattr(state, key).numpy() for key in INPUTS if key != "draw"}
+    outputs = graph.run(None, dict(inputs, draw=draw.numpy()))
     for key, actual in zip(OUTPUTS, outputs, strict=True):
         np.testing.assert_allclose(
             actual, getattr(expected, key).numpy(), atol=1e-5, rtol=1e-5, err_msg=key

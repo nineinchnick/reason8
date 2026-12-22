@@ -88,7 +88,7 @@ void TestModel(const std::string& path)
 	OfficerModel model;
 	std::string error;
 	OfficerPrediction result;
-	Require(!model.Predict({}, result, error), "empty roster accepted");
+	Require(!model.Predict({}, 0.f, result, error), "empty roster accepted");
 	Require(!model.Load(path + "/missing.onnx", error), "missing model accepted");
 	Require(model.Load(path + "/officer.onnx", error), error);
 	std::ifstream stream(path + "/vectors.json");
@@ -106,7 +106,11 @@ void TestModel(const std::string& path)
 		inputs.center = {test["center"][0][0].asFloat() * cell, test["center"][0][1].asFloat() * cell};
 		inputs.goal = {test["goal"][0][0].asFloat() * cell, test["goal"][0][1].asFloat() * cell};
 		inputs.precise = test["precise"][0][0].asBool();
-		Require(model.Predict(inputs, result, error), error);
+		const float draw = test["draw"][0].asFloat();
+		Require(!model.Predict(inputs, 1.f, result, error), "upper draw endpoint accepted");
+		Require(!model.Predict(inputs, -0.5f, result, error), "negative draw accepted");
+		Require(model.Predict(inputs, draw, result, error), error);
+		Require(static_cast<int>(result.chosen) == test["chosen"][0].asInt(), "different timing draw");
 		for (unsigned i = 0; i < result.timing.size(); ++i) {
 			Check(result.timing[i], test["timing"][0][i].asFloat());
 		}
@@ -130,9 +134,9 @@ void TestModel(const std::string& path)
 			Check(member.death, test["death"][i].asFloat());
 		}
 		inputs.units.back() = std::numeric_limits<float>::quiet_NaN();
-		Require(!model.Predict(inputs, result, error), "nonfinite features accepted");
+		Require(!model.Predict(inputs, draw, result, error), "nonfinite features accepted");
 		inputs.units.pop_back();
-		Require(!model.Predict(inputs, result, error), "short features accepted");
+		Require(!model.Predict(inputs, draw, result, error), "short features accepted");
 	}
 }
 

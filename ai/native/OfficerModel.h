@@ -16,6 +16,7 @@ enum class OfficerCommand { Move, Fight, Stop, Other };
 
 struct OfficerPrediction {
 	std::array<float, 5> timing{};
+	OfficerTiming chosen = OfficerTiming::Keep;
 	std::array<float, 4> command{};
 	float shift = 0;
 	OfficerPoint destination;
@@ -33,7 +34,7 @@ struct OfficerPrediction {
 class OfficerModel {
 public:
 	bool Load(const std::string& path, std::string& error);
-	bool Predict(const OfficerInputs& inputs, OfficerPrediction& prediction, std::string& error) const;
+	bool Predict(const OfficerInputs& inputs, float draw, OfficerPrediction& prediction, std::string& error) const;
 
 private:
 	OnnxModel graph;
