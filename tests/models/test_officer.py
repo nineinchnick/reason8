@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from reason8.army.officer import CELL, FEATURES, Officer, Timing, losses
+from reason8.army.officer_direction import measure, opportunities, summarize
 from reason8.army.officer_samples import pack
 from reason8.army.officer_train import compare_goals, gate
 
@@ -173,3 +174,34 @@ def test_timing_selects_the_whole_gesture_without_changing_forecasts(rows):
         torch.testing.assert_close(getattr(step, name), getattr(resume, name))
     with pytest.raises(ValueError, match="observed timing"):
         model(state, timing=target.timing, draw=resume.chosen)
+
+
+def test_screen_has_one_opportunity_per_assignment_and_second():
+    frame = np.array([30, 30, 30, 30, 60, 60, 60])
+    task = np.array([1, 1, 2, 2, 1, 1, 1])
+    timing = np.array(
+        [Timing.RESUME, Timing.YIELD, Timing.STEP, Timing.STEP, -1, Timing.KEEP, Timing.REDIRECT]
+    )
+    np.testing.assert_array_equal(opportunities(frame, task, timing), [1, 2, 6])
+
+
+def test_direction_scores_sampled_recipients_independently_of_replay_timing(rows):
+    rows["loss"][1::2] = 10
+    rows["dx"][:] = 1
+    state, target = next(pack(rows).batches("cpu"))
+    model = Officer()
+    with torch.no_grad():
+        for param in model.parameters():
+            param.zero_()
+        # The first and last draws select STEP and RESUME respectively.
+        model.gesture.bias.reshape(5, 9)[Timing.STEP, 5] = -1
+        model.gesture.bias.reshape(5, 9)[Timing.RESUME, 5] = 1
+        model.member[-1].bias[:15].reshape(5, 3)[:, 0] = 1
+    metrics = dict(measure(model, state, target, torch.tensor([0.3, float("nan"), 0.7])))
+    step = summarize(metrics["sampled_step_fire"])
+    assert step["count"] == 1
+    assert step["away"] == step["reverse"] == 1
+    assert summarize(metrics["sampled_resume_fire"])["away"] == 0
+    assert summarize(metrics["human_step_fire"])["count"] == 1
+    assert summarize(metrics["same_recipients_fire"])["away"] == 1
+    assert summarize(metrics["human_step_fire"][:0]) == {"count": 0}
