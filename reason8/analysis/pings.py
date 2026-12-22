@@ -11,8 +11,8 @@ a line, an erase, and whether a widget drew it. BAR sends player clicks through 
 A **ping** here is a player point, with the points the same player drew within `JOIN_SECONDS` and
 `JOIN_RADIUS` of the one before folded in (a double click, a point and its label).
 The report counts pings during the first `MINUTES` minutes of games from the army table
-(`reason8.context.army`, its `games.parquet`). It compares them with all threats in that
-table, even later ones.
+(`reason8.context.army`, its `games.parquet`) and compares them with threats starting in
+that same window (`frame < REPORT_FRAMES`).
 The general reads pings through its last decision frame or the end of the saved game.
 
 What it measures:
@@ -103,8 +103,9 @@ def load_pings(
 
 
 def threat_pings(connection: duckdb.DuckDBPyConnection, files: Sequence[Path]) -> pl.DataFrame:
-    """Each threat with whether its ally team pinged near it, and at the same place
-    `CONTROL_SECONDS` later (null when that is past the games' minutes)."""
+    """Each threat starting in the first `MINUTES` minutes (`0 <= frame < REPORT_FRAMES`),
+    with whether its ally team pinged near it and at the same place `CONTROL_SECONDS` later
+    (null when that control window reaches `REPORT_FRAMES`)."""
     variables = {
         "threat_files": [str(path) for path in files],
         "report_frames": REPORT_FRAMES,
@@ -154,7 +155,8 @@ def fights(threats: pl.DataFrame) -> pl.DataFrame:
         if current is not None:
             rows.append(current)
     return pl.DataFrame(
-        [{key: value for key, value in row.items() if key not in ("x", "z")} for row in rows]
+        [{key: value for key, value in row.items() if key not in ("x", "z")} for row in rows],
+        schema={"start": pl.Int64, "end": pl.Int64, "lost": pl.Float64, "enemy": pl.Float64},
     ).with_columns(involved=pl.col("lost") + pl.col("enemy"))
 
 

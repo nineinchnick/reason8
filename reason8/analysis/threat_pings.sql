@@ -3,6 +3,7 @@ select threat.*, game.replay, player.ally_team_id
 from (
     select *, row_number() over () as ordinality
     from read_parquet(getvariable('threat_files'))
+    where frame >= 0 and frame < getvariable('report_frames')
 ) as threat
 join ping_games as game using (match_id)
 join ping_players as player on player.replay = game.replay and player.slot = threat.player_slot;
@@ -28,7 +29,7 @@ nearby as (
 )
 select threat.* exclude (ordinality), coalesce(nearby.pinged, false) as pinged,
     case when threat.last_frame + getvariable('after_frames') + getvariable('control_frames')
-        <= getvariable('report_frames') then coalesce(nearby.control, false) end as control
+        < getvariable('report_frames') then coalesce(nearby.control, false) end as control
 from ping_threats as threat
 left join nearby using (match_id, player_slot, threat_index)
 -- Keep the split and file order that the greedy fight merge receives for same-frame threats.
