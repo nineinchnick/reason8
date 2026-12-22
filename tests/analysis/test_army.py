@@ -239,6 +239,40 @@ def test_the_army_table_counts_losses_as_the_examples_the_library_reads_alike():
     }
 
 
+def test_visible_enemies_lose_sight_between_position_samples():
+    rows = {
+        "units": [(0, 7, "corak", 0, 0, 0, 0, 0, None, True)],
+        "places": [(0, 7, SECOND, 100, 200, 100, 100)],
+        "sight": [(0, 7, 1, "los", 0, SECOND + 1)],
+    }
+    tables = {
+        name: pl.DataFrame(rows.get(name, []), schema=schema, orient="row")
+        for name, schema in TIMELINES.items()
+    }
+    events = pl.DataFrame({"unit_id": [7], "kind": ["created"], "frame": [0]})
+    visibility = pl.DataFrame({"frame": [0, SECOND + 1], "entered": [True, False]}).with_columns(
+        unit_id=7, ally_team=1, sense=pl.lit("los")
+    )
+    game = army.Game(
+        tables,
+        {0: 0, 1: 1},
+        {},
+        ["corak"],
+        [],
+        pl.DataFrame(
+            schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+        ),
+        state={"events": events, "visibility": visibility},
+    )
+
+    lives, x, z, los = game.visible_enemies(ally_team=1, frame=SECOND)
+    np.testing.assert_array_equal(game.life_id[lives], [7])
+    np.testing.assert_array_equal((x, z), [[100], [200]])
+    np.testing.assert_array_equal(los, [True])
+    after, *_ = game.visible_enemies(ally_team=1, frame=SECOND + 1)
+    assert after.size == 0
+
+
 def test_reused_id_resets_history_but_a_transfer_keeps_it():
 
     segments = [(0, 10, 0), (10, 20, 1), (20, 30, 0), (40, 50, 0)]
