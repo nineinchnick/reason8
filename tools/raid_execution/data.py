@@ -113,6 +113,11 @@ def read_game(assignments: list[Assignment]) -> list[Example]:
     return [label(scene, packets[scene.assignment.frame]) for scene in scenes]
 
 
+def read_scenes(assignments: list[Assignment]) -> list[Scene]:
+    scenes, _ = _read_game(assignments, with_orders=False)
+    return scenes
+
+
 def _read_game(assignments: list[Assignment], *, with_orders: bool):
     first = assignments[0]
     match, team = first.match, first.team

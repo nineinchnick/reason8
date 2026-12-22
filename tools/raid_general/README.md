@@ -1,7 +1,7 @@
 # When to send ground scouts
 
-**Use this offline check only after assigned raids improve execution.** A
-player can give the same four units a different job without selecting a new
+**Wait for assigned raids to improve execution before training the general.**
+A player can give the same four units a different job without selecting a new
 group. Compare the general's choice with leaving the current assignment alone.
 Score the orders for that job separately.
 
@@ -37,6 +37,28 @@ The comparison uses direct hits, losses and observed threats. It excludes
 damage inferred from later health samples. It also omits the largest army seen
 so far because that peak depends on which frames a reviewer chose. The current
 and remembered enemy armies stay on the map.
+
+## Check the handoff without training
+
+Call `tools.raid_general.handoff.opening` with the general, the assigned
+steering model and increasing decision frames for one player. For example, use
+the first opening above with `split="validation"`, `match=9882649`, `team=0`
+and `frames=[1991, 1992, 2152]`. The first frame has no available scout. The
+next two let you check that a new scout can join an existing job. The models
+choose the assignment and orders. Random weights test the wiring only.
+
+The general starts idle. Supply `other_jobs` for units busy at the first
+frame. Each decision returns the mission group, units still busy elsewhere and
+units available for ordinary class placement. A unit taken from another job
+leaves that job. Dead or transferred units drop out. Releasing a mission
+returns its survivors to placement.
+
+The order model gets the chosen map cell's center and the current group.
+Scouting and opportunistic raiding share one steering model. An empty tuple
+means no new orders. An interception returns `orders=None` because it needs
+different steering. The next frame comes from the recording. Predicted orders
+do not affect the replay. Never score a predicted group against only the
+orders given to that group. That would hide every missed participant.
 
 ## Reviewed decisions
 
