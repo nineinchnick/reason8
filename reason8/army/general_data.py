@@ -21,6 +21,7 @@ from reason8.game.versions import current_unit_name
 from reason8.replays.replay import GAME_SPEED
 
 SQL = Path(__file__).parent / "sql" / "general"
+MASK_REMEMBERED = SQL.parent / "mask_remembered.sql"
 SECOND = GAME_SPEED
 #: Map units per cell: divides all three maps of the games (6144, 8192, 10240, 12288),
 #: about one fight's area (threats within 800 units are one threat).
@@ -83,6 +84,7 @@ KNOWLEDGE_FILES = (
     views_sql.SHARED_SQL / "moving_states.sql",
     ARMY_VIEWS / "remembered.sql",
     TEAM_VIEWS / "features.sql",
+    MASK_REMEMBERED,
     "08_knowledge.sql",
 )
 #: Where new units are sent at birth (`09_births.sql`), over ``queue_ends``.
