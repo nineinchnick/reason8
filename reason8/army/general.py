@@ -39,6 +39,8 @@ SECOND = 30
 #: Horizons of the targets in frames; the first is the army where it stands.
 HORIZONS = (0, 30 * SECOND, 60 * SECOND, 120 * SECOND)
 MOMENT_KINDS = ("ping", "help", "threat", "big", "loss", "sighting", "arrival")
+#: What the general's learned pings predict per cell (`11_ping_targets.sql`).
+PING_KINDS = ("need_help", "enemy_weak", "enemy_coming")
 EVENT_CHANNELS = tuple(
     f"event_{kind}"
     for kind in ("ping", "help", "threat", "ally_threat", "big", "loss", "sighting", "arrival")
@@ -298,6 +300,9 @@ class Packed:
     destination_class: np.ndarray
     destination_cell: np.ndarray
     destination_value: np.ndarray
+    ping_offsets: np.ndarray
+    ping_kind: np.ndarray
+    ping_cell: np.ndarray
     unit_classes_sha256: str = ""
 
     def save(self, path: Path) -> None:
@@ -346,6 +351,11 @@ class Packed:
             loaded.update(_no_answers(len(loaded["class_metal"])))
             loaded["destination_offsets"] = np.zeros(len(loaded["offsets"]), np.int64)
             del loaded["destination_counts"]
+        if "ping_offsets" not in loaded:
+            # packed before learned ping targets were kept
+            loaded["ping_offsets"] = np.zeros(len(loaded["offsets"]), np.int64)
+            loaded["ping_kind"] = np.zeros(0, np.int8)
+            loaded["ping_cell"] = np.zeros(0, np.int16)
         return cls(moments=pl.read_parquet(path / "moments.parquet"), **loaded)
 
 
@@ -411,6 +421,9 @@ def pack(
         destination_class=joined("destination_class"),
         destination_cell=joined("destination_cell"),
         destination_value=joined("destination_value"),
+        ping_offsets=_offsets(joined("ping_counts")),
+        ping_kind=joined("ping_kind"),
+        ping_cell=joined("ping_cell"),
     )
 
 
@@ -420,6 +433,7 @@ _COUNTED = {
     "target_offsets": "target_counts",
     "birth_offsets": "birth_counts",
     "destination_offsets": "destination_counts",
+    "ping_offsets": "ping_counts",
 }
 
 
@@ -626,6 +640,7 @@ def _pack_game(
             globals_[found["moment"].to_numpy(), GLOBAL.index(name)] = found["value"].to_numpy()
     births = _births(directory, index, canonical, placed_classes, len(moments), columns, rows)
     answers = _answers(directory, index, canonical, flips, size, placed_classes, len(moments))
+    pings = _pings(directory, moments, index, starts, canonical, len(moments))
     flipped = moments["team"].map_elements(
         lambda team: flips[team][0] * 1 + flips[team][1] * 2, pl.Int8
     )
@@ -646,6 +661,53 @@ def _pack_game(
         "target_value": army["share"].to_numpy().astype(np.float16),
         **births,
         **answers,
+        **pings,
+    }
+
+
+def _pings(directory, moments_frame, index, starts, canonical, moments) -> dict:
+    """Cells where each kind of `PING_KINDS` would come true at each moment."""
+    path = directory / "ping_targets.parquet"
+    targets = pl.read_parquet(path) if path.exists() else None
+    if targets is None or targets.is_empty():
+        return {
+            "ping_counts": np.zeros(moments, np.int64),
+            "ping_kind": np.zeros(0, np.int8),
+            "ping_cell": np.zeros(0, np.int16),
+        }
+    kind_of = {name: kind for kind, name in enumerate(PING_KINDS)}
+    if "ally_team" in moments_frame.columns:
+        with_side = moments_frame.select("moment", "team", "ally_team", "frame")
+    else:
+        known = starts.select(col("team"), col("ally_team")).unique()
+        with_side = index.join(known, on="team", how="left")
+        if with_side["ally_team"].is_null().any():
+            missing = sorted(
+                with_side.filter(col("ally_team").is_null())["team"].unique().to_list()
+            )
+            raise ValueError(f"{directory}: moments for teams without starts: {missing}")
+    joined = targets.filter(col("name").is_in(list(kind_of))).join(
+        with_side, on=["ally_team", "frame"], how="inner"
+    )
+    if joined.is_empty():
+        return {
+            "ping_counts": np.zeros(moments, np.int64),
+            "ping_kind": np.zeros(0, np.int8),
+            "ping_cell": np.zeros(0, np.int16),
+        }
+    placed = (
+        joined.with_columns(
+            cell=pl.Series(canonical(joined), dtype=pl.Int16),
+            kind=col("name").replace_strict(kind_of, return_dtype=pl.Int8),
+        )
+        .select("moment", "kind", "cell")
+        .unique()
+        .sort("moment", "kind", "cell")
+    )
+    return {
+        "ping_counts": np.bincount(placed["moment"].to_numpy(), minlength=moments),
+        "ping_kind": placed["kind"].to_numpy(),
+        "ping_cell": placed["cell"].to_numpy(),
     }
 
 
@@ -825,18 +887,29 @@ def _static(own, starts, enemy_starts, across, spots, columns, rows, flips, grou
 
 
 class OnDevice:
-    """A `Packed` split held on a device, giving dense batches of inputs."""
+    """A `Packed` split held on a device, giving dense batches of inputs.
 
-    def __init__(self, packed: Packed, device: torch.device) -> None:
+    With `sparse_device` (e.g. CPU for a 16 GB GPU), the large sparse cell arrays
+    (`offsets`, `slot`, `value`) stay on `sparse_device` and only each batch's entries
+    are copied to `device`."""
+
+    def __init__(
+        self,
+        packed: Packed,
+        device: torch.device,
+        *,
+        sparse_device: torch.device | None = None,
+    ) -> None:
         self.device = device
+        input_device = sparse_device or device
         self.size = len(packed.moments)
         self.unit_classes_sha256 = packed.unit_classes_sha256
-        self.offsets = torch.from_numpy(packed.offsets).to(device)
+        self.offsets = torch.from_numpy(packed.offsets).to(input_device)
         # kept small on the device and widened a batch at a time: an entry's channel and
         # cell as one place in a moment's cells, made a piece at a time on the device so
         # that a large split is never held whole in memory
-        self.slot = _slots(packed.channel, packed.cell, device)
-        self.value = _on_device(packed.value, device)
+        self.slot = _slots(packed.channel, packed.cell, input_device)
+        self.value = _on_device(packed.value, input_device)
         self.static = torch.from_numpy(packed.static).to(device)
         self.player = torch.from_numpy(packed.player.astype(np.int64)).to(device)
         self.globals = torch.from_numpy(packed.globals).to(device)
@@ -867,6 +940,9 @@ class OnDevice:
         self.destination_class = torch.from_numpy(packed.destination_class).to(device)
         self.destination_cell = torch.from_numpy(packed.destination_cell).to(device)
         self.destination_value = torch.from_numpy(packed.destination_value).to(device)
+        self.ping_offsets = torch.from_numpy(packed.ping_offsets).to(device)
+        self.ping_kind = torch.from_numpy(packed.ping_kind).to(device)
+        self.ping_cell = torch.from_numpy(packed.ping_cell).to(device)
         self.previous = self._previous_steps()
 
     def _previous_steps(self) -> torch.Tensor:
@@ -954,6 +1030,14 @@ class OnDevice:
         x cells)."""
         return army_shares(self.class_targets(moments), self.class_metal[moments])
 
+    def ping_targets(self, moments: torch.Tensor) -> torch.Tensor:
+        """Whether each kind of `PING_KINDS` would come true per cell at `moments`
+        (moments x `len(PING_KINDS)` x `CELLS`)."""
+        rows, entries = _entries(self.ping_offsets, moments)
+        dense = torch.zeros(len(moments), len(PING_KINDS), CELLS, device=self.device)
+        dense[rows, self.ping_kind[entries].long(), self.ping_cell[entries].long()] = 1.0
+        return dense
+
     def inputs(
         self,
         moments: torch.Tensor,
@@ -964,9 +1048,15 @@ class OnDevice:
         player's army where it stands. Where `home`, the player's and the allies' army stand at
         their starts (`at_home`)."""
         batch = len(moments)
-        rows, entries = _entries(self.offsets, moments)
         cells = torch.zeros(batch, len(CELL_CHANNELS), CELLS, device=self.device)
-        cells.view(batch, -1)[rows, self.slot[entries].long()] = self.value[entries].float()
+        if self.offsets.device == self.device:
+            rows, entries = _entries(self.offsets, moments)
+            cells.view(batch, -1)[rows, self.slot[entries].long()] = self.value[entries].float()
+        else:
+            rows, entries = _entries(self.offsets, moments.to(self.offsets.device))
+            slots = self.slot[entries].to(self.device, non_blocking=True).long()
+            values = self.value[entries].to(self.device, non_blocking=True).float()
+            cells.view(batch, -1)[rows.to(self.device, non_blocking=True), slots] = values
         globals_ = self.globals[moments].float().clone()
         static = self.static[self.player[moments]].float()
         if home is not None:
@@ -1083,7 +1173,8 @@ class General(nn.Module):
     """Convolutions over the map, each block with the map's mean added, and for each
     class a share per cell for each later horizon. It reads the `channels` of the
     inputs (`CHANNELS`) it is given. With `births`, it also answers where each class's
-    new units are sent at birth (`forward_births`)."""
+    new units are sent at birth (`forward_births`). With `pings`, it also answers
+    per-cell logits for `PING_KINDS` (`forward_all`)."""
 
     def __init__(
         self,
@@ -1093,6 +1184,7 @@ class General(nn.Module):
         placed_classes: int = len(CLASSES),
         channels: tuple[str, ...] = CHANNELS,
         births: bool = False,
+        pings: bool = False,
     ) -> None:
         super().__init__()
         if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
@@ -1114,36 +1206,61 @@ class General(nn.Module):
         if births:
             self.birth_head = nn.Conv2d(width, placed_classes, 1)
             self.unsent = nn.Linear(width, placed_classes)
+        self.pings = pings
+        if pings:
+            self.ping_head = nn.Conv2d(width, len(PING_KINDS), 1)
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
         """Log-shares, batch x placed classes x later horizons x `CELLS`."""
-        return self.forward_births(inputs, on_map)[0]
+        return self.forward_all(inputs, on_map)[0]
 
     def forward_births(
         self, inputs: torch.Tensor, on_map: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """The log-shares of `forward` and, with `births`, those of where each class's
         new units are sent: batch x placed classes x `CELLS` and `UNSENT`."""
+        placed, births, _ = self.forward_all(inputs, on_map)
+        return placed, births
+
+    def forward_all(
+        self, inputs: torch.Tensor, on_map: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Placement log-shares, optional birth log-shares, and optional ping logits
+        (batch x `len(PING_KINDS)` x `CELLS`)."""
         if len(self.channels) != len(CHANNELS):
             inputs = inputs.index_select(1, self.channel_index)
-        return self.forward_read(inputs, on_map)
+        return self.forward_read_all(inputs, on_map)
 
     def forward_read(
         self, inputs: torch.Tensor, on_map: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """`forward_births` of inputs that hold only the network's `channels`, in their
         order, as the library gives them."""
+        placed, births, _ = self.forward_read_all(inputs, on_map)
+        return placed, births
+
+    def forward_read_all(
+        self, inputs: torch.Tensor, on_map: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """`forward_all` of inputs that hold only the network's `channels`, in their
+        order, as the library gives them."""
         features = torch.relu(self.blocks(self.stem(inputs)))
         logits = self.head(features)
         logits = logits.view(len(inputs), self.placed_classes, len(HORIZONS) - 1, CELLS)
         logits = logits.masked_fill(~on_map[:, None, None, :], float("-inf"))
         placed = torch.log_softmax(logits, dim=3)
-        if not self.births:
-            return placed, None
-        cells = self.birth_head(features).view(len(inputs), self.placed_classes, CELLS)
-        cells = cells.masked_fill(~on_map[:, None, :], float("-inf"))
-        unsent = self.unsent(features.mean(dim=(2, 3)))[:, :, None]
-        return placed, torch.log_softmax(torch.cat([cells, unsent], dim=2), dim=2)
+        births = None
+        if self.births:
+            cells = self.birth_head(features).view(len(inputs), self.placed_classes, CELLS)
+            cells = cells.masked_fill(~on_map[:, None, :], float("-inf"))
+            unsent = self.unsent(features.mean(dim=(2, 3)))[:, :, None]
+            births = torch.log_softmax(torch.cat([cells, unsent], dim=2), dim=2)
+        pings = (
+            self.ping_head(features).view(len(inputs), len(PING_KINDS), CELLS)
+            if self.pings
+            else None
+        )
+        return placed, births, pings
 
 
 class ArmyOrders(nn.Module):
