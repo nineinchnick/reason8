@@ -1546,6 +1546,11 @@ private:
 		assigned.erase(unitId);
 		sentTo.erase(unitId);
 		Resolve(unitId, &GestureState::replaced);
+		RequestRepair(unitId);
+	}
+
+	void RequestRepair(int unitId)
+	{
 		auto* unit = circuit->GetTeamUnit(unitId);
 		if (unit != nullptr && !unit->GetCircuitDef()->IsAbleToFly() && !unit->IsAttrNoRepair()) {
 			circuit->GetBuilderManager()->Enqueue(circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, unit));
