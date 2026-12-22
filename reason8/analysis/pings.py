@@ -7,8 +7,8 @@ Usage::
     uv run reason8 analysis pings --splits validation test
 
 A replay keeps every map drawing (`reason8.replays.tables.DRAWINGS`): a point with its label,
-a line, an erase, and whether a widget drew it. A **ping** here is a point a player drew by
-hand (not from Lua), with the points the same player drew within `JOIN_SECONDS` and
+a line, an erase, and whether a widget drew it. BAR sends player clicks through Lua too.
+A **ping** here is a player point, with the points the same player drew within `JOIN_SECONDS` and
 `JOIN_RADIUS` of the one before folded in (a double click, a point and its label). Games are
 those of the army table (`reason8.context.army`, its `games.parquet`), their first
 `MINUTES` minutes, so that rates are per player and game minute of the same games as the
@@ -76,7 +76,7 @@ def _days(replays: Sequence[str]) -> list[str]:
 
 
 def drawings(source: Path, replays: Sequence[str]) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """The hand-drawn points of `replays` in the game and its players' ids and teams."""
+    """The map points of `replays` in the game and its players' ids and teams."""
     wanted = pl.Series(replays).implode()
     days = _days(replays)
     frames = []
@@ -93,13 +93,20 @@ def drawings(source: Path, replays: Sequence[str]) -> tuple[pl.DataFrame, pl.Dat
                 pl.col("replay").is_in(wanted)
             )
         )
+    # Widgets can label a blank click after another click elsewhere. Match the original
+    # position before joining nearby clicks so the delayed label cannot start a new ping.
+    frame = pl.col("frame")
+    blank = pl.col("label").fill_null("") == ""
+    last_click = pl.when(blank).then(frame).forward_fill().over("replay", "player", "x", "z")
+    echo = pl.col("from_lua") & ~blank & (frame - last_click <= JOIN_SECONDS * GAME_SPEED)
     points = (
         pl.concat(frames)
         .filter(
             pl.col("action") == "point",
-            ~pl.col("from_lua").fill_null(False),
             pl.col("frame").is_between(0, MINUTES * 60 * GAME_SPEED - 1),
         )
+        .sort("replay", "frame", "seq")
+        .filter(~echo.fill_null(False))
         .select("replay", "frame", "player", "x", "z", "label")
         .collect()
     )
@@ -115,8 +122,10 @@ def drawings(source: Path, replays: Sequence[str]) -> tuple[pl.DataFrame, pl.Dat
 def pings(points: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
     """A player's points joined into pings (module docs), with the label's length."""
     joined = points.join(
-        players.select("replay", "player", "ally_team_id"), on=["replay", "player"]
-    ).sort("replay", "player", "frame")
+        players.select("replay", "player", "ally_team_id"),
+        on=["replay", "player"],
+        maintain_order="left",
+    ).sort("replay", "player", "frame", maintain_order=True)
     previous = ["replay", "player"]
     gap = pl.col("frame") - pl.col("frame").shift(1).over(previous)
     moved = (
