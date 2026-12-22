@@ -438,6 +438,18 @@ KINDS: dict[str, tuple[str, ...]] = {
         "threat_kind",
         "tally",
     ),
+    "general_ping_eval": (
+        "moment",
+        "probs",
+        "cells",
+        "ping",
+        "cell",
+        "p",
+        "limit",
+        "label",
+        "x",
+        "z",
+    ),
     "fight_over": ("fight", "threat", "threat_kind", "seconds", "big", "tally"),
     "ping_totals": ("pings", "held_back", "fights", "big"),
     "tech_role": ("position", "x", "z", "distance", "was"),
@@ -497,7 +509,9 @@ NEXT_ORDER_KINDS = frozenset(
     }
 )
 #: The kinds of the pings to the team: what an older library logged as ``Reason8 pings:``.
-PING_KINDS = frozenset({"pings_state", "ping", "ping_held_back", "fight_over", "ping_totals"})
+PING_KINDS = frozenset(
+    {"pings_state", "ping", "ping_held_back", "general_ping_eval", "fight_over", "ping_totals"}
+)
 #: The kinds of the army's answers: what an older library logged as ``Reason8 army:``.
 ARMY_KINDS = frozenset(
     {

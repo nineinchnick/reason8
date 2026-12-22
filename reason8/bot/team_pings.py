@@ -1,27 +1,16 @@
 """The bot's pings to its team in a game, from the records of our library (`reason8.bot.events`).
 
-The library marks big fights on the map for the bot's allies (``ai/native/TeamPings.h``,
-``ArmyAnswers.cpp``) and logs, with the prefix ``Reason8 pings: team <id>: ``::
-
-    on: the markers are the AI's host's, a spectator, and only spectators see them
-    frame 9030: fight 20 of threat 12 front over after 41 s: enemy seen 2310 at most (own
-        army 800 then), now 0 against 650; lost 1540 (2 structures), enemy lost 3900; big
-    frame 9030: held "Bot: Held here" at 2350 4120 for fight 20 of threat 12 front, 71 s after
-        it began: ...
-    frame 9400: held back lost (same_fight) at 2400 4100 for fight 21 of threat 13 economy,
-        ...
-    frame 9600: held back need_help for fight 22 of threat 14 away (bot_gap)
-
-A fight is the part of a threat in one place and one stretch of time.
-    totals: pings need_help=1 held=1 lost=0; held back need_help=1 held=0 lost=1; fights
-        over 31, big 4
+A ping-enabled general (`ai/native/GeneralPings.h`, `GeneralController.cpp`) evaluates
+three learned heads (`need_help`, `enemy_weak`, `enemy_coming`) at each decision moment,
+writes `general_ping_eval`, and emits `ping` or `ping_held_back` records under the bot and
+team rate limiters. Older logs from the retired fight rule (`Reason8 pings: team <id>: `
+text lines and `fight_over` records) are still parsed for backward compatibility.
 
 `count_event` adds one record to a team's counts (`count_line` one line of the engine log)
-and `summary` turns them into what
-`reason8 bot check` reports: whether the team pinged, its pings by kind, per game minute
-and in its busiest minute, the pings the rule wanted and the limits held back, by kind and
-by limit, and the fights that were over and big. A team that pinged with the option off is
-an error.
+and `summary` turns them into what `reason8 bot check` reports: whether the team pinged,
+its pings by kind, per game minute and in its busiest minute, the pings held back by kind
+and by limit, and (for legacy logs) the fights that were over and big. A team that pinged
+with the option off is an error.
 """
 
 from __future__ import annotations
@@ -70,6 +59,8 @@ def count_event(teams: dict[int, dict], event: Event) -> None:
     elif event.kind == "ping_held_back":
         counts["held_back"].append({"frame": event.frame, "kind": event.ping, "limit": event.limit})
         counts["last_frame"] = max(counts["last_frame"], event.frame)
+    elif event.kind == "general_ping_eval":
+        counts["last_frame"] = max(counts["last_frame"], event.frame)
     elif event.kind == "fight_over":
         counts["fights"] += 1
         counts["big"] += 1 if event.big else 0
@@ -92,17 +83,18 @@ def summary(counts: Mapping[str, Any], game_minutes: float | None = None) -> dic
     per_minute = Counter(ping["frame"] // MINUTE for ping in counts["pings"])
     minutes = game_minutes if game_minutes else counts["last_frame"] / MINUTE
     total = len(counts["pings"])
+    seen_kinds = tuple(dict.fromkeys((*KINDS, *sorted(by_kind.keys() | held_kind.keys()))))
     return {
         "on": counts["on"],
         "state": counts["state"],
         "pings": total,
-        "pings_by_kind": {kind: by_kind.get(kind, 0) for kind in KINDS},
+        "pings_by_kind": {kind: by_kind.get(kind, 0) for kind in seen_kinds},
         "pings_per_minute": round(total / minutes, 3) if minutes else None,
         "busiest_minute": max(per_minute.items(), key=lambda item: (item[1], -item[0]))
         if per_minute
         else None,
         "held_back": len(counts["held_back"]),
-        "held_back_by_kind": {kind: held_kind.get(kind, 0) for kind in KINDS},
+        "held_back_by_kind": {kind: held_kind.get(kind, 0) for kind in seen_kinds},
         "held_back_by_limit": dict(sorted(held_limit.items())),
         "fights_over": counts["fights"],
         "big_fights": counts["big"],
@@ -112,22 +104,34 @@ def summary(counts: Mapping[str, Any], game_minutes: float | None = None) -> dic
 
 def total(summaries: Mapping[int, Mapping[str, Any]]) -> dict[str, Any]:
     """The teams' summaries summed."""
+    all_kinds = tuple(
+        dict.fromkeys(
+            (
+                *KINDS,
+                *(
+                    kind
+                    for summary_of in summaries.values()
+                    for kind in summary_of["pings_by_kind"]
+                ),
+            )
+        )
+    )
     found: dict[str, Any] = {
         "teams": len(summaries),
         "teams_on": sum(1 for summary_of in summaries.values() if summary_of["on"]),
         "pings": 0,
-        "pings_by_kind": {kind: 0 for kind in KINDS},
+        "pings_by_kind": {kind: 0 for kind in all_kinds},
         "held_back": 0,
-        "held_back_by_kind": {kind: 0 for kind in KINDS},
+        "held_back_by_kind": {kind: 0 for kind in all_kinds},
         "fights_over": 0,
         "big_fights": 0,
     }
     for summary_of in summaries.values():
         for name in ("pings", "held_back", "fights_over", "big_fights"):
             found[name] += summary_of[name]
-        for kind in KINDS:
-            found["pings_by_kind"][kind] += summary_of["pings_by_kind"][kind]
-            found["held_back_by_kind"][kind] += summary_of["held_back_by_kind"][kind]
+        for kind in all_kinds:
+            found["pings_by_kind"][kind] += summary_of["pings_by_kind"].get(kind, 0)
+            found["held_back_by_kind"][kind] += summary_of["held_back_by_kind"].get(kind, 0)
     return found
 
 

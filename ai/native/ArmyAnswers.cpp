@@ -152,7 +152,8 @@ public:
 			eachSecond = network->EachSecond();
 			world->KeepSnapshots(eachSecond);
 		}
-		pinging = StartPings();
+		// Learned team pings in GeneralController replace the fight-rule sender.
+		pinging = false;
 		// the general reads the team's news, which the threats and the hurt make
 		tracking = answering || pinging || general;
 		if (tracking && !answering) {
