@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from reason8.analysis.unit_classes import DEFENCE, SCOUT
+from reason8.army import general_data
 from reason8.army.network import NEGATIVE
 from reason8.context import army
 from reason8.context.army_loader import CLASS_INDEX
@@ -126,6 +127,27 @@ def test_queue_survives_transfer_and_append_but_not_id_reuse():
         assert [o["params"][0] for o in rows[0][-1]] == [100, 200]
         assert [o["params"][0] for o in rows[1][-1]] == [100, 200, 300]
         assert rows[2][-1] is None
+
+
+def test_only_moving_units_lose_their_type_after_a_break_before_radar_contact():
+    with temporary_database() as db:
+        db.execute("""
+            set variable radar_type = 0;
+            create table moments as select 1 as match_id, 2 as team, 3 as ally_team, 40 as frame;
+            create table view_remembered as
+            select moments.*, unit_id, moves, 4 as type, 5 as class, 10 as age
+            from moments cross join (values (6,true),(7,true),(8,false)) units(unit_id,moves);
+            create table sight_lines as
+            select match_id, ally_team, unit_id, 10 as from_frame, 20 as until_frame,
+                   true as in_sight
+            from view_remembered
+            union all
+            select match_id, ally_team, unit_id, if(unit_id=7,20,21), 30, false
+            from view_remembered;
+        """)
+        db.execute(general_data.MASK_REMEMBERED.read_text())
+        rows = db.sql("select unit_id, type, class from view_remembered order by unit_id")
+        assert rows.fetchall() == [(6, 0, -1), (7, 4, 5), (8, 4, 5)]
 
 
 def test_mismatched_unit_life_cannot_issue_orders(scene):
@@ -498,6 +520,23 @@ def test_verified_departures_with_saved_replays():
             assert not e.excluded
             assert all(u.queue is not None for u in e.scene.army if u.id in e.scene.members)
             assert all(g.destinations.keys() <= e.scene.members for g in model.predict(e.scene))
+
+
+def test_saved_raid_keeps_the_radar_contact_without_its_old_type():
+    if not (army.dataset_dir() / "games.parquet").exists():
+        pytest.skip("Set REASON8_DATA_DIR to the reviewed games cache")
+    assignment = Assignment(
+        match=11109924,
+        team=1,
+        frame=5231,
+        objective=None,
+        area=None,
+        members=("10684@2620",),
+    )
+    (example,) = experiment.read_game([assignment])
+    contact = next(c for c in example.scene.contacts if c.id == 24745)
+    assert (contact.sense, contact.age) == ("memory", 520)
+    assert (contact.role, contact.reach, contact.extractor) == (-1, 0, False)
 
 
 def test_saved_extractor_priority_preserves_all_six_move_queues():

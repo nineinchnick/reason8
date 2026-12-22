@@ -9,7 +9,7 @@ from pathlib import Path
 import polars as pl
 
 from reason8.analysis.unit_classes import AIR, NAVAL
-from reason8.army import orders
+from reason8.army import general_data, orders
 from reason8.context import army, army_views_sql, table, views_sql
 from reason8.context.army_loader import CLASS_INDEX, ArmyDataset
 from reason8.headless.tables import expand_queues
@@ -150,6 +150,7 @@ def read_game(assignments: list[Assignment]) -> list[Example]:
             ),
         )
         army_views_sql.run_queries(db)
+        db.execute(general_data.MASK_REMEMBERED.read_text())
         db.register("classes", classes.to_arrow())
         db.read_parquet(str(state("army_queues"))).create_view("raw_queues")
         db.execute("set variable last_frame = ?", [frames[-1]])
