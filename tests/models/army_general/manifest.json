@@ -57,6 +57,28 @@
   "sighting",
   "arrival"
  ],
+ "pings": {
+  "kinds": [
+   "need_help",
+   "enemy_weak",
+   "enemy_coming"
+  ],
+  "labels": [
+   "Bot: Need help",
+   "Bot: Enemy weak here",
+   "Bot: Enemy coming"
+  ],
+  "thresholds": [
+   0.5,
+   0.65,
+   0.9
+  ],
+  "bot_cap_20m": 12,
+  "bot_bucket_cap": 3,
+  "bot_refill_frames": 3000,
+  "team_bucket_cap": 6,
+  "team_refill_frames": 450
+ },
  "channels": {
   "cells": [
    "own_army",
@@ -188,9 +210,10 @@
    "on_map"
   ],
   "outputs": [
-   "log_shares"
+   "log_shares",
+   "ping_logits"
   ],
-  "sha256": "af708242da3c960e75326674e495ec0d32cd466b222523d82417a6b629c34ed9"
+  "sha256": "4ccbc40c2326d27ef454320053501d918eb8cfc92b67b9970020ae5d467a1d16"
  },
  "unit_classes": {
   "file": "unit_classes.json",
@@ -202,7 +225,7 @@
  },
  "vectors": {
   "file": "vectors.json",
-  "sha256": "813f1189b8454ad7daa21f6d5148a4f7bd19ce3cb04d3636d4b2aef4442db6cd",
+  "sha256": "1c0cd080abcb217078e6c256e5b9e980fbd21488bb3177157789073e9d454e8d",
   "tolerance": 0.0001
  }
 }

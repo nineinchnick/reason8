@@ -22,6 +22,30 @@ def test_vectors_hold_for_their_files():
     assert export.check(export.SYNTHETIC)["general"] <= export.TOLERANCE
 
 
+def test_export_supports_both_ping_and_non_ping_models(tmp_path):
+    with_pings = tmp_path / "with_pings"
+    export.write_synthetic(with_pings, seed=41, pings=True)
+    assert export.check(with_pings)["general"] <= export.TOLERANCE
+    manifest = json.loads((with_pings / "manifest.json").read_text())
+    assert manifest["general"]["outputs"] == ["log_shares", "ping_logits"]
+    assert tuple(manifest["pings"]["kinds"]) == general.PING_KINDS
+    assert manifest["pings"]["thresholds"] == list(export.DEFAULT_PING_THRESHOLDS)
+
+    without_pings = tmp_path / "without_pings"
+    export.write_synthetic(without_pings, seed=41, pings=False)
+    assert export.check(without_pings)["general"] <= export.TOLERANCE
+    plain = json.loads((without_pings / "manifest.json").read_text())
+    assert plain["general"]["outputs"] == ["log_shares"]
+    assert "pings" not in plain
+
+    with pytest.raises(ValueError, match="Ping thresholds"):
+        export.base_manifest(pings=True, ping_thresholds=(0.4, 0.6, 0.8))
+    with pytest.raises(ValueError, match="Ping thresholds"):
+        export.base_manifest(pings=True, ping_thresholds=(0.49999999, 0.6, 0.8))
+    with pytest.raises(ValueError, match="Ping thresholds"):
+        export.base_manifest(pings=True, ping_thresholds=(0.5, 0.6, 0.99999999))
+
+
 def test_manifest_names_the_channels_and_settings_the_training_used():
     manifest = json.loads((export.SYNTHETIC / "manifest.json").read_text())
     channels = manifest["channels"]
