@@ -23,7 +23,7 @@ from tools.raid_execution.data import (
     label,
 )
 from tools.raid_execution.model import Execution
-from tools.raid_execution.score import count, report
+from tools.raid_execution.score import Evaluation, count, report
 
 
 @pytest.fixture
@@ -209,6 +209,57 @@ def test_scoring_penalizes_misses_extra_gestures_and_wrong_recipients(scene):
     assert report(count(Example(scene, ()), ()))["route_recall"] is None
 
 
+@torch.no_grad()
+def test_always_wait_still_scores_steering_without_giving_away_the_orders(scene, monkeypatch):
+    model = Execution(assigned=True)
+    scores = model(scene, 3)
+    scores.mode.copy_(torch.tensor([[0.9, 0.04, 0.06], [0.8, 0.1, 0.1], [0.8, 0.1, 0.1]]).log())
+    scores.command[0, COMMANDS.index("ATTACK")] = 20
+    scores.units[0, :2] = torch.tensor([-20, 20])
+    monkeypatch.setattr(model, "forward", lambda scene, steps: scores)
+
+    attack = packet(1, [6], [9], command="ATTACK", shift=True)
+    move = packet(2, [4], [500, 0, 500])
+    evaluation = Evaluation()
+    for orders in ([], [attack, move], [move]):
+        evaluation.add_frame(model, label(scene, orders))
+    result = evaluation.report()
+    assert result["predicted_actions"] == result["action_f1"] == 0
+    assert result["timing"] == {
+        "order_frames": 2,
+        "wait_frames": 1,
+        "misses": 2,
+        "false_alarms": 0,
+        "mean_act_on_order": pytest.approx(0.1),
+        "mean_act_on_wait": pytest.approx(0.1),
+    }
+    steering = result["steering"]
+    assert steering["frames"] == steering["predicted_actions"] == 2
+    assert steering["actions"] == 3
+    assert steering["target_recall"] == steering["correct_queue"] == 1
+    assert steering["route_recall"] == 0
+    assert steering["command_match_rate"] == steering["shift_match_rate"] == 1 / 3
+    assert steering["unit_f1"] == steering["action_f1"] == 2 / 5
+    assert "apm" not in steering
+
+
+@torch.no_grad()
+def test_timing_combines_shift_and_plain_orders_even_when_free_decoding_waits(scene, monkeypatch):
+    model = Execution(assigned=True)
+    scores = model(scene, 2)
+    scores.mode.copy_(torch.tensor([[0.4, 0.3, 0.3], [0.8, 0.1, 0.1]]).log())
+    monkeypatch.setattr(model, "forward", lambda scene, steps: scores)
+    game = Evaluation()
+    game.add_frame(model, Example(scene, ()))
+    result = game.report()
+    assert result["kept"] == result["timing"]["false_alarms"] == 1
+    assert result["timing"]["mean_act_on_wait"] == pytest.approx(0.6)
+    assert result["timing"]["mean_act_on_order"] is None
+    assert result["steering"] is None
+    game.add_frame(model, label(scene, [packet(1, [4], [500, 0, 500])]))
+    assert game.report()["timing"]["misses"] == 0
+
+
 def test_extractor_attacks_are_distinct_from_other_targets_and_runs_without_attacks(scene):
     tower = scene.contacts[1]
     extractor = replace(tower, id=12, extractor=True)
@@ -340,6 +391,10 @@ def test_paired_fit_and_free_decode_on_invented_games(monkeypatch, scene):
     for model in ("without", "assigned"):
         assert sorted(result["games"][model]) == [13, 16]
         assert result["scores"][model]["outsiders"] == 0
+        assert result["scores"][model]["timing"]["order_frames"] == 2
+        assert result["scores"][model]["timing"]["wait_frames"] == 4
+        assert result["games"][model][13]["steering"]["actions"] == 3
+        assert result["scores"][model]["steering"]["actions"] == 6
         assert result["scores"][model]["actions"] == 6
         assert result["scores"][model]["priority"] == 2
         assert result["scores"][model]["frames_with_area"] == 0
@@ -394,6 +449,10 @@ def test_decode_keeps_formation_queue_order_and_cannot_target_memory(scene, monk
     assert move.command == "MOVE" and not move.shift
     assert move.destinations.keys() == {4, 6}
     assert target == Gesture(command=command, shift=True, destinations={6: 9})
+
+    scores.mode[0, 0] = 40
+    assert model.predict(scene) == ()
+    assert model.decode(scene, scores, order_due=True) == (move, target)
 
 
 @torch.no_grad()

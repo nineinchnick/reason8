@@ -14,7 +14,7 @@ from reason8.army.network import weights
 from reason8.openings.dataset import split_of
 from tools.raid_execution.data import Assignment, read_game
 from tools.raid_execution.model import MAX_GESTURES, Execution
-from tools.raid_execution.score import count, passes, report
+from tools.raid_execution.score import Evaluation, passes
 
 FRAME_BUDGET = 20_000
 EPOCHS = 3
@@ -119,7 +119,7 @@ def compare(groups):
         rng = random.Random(epoch)
         losses = defaultdict(Counter)
         sizes = Counter()
-        totals = defaultdict(Counter)
+        totals = defaultdict(Evaluation)
         per_game = defaultdict(dict)
         for split in ("train", "validation"):
             matches = sorted(m for m in groups if split_of(m) == split)
@@ -141,13 +141,13 @@ def compare(groups):
                     with torch.no_grad():
                         losses[name][split] += sum(model.loss(e).item() for e in rows)
                         if epoch == EPOCHS - 1:
-                            scores = Counter()
+                            game = Evaluation()
                             for e in rows:
-                                scores.update(count(e, model.predict(e.scene)))
-                            totals[name].update(scores)
-                            per_game[name][match] = report(scores)
+                                game.add_frame(model, e)
+                            totals[name].add_game(game)
+                            per_game[name][match] = game.report()
         history.append({name: {s: losses[name][s] / sizes[s] for s in sizes} for name in models})
-    results = {name: report(t) for name, t in totals.items()}
+    results = {name: total.report() for name, total in totals.items()}
     return dict(
         passed=passes(results["assigned"], results["without"], games=per_game),
         parameters=weights(models["assigned"]),

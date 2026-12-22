@@ -1,4 +1,4 @@
-"""Score free decoding against each frame's ordered gestures, including waits."""
+"""Compare free play, order timing and steering against the same replay frames."""
 
 import math
 from collections import Counter
@@ -9,8 +9,53 @@ from reason8.army.network import CELL
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.replays.replay import GAME_SPEED
 from tools.raid_execution.data import PRIORITY, TARGET_COMMANDS, Example, Gesture
+from tools.raid_execution.model import MAX_GESTURES, Execution
 
 MIN_GAIN = 0.02
+
+
+class Evaluation:
+    def __init__(self):
+        self.free = Counter()
+        self.timing = Counter()
+        self.steering = Counter()
+
+    def add_frame(self, model: Execution, example: Example):
+        scene = example.scene
+        scores = model(scene, MAX_GESTURES + 1)
+        predicted = model.decode(scene, scores)
+        self.free.update(count(example, predicted))
+
+        probabilities = scores.mode[0].softmax(-1)
+        act = probabilities[1:].sum().item()
+        would_act = act > probabilities[0].item()
+        if not example.gestures:
+            self.timing.update(wait_frames=1, false_alarms=int(would_act), act_on_wait=act)
+            return
+        self.timing.update(order_frames=1, misses=int(not would_act), act_on_order=act)
+        steering = predicted or model.decode(scene, scores, order_due=True)
+        self.steering.update(count(example, steering))
+
+    def add_game(self, game: Evaluation):
+        self.free.update(game.free)
+        self.timing.update(game.timing)
+        self.steering.update(game.steering)
+
+    def report(self):
+        timing = self.timing
+        orders, waits = timing["order_frames"], timing["wait_frames"]
+        return dict(
+            report(self.free),
+            timing=dict(
+                order_frames=orders,
+                wait_frames=waits,
+                misses=timing["misses"],
+                false_alarms=timing["false_alarms"],
+                mean_act_on_order=_ratio(timing["act_on_order"], orders),
+                mean_act_on_wait=_ratio(timing["act_on_wait"], waits),
+            ),
+            steering=report(self.steering, steering=True) if orders else None,
+        )
 
 
 def count(example: Example, predicted: tuple[Gesture, ...]) -> Counter:
@@ -49,6 +94,8 @@ def count(example: Example, predicted: tuple[Gesture, ...]) -> Counter:
             continue
         same_command = bool(guess and guess.command == truth.command)
         same_mode = bool(guess and guess.shift == truth.shift)
+        totals["correct_commands"] += int(same_command)
+        totals["correct_shift"] += int(same_mode)
         if truth.command == PRIORITY:
             mode = "priority"
         else:
@@ -77,26 +124,32 @@ def count(example: Example, predicted: tuple[Gesture, ...]) -> Counter:
     return totals
 
 
-def report(totals: Counter):
-    def ratio(a, b):
-        return a / b if b else None
-
-    return dict(
+def report(totals: Counter, *, steering=False):
+    result = dict(
         totals,
-        action_f1=ratio(
+        action_f1=_ratio(
             2 * totals["correct_actions"], totals["actions"] + totals["predicted_actions"]
         ),
-        unit_f1=ratio(2 * totals["correct_units"], totals["units"] + totals["predicted_units"]),
-        exposed_f1=ratio(
+        unit_f1=_ratio(2 * totals["correct_units"], totals["units"] + totals["predicted_units"]),
+        exposed_f1=_ratio(
             2 * totals["exposed_correct"], totals["exposed_actions"] + totals["exposed_predictions"]
         ),
-        route_recall=ratio(totals["correct_routes"], totals["routes"]),
-        target_recall=ratio(totals["correct_targets"], totals["targets"]),
-        extractor_target_recall=ratio(
+        route_recall=_ratio(totals["correct_routes"], totals["routes"]),
+        target_recall=_ratio(totals["correct_targets"], totals["targets"]),
+        extractor_target_recall=_ratio(
             totals["correct_extractor_targets"], totals["extractor_targets"]
         ),
-        apm=ratio(totals["actions"] * 60 * GAME_SPEED, totals["frames"]),
-        predicted_apm=ratio(totals["predicted_actions"] * 60 * GAME_SPEED, totals["frames"]),
+    )
+    if steering:
+        return dict(
+            result,
+            command_match_rate=_ratio(totals["correct_commands"], totals["actions"]),
+            shift_match_rate=_ratio(totals["correct_shift"], totals["actions"]),
+        )
+    return dict(
+        result,
+        apm=_ratio(totals["actions"] * 60 * GAME_SPEED, totals["frames"]),
+        predicted_apm=_ratio(totals["predicted_actions"] * 60 * GAME_SPEED, totals["frames"]),
     )
 
 
@@ -123,3 +176,7 @@ def passes(assigned, baseline, *, games):
         and abs(assigned["predicted_apm"] - assigned["apm"])
         <= abs(baseline["predicted_apm"] - baseline["apm"])
     )
+
+
+def _ratio(a, b):
+    return a / b if b else None

@@ -166,13 +166,18 @@ class Execution(nn.Module):
     def predict(self, scene: Scene) -> tuple[Gesture, ...]:
         return self.decode(scene, self(scene, MAX_GESTURES + 1))
 
-    def decode(self, scene: Scene, scores: Scores) -> tuple[Gesture, ...]:
+    def decode(
+        self, scene: Scene, scores: Scores, *, order_due: bool = False
+    ) -> tuple[Gesture, ...]:
         # Compare complete sequences. Independent greedy modes can repeat
         # forever even when stopping now is the most probable sequence.
         log_probs = scores.mode.log_softmax(-1)
         values, modes = log_probs[:-1, 1:].max(-1)
         prefixes = F.pad(values.cumsum(0), (1, 0))
-        length = int((prefixes + log_probs[:, 0]).argmax())
+        sequence_scores = prefixes + log_probs[:, 0]
+        if order_due:
+            sequence_scores[0] = -torch.inf
+        length = int(sequence_scores.argmax())
         gestures = []
         for step, shift in enumerate(modes[:length].tolist()):
             command = COMMANDS[int(scores.command[step].argmax())]

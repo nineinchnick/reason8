@@ -113,6 +113,22 @@ counts. This screen does not vary size, training length or seed.
 
 ## How to read the scores
 
+**Only free decisions count toward a pass.** Both the pooled and per-game
+reports include two diagnostics for interpreting a model that tends to wait.
+
+`timing` counts one decision per supported frame. It adds the probabilities of
+a first order with and without Shift. If the sum beats stopping, the model
+favours acting. Ties count as waits. Even when acting wins this test, stopping
+can beat each complete sequence. Compare misses and false alarms with the mean
+probability of acting on order frames and on waits.
+
+`steering` scores only frames where the player acted. The model must issue a
+first order. It chooses the command, Shift, recipients, destinations and how
+many more orders to give. The command and Shift match rates each count matches
+across all actual gestures, including misses in the denominator. With no order
+frames, `steering` is `null`. These frames alone cannot measure actions per
+minute.
+
 `frames_with_area` counts scored frames with a reviewed area.
 `extractor_target_recall` counts both direct attacks (`ATTACK`) and target
 priorities (`UNIT_SET_TARGET`) on visible extractors. It measures the share
