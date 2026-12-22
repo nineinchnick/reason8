@@ -1,7 +1,10 @@
 name: Clean up PR caches
 
+# GitHub restricts pull_request_target on public repositories by default, so
+# clean up same-repo PRs on pull_request instead. Fork PRs rarely save caches
+# (only on a total toolchain miss) and expire automatically after 7 days.
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:
@@ -9,6 +12,7 @@ permissions:
 
 jobs:
   cleanup:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
