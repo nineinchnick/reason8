@@ -1,6 +1,14 @@
 name: Cache native compilations
 description: Reuse unchanged objects across clean builds with the same toolchain.
 
+outputs:
+  cache-key:
+    description: Primary cache key for the current native sources and toolchain.
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+  should-save:
+    description: Whether the job should save ~/native/ccache after the build.
+    value: ${{ steps.save-policy.outputs.should-save }}
+
 runs:
   using: composite
   steps:
@@ -17,15 +25,30 @@ runs:
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
         } >> "$GITHUB_ENV"
 
-        toolchain=${{ hashFiles('ai/native/build.sh', 'ai/native/toolchain.lock') }}
+        toolchain=${{ hashFiles('ai/native/engine.sh', 'ai/native/toolchain.lock') }}
         if [ "${{ github.job }}" = library-tests ]; then
           toolchain=$(sha256sum "$(command -v g++)" | cut -d' ' -f1)
         fi
         echo "prefix=ccache-${{ github.job }}-$toolchain-" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache@v6
+    - id: cache
+      uses: actions/cache/restore@v6
       with:
         path: ~/native/ccache
         key: ${{ steps.setup.outputs.prefix }}${{ hashFiles('ai/native/**') }}
         restore-keys: ${{ steps.setup.outputs.prefix }}
+    - id: save-policy
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        MATCHED_KEY: ${{ steps.cache.outputs.cache-matched-key }}
+      run: |
+        # Keep main's cache updated on every miss so PRs inherit a warm baseline.
+        # Skip saving on PR pushes that already restored a matching prefix to
+        # avoid per-push cache churn evicting main under the 10 GiB repo cap.
+        if [ "$CACHE_HIT" != "true" ] && { [ "$GITHUB_REF" = "refs/heads/main" ] || [ -z "$MATCHED_KEY" ]; }; then
+          echo "should-save=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "should-save=false" >> "$GITHUB_OUTPUT"
+        fi
     - shell: bash
       run: ccache --zero-stats

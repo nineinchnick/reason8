@@ -27,7 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/library-sources
-      - uses: ./.github/actions/library-ccache
+      - id: ccache
+        uses: ./.github/actions/library-ccache
       - name: Tests
         run: >-
           ai/native/test.sh ~/native/tests
@@ -38,6 +39,12 @@ jobs:
           ~/native/recoil/AI/Skirmish/BARb/src/lib
           g++ -g -fsanitize=address,undefined -fno-sanitize-recover=all
       - run: ccache --show-stats
+      - name: Save ccache
+        if: steps.ccache.outputs.should-save == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/native/ccache
+          key: ${{ steps.ccache.outputs.cache-key }}
 
   # Whether the library is to be built: a change under ai/ or .github/, or a
   # run started by hand. The builds below are skipped otherwise, and a skipped
@@ -91,10 +98,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/library-sources
-      - uses: ./.github/actions/library-ccache
+      - id: ccache
+        uses: ./.github/actions/library-ccache
       - name: Build and test with the engine headers
         run: TEST_RECOIL_DIR=~/native/recoil JOBS=$(nproc) ai/native/build.sh ~/native
       - run: ccache --show-stats
+      - name: Save ccache
+        if: steps.ccache.outputs.should-save == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/native/ccache
+          key: ${{ steps.ccache.outputs.cache-key }}
       - run: cat ~/native/reason8_library.json
 
   library-windows:
@@ -105,7 +119,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/library-sources
-      - uses: ./.github/actions/library-ccache
+      - id: ccache
+        uses: ./.github/actions/library-ccache
       - run: JOBS=$(nproc) ai/native/build.sh --platform windows ~/native
       - run: ccache --show-stats
+      - name: Save ccache
+        if: steps.ccache.outputs.should-save == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/native/ccache
+          key: ${{ steps.ccache.outputs.cache-key }}
       - run: cat ~/native/reason8_library.json

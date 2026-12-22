@@ -229,19 +229,26 @@ In CI
   headers. Otherwise CI skips both builds. A run started by hand builds both.
 
   On a cold build the runner spends most of its time compiling BARb. Each
-  native job keeps a separate `ccache` of compiler outputs. When files in
+  native job keeps a separate `ccache` of compiler outputs, keyed by its
+  pinned engine and toolchain (`ai/native/engine.sh` and
+  `ai/native/toolchain.lock`, or `g++` for `library-tests`). When files in
   `ai/native` change, CI restores the latest cache for that job and toolchain
-  when available. `ccache` checks the compiler, flags, source and headers
+  when available. `main` saves updated caches on any miss, while pull requests
+  reuse `main`'s cache without saving per-push copies unless no cache matched
+  that toolchain yet. `ccache` checks the compiler, flags, source and headers
   before reusing an object. CI still links the programs and runs the tests.
   The Windows build shares the cache through its mounted work directory. The
   runner compiles the Windows tests but cannot run them.
 
   CI caches the engine sources separately, including BARb's jsoncpp for the
   tests. It saves them after `build.sh --sources-only`, before adding our
-  files, and fetches them again when `build.sh` changes. CI downloads the
-  toolchain and Windows image on each build. The Python tests check that the
-  committed vectors match the exports. CI plays no games, so it cannot check
-  how well the library plays ([`evaluation.md`](evaluation.md)).
+  files, and fetches them again when `ai/native/engine.sh` changes. When a
+  pull request closes, CI runs a best-effort cleanup of caches scoped to that
+  pull request
+  ([`cleanup-pr-caches.yml`](../../.github/workflows/cleanup-pr-caches.yml)).
+  CI downloads the toolchain and Windows image on each build. The Python tests
+  check that the committed vectors match the exports. CI plays no games, so it
+  cannot check how well the library plays ([`evaluation.md`](evaluation.md)).
 
 The command governor
 
