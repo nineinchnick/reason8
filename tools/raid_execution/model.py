@@ -164,7 +164,9 @@ class Execution(nn.Module):
 
     @torch.no_grad()
     def predict(self, scene: Scene) -> tuple[Gesture, ...]:
-        scores = self(scene, MAX_GESTURES + 1)
+        return self.decode(scene, self(scene, MAX_GESTURES + 1))
+
+    def decode(self, scene: Scene, scores: Scores) -> tuple[Gesture, ...]:
         # Compare complete sequences. Independent greedy modes can repeat
         # forever even when stopping now is the most probable sequence.
         log_probs = scores.mode.log_softmax(-1)
