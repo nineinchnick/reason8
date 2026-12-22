@@ -394,20 +394,14 @@ def build(
             orient="row",
         ),
     )
-    monkeypatch.setattr(army_general_data, "team_pings", lambda sources, replay: empty_pings())
+    monkeypatch.setattr(army_general_data, "team_pings", empty_pings)
     record = {"match_id": MATCH, "replay": "r", "until_frame": END, "map": "Map"}
     return army_general_data.build_game(sources, record, threads=1, steps=steps)
 
 
-def empty_pings():
-    return pl.DataFrame(
-        schema={
-            "team": pl.Int32,
-            "frame": pl.Int32,
-            "x": pl.Float32,
-            "z": pl.Float32,
-            "help": pl.Boolean,
-        }
+def empty_pings(connection, sources, replay):
+    connection.execute(
+        "create temp table pings (team integer, frame integer, x float, z float, help boolean)"
     )
 
 

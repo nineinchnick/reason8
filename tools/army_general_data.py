@@ -60,6 +60,7 @@ from reason8.game import maps, terrain
 from reason8.headless import tables as state_tables
 from tools.army_recipes import recipe_sha256
 
+TEAM_PINGS_SQL = ping_analysis.PINGS_SQL.with_name("team_pings.sql")
 HELP_WORDS = ("need", "help")
 
 
@@ -185,6 +186,8 @@ def extraction_sha256(*, steps: bool = False) -> str:
                 "headless/tables.py",
             )
         ),
+        ping_analysis.PINGS_SQL,
+        TEAM_PINGS_SQL,
         *(SQL / name for name in (*FILES, *KNOWLEDGE_FILES, *BIRTH_FILES)),
         # the answers' SQL shapes only step builds: editing it leaves tick builds' recipe as is
         *(SQL / name for name in (ANSWER_FILES if steps else ())),
@@ -407,29 +410,11 @@ def in_policy(clean: pl.DataFrame, directory: Path) -> pl.DataFrame:
     )
 
 
-def team_pings(sources, replay):
+def team_pings(connection, sources, replay):
     """Hand-drawn pings of a game with the team that drew them and whether they ask for help."""
-    points, players = ping_analysis.drawings(sources.tables, [replay])
-    schema = {
-        "team": pl.Int32,
-        "frame": pl.Int32,
-        "x": pl.Float32,
-        "z": pl.Float32,
-        "help": pl.Boolean,
-    }
-    if points.is_empty():
-        return pl.DataFrame(schema=schema)
-    joined = ping_analysis.pings(points, players)
-    words = list(ping_analysis.WORDS)
-    asks = [f"word_{words.index(word)}" for word in HELP_WORDS]
-    teams = players.select("player", col("team_id").alias("team"))
-    return joined.join(teams, on="player").select(
-        col("team").cast(pl.Int32),
-        col("frame").cast(pl.Int32),
-        col("x").cast(pl.Float32),
-        col("z").cast(pl.Float32),
-        pl.any_horizontal(asks).alias("help"),
-    )
+    ping_analysis.load_pings(connection, sources.tables, [replay])
+    connection.execute("set variable help_words = ?", [list(HELP_WORDS)])
+    connection.execute(TEAM_PINGS_SQL.read_text())
 
 
 def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
@@ -443,7 +428,7 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
         ]
         set_numbering(connection, vocabulary, type_class)
         views_sql.table_of(connection, "kinds", sources.kinds)
-        views_sql.table_of(connection, "pings", team_pings(sources, game["replay"]))
+        team_pings(connection, sources, game["replay"])
         variables = {
             **sources.variables(),
             **SETTINGS,

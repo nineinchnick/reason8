@@ -38,14 +38,18 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+import duckdb
 import numpy as np
 import polars as pl
 
+from reason8.context import views_sql
 from reason8.context.army import NAME as ARMY_TABLE
 from reason8.markdown import table
 from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 
+PINGS_SQL = Path(__file__).with_name("pings.sql")
+THREAT_PINGS_SQL = Path(__file__).with_name("threat_pings.sql")
 GAME_SPEED = 30
 MINUTES = 20
 JOIN_SECONDS = 3
@@ -71,126 +75,42 @@ WORDS = {
 }
 
 
-def _days(replays: Sequence[str]) -> list[str]:
-    return sorted({name[:10] for name in replays})
+def load_pings(connection: duckdb.DuckDBPyConnection, source: Path, replays: Sequence[str]) -> None:
+    days = sorted({name[:10] for name in replays})
+
+    def files(table: str) -> list[str]:
+        return [str(source / f"date={day}" / f"{day}.{table}.parquet") for day in days]
+
+    variables = {
+        "ping_replays": list(replays),
+        "ping_player_files": files(replay_tables.PLAYERS),
+        "drawing_files": files(replay_tables.DRAWINGS),
+        "ping_end_frame": MINUTES * 60 * GAME_SPEED,
+        "join_frames": JOIN_SECONDS * GAME_SPEED,
+        "join_radius": JOIN_RADIUS,
+        "ping_patterns": [
+            {"word": word, "pattern": pattern.replace(r"\b", " ")}
+            for word, pattern in WORDS.items()
+        ],
+    }
+    for name, value in variables.items():
+        connection.execute(f"set variable {name} = ?", [value])
+    connection.execute(PINGS_SQL.read_text())
 
 
-def drawings(source: Path, replays: Sequence[str]) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """The map points of `replays` in the game and its players' ids and teams."""
-    wanted = pl.Series(replays).implode()
-    days = _days(replays)
-    frames = []
-    players = []
-    for day in days:
-        folder = source / f"date={day}"
-        frames.append(
-            pl.scan_parquet(folder / f"{day}.{replay_tables.DRAWINGS}.parquet").filter(
-                pl.col("replay").is_in(wanted)
-            )
-        )
-        players.append(
-            pl.scan_parquet(folder / f"{day}.{replay_tables.PLAYERS}.parquet").filter(
-                pl.col("replay").is_in(wanted)
-            )
-        )
-    # Widgets can label a blank click after another click elsewhere. Match the original
-    # position before joining nearby clicks so the delayed label cannot start a new ping.
-    frame = pl.col("frame")
-    blank = pl.col("label").fill_null("") == ""
-    last_click = pl.when(blank).then(frame).forward_fill().over("replay", "player", "x", "z")
-    echo = pl.col("from_lua") & ~blank & (frame - last_click <= JOIN_SECONDS * GAME_SPEED)
-    points = (
-        pl.concat(frames)
-        .filter(
-            pl.col("action") == "point",
-            pl.col("frame").is_between(0, MINUTES * 60 * GAME_SPEED - 1),
-        )
-        .sort("replay", "frame", "seq")
-        .filter(~echo.fill_null(False))
-        .select("replay", "frame", "player", "x", "z", "label")
-        .collect()
-    )
-    found = (
-        pl.concat(players)
-        .filter(pl.col("role") == "player")
-        .select("replay", "slot", pl.col("player_id").alias("player"), "team_id", "ally_team_id")
-        .collect()
-    )
-    return points, found
-
-
-def pings(points: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
-    """A player's points joined into pings (module docs), with the label's length."""
-    joined = points.join(
-        players.select("replay", "player", "ally_team_id"),
-        on=["replay", "player"],
-        maintain_order="left",
-    ).sort("replay", "player", "frame", maintain_order=True)
-    previous = ["replay", "player"]
-    gap = pl.col("frame") - pl.col("frame").shift(1).over(previous)
-    moved = (
-        (pl.col("x") - pl.col("x").shift(1).over(previous)) ** 2
-        + (pl.col("z") - pl.col("z").shift(1).over(previous)) ** 2
-    ).sqrt()
-    label = pl.col("label").fill_null("").str.strip_chars()
-    return (
-        joined.with_columns(gap=gap, moved=moved)
-        .filter(
-            pl.col("gap").is_null()
-            | (pl.col("gap") > JOIN_SECONDS * GAME_SPEED)
-            | (pl.col("moved") > JOIN_RADIUS)
-        )
-        .with_columns(
-            chars=label.str.len_chars(),
-            words=pl.when(label == "").then(0).otherwise(label.str.split(" ").list.len()),
-            **{
-                f"word_{index}": label.str.to_lowercase().str.contains(pattern)
-                for index, pattern in enumerate(WORDS.values())
-            },
-        )
-        .drop("label")
-    )
-
-
-def threat_pings(threats: pl.DataFrame, found: pl.DataFrame) -> pl.DataFrame:
+def threat_pings(connection: duckdb.DuckDBPyConnection, files: Sequence[Path]) -> pl.DataFrame:
     """Each threat with whether its ally team pinged near it, and at the same place
     `CONTROL_SECONDS` later (null when that is past the games' minutes)."""
-    by_game = {
-        key[0]: (
-            frame["frame"].to_numpy(),
-            frame["x"].to_numpy().astype(float),
-            frame["z"].to_numpy().astype(float),
-            frame["ally_team_id"].to_numpy(),
-        )
-        for key, frame in found.partition_by("replay", as_dict=True).items()
+    variables = {
+        "threat_files": [str(path) for path in files],
+        "before_frames": BEFORE_SECONDS * GAME_SPEED,
+        "after_frames": AFTER_SECONDS * GAME_SPEED,
+        "control_frames": CONTROL_SECONDS * GAME_SPEED,
+        "near_squared": NEAR**2,
     }
-    end = MINUTES * 60 * GAME_SPEED
-    near, control = [], []
-    for row in threats.iter_rows(named=True):
-        result = [False, None]
-        game = by_game.get(row["replay"])
-        for slot, shift in enumerate((0, CONTROL_SECONDS * GAME_SPEED)):
-            low = row["frame"] - BEFORE_SECONDS * GAME_SPEED + shift
-            high = row["last_frame"] + AFTER_SECONDS * GAME_SPEED + shift
-            if slot == 1 and high > end:
-                break
-            result[slot] = False
-            if game is None:
-                continue
-            frames, xs, zs, ally = game
-            inside = (frames >= low) & (frames <= high) & (ally == row["ally_team_id"])
-            chosen = np.nonzero(inside)[0]
-            if len(chosen) == 0:
-                continue
-            event_x = np.asarray(row["event_x"], dtype=float)
-            event_z = np.asarray(row["event_z"], dtype=float)
-            distance = np.hypot(xs[chosen, None] - event_x, zs[chosen, None] - event_z).min(axis=1)
-            result[slot] = bool((distance <= NEAR).any())
-        near.append(result[0])
-        control.append(result[1])
-    return threats.with_columns(
-        pinged=pl.Series(near, dtype=pl.Boolean), control=pl.Series(control, dtype=pl.Boolean)
-    )
+    for name, value in variables.items():
+        connection.execute(f"set variable {name} = ?", [value])
+    return connection.sql(THREAT_PINGS_SQL.read_text()).pl()
 
 
 def fights(threats: pl.DataFrame) -> pl.DataFrame:
@@ -287,7 +207,7 @@ def report(found: pl.DataFrame, threats: pl.DataFrame, player_games: int) -> lis
     lines += ["", "Labels with a word, share of labelled pings:", ""]
     lines += table(
         ["word", "share"],
-        [[word, _round(labelled[f"word_{index}"].mean(), 4)] for index, word in enumerate(WORDS)],
+        [[word, _round(labelled["matched_words"].list.contains(word).mean(), 4)] for word in WORDS],
     )
     by_minute = (
         found.with_columns(minute=pl.col("frame") // (60 * GAME_SPEED)).group_by("minute").len()
@@ -377,22 +297,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     army_table = args.army_table or data_dir() / "datasets" / ARMY_TABLE
     source = args.tables or data_dir() / "tables"
-    games = pl.read_parquet(army_table / "games.parquet").filter(pl.col("split").is_in(args.splits))
-    points, players = drawings(source, games["replay"].to_list())
-    found = pings(points, players)
-    threats = (
-        pl.concat(
-            [pl.read_parquet(army_table / "threats" / f"{split}.parquet") for split in args.splits]
+    with views_sql.temporary_database(threads=4, memory_limit="4GB") as connection:
+        connection.execute(
+            "create temp table ping_games as select match_id, replay from read_parquet(?) "
+            "where split in (select unnest(?))",
+            [str(army_table / "games.parquet"), args.splits],
         )
-        .join(games.select("match_id", "replay"), on="match_id")
-        .join(
-            players.select(
-                "replay", pl.col("slot").cast(pl.Int16).alias("player_slot"), "ally_team_id"
-            ),
-            on=["replay", "player_slot"],
+        replays = connection.sql("select replay from ping_games").fetchall()
+        load_pings(connection, source, [replay for (replay,) in replays])
+        found = connection.sql(
+            "select * exclude (team_id, seq) from player_pings order by replay, player, frame, seq"
+        ).pl()
+        threats = threat_pings(
+            connection, [army_table / "threats" / f"{split}.parquet" for split in args.splits]
         )
-    )
-    threats = threat_pings(threats, found)
-    player_games = players.join(games.select("replay"), on="replay").height
+        player_games = connection.execute("select count(*) from ping_players").fetchone()[0]
     print("\n".join(report(found, threats, player_games)))
     return 0
