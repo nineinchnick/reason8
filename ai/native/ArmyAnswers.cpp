@@ -15,7 +15,6 @@
 #include "LiveEntities.h"
 #include "Model.h"
 #include "TeamNews.h"
-#include "TeamPings.h"
 #include "TeamSight.h"
 #include "UnitClasses.h"
 
@@ -46,7 +45,6 @@
 #include <iterator>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <random>
 #include <set>
 #include <sstream>
@@ -67,9 +65,6 @@ using circuit::IUnitTask;
  * `reason8 bot build --army-model`. */
 const char* const ARMY_FILE = "reason8/army.r8army";
 const char* const REACTIONS_FILE = "army_reactions.json";
-/* Whether the bot pings its team about big fights when the AI option
- * team_pings is not given. */
-constexpr bool PINGS_DEFAULT_ON = true;
 /* Units taken for an answer go back to BARb's manager at the latest this long
  * after they were first taken, whether or not the threat is still open. */
 constexpr int ANSWER_LONGEST = 150 * army::SECOND;
@@ -102,7 +97,6 @@ std::string Number(double value)
 }
 
 class ArmyAnswers;
-int AskBoard(int allyTeam, int frame, float x, float z, int kind);
 
 /* The task of the units of one answer: BARb's player-controlled type, so that
  * BARb's managers leave the units alone (no reevaluation, no retreat) until it
@@ -152,10 +146,8 @@ public:
 			eachSecond = network->EachSecond();
 			world->KeepSnapshots(eachSecond);
 		}
-		// Learned team pings in GeneralController replace the fight-rule sender.
-		pinging = false;
 		// the general reads the team's news, which the threats and the hurt make
-		tracking = answering || pinging || general;
+		tracking = answering || general;
 		if (tracking && !answering) {
 			classes = army::Classes::From(ENGINE_CLASS_NAMES);  // without the model's: the engine's unit defs
 		}
@@ -277,40 +269,6 @@ public:
 		return true;
 	}
 
-	/* Whether the bot pings its team about big fights: the AI option team_pings,
-	 * and markers the enemy would not see. */
-	bool StartPings()
-	{
-		const SSkirmishAICallback* engine = Engine();
-		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "team_pings");
-		const bool wanted = option == nullptr || *option == '\0' ? PINGS_DEFAULT_ON : std::strcmp(option, "off") != 0;
-		if (!wanted) {
-			return ReportPingState(false, "off (the AI option team_pings)");
-		}
-		const char* script = engine->Game_getSetupScript(Id());
-		allyTeam = engine->Game_getMyAllyTeam(Id());
-		const PingHost::Seen seen = PingHost::Of(script == nullptr ? "" : script, circuit->GetTeamId(), allyTeam,
-			[engine, this](int team) {
-				// the engine reads its teams without a bounds check
-				return team >= 0 && team < engine->Game_getTeams(Id()) ? engine->Game_getTeamAllyTeam(Id(), team) : -1;
-			});
-		switch (seen) {
-			case PingHost::ALLIES:
-				return ReportPingState(true,
-					"on: the markers are the AI's host's, a player of this ally team, and its allies see them");
-			case PingHost::SPECTATORS:
-				return ReportPingState(true,
-					"on: the markers are the AI's host's, a spectator, and only spectators see them");
-			case PingHost::ENEMIES:
-				return ReportPingState(false,
-					"off: the AI's host plays in another ally team, which would see the markers");
-			case PingHost::UNKNOWN:
-				break;
-		}
-		return ReportPingState(false,
-			"off: the start script does not say who hosts the AI, so who would see the markers is not known");
-	}
-
 	/* Whether it follows the threats to the team, and whether the army model
 	 * answers them. */
 	bool Tracking() const { return tracking; }
@@ -415,9 +373,6 @@ public:
 			}
 		}
 		wasOpen = openNow;
-		if (pinging && frame % army::SECOND == 0) {
-			JudgeFights(frame);
-		}
 		for (int threatId : threats.Prune(frame)) {
 			auto found = states.find(threatId);
 			if (found == states.end()) {
@@ -467,13 +422,6 @@ public:
 		const int frame = engine->Game_getCurrentFrame(Id());
 		if (LostToTheEnemy(HarmOf(event->attacker, event->weaponDefID), hurt.HurtWithin(event->unit, frame))) {
 			AddHurt(event->unit, frame, HurtEvent::LOST, event->unit);
-			const int defId = engine->Unit_getDef(Id(), event->unit);
-			if (pinging && defId >= 0 && !engine->Unit_isBeingBuilt(Id(), event->unit)) {
-				const DefFacts& facts = FactsOf(defId);
-				float position[3];
-				engine->Unit_getPos(Id(), event->unit, position);
-				ledger.OwnLost(frame, position[0], position[2], facts.metal, !facts.moves);
-			}
 		}
 		hurt.Forget(event->unit);
 		orders.Forget(event->unit);
@@ -548,11 +496,8 @@ public:
 			return;
 		}
 		const int frame = Engine()->Game_getCurrentFrame(Id());
-		if (pinging) {
-			EnemyLost(enemyId, frame);
-		}
 		// the engine tells the team of an enemy destroyed in its sight or on its
-		// radar only: it knows that one is gone (after the pings read where it was)
+		// radar only: it knows that one is gone
 		memory.Destroyed(enemyId, frame);
 	}
 
@@ -580,10 +525,6 @@ public:
 	/* Hands every unit back and logs the totals. */
 	void Release()
 	{
-		if (pinging) {
-			PingTotals();
-			pinging = false;
-		}
 		if (!answering) {
 			tracking = false;
 			return;
@@ -854,9 +795,6 @@ private:
 	void AddEvent(int kind, int frame, float x, float z, bool tellsMore = false)
 	{
 		const auto [threat, began] = threats.Add(kind, frame, x, z);
-		if (pinging) {
-			ledger.Event(threat->id, kind, frame, x, z);
-		}
 		if (began || tellsMore || kind == army::SIGHTED) {
 			if (frame <= threat->First() + army::OPEN_LONGEST) {
 				Happened(frame);
@@ -920,18 +858,12 @@ private:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<std::pair<int, int>> health;
-		std::vector<Valued> ownArmy, enemyArmy;  // for the pings: the army in sight, with its value
 		// health drops are found between snapshots only
 		const std::vector<int> own = whole ? TeamIds() : std::vector<int>();
 		for (int id : own) {
 			const int defId = engine->Unit_getDef(Id(), id);
 			if (defId < 0 || !FactsOf(defId).moves || engine->Unit_isBeingBuilt(Id(), id)) {
 				continue;
-			}
-			if (pinging && classes.IsArmy(FactsOf(defId).unitClass)) {
-				float position[3];
-				engine->Unit_getPos(Id(), id, position);
-				ownArmy.push_back({position[0], position[2], FactsOf(defId).metal});
 			}
 			const float maxHealth = engine->Unit_getMaxHealth(Id(), id);
 			const float now = engine->Unit_getHealth(Id(), id);
@@ -968,9 +900,6 @@ private:
 			if (inSight && facts != nullptr && classes.IsArmy(facts->unitClass) && facts->unitClass != classes.scout) {
 				armed.emplace_back(position[0], position[2]);
 				armedMetal.push_back(facts->metal);
-			}
-			if (pinging && inSight && facts != nullptr && classes.IsArmy(facts->unitClass)) {
-				enemyArmy.push_back({position[0], position[2], facts->metal});
 			}
 		}
 		memory.Present(present, frame);
@@ -1025,204 +954,6 @@ private:
 				AddEvent(army::MASSING, frame, static_cast<float>(sumX / value), static_cast<float>(sumZ / value));
 			}
 		}
-		if (pinging) {
-			PingSnapshot(frame, ownArmy, enemyArmy);
-		}
-	}
-
-	/* A unit seen at a snapshot, with its value. */
-	struct Valued {
-		float x, z, metal;
-	};
-
-	/* The army near each fight not yet over at the snapshot `frame`, and the
-	 * "Need help" it may make. */
-	void PingSnapshot(int frame, const std::vector<Valued>& ownArmy, const std::vector<Valued>& enemyArmy)
-	{
-		for (Fight& fight : ledger.All()) {
-			if (frame < fight.First() || fight.tally.over) {
-				continue;
-			}
-			const int known = std::max(fight.KnownAt(frame), 1);
-			const float x = fight.xs[known - 1];
-			const float z = fight.zs[known - 1];
-			float enemy = 0.f, own = 0.f;
-			for (const Valued& unit : enemyArmy) {
-				enemy += std::hypot(unit.x - x, unit.z - z) <= army::THREAT_REACH ? unit.metal : 0.f;
-			}
-			for (const Valued& unit : ownArmy) {
-				own += std::hypot(unit.x - x, unit.z - z) <= army::AROUND_THREAT ? unit.metal : 0.f;
-			}
-			FightLedger::Seen(fight, enemy, own);
-			fight.tally.big = fight.tally.big || fight.tally.Involved() >= pings::BIG_VALUE;
-			if (!fight.tally.helped && PingRule::NeedsHelp(fight, frame)) {
-				Ping(pings::NEED_HELP, fight, frame);
-			}
-		}
-	}
-
-	/* The fights over at `frame`: how they ended, and the ping that may make. */
-	void JudgeFights(int frame)
-	{
-		for (Fight& fight : ledger.All()) {
-			FightTally& tally = fight.tally;
-			if (tally.over || !PingRule::Over(fight, frame)) {
-				continue;
-			}
-			tally.over = true;
-			tally.big = tally.big || tally.Involved() >= pings::BIG_VALUE;
-			++pingTotals.fights;
-			pingTotals.big += tally.big ? 1 : 0;
-			{
-				events::Event event = Event(events::Kind::fight_over, frame);
-				FightFields(event, fight)
-					.Num("seconds", static_cast<double>(fight.Last() - fight.First()) / army::SECOND)
-					.Bool("big", tally.big);
-				TallyFields(event, tally);
-			}
-			if (!tally.helped && tally.helpHeldBack != pings::ALLOWED) {
-				++pingTotals.heldBack[pings::NEED_HELP];
-				events::Event event = Event(events::Kind::ping_held_back, frame);
-				event.Str("ping", pings::NAMES[pings::NEED_HELP]).Str("limit", pings::LIMIT_NAMES[tally.helpHeldBack]);
-				FightFields(event, fight);
-				TallyFields(event, tally);
-			}
-			const int outcome = PingRule::Outcome(tally);
-			if (outcome >= 0) {
-				Ping(outcome, fight, frame);
-			}
-		}
-		ledger.Prune(frame);
-	}
-
-	/* A ping of `kind` about `fight`, at its latest event, unless a limit holds
-	 * it back. */
-	void Ping(int kind, Fight& fight, int frame)
-	{
-		FightTally& tally = fight.tally;
-		const int known = std::max(fight.KnownAt(frame), 1);
-		news::Point point{.team = circuit->GetTeamId(), .frame = frame,
-			.x = fight.xs[known - 1], .z = fight.zs[known - 1], .label = pings::LABELS[kind]};
-		if (!point.ClampToMap(Engine()->Map_getWidth(Id()), Engine()->Map_getHeight(Id()))) {
-			return;
-		}
-		const float x = point.x;
-		const float z = point.z;
-		int limit = pings::ALLOWED;
-		if (frame < pings::FIRST_PING) {
-			limit = pings::TOO_EARLY;
-		} else if (lastPing >= 0 && frame - lastPing < pings::BOT_GAP && !(kind != pings::NEED_HELP && tally.helped)) {
-			limit = pings::BOT_LIMIT;  // but how a fight ended is said even soon after asking for help with it
-		} else {
-			limit = AskBoard(allyTeam, frame, x, z, kind);
-		}
-		if (limit != pings::ALLOWED) {
-			if (kind == pings::NEED_HELP) {
-				// tried again at the next snapshot; counted when the fight is over
-				tally.helpHeldBack = tally.helpHeldBack == pings::ALLOWED ? limit : tally.helpHeldBack;
-				return;
-			}
-			++pingTotals.heldBack[kind];
-			events::Event event = Event(events::Kind::ping_held_back, frame);
-			event.Str("ping", pings::NAMES[kind]).Str("limit", pings::LIMIT_NAMES[limit]).Num("x", x).Num("z", z);
-			FightFields(event, fight);
-			TallyFields(event, tally);
-			return;
-		}
-		lastPing = frame;
-		if (kind == pings::NEED_HELP) {
-			tally.helped = true;
-		}
-		float position[3] = {x, 0.f, z};
-		SAddPointDrawCommand command = {position, pings::LABELS[kind]};
-		Engine()->Engine_handleCommand(Id(), COMMAND_TO_ID_ENGINE, -1, COMMAND_DRAWER_POINT_ADD, &command);
-		if (auto* board = news::Subscribers(allyTeam)) {
-			board->Sent(std::move(point));
-		}
-		++pingTotals.pinged[kind];
-		events::Event event = Event(events::Kind::ping, frame);
-		event.Str("ping", pings::NAMES[kind]).Str("label", pings::LABELS[kind]).Num("x", x).Num("z", z);
-		FightFields(event, fight).Num("after_s", static_cast<double>(frame - fight.First()) / army::SECOND);
-		TallyFields(event, tally);
-	}
-
-	/* An enemy unit the team saw destroyed: its value counts for the fights it
-	 * lies in, when the team saw its type. */
-	void EnemyLost(int enemyId, int frame)
-	{
-		const SSkirmishAICallback* engine = Engine();
-		int defId = engine->Unit_getDef(Id(), enemyId);
-		float x = 0.f, z = 0.f;
-		EnemyMemory::Remembered seen;
-		if (defId >= 0) {
-			float position[3];
-			engine->Unit_getPos(Id(), enemyId, position);
-			x = position[0];
-			z = position[2];
-		} else if (memory.Find(enemyId, seen)) {
-			defId = seen.defId;
-			x = seen.x;
-			z = seen.z;
-		}
-		if (defId < 0 || FactsOf(defId).critter) {
-			return;  // a type the team does not know (EnemyMemory): it cannot know its value
-		}
-		ledger.EnemyLost(frame, x, z, FactsOf(defId).metal);
-	}
-
-	/* A fight's fields in an event: its id and its threat. */
-	static events::Event& FightFields(events::Event& event, const Fight& fight)
-	{
-		return event.Int("fight", fight.id).Int("threat", fight.threatId).Str("threat_kind", army::KIND_NAMES[fight.kind]);
-	}
-
-	/* What a fight's tally holds, as an object `tally` of an event. */
-	static void TallyFields(events::Event& event, const FightTally& tally)
-	{
-		event.Object("tally")
-			.Num("enemy_most", tally.enemyMost)
-			.Num("own_at_most", tally.ownAtMost)
-			.Num("enemy_now", tally.enemyNow)
-			.Num("own_now", tally.ownNow)
-			.Num("own_lost", tally.ownLost)
-			.Int("structures_lost", tally.structuresLost)
-			.Num("enemy_lost", tally.enemyLost)
-			.End();
-	}
-
-	bool ReportPingState(bool enabled, const std::string& reason) const
-	{
-		PingLog(reason);
-		Event(events::Kind::pings_state).Bool("on", enabled).Str("text", reason);
-		return enabled;
-	}
-
-	void PingLog(const std::string& text) const
-	{
-		const std::string line = "Reason8 pings: team " + std::to_string(circuit->GetTeamId()) + ": " + text;
-		Engine()->Log_log(Id(), line.c_str());
-	}
-
-	/* The pings' totals, for `reason8 bot check`. */
-	void PingTotals() const
-	{
-		std::string pinged, heldBack;
-		for (int kind = 0; kind < pings::KINDS; ++kind) {
-			pinged += std::string(kind == 0 ? "" : " ") + pings::NAMES[kind] + "=" + std::to_string(pingTotals.pinged[kind]);
-			heldBack += std::string(kind == 0 ? "" : " ") + pings::NAMES[kind] + "=" + std::to_string(pingTotals.heldBack[kind]);
-		}
-		PingLog("totals: pings " + pinged + "; held back " + heldBack + "; fights over " + std::to_string(pingTotals.fights)
-			+ ", big " + std::to_string(pingTotals.big));
-		events::Event event = Event(events::Kind::ping_totals);
-		event.Object("pings");
-		for (int kind = 0; kind < pings::KINDS; ++kind) {
-			event.Int(pings::NAMES[kind], pingTotals.pinged[kind]);
-		}
-		event.End().Object("held_back");
-		for (int kind = 0; kind < pings::KINDS; ++kind) {
-			event.Int(pings::NAMES[kind], pingTotals.heldBack[kind]);
-		}
-		event.End().Int("fights", pingTotals.fights).Int("big", pingTotals.big);
 	}
 
 	/* A command of the team on its way to the engine, for the army's current orders. */
@@ -2098,18 +1829,9 @@ private:
 	bool tracking = false;   // follows the threats to the team
 	bool answering = false;  // the army model answers them
 	bool eachSecond = false;  // it reads the entities of state format 8 (LiveEntities.h)
-	bool pinging = false;    // pings the team about big fights
 	bool general = false;    // the army's general has the army (army_control=general)
 	bool neutralListed = false;  // the enemy's neutral units too (AlliancesAreMutual)
 	int allyTeam = -1;
-	FightLedger ledger;
-	int lastPing = -1;  // the frame of the bot's last ping
-	struct {
-		std::array<long, pings::KINDS> pinged{};
-		std::array<long, pings::KINDS> heldBack{};  // wanted by the rule, held back by the limits
-		long fights = 0;  // threats over
-		long big = 0;
-	} pingTotals;
 	std::shared_ptr<const ArmyNetwork> network;
 	army::Classes classes;
 	ThreatReactions reactions;
@@ -2175,16 +1897,6 @@ void AnswerTask::OnUnitDestroyed(CCircuitUnit* unit, circuit::CEnemyInfo*)
 }
 
 std::unordered_map<int, std::unique_ptr<ArmyAnswers>> armies;
-
-/* The pings of each ally team, shared by the bots of the process. */
-std::mutex boardsMutex;
-std::map<int, TeamBoard> boards;
-
-int AskBoard(int allyTeam, int frame, float x, float z, int kind)
-{
-	const std::lock_guard<std::mutex> lock(boardsMutex);
-	return boards[allyTeam].Ask(frame, x, z, kind);
-}
 
 ArmyAnswers* Find(int skirmishAIId)
 {
@@ -2296,8 +2008,6 @@ void ReleaseArmy(int skirmishAIId)
 	SetCommandObserver(skirmishAIId, nullptr);
 	armies.erase(found);
 	if (armies.empty()) {
-		const std::lock_guard<std::mutex> lock(boardsMutex);
-		boards.clear();  // the next game's pings start afresh
 		news::Clear();
 	}
 }
