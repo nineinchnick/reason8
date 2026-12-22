@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import polars as pl
 
 from reason8.analysis import pings
 from reason8.context import views_sql
+from tools import army_general_data
 
 S = pings.GAME_SPEED
 
@@ -46,7 +49,7 @@ def test_player_clicks_keep_replay_order_and_skip_widget_echoes(tmp_path):
     ]
     replay = write_replay(tmp_path, rows)
     with views_sql.temporary_database() as connection:
-        pings.load_pings(connection, tmp_path, [replay])
+        pings.load_pings(connection, tmp_path, [replay], max_frame=pings.REPORT_FRAMES - 1)
         found = connection.sql(
             "select frame, ally_team_id, x, z, list_contains(matched_words, 'help') "
             "from player_pings order by player, frame, seq"
@@ -61,6 +64,36 @@ def test_player_clicks_keep_replay_order_and_skip_widget_echoes(tmp_path):
     ]
 
 
+def test_general_keeps_teammate_pings_through_the_requested_frame(tmp_path):
+    last_moment = army_general_data.SETTINGS["last_frame"]
+    game_end = 37000
+    replay = write_replay(
+        tmp_path,
+        [
+            (last_moment, 3, "point", 400, "", False),
+            (last_moment + 1, 3, "point", 800, "help", True),
+            (35999, 3, "point", 900, "", True),
+            (36000, 3, "point", 900, "Enemy Grunt", True),
+            (36000, 5, "point", 1000, "need", True),
+            (game_end, 3, "point", 1500, "", True),
+            (game_end + 1, 5, "point", 2000, "", True),
+        ],
+    )
+    sources = SimpleNamespace(tables=tmp_path)
+    with views_sql.temporary_database() as connection:
+        query = "select team, frame, x, help from pings order by frame"
+        army_general_data.team_pings(connection, sources, replay, max_frame=last_moment)
+        assert connection.sql(query).fetchall() == [(7, last_moment, 400, False)]
+        army_general_data.team_pings(connection, sources, replay, max_frame=game_end)
+        assert connection.sql(query).fetchall() == [
+            (7, last_moment, 400, False),
+            (7, last_moment + 1, 800, True),
+            (7, 35999, 900, False),
+            (9, 36000, 1000, True),
+            (7, game_end, 1500, False),
+        ]
+
+
 def test_points_join_into_pings_with_label_lengths(tmp_path):
     # a point and its double click, one 3 s later, one far away at once
     replay = write_replay(
@@ -73,7 +106,7 @@ def test_points_join_into_pings_with_label_lengths(tmp_path):
         ],
     )
     with views_sql.temporary_database() as connection:
-        pings.load_pings(connection, tmp_path, [replay])
+        pings.load_pings(connection, tmp_path, [replay], max_frame=pings.REPORT_FRAMES - 1)
         found = connection.sql("select * from player_pings order by frame").pl()
     assert found.height == 3
     assert found["chars"].to_list() == [14, 0, 4]
@@ -107,7 +140,7 @@ def test_threats_pinged_near_and_at_the_control_moment(tmp_path):
         connection.execute(
             "create temp table ping_games as select 1 as match_id, ? as replay", [replay]
         )
-        pings.load_pings(connection, tmp_path, [replay])
+        pings.load_pings(connection, tmp_path, [replay], max_frame=pings.REPORT_FRAMES - 1)
         found_threats = pings.threat_pings(connection, [threats])
     # the ally team's ping lies 1,400 from the second event; the other team's does not count
     assert found_threats["pinged"].to_list() == [True, False]

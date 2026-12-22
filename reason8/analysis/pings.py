@@ -9,10 +9,11 @@ Usage::
 A replay keeps every map drawing (`reason8.replays.tables.DRAWINGS`): a point with its label,
 a line, an erase, and whether a widget drew it. BAR sends player clicks through Lua too.
 A **ping** here is a player point, with the points the same player drew within `JOIN_SECONDS` and
-`JOIN_RADIUS` of the one before folded in (a double click, a point and its label). Games are
-those of the army table (`reason8.context.army`, its `games.parquet`), their first
-`MINUTES` minutes, so that rates are per player and game minute of the same games as the
-threats.
+`JOIN_RADIUS` of the one before folded in (a double click, a point and its label).
+The report counts pings during the first `MINUTES` minutes of games from the army table
+(`reason8.context.army`, its `games.parquet`). It compares them with all threats in that
+table, even later ones.
+The general reads pings through its last decision frame or the end of the saved game.
 
 What it measures:
 
@@ -52,6 +53,7 @@ PINGS_SQL = Path(__file__).with_name("pings.sql")
 THREAT_PINGS_SQL = Path(__file__).with_name("threat_pings.sql")
 GAME_SPEED = 30
 MINUTES = 20
+REPORT_FRAMES = MINUTES * 60 * GAME_SPEED
 JOIN_SECONDS = 3
 JOIN_RADIUS = 300.0
 NEAR = 1500.0
@@ -75,7 +77,9 @@ WORDS = {
 }
 
 
-def load_pings(connection: duckdb.DuckDBPyConnection, source: Path, replays: Sequence[str]) -> None:
+def load_pings(
+    connection: duckdb.DuckDBPyConnection, source: Path, replays: Sequence[str], *, max_frame: int
+) -> None:
     days = sorted({name[:10] for name in replays})
 
     def files(table: str) -> list[str]:
@@ -85,7 +89,7 @@ def load_pings(connection: duckdb.DuckDBPyConnection, source: Path, replays: Seq
         "ping_replays": list(replays),
         "ping_player_files": files(replay_tables.PLAYERS),
         "drawing_files": files(replay_tables.DRAWINGS),
-        "ping_end_frame": MINUTES * 60 * GAME_SPEED,
+        "ping_max_frame": max_frame,
         "join_frames": JOIN_SECONDS * GAME_SPEED,
         "join_radius": JOIN_RADIUS,
         "ping_patterns": [
@@ -103,6 +107,7 @@ def threat_pings(connection: duckdb.DuckDBPyConnection, files: Sequence[Path]) -
     `CONTROL_SECONDS` later (null when that is past the games' minutes)."""
     variables = {
         "threat_files": [str(path) for path in files],
+        "report_frames": REPORT_FRAMES,
         "before_frames": BEFORE_SECONDS * GAME_SPEED,
         "after_frames": AFTER_SECONDS * GAME_SPEED,
         "control_frames": CONTROL_SECONDS * GAME_SPEED,
@@ -304,7 +309,9 @@ def run(args: argparse.Namespace) -> int:
             [str(army_table / "games.parquet"), args.splits],
         )
         replays = connection.sql("select replay from ping_games").fetchall()
-        load_pings(connection, source, [replay for (replay,) in replays])
+        load_pings(
+            connection, source, [replay for (replay,) in replays], max_frame=REPORT_FRAMES - 1
+        )
         found = connection.sql(
             "select * exclude (team_id, seq) from player_pings order by replay, player, frame, seq"
         ).pl()
