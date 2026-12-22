@@ -356,15 +356,14 @@ class Game:
         return "seen_before" if stretches.any() else "never"
 
     def visible_enemies(self, ally_team: int, frame: int) -> tuple:
-        """The enemy units in `ally_team`'s sight or radar at `frame` (cached per second):
+        """The enemy units in `ally_team`'s sight or radar at `frame`:
         life indices, x, z, and whether in sight (not radar only)."""
-        second = frame // SECOND * SECOND
-        key = (ally_team, second)
+        key = (ally_team, frame)
         if key not in self._visible:
             now = (
                 (self.sight_ally == ally_team)
-                & (self.sight_from <= second)
-                & (self.sight_until > second)
+                & (self.sight_from <= frame)
+                & (self.sight_until > frame)
                 & (self.sight_life >= 0)
             )
             lives = self.sight_life[now]
@@ -374,16 +373,17 @@ class Game:
                 lives, los = lives[order], los[order]
                 first = np.r_[True, lives[1:] != lives[:-1]]
                 lives, los = lives[first], los[first]
-                keep = self.life_until[lives] > second
+                keep = self.life_until[lives] > frame
                 lives, los = lives[keep], los[keep]
-            x, z = self.places(lives, second)
+            x, z = self.places(lives, frame)
             self._visible[key] = (lives, x, z, los)
         return self._visible[key]
 
     def recent_enemies(self, ally_team: int, frame: int, seconds: int = 60) -> tuple:
         """Enemy units `ally_team` had in sight or radar in the last `seconds`, at the last
-        place it saw them (sampled every 5 s; cached per second, as what was visible is)."""
-        key = (ally_team, frame // SECOND, seconds)
+        place it saw them (sampled every 5 s from the start of the current second)."""
+        frame = frame // SECOND * SECOND
+        key = (ally_team, frame, seconds)
         if key not in self._recent:
             self._recent[key] = self._recent_enemies(ally_team, frame, seconds)
         return self._recent[key]
