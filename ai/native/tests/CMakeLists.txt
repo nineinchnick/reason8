@@ -59,6 +59,12 @@ add_native_test(
 )
 add_native_test(test_army USES_JSON ARGS "${FIXTURE_ROOT}/army_vectors.json")
 add_native_test(test_army_models USES_JSON)
+add_native_test(
+	test_officer
+	USES_JSON
+	SOURCES "${NATIVE_DIR}/OfficerModel.cpp" "${NATIVE_DIR}/OnnxPolicy.cpp"
+	ARGS "${FIXTURE_ROOT}/officer"
+)
 add_native_test(test_retreat_inputs)
 add_native_test(
 	test_army_general
@@ -87,6 +93,6 @@ endif()
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
 set_tests_properties(
-	test_policy test_army_general
+	test_policy test_army_general test_officer
 	PROPERTIES ENVIRONMENT "ASAN_OPTIONS=${TEST_POLICY_ASAN_OPTIONS}"
 )
