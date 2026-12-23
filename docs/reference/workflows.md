@@ -169,8 +169,9 @@ uv run reason8 army export-general <training run> \
 `--retreat-from` copies the learned retreat of an existing general, which
 decides when a damaged unit pulls back. The command checks the exported
 network against PyTorch and every file against its recorded hash before it
-puts the folder in place. The folder's `provenance.json` holds this command
-and the settings of the training. The trainer does not record its own command.
+puts the folder in place. The folder's `provenance.json` holds this command,
+the command and commit that started the training, and its settings. For a run
+trained before the trainer recorded its command, it holds the settings alone.
 
 ### 3. Build the candidate
 

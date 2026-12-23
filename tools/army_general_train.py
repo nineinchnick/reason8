@@ -12,13 +12,18 @@ where new units are sent at birth too, with that weight in the loss.
 a network of a quarter of the arithmetic of ``--width 128 --blocks 10`` alone, with the same
 inputs and answers.
 
+``RUN/history.json`` holds the command of ``fit`` that started the training and its commit,
+without paths of the machine, for the provenance of the exported general
+(`reason8.bot.provenance`).
 """
 
 import argparse
 import hashlib
 import json
 import math
+import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import polars as pl
@@ -27,6 +32,7 @@ import torch.nn.functional as F
 
 from reason8 import paths
 from reason8.army import general
+from reason8.bot import provenance
 from tools import army_general_data
 
 #: Moments a check runs through the network at once: attention between the cells takes
@@ -160,7 +166,8 @@ def main(argv=None):
             last_losing_minute=arguments.last_losing_minute,
         )
     elif arguments.command == "fit":
-        fit(arguments)
+        options = sys.argv[1:] if argv is None else argv
+        fit(arguments, ["python", "-m", "tools.army_general_train", *options])
     elif arguments.command == "score":
         score(arguments.packed, arguments.run, arguments.splits)
 
@@ -295,7 +302,13 @@ def training_arguments(arguments) -> dict:
     }
 
 
-def fit(arguments) -> None:
+def fit(arguments, command: Sequence[str] | None = None) -> None:
+    # read as the training starts: the checkout can move on before it ends
+    made_by = {
+        # sanitized here: the host that exports the run has other folders
+        "command": provenance.sanitize_command(command) if command else None,
+        "code": provenance.code_version(),
+    }
     if not math.isfinite(arguments.births) or arguments.births < 0:
         raise ValueError(f"--births must be finite and >= 0, got {arguments.births}")
     if not math.isfinite(arguments.pings) or arguments.pings < 0:
@@ -387,6 +400,9 @@ def fit(arguments) -> None:
         optimizer.load_state_dict(saved["optimizer"])
         schedule.load_state_dict(saved["schedule"])
         history, first_check = saved["history"], saved["checks"]
+        # not this command, which did not train what is in the checkpoint; older ones do not
+        # say which did
+        made_by = saved.get("made_by", {})
         resumed = [*saved.get("resumed", []), first_check]
         # the batches after a resume are drawn anew: same distribution, not the same order
         torch.manual_seed(arguments.seed * 1000 + first_check)
@@ -463,6 +479,7 @@ def fit(arguments) -> None:
                 "history": history,
                 "checks": check + 1,
                 "resumed": resumed,
+                "made_by": made_by,
                 "arguments": training,
                 "unit_classes_sha256": train.unit_classes_sha256,
                 "pack_sha256": pack_hash,
@@ -502,9 +519,8 @@ def fit(arguments) -> None:
         "heldout_moments": len(heldout_pool),
     }
     torch.save({"settings": settings, "state": model.state_dict()}, arguments.run / "model.pt")
-    (arguments.run / "history.json").write_text(
-        json.dumps({"settings": settings, "history": history}, indent=2) + "\n"
-    )
+    record = {**made_by, "settings": settings, "history": history}
+    (arguments.run / "history.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
 def input_channels(without):

@@ -153,7 +153,16 @@ def test_export_general_delegates_bundles_retreat_and_verifies(tmp_path, monkeyp
     ).read_bytes()
 
 
-def test_export_general_records_the_training_and_the_export(tmp_path, monkeypatch, capsys):
+TRAINING = {
+    "command": "python -m tools.army_general_train fit $DATA_DIR/packed $DATA_DIR/runs/v5",
+    "code": {"commit": "2" * 40, "dirty": True},
+}
+
+
+@pytest.mark.parametrize("recorded", [TRAINING, {}], ids=["recorded", "older run"])
+def test_export_general_records_the_training_and_the_export(
+    tmp_path, monkeypatch, capsys, recorded
+):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(export_army_general, "export", _fake_export)
     retreat_dir = tmp_path / "data" / "models" / "army_general_v4"
@@ -163,7 +172,7 @@ def test_export_general_records_the_training_and_the_export(tmp_path, monkeypatc
     (run / "model.pt").write_bytes(b"weights")
     settings = {"seed": 3, "without": ["heading"], "channels": ["own_army"], "train_games": None}
     settings["pack_sha256"] = "1" * 64
-    (run / "history.json").write_text(json.dumps({"settings": settings, "history": []}))
+    (run / "history.json").write_text(json.dumps(recorded | {"settings": settings, "history": []}))
     packed = tmp_path / "packed"
     packed.mkdir()
     (packed / "pack.json").write_text("{}")
@@ -178,7 +187,10 @@ def test_export_general_records_the_training_and_the_export(tmp_path, monkeypatc
     training, export = provenance.load(out / "provenance.json").stages
     model = provenance.describe_file(run / "model.pt")
     assert model.name == "$DATA_DIR/runs/v5/model.pt"
-    assert (training.stage, training.command, training.outputs) == ("train", None, (model,))
+    assert (training.stage, training.outputs) == ("train", (model,))
+    assert training.command == recorded.get("command")
+    code = recorded.get("code", {"commit": None, "dirty": False})
+    assert {"commit": training.commit, "dirty": training.dirty} == code
     assert training.summary == f'seed 3, without ["heading"], pack_sha256 "{"1" * 64}"'
     assert training.inputs[0].sha256 == "1" * 64
 

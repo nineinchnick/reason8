@@ -271,10 +271,16 @@ def _provenance(
 
     model = provenance.describe_file(run / "model.pt")
     history = run / "history.json"
-    settings = json.loads(history.read_bytes())["settings"] if history.is_file() else {}
+    trained = json.loads(history.read_bytes()) if history.is_file() else {}
+    settings = trained.get("settings", {})
+    # older runs recorded neither their command nor their commit
+    code = trained.get("code", {})
     pack_sha256 = settings.get("pack_sha256")
     training = provenance.Stage(
         stage="train",
+        command=trained.get("command"),
+        commit=code.get("commit"),
+        dirty=code.get("dirty", False),
         inputs=(provenance.Artifact(name="pack.json", sha256=pack_sha256),) if pack_sha256 else (),
         outputs=(model,),
         summary=_training_summary(settings),
@@ -306,7 +312,7 @@ def _provenance(
 
 
 def _training_summary(settings: Mapping[str, Any]) -> str | None:
-    """The settings in place of the command, which the trainer does not record."""
+    """The settings, with those the command left at their defaults, and the examples' counts."""
     # the channels are in the general's manifest, a hundred names
     shown = {
         name: value for name, value in settings.items() if name != "channels" and value is not None
