@@ -21,6 +21,7 @@ answers every model has, so that a model is not marked down for one the others c
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import enum
 import json
@@ -365,7 +366,7 @@ def measure(
     )
     arrays = [name for name in arrays if name not in training.ORDERS]
     arrays += ["orders_what", "frame", "builder_kind"]
-    with torch.no_grad(), training.autocast(device):
+    with torch.no_grad(), _full_precision(device):
         for cpu in _first_orders(parts, arrays):
             truth = cpu.pop("answer").long()
             members = slices.members(cpu)
@@ -401,6 +402,19 @@ def measure(
     return {
         name: tally.document(_lacking(given_by[name], answers)) for name, tally in tallies.items()
     }
+
+
+@contextlib.contextmanager
+def _full_precision(device: torch.device) -> Iterator[None]:
+    """Float32 on every device, as the bot evaluates a policy. Training's bfloat16 moves the
+    rates by several hundredths of a point, enough to change the verdict near a limit."""
+    matmul_precision = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        with torch.autocast(device.type, enabled=False):
+            yield
+    finally:
+        torch.set_float32_matmul_precision(matmul_precision)
 
 
 def _load(

@@ -230,7 +230,8 @@ answers threats, and the army general places the whole army.
   only four trainings played in games. Compare a policy trained from scratch
   with another trained from scratch, since the shipped one is fine-tuned.
 : *Time:* three policies take about 20 minutes on 12 threads.
-  `--limit-parts N` gives a quick look, and `--device cuda` uses the GPU.
+  `--limit-parts N` gives a quick look, and `--device cuda` uses the GPU, in
+  the same full precision as the CPU.
 
 `policy retrain --out DIR --name NAME`
 : Prepare samples when there are none, then train, export, write test vectors
