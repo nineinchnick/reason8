@@ -63,6 +63,8 @@ SYNC_MODELS_COMMAND = "uv run reason8 sync push models"
 COPIED = "copied"
 OVERWRITTEN = "overwritten"
 ALREADY_IN_PLACE = "already in place"
+# how a dry run words the actions that write
+PLANNED = {COPIED: "would be copied", OVERWRITTEN: "would be overwritten"}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -91,6 +93,7 @@ class PromoteResult:
     vectors: Path | None
     checkpoint: Path | None
     checkpoint_action: str | None
+    dry_run: bool
     shipped: bool
     toml_diff: str
     sync_mode: str | None
@@ -141,6 +144,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     sync_group = parser.add_mutually_exclusive_group()
     sync_group.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="check the candidate and print what would change, without writing anything",
+    )
+    sync_group.add_argument(
         "--sync-dry-run",
         action="store_true",
         help="preview `reason8 sync push models` against the configured S3 bucket",
@@ -171,6 +179,7 @@ def run(args: argparse.Namespace) -> int:
             allow_no_vectors=args.allow_no_vectors,
             overwrite=args.overwrite,
             ship=args.ship,
+            dry_run=args.dry_run,
             sync_mode=sync_mode,
             s3_uri=args.s3_uri,
         )
@@ -190,6 +199,7 @@ def promote(
     allow_no_vectors: bool = False,
     overwrite: bool = False,
     ship: bool = False,
+    dry_run: bool = False,
     sync_mode: str | None = None,
     s3_uri: str | None = None,
     models_root: Path | None = None,
@@ -198,6 +208,8 @@ def promote(
     """Validate, atomically install, optionally ship, and optionally sync a model."""
     if sync_mode not in (None, "dry-run", "sync"):
         raise ValueError(f"unsupported sync_mode {sync_mode!r}")
+    if dry_run and sync_mode is not None:
+        raise ValueError("a dry run installs nothing to sync")
     resolved_source = source.resolve()
     target_name = _resolve_name(kind, resolved_source, name)
     destination_root = (data_dir() / "models") if models_root is None else models_root
@@ -229,15 +241,17 @@ def promote(
         )
         # before the policy: a promotion that stops in between can then simply be repeated,
         # since the same checkpoint may already be there and the same policy may not
-        if checkpoint_action != ALREADY_IN_PLACE:
+        if checkpoint_action != ALREADY_IN_PLACE and not dry_run:
             checkpoint_destination.parent.mkdir(parents=True, exist_ok=True)
             _install_file(checked.checkpoint, checkpoint_destination, overwrite=overwrite)
-    if action != ALREADY_IN_PLACE:
+    if action != ALREADY_IN_PLACE and not dry_run:
         _install_candidate(checked, destination, overwrite=overwrite)
 
     toml_diff = ""
     if ship:
-        toml_diff = _update_shipped_manifest(kind, target_name, manifest_path=manifest_path)
+        toml_diff = _update_shipped_manifest(
+            kind, target_name, manifest_path=manifest_path, dry_run=dry_run
+        )
 
     sync_summary: dict[str, Any] | None = None
     if sync_mode is not None:
@@ -258,6 +272,7 @@ def promote(
         vectors=checked.vectors,
         checkpoint=checked.checkpoint,
         checkpoint_action=checkpoint_action,
+        dry_run=dry_run,
         shipped=ship,
         toml_diff=toml_diff,
         sync_mode=sync_mode,
@@ -302,8 +317,11 @@ def check_no_local_paths(path: Path, data: bytes | None = None) -> None:
 
 def format_result(result: PromoteResult) -> str:
     """Render a human-readable summary with SHA-256 digests, TOML diff, and sync info."""
+    actions = PLANNED if result.dry_run else {}
+    action = actions.get(result.action, result.action)
     lines = [
-        f"Promoted {result.kind} '{result.name}' -> {result.destination} ({result.action})",
+        f"{'Would promote' if result.dry_run else 'Promoted'} {result.kind} '{result.name}' "
+        f"-> {result.destination} ({action})",
         f"Format: {result.format}",
         "SHA-256:",
     ]
@@ -314,7 +332,8 @@ def format_result(result: PromoteResult) -> str:
     else:
         lines.append("Vectors: skipped (--allow-no-vectors)")
     if result.checkpoint is not None:
-        lines.append(f"Checkpoint: {result.checkpoint} ({result.checkpoint_action})")
+        action = actions.get(result.checkpoint_action, result.checkpoint_action)
+        lines.append(f"Checkpoint: {result.checkpoint} ({action})")
     elif result.kind == POLICY_KIND:
         lines.append(
             f"Checkpoint: no {CHECKPOINT_SUFFIX} file next to {result.source}; `policy gate` "
@@ -322,7 +341,8 @@ def format_result(result: PromoteResult) -> str:
         )
     if result.shipped:
         if result.toml_diff:
-            lines.append("Updated reason8/bot/shipped_models.toml:")
+            verb = "Would update" if result.dry_run else "Updated"
+            lines.append(f"{verb} reason8/bot/shipped_models.toml:")
             lines.append(result.toml_diff.rstrip("\n"))
         else:
             lines.append("reason8/bot/shipped_models.toml: unchanged")
@@ -334,6 +354,8 @@ def format_result(result: PromoteResult) -> str:
             f"{result.sync_summary['copied']} {verb} "
             f"({result.sync_summary['bytes']} bytes)"
         )
+    elif result.dry_run:
+        lines.append("Dry run: nothing was written")
     else:
         lines.append(f"Sync command: {result.sync_command}")
     return "\n".join(lines)
@@ -760,12 +782,18 @@ def _install_directory(
         raise
 
 
-def _update_shipped_manifest(kind: str, name: str, *, manifest_path: Path | None) -> str:
+def _update_shipped_manifest(
+    kind: str, name: str, *, manifest_path: Path | None, dry_run: bool
+) -> str:
     target = shipped_models.MANIFEST if manifest_path is None else manifest_path
     current = shipped_models.load_shipped_models(target)
     before = target.read_text(encoding="utf-8")
     updated = replace(current, **{kind: name})
-    after = shipped_models.write_shipped_models(updated, manifest=target)
+    after = (
+        shipped_models.format_shipped_models(updated)
+        if dry_run
+        else shipped_models.write_shipped_models(updated, manifest=target)
+    )
     if before == after:
         return ""
     diff_lines = difflib.unified_diff(

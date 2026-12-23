@@ -235,10 +235,11 @@ uv run reason8 bot promote --ship --sync \
     --army-general data/scratch/army_general_v5
 ```
 
-Pass `--sync` on the last command only, since it uploads all of
-`data/models/`. `--sync-dry-run` lists the upload instead. Then commit
-`shipped_models.toml` in a pull request, with every doc that names the old
-model.
+To see first what a command would copy and change, run it with `--dry-run` and
+without `--sync`. Pass `--sync` on the last command only, since it uploads all
+of `data/models/`. `--sync-dry-run` promotes and only lists the upload. Then
+commit `shipped_models.toml` in a pull request, with every doc that names the
+old model.
 
 ### 6. Tag the release
 
