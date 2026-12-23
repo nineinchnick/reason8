@@ -116,10 +116,8 @@ constexpr int MAX_DRAWS = 10;
 constexpr int FALLBACK_TRIES = 5;
 /* A usual metal spot is the game's metal spot this close to it. */
 constexpr float USUAL_SPOT_RADIUS = 200.f;
-/* How far from its centre a site for a structure is searched for, as BARb's
- * builder tasks search (IBuilderTask::Execute), and how far the centre moves
- * from the builder when a site is chosen again after the engine refused one. */
-constexpr float SITE_SEARCH_RADIUS = 200.f * 8.f;
+/* How far the centre moves from the builder when a site is chosen again
+ * after the engine refused one. */
 constexpr float SITE_SHIFT = 256.f;
 /* A builder that can move looks for the target of a job this far around it:
  * about 40 s of a construction bot's travel, within BARb's 20 to 60 s. */
@@ -147,31 +145,16 @@ constexpr int ANCHORS_TRIED = 3;
 constexpr int PLACES_TRIED = 64;
 /* A place whose build the engine refused is not tried again within this. */
 constexpr float REFUSED_PLACE_RADIUS = 48.f;
-/* When no cell the policy scores can be built on, BARb's site finder searches
- * this far around its most likely place. */
-constexpr float POLICY_SITE_RADIUS = 400.f;
-/* A cell the policy scores is built on where BARb's site finder finds a site
- * within this of its centre: one square of BARb's blocking map, whose masks
- * keep a gap around structures that blow up (a converter's yard, a wind
- * turbine's or a defence's circle) and none between walls. */
-constexpr float CELL_SITE_RADIUS = 16.f;
-/* The places BARb's site finder may examine (SiteSearchBudget) for one
- * decision, or one order placed again, and in one frame, from the cost of a
- * place measured in the games (0.06 microseconds a place in rings that found
- * nothing, 0.01 to 0.9 by team): a whole search within SITE_SEARCH_RADIUS that
- * finds nothing (52,500 places with its rings) fits a decision, and the
- * search of a frame stays near 5 ms. A search from a centre
- * runs out in rings from SEARCH_FIRST_RING, so one that finds a site near
- * the centre costs little. A structure type a search of POLICY_SITE_RADIUS
- * or more found no site for around a place (a square of UNPLACEABLE_CELL) is
- * not searched for there again by builders of the same mobility class for
+/* SiteSearchBudget limits one decision (including redraws and batch
+ * orders) or one order placed again, and all searches in a frame. A
+ * failed search of POLICY_SITE_RADIUS or more around a place (a square of
+ * UNPLACEABLE_CELL) holds back that type for the same mobility class for
  * UNPLACEABLE_FRAMES: 10 s, two decisions of a builder that waits. A builder
  * whose order was refused for the budget
  * waits SEARCH_REFUSED_WAIT_FRAMES, not NOTHING_WAIT_FRAMES: the site may be
  * free to search next frame. */
 constexpr std::int64_t SEARCH_PLACES_PER_DECISION = 60000;
 constexpr std::int64_t SEARCH_PLACES_PER_FRAME = 80000;
-constexpr float SEARCH_FIRST_RING = 400.f;
 /* A search remembered as finding nothing stands for searches from within this
  * of its centre: four squares of BARb's blocking map. */
 constexpr float UNPLACEABLE_NEAR = 64.f;
@@ -682,6 +665,11 @@ public:
 		}
 		LogTimes(true);
 		const auto outcome = [this](Outcome which) { return std::to_string(outcomes[static_cast<int>(which)]); };
+		if (decisionTimes.Count() > 0) {
+			Log("mean decision ms " + Number(decisionMilliseconds / decisionTimes.Count())
+				+ ", site search ms per decision: mean " + Number(decisionSearchMilliseconds / decisionTimes.Count())
+				+ ", p99 " + Number(decisionSearchTimes.Quantile(0.99)) + ", max " + Number(decisionSearchTimes.Largest()));
+		}
 		Log("summary: " + std::to_string(decisionTimes.Count()) + " decisions (the model chose " + outcome(Outcome::CHOSEN)
 			+ ", below threshold " + outcome(Outcome::BELOW_THRESHOLD) + ", nothing possible "
 			+ outcome(Outcome::NOTHING_POSSIBLE) + ", no answers " + outcome(Outcome::NO_ANSWERS) + "), "
@@ -901,6 +889,10 @@ public:
 	{
 		const int frame = circuit->GetLastFrame();
 		decisionTimes.Add(milliseconds);
+		decisionMilliseconds += milliseconds;
+		const double search = searchMilliseconds - phases.searchMilliseconds;
+		decisionSearchTimes.Add(search);
+		decisionSearchMilliseconds += search;
 		decisionFrameTimes.Add(frame, milliseconds);
 		if (decisionTimes.Count() % TIMES_LOGGED_EVERY != 0) {
 			return;
@@ -1912,11 +1904,8 @@ private:
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId);
 		};
 		// its predicate is the same for every builder of this mobility class near here: remembered
-		springai::AIFloat3 site = SiteSearch(built, mobileId, center, SITE_SEARCH_RADIUS, facing, predicate, true);
 		std::string what = "a free site";
-		if (!geom::is_valid(site) && !searchRefused) {
-			site = SiteWhereItCanStand(built, mobileId, center, facing, predicate, what, true, SITE_SEARCH_RADIUS);
-		}
+		const auto site = SiteWhereItCanStand(built, mobileId, center, facing, predicate, what, true);
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site)) {
 			Candidate candidate;
@@ -1945,9 +1934,6 @@ private:
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		const float radius = built->GetRadius();
-		if (place.x < 0.f || place.z < 0.f || place.x > terrain->GetTerrainWidth() || place.z > terrain->GetTerrainHeight()) {
-			return -RgtVector;
-		}
 		const int unitId = unit->GetId();
 		const int mobileId = unit->GetCircuitDef()->GetMobileId();
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
@@ -2010,6 +1996,10 @@ private:
 			return true;
 		}
 		const RankedPlace& best = order.ranked.front();
+		if (!std::isfinite(best.x) || !std::isfinite(best.z)) {
+			reason = "the policy's place is not finite";
+			return false;
+		}
 		springai::AIFloat3 center(best.x, 0.f, best.z);
 		circuit::CTerrainManager::CorrectPosition(center);
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
@@ -2024,14 +2014,8 @@ private:
 		};
 		// places refused for this order and sites its batch took make the result its own
 		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty();
-		springai::AIFloat3 site = SiteSearch(built, mobileId, center, POLICY_SITE_RADIUS, order.facing, predicate, shared);
 		std::string where = "near the policy's place";
-		if (!geom::is_valid(site) && !searchRefused) {
-			// nothing near it: a structure that floats or needs water, crowded
-			// ground around the policy's place, or ground the builder cannot
-			// reach safely; widen or search the nearest sector where it can stand
-			site = SiteWhereItCanStand(built, mobileId, center, order.facing, predicate, where, shared, POLICY_SITE_RADIUS);
-		}
+		const auto site = SiteWhereItCanStand(built, mobileId, center, order.facing, predicate, where, shared);
 		if (!geom::is_valid(site)) {
 			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
 			return false;
@@ -2044,96 +2028,73 @@ private:
 			+ " cells that cannot be built on";
 		order.placed = PlaceFacts();
 		order.placed.what = "site";
-		order.placed.by = (where == "near the policy's place" || where == "further from the policy's place")
-			? "site_near_policy"
-			: "site_where_it_stands";
+		order.placed.by = where == "near the policy's place" ? "site_near_policy" : "site_where_it_stands";
 		order.placed.cells = tried;
 		return true;
 	}
 
-	/* The centre of the sector of BARb's terrain nearest `place` where a
-	 * structure `built` can stand (water for one that floats or needs water,
-	 * the ground for the rest), with its distance; invalid when the map has
-	 * none, or when `place` is in one: the searches around it have run. Read
-	 * from the structure's own sectors, as CTerrainManager::GetClosestSector
-	 * reads them, but never past an empty list, which BARb's GetBuildPosition
-	 * dereferences. */
-	springai::AIFloat3 NearestSectorToStand(CCircuitDef* built, const springai::AIFloat3& place, float& distance) const
+	/* Keep one dense search per draw. For a shipyard on land, centre it
+	 * on the nearest water sector so sparse probes cannot skip a narrow
+	 * shore. When distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS,
+	 * widen from there as on crowded ground around the policy's place.
+	 * Farther away only search the sector's surroundings. */
+	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, int mobileId, const springai::AIFloat3& place, int facing,
+		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
-		const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
-		if (type == nullptr) {
+		if (terrain == nullptr || !std::isfinite(place.x) || !std::isfinite(place.z)) {
 			return -RgtVector;
 		}
-		const auto* nearest = NearestSector(type->sector, terrain->GetSectorIndex(place), place, distance);
+		const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
+		const int ownIndex = terrain->GetSectorIndex(place);
+		if (type == nullptr || type->sector.contains(ownIndex)) {
+			const auto nearbySite = SiteSearch(built, mobileId, place, POLICY_SITE_RADIUS, facing, predicate, shared);
+			if (geom::is_valid(nearbySite) || searchRefused) {
+				return nearbySite;
+			}
+			// Even when this order cannot share the miss, skip the area it already searched.
+			const float reach = SiteSearchRadius(built->GetDef()->GetXSize(), built->GetDef()->GetZSize());
+			return SiteSearch(built, mobileId, place, reach, facing, predicate, shared, POLICY_SITE_RADIUS);
+		}
+		// BARb's GetBuildPosition dereferences the first sector even on a map without water.
+		float distance = 0.f;
+		const auto* nearest = NearestSector(type->sector, ownIndex, place, distance);
 		if (nearest == nullptr) {
 			return -RgtVector;
 		}
-		return nearest->position;
-	}
-
-	/* A site for `built` where it can stand when no site was found near `place`
-	 * (a shipyard's place on land, or crowded ground around the policy's place):
-	 * when `place` is already in a sector where `built` can stand and only a
-	 * narrower search (`searchedRadius < SITE_SEARCH_RADIUS`) has run, widen
-	 * the search around `place` to SITE_SEARCH_RADIUS without repeating the
-	 * inner ring. Otherwise, when the nearest sector where it can stand is
-	 * within SITE_SEARCH_RADIUS, search around `place` out to that sector's
-	 * reach; else search around that sector's centre. `what` says which.
-	 * Invalid when there is none. */
-	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, int mobileId, const springai::AIFloat3& place, int facing,
-		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared,
-		float searchedRadius = SITE_SEARCH_RADIUS)
-	{
-		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
-		if (terrain == nullptr) {
-			return -RgtVector;
-		}
-		float distance = 0.f;
-		const springai::AIFloat3 sector = NearestSectorToStand(built, place, distance);
-		if (!geom::is_valid(sector)) {
-			const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
-			if (!searchRefused && searchedRadius < SITE_SEARCH_RADIUS
-				&& (type == nullptr || type->sector.contains(terrain->GetSectorIndex(place)))) {
-				what = "further from the policy's place";
-				return SiteSearch(built, mobileId, place, SITE_SEARCH_RADIUS, facing, predicate, shared,
-					std::max(SEARCH_FIRST_RING, searchedRadius * 2.f));
-			}
-			return sector;
-		}
-		if (distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS) {
-			what = "the nearest site where it can stand, the place cannot hold it";
-			return SiteSearch(built, mobileId, place, distance + POLICY_SITE_RADIUS, facing, predicate, shared);
-		}
-		springai::AIFloat3 center = sector;
+		springai::AIFloat3 center = nearest->position;
 		circuit::CTerrainManager::CorrectPosition(center);
 		what = "a site in the nearest area where it can stand, " + std::to_string(static_cast<int>(distance))
 			+ " from the place";
-		return SiteSearch(built, mobileId, center, POLICY_SITE_RADIUS, facing, predicate, shared);
+		const float radius = SiteSearchRadius(built->GetDef()->GetXSize(), built->GetDef()->GetZSize(), distance);
+		return SiteSearch(built, mobileId, center, radius, facing, predicate, shared);
 	}
 
 	/* BARb's site finder within `radius` of `center`, every search of the
-	 * library, run by RunSiteSearch: in rings charged to the budget of places,
+	 * library, run by RunSiteSearch: in probes charged to the budget of places,
 	 * those within a distance a search for this builder mobility class from
 	 * about here found nothing lately skipped, remembered when it finds nothing
 	 * and is `shared` (its predicate has no term of one order or batch).
-	 * Invalid when there is no site or the budget refuses a ring, which sets
+	 * Invalid when there is no site or the budget refuses a probe, which sets
 	 * `searchRefused`. */
 	springai::AIFloat3 SiteSearch(CCircuitDef* built, int mobileId, const springai::AIFloat3& center, float radius, int facing,
-		circuit::CTerrainManager::TerrainPredicate& predicate, bool shared, float firstRing = SEARCH_FIRST_RING)
+		circuit::CTerrainManager::TerrainPredicate& predicate, bool shared, float searchedRadius = 0.f)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		springai::AIFloat3 site = -RgtVector;
-		const SearchEnd end = RunSiteSearch(siteSearches, unplaceable, built->GetId(), mobileId, center.x, center.z, radius,
-			firstRing, POLICY_SITE_RADIUS, shared, circuit->GetLastFrame(), [&](float ring) {
+		const SiteMap map{.width = terrain->GetTerrainWidth(), .height = terrain->GetTerrainHeight()};
+		const SearchEnd end = RunSiteSearch(siteSearches, unplaceable, built->GetId(), mobileId, map,
+			center.x, center.z, radius, searchedRadius, shared, circuit->GetLastFrame(), [&](SiteProbe probe) {
+				const springai::AIFloat3 at(center.x + probe.dx, center.y, center.z + probe.dz);
 				const auto start = std::chrono::steady_clock::now();
-				site = terrain->FindBuildSite(built, center, ring, facing, predicate);
+				site = terrain->FindBuildSite(built, at, probe.radius, facing, predicate,
+					/*isIgnore=*/false, probe.HighResolution());
 				const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 				searchMilliseconds += took;
 				if (geom::is_valid(site)) {
 					return true;
 				}
-				emptyRingPlaces += PositionsWithin(ring);  // a ring that found nothing examined every place
+				emptyRingPlaces += PositionsWithin(probe.radius);
 				emptyRingMilliseconds += took;
 				return false;
 			});
@@ -4577,7 +4538,7 @@ private:
 	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
 	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
 	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again
-	std::int64_t emptyRingPlaces = 0;  // examined by rings that found no site, and the time they took
+	std::int64_t emptyRingPlaces = 0;  // examined by probes that found no site, and the time they took
 	double emptyRingMilliseconds = 0.0;
 	bool searchRefused = false;  // the order being prepared had a search refused
 	bool decisionSearchRefused = false;  // the decision had one
@@ -4597,6 +4558,9 @@ private:
 	long ordersGiven = 0;
 	long ordersCarried = 0;
 	long waitsGiven = 0;
+	double decisionMilliseconds = 0.0;
+	double decisionSearchMilliseconds = 0.0;
+	TimeHistogram decisionSearchTimes;
 	TimeHistogram decisionTimes;  // milliseconds of every decision
 	DecisionFrameTimes decisionFrameTimes;
 };

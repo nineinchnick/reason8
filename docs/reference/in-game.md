@@ -583,9 +583,9 @@ Carrying it out
     units from the nearest position), then the nearest;
   - a geothermal plant: build it on the nearest free vent, likewise;
   - any other structure: build it on the site BARb's site finder gives near
-    the builder (within 1,600, facing the middle of the map, not overlapping a
-    site another order of the bot plans, reachable safely); when there is
-    none, a site where the structure can stand (below);
+    the builder (facing the middle of the map, not overlapping a site another
+    order of the bot plans, reachable safely); when there is none, a site
+    where the structure can stand (below);
   - a job, on the nearest target within 1,500 that the builder can reach. To
     repair, a damaged finished unit of the team or an ally; to assist, a unit
     under construction (help build it) or a factory of the team that is the
@@ -634,29 +634,32 @@ Carrying it out
   build a structure under construction is not checked: it ends when the
   structure is done.
 
-  A site where the structure can stand, when none is near the place or the
-  builder: the sector of BARb's terrain nearest the place where that kind of
-  structure can stand (water for a shipyard or anything else that floats).
-  When it is within 1,200 of the place, the site BARb's site finder gives
-  nearest the place itself, reaching that sector; when it is further, the site
-  nearest the sector's centre, and the log says how far it is. When the place
-  is in such a sector already, its searches have run and there is none.
+  When no ranked cell works, the player starts from the most likely place. The
+  table model starts from the builder. On unsuitable terrain, the player moves
+  the search centre to the nearest sector where the structure can stand, such
+  as water for a shipyard.
 
-  Every site search runs out in rings from the centre (400, 800, 1,600), and
-  BARb's site finder may examine at most 60,000 places for one decision (or
-  one order placed again) and 80,000 in one frame: a whole search within 1,600
-  that finds nothing takes 52,500, and a place costs about 0.06 µs in such a
-  search, so a frame's search stays near 5 ms. A search of 400 or more that
-  found no site is remembered for 10 s with its centre and radius, unless its
-  result was one order's own (places refused for that order, sites its batch
-  took): a search for the same type from within 64 of that centre skips what
-  was searched, and a wider one runs only beyond it (water for a shipyard
-  further than the policy's place). An order whose search the budget refused
-  is logged with that reason, held back only for the rest of the frame, and a
-  builder left with nothing waits 1 s instead of 5 s; an order placed again
-  whose search was refused keeps its attempt and is placed again the next
-  frame, for up to a second; `reason8 bot check` counts those refusals by team
-  and minute.
+  BARb searches within 400 of that centre first. When the centre moved more
+  than 1,200, the search stops there. Otherwise it checks patches in order of
+  distance out to 1,600. For structures at least six footprint cells wide and
+  deep, including advanced fusion plants and experimental gantries, it doubles
+  the spacing and reaches 3,200. The search can miss gaps between patches.
+  BARb and the engine still check each proposed site.
+
+  BARb's site finder may examine at most 60,000 places for one decision
+  (including redraws and batch orders) or one order placed again, and 80,000
+  in one frame. Each of the policy's ten draws can search its ranked cells and
+  widen the search for less than a tenth of the decision budget. A frame
+  shared with other decisions can still run out.
+
+  The player remembers unsuccessful searches of 400 or more for 10 s, except
+  when the order has refused places or its batch has reserved sites. For the
+  same structure type and builder mobility class, a search from within 64 of
+  that centre skips the area already checked. When the budget runs out, the
+  player logs the refusal and holds the order back for the rest of the frame.
+  A builder left with nothing waits 1 s instead of 5 s. For an order placed
+  again, the player keeps the attempt and retries the next frame for up to a
+  second. `reason8 bot check` counts those refusals by team and minute.
 
   A structure's site, while it is planned, is marked on BARb's blocking map,
   as BARb's builder tasks mark theirs, so that BARb's block masks keep their
@@ -688,11 +691,8 @@ The policy chooses among these candidates:
   and cell, where BARb's site finder finds a site within 16 of the cell's
   centre (inside the map, free for BARb and the engine with that facing, with
   the gap BARb's block masks keep around it, not overlapping a site another
-  order of the bot plans, reachable safely), at most 64 tried; when none can,
-  the site BARb's site finder gives within 400 of the most likely one, and
-  when there is none, a site where the structure can stand (below): a
-  shipyard's cells around a builder on land are all on land, which is where
-  every one of the policy's shipyard orders failed before. A place the engine
+  order of the bot plans, reachable safely), at most 64 tried. When none
+  works, the player searches for a site as described above. A place the engine
   refuses is not tried again for the order, and placing again goes on down the
   same list; an order without such a list (a geothermal plant, an extractor
   whose spots the policy did not see) is placed again by the nearest
