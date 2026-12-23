@@ -593,7 +593,8 @@ def _execute(
         _write_manifest(plan, manifest)
         if step.name == GATE:
             # so that a verdict found afterwards is this gate's
-            step.writes[0].unlink(missing_ok=True)
+            for path in step.writes:
+                path.unlink(missing_ok=True)
         log(f"{step.name}: {_shown(step)}")
         started = time.monotonic()
         code = 0 if built is not None else runner(step.command)
