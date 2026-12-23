@@ -68,6 +68,30 @@ nothing. The fifth scales the original log shares. Convert back to shares that
 sum to one. *On saved inputs, set each strength so a one-unit shift moves the
 prediction half a cell (512 map units) on average.*
 
+**The strengths are set, and the shifts are less even than their average.**
+The table gives how far each draw moves the 60-second prediction, in map
+units, on 7,220 plans from 2,302 decisions of the 48 saved games between 12:00
+and 44:00. Each number is the mean of the six classes' means.
+
+| shift            | strength |    -2 |  -1 |  +1 |    +2 |
+| ---------------- | -------: | ----: | --: | --: | ----: |
+| forward          |     2.07 |   952 | 526 | 496 | 1,300 |
+| uncleared starts |     2.43 |    74 |  76 | 513 | 2,147 |
+| tower reach      |     1.53 |   416 | 300 | 721 | 1,546 |
+| enemy force      |     1.04 |   332 | 267 | 757 | 1,479 |
+| concentration    |    0.712 | 1,823 | 667 | 357 |   570 |
+
+- *The plan rarely places anything near uncleared enemy starts.* A draw that
+  avoids them changes nothing for 71% of the plans. The strength is therefore
+  set by a draw of +1 alone. Averaging +1 with -1 gave 3.36, at which a draw
+  of +2 moved the plan 3,449 map units. At 2.43 a draw of +2 still changes the
+  largest cell in 58% of the plans.
+- All five shifts together move the plan 1,308 map units on average, 1.3
+  cells, and more than 3,137 for one plan in ten.
+- The enemy starts and the enemy army fill few cells. Scaled to a common
+  spread, those cells stand far above the rest, so a strong draw favours them
+  steeply.
+
 Record the seed, strengths and block length once. Log the block, control flag,
 draw, inputs and resulting shares at every decision. In two test games,
 reproduce each draw from seed, team and block. Require Python and the library
