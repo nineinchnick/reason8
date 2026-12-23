@@ -483,11 +483,14 @@ def write_file(
     header["model_bytes"] = len(payload)
     text = json.dumps(header, separators=(",", ":")).encode()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as file:
+    # `bot build` installs whatever has the name, so a file cut short must not get it
+    writing = path.with_name(f"{path.name}.tmp")
+    with writing.open("wb") as file:
         file.write(MAGIC)
         file.write(struct.pack("<I", len(text)))
         file.write(text)
         file.write(payload)
+    writing.replace(path)
     return path.stat().st_size
 
 

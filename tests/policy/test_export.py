@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -144,6 +145,25 @@ def test_write_file_rejects_mismatched_inputs_without_creating_output(tmp_path: 
     with pytest.raises(ValueError, match="--samples"):
         export.write_file(out, model, mismatched, {"name": "test", "skill_quantiles": {}})
     assert not out.exists()
+
+
+def test_an_interrupted_export_leaves_the_earlier_file_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, inputs = export.synthetic_model()
+    monkeypatch.setattr(export, "_onnx_subgraphs", lambda _model: {})
+    out = tmp_path / "policy.r8onnx"
+    export.write_file(out, model, inputs, {"name": "first", "skill_quantiles": {}})
+    whole = out.read_bytes()
+
+    def disk_full(*_args: Any) -> bytes:
+        raise OSError("No space left on device")
+
+    # only the export's name for it: pytest-xdist's workers talk through struct.pack
+    monkeypatch.setattr(export, "struct", SimpleNamespace(pack=disk_full))
+    with pytest.raises(OSError, match="No space left"):
+        export.write_file(out, model, inputs, {"name": "second", "skill_quantiles": {}})
+    assert out.read_bytes() == whole
 
 
 def test_policy_export_defaults_samples_from_checkpoint(
