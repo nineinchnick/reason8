@@ -67,6 +67,10 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   (`general_inputs.memory_errors`). Non-finite inputs, a team
   without a matching grid and differences on other channels the queries leave empty
   always fail.
+  With general_explore=blocks, every draw and, with log_inputs on, every shifted plan
+  is made again from the game's seed (`reason8.bot.general_explore`). One that differs
+  by more than 0.0001, a decision without its inputs with log_inputs on, and teams with
+  different seeds are errors.
 
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
@@ -376,6 +380,7 @@ FAILED_ARMY_NOTICES = frozenset(
         "general_failed",
         "general_retreat_unreadable",
         "general_retreat_unknown",
+        "general_explore_unknown",
     }
 )
 
@@ -591,6 +596,11 @@ def run(args: argparse.Namespace) -> int:
         log["notes"].extend(general_inputs.kind_notes(inputs))
         log["errors"].extend(general_inputs.memory_errors(log["general_inputs_by_team"]))
         log["notes"].extend(general_inputs.memory_notes(log["general_inputs_by_team"]))
+    if not reason and any(events.explores(event) for event in game.events):
+        from reason8.bot import general_explore
+
+        log["general_explore_by_team"] = general_explore.compare_game(by_team)
+        log["errors"].extend(general_explore.errors(log["general_explore_by_team"]))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (

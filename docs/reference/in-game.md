@@ -1397,6 +1397,36 @@ dispatch, the controller retries once at base. If the engine rejects a
 deferred order or the retry fails, the unit rejoins matching immediately. It
 stays eligible for placement for 30 seconds before another retreat can start.
 
+#### Trying other plans
+
+The AI option `general_explore=blocks` is for collecting games that compare
+plans, not for play. It is off by default, and the player then acts on the
+general's plan as it is. From 12:00 to 44:00 it cuts the game into blocks of
+four minutes. Half of them, drawn at random, are controls and keep the plan.
+In the others one draw of five numbers shifts the plan at every decision of
+the block:
+
+- forward or back;
+- towards or away from the enemy starts not yet cleared and the cells around
+  them;
+- into or out of the reach of known enemy towers;
+- towards or away from the larger of the enemy army in sight and remembered;
+- into fewer cells or over more.
+
+Raiders, assault units, artillery, anti-air, support and naval units share the
+draw. Aircraft, fighters and scouts keep the plan. Pings and retreats do not
+change. The [study](../research/own-game-army-general.md) says why, and how
+far each shift moves the army.
+
+The draw depends only on the game's seed, the player's team and the block. The
+seed is a hash of the start script, so games that differ in the map, the
+factions, the sides or the engine's seed draw differently, and a game played
+again draws the same. The event file holds the seed, every draw and the plan
+before and after it. `reason8 bot check` makes each draw and each shifted plan
+again with `reason8.army.general_explore` and fails when one differs by more
+than 0.0001 or the teams' seeds differ. It compares the plans only with
+`log_inputs=on`, and then every decision in a block must have its inputs.
+
 #### Checking its inputs
 
 `reason8 bot check --state STATE --general FOLDER` compares the live inputs

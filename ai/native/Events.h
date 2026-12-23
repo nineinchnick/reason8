@@ -101,7 +101,9 @@ constexpr int SCHEMA_VERSION = 1;
 		"orders_given") \
 	KIND(general_models, "folder manifest_sha256 general_sha256 starts across_team across_spot clamp_game_time " \
 		"retreat_cut retreat_cut_source log_inputs") \
-	KIND(general_decision, "moment tick kinds clamped army_metal army_units classes orders " \
+	KIND(general_explore, "mode seed strengths block_frames first_frame end_frame") \
+	KIND(general_decision, "moment tick kinds clamped army_metal army_units explore_block explore_control explore_draw " \
+		"classes orders " \
 		"kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
 	KIND(general_inputs, "moment grid enemies remembered") \
 	KIND(general_threat, "moment threat_frame own x z metal enemies") \
