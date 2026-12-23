@@ -214,6 +214,7 @@ Two options say which code it runs and what it leaves:
   repository when it is to start fails at once.
 - `--result PATH` (in the job's folder, or absolute) is copied to
   `data/jobs/results/<job id>/` on Fractal with `rsync` when the job succeeds.
+  A job that exits with 0 and left nothing there fails, without a retry.
 
 ### Bringing outputs back to Fractal
 
