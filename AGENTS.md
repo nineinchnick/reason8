@@ -177,6 +177,15 @@ evaluation funnel.
 - A finding made along the way goes as a comment on the issue it serves. A new
   issue is for work that will be done, not for a finding. Close an issue when
   its work is done or dropped, with the reason.
+- Write issue comments, PR descriptions and docs in plain English with the
+  verdict first: what was found, what to do next, and any risk that could
+  change that decision. Reasons and evidence follow, most important first, so
+  that a reader can stop at any point.
+- Put long raw metrics and per-game tables in issue comments and PR
+  descriptions into a collapsed block below the verdict:
+  `<details><summary>Per-game results, 48 games</summary>`, a blank line, the
+  table, a blank line, `</details>`. The summary line names what the block
+  holds. Keep every raw number: collapse them, never drop them.
 - Keep an issue to one piece of work with one result that ends it. When its
   findings grow long or start serving other work, split it: narrow issues
   whose bodies summarize what still matters and link the old comments, and
