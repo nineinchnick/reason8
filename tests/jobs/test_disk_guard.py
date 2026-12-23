@@ -9,7 +9,7 @@ from dataclasses import replace
 from reason8.jobs import status
 from reason8.jobs.dispatcher import HostWorker
 from reason8.jobs.hosts import load_hosts
-from tests.jobs.test_dispatcher import add_job, local_host, state_of, wait_until
+from tests.jobs.test_dispatcher import add_job, local_host, state_of, wait_for_start
 
 # a host's last pass as the dispatcher wrote it before it checked disks
 STATUS_WITHOUT_DISK = {
@@ -72,7 +72,7 @@ def test_running_jobs_stop_only_under_the_stop_floor(queue, tmp_path):
     host = local_host(tmp_path)
     job = add_job(queue, f"echo $$ >> {starts}; sleep 600")
     HostWorker(queue, host).tick()
-    wait_until(lambda: starts.exists())
+    wait_for_start(starts)
 
     over_free = round(free_gb(tmp_path) + 1000)
     held = replace(host, disk_floor_gb={str(tmp_path): over_free})

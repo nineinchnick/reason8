@@ -7,7 +7,7 @@ from reason8 import cli
 from reason8.jobs import placement, reprioritize, status
 from reason8.jobs.dispatcher import PREEMPT_AFTER_SECONDS, HostWorker
 from reason8.jobs.queue import Job, JobQueue
-from tests.jobs.test_dispatcher import add_job, local_host, state_of
+from tests.jobs.test_dispatcher import add_job, local_host, state_of, wait_until
 
 # a queued job as `jobs add` wrote it before jobs had a priority
 RECORD_WITHOUT_PRIORITY = {
@@ -69,11 +69,12 @@ def test_the_highest_priority_starts_first_and_the_oldest_within_it(queue, tmp_p
         add_job(queue, "sleep 0.2", name=name, priority=priority)
     add_job(queue, "sleep 0.2", name="urgent", priority="urgent")
     worker = HostWorker(queue, host)
-    deadline = time.monotonic() + 30
-    while len(queue.jobs("done")) < 4:
-        assert time.monotonic() < deadline
+
+    def all_done() -> bool:
         worker.tick()
-        time.sleep(0.1)
+        return len(queue.jobs("done")) == 4
+
+    wait_until(all_done)
     assert started_names(queue) == ["urgent", "normal-1", "normal-2", "filler"]
 
 
