@@ -1,60 +1,57 @@
 # How a trained model controls a bot in BAR
 
-A model that predicts what a good player does next is only useful if its
-predictions reach a running game. This document compares the ways to do that,
-describes the one we built, and gives the measurements behind the choice. The
-decision itself is
-[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md).
+How Reason8 is put together, how it decides during a game and how to check
+what it did. It is a copy of BARb, the AI that ships with BAR, with our own
+build of BARb's library and a model that decides what to build.
+[`barb.md`](../research/barb.md) explains BARb and its scripts.
 
-Read [`barb.md`](../research/barb.md) first: it explains BARb, the AI that
-ships with BAR, and the scripts mentioned here.
+| to learn                              | read                                                                                                 |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| what is installed and how it is built | [What we built](#what-we-built), [Our BARb library](#our-barb-library)                               |
+| what happens when a builder goes idle | [How the hooks work](#how-the-hooks-work), [When the model decides](#when-the-model-decides)         |
+| what the model sees                   | [The model's inputs](#the-models-inputs)                                                             |
+| who commands the army                 | [The bot's own army control](#the-bots-own-army-control)                                             |
+| how it works with its team            | [Pinging the team](#pinging-the-team), [Sharing second-tier builders](#sharing-second-tier-builders) |
+| how to run, check and install it      | [How to run it](#how-to-run-it), [Installing it in a real game](#installing-it-in-a-real-game)       |
 
 ## Summary
 
-- **A BARb variant under its own short name works.** We build BARb's library
+- **Reason8 is a BARb variant under its own name.** We build BARb's library
   ourselves, add the game's BARb scripts with hooks in two of them, and
   install it as the Skirmish AI `Reason8`. It loads next to stock BARb and
-  plays against it headlessly. The engine's own library can load the scripts
-  for comparison, with BARb deciding the orders.
-- **The model decides each builder's next order, and where and on what.** For
-  the whole game the bot, as one player, decides the next order for every unit
-  with build power that has nothing to do, by consulting one model, and our
-  library gives the engine's commands for it
+  plays against it.
+- **The model decides each builder's next order, and where and on what.** When
+  a unit with build power has nothing to do, the bot, as one player, consults
+  one model, and our library gives the engine's commands
   ([When the model decides](#when-the-model-decides)). The model is the neural
   policy of
-  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
-  which decides the answer, its target, metal spot or place and facing, and
-  whether another order of the batch follows; the library evaluates it in
-  plain C++ from a policy file, with inputs gathered from the live game as its
-  samples hold them and checked against the state export. Stock BARb's
-  military manager controls the army in the default build. The separate army
-  model is available for experiments
-  ([Answering threats](#answering-threats)). The latest comparison is in
-  [The shipped policy against BARb](evaluation.md#the-shipped-policy-against-barb).
+  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md).
+  Its inputs are gathered from the live game as its training samples hold
+  them, and checked against a recording of the game.
+- **BARb's military manager controls the army in the default build.** The AI
+  option `army_control=general` gives the army to
+  [our own general](#placing-the-army-by-class) instead. The latest results
+  are in [`evaluation.md`](evaluation.md).
 - **Failures are silent.** A missing AI or a script error leaves the team
-  standing still while the game runs on and exits normally. Every result has
-  to be checked against the log and the replay, and there is a tool for it.
-- **BARb is not human-like in how often it gives orders**: 40 to 700 commands
-  a minute in the first five minutes, peaks of 1,100 to 3,200 a minute later,
-  and up to 125 in one second. The scripts cannot change that; our build of
-  its library can.
-- **Our build of BARb's library keeps the bot within a strong player's action
-  budget and lets the scripts read the game as it is.** A command governor
-  holds the commands that do not fit the budget of
+  standing still while the game runs on and exits normally. Check every game
+  with [`reason8 bot check`](#what-bot-check-reads).
+- **The bot acts no more often than a strong player.** BARb gives 40 to 700
+  commands a minute in the first five minutes, peaks of 1,100 to 3,200 a
+  minute later, and up to 125 in one second. Our library holds back the
+  commands that do not fit the action budget of
   [ADR 0004](../decisions/0004-play-under-human-like-limits.md) and sends them
-  when the budget allows. The event file records commands replaced or dropped.
-  The scripts read the current wind, the team's economy and its standing
-  units. See [Our BARb library](#our-barb-library).
-  [Machine-learning terms](architecture.md#the-terms).
+  when it allows.
+
+[Machine-learning terms](architecture.md#the-terms).
 
 ## Options tested before the policy
 
-The integration tests showed that a separate Skirmish AI could load modified
-BARb scripts from its own folder and play beside stock BARb without changing
-the game archive. A probe used a spectator widget to read the wind. Its
-outside process supplied answers at the next script update and had no way to
-govern the library's orders. Building BARb's library gives direct access to
-state and commands. The alternatives and deployment trade-offs are in
+A separate Skirmish AI can load modified BARb scripts from its own folder and
+play beside stock BARb without changing the game archive. That alone was not
+enough: a test with a widget and an outside process could answer only at the
+next script update and could not govern the library's orders. Building BARb's
+library gives direct access to state and commands. The alternatives and
+deployment trade-offs are in
 [ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md).
 
 ## What we built
@@ -70,25 +67,24 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
 : The reaction delays and batches of
   [ADR 0004](../decisions/0004-play-under-human-like-limits.md), written by
   `reason8 bot export-reactions` from the idle events of
-  `reason8 analysis reactions`: per kind of unit and phase of the game, 19
-  quantiles of how long players of the 30-40 band took to give an idle unit
-  its next order, and how many units one look started on average.
+  `reason8 analysis reactions`. Per kind of unit and phase of the game it
+  holds 19 quantiles of how long players of the 30-40 skill band took to give
+  an idle unit its next order, and how many units one look started on average.
 
 `factory_counts.json`
 : How many units a player's factory order makes, written by
-  `reason8 bot export-factory-counts`: per unit type and phase of the game (to
-  5, 10, 15 and 20 minutes), the mean units a row of the decision table made,
-  measured in the re-simulated games by replaying each factory's queue: a unit
-  belongs to the row whose click queued it, so a row is never credited more
-  than its click queued, a burst of clicks shares its units, and a factory
-  destroyed or given away takes its queue with it. Units started with nothing
-  of their type queued (a factory on repeat, an order missing from the table:
-  16% of the units before 10:00) belong to no row. A unit type with fewer than
-  200 rows in a phase takes its class's (builder, fighter or scout; land, air
-  or sea); no mean is above 100. On held-out games, drawing the table's count
-  for the players' own factory rows before 10:00 gives 22% construction units,
-  67% fighters and 12% scouts, where the players' factories made 19%, 68% and
-  13% (their orders: 35%, 56% and 9%).
+  `reason8 bot export-factory-counts`: the mean per unit type and phase of the
+  game (to 5, 10, 15 and 20 minutes), measured by replaying each factory's
+  queue in the re-simulated games.
+: A unit belongs to the order whose click queued it. Units started with
+  nothing of their type queued (a factory on repeat, an order missing from the
+  table: 16% of the units before 10:00) belong to none. A unit type with fewer
+  than 200 orders in a phase takes the mean of its class (builder, fighter or
+  scout; land, air or sea). No mean is above 100.
+: Check on held-out games: drawing the table's count for the players' own
+  factory orders before 10:00 gives 22% construction units, 67% fighters and
+  12% scouts, where the players' factories made 19%, 68% and 13% (their
+  orders: 35%, 56% and 9%).
 
 `script/hard/reason8/reaction.as`
 : The reaction delays: an idle factory or builder waits as long as a player
@@ -138,12 +134,12 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    `script/hard/reason8/next_order_table.as`, with the role of each start
    position from the map list. `script/hard/reason8/live_state.as` is
    generated for the library installed;
-5. the neural policy (`--policy`: a file `reason8 policy export` writes, or
-   its name in the data directory's `models/`, by default
-   `neural_policy_v4_attention_stage2_opt1_v4`), copied to
-   `reason8/policy.r8onnx`. It is built from players' data and never
-   committed; `reason8_build.json` records its name, size and SHA-256. Without
-   it the build stops; only `--limits-only` builds BARbLimited without one;
+5. the neural policy, copied to `reason8/policy.r8onnx`. `--policy` takes a
+   file `reason8 policy export` writes, or its name in the data directory's
+   `models/`, by default the [shipped choice](shipped-models.md). It is built
+   from players' data and never committed. `reason8_build.json` records its
+   name, size and SHA-256. Without it the build stops, unless `--limits-only`
+   builds BARbLimited;
 6. an optional experimental army model (`--army-model`), copied to
    `reason8/army.r8army`. The AI option `army_control=threats` enables it in a
    game;
@@ -169,13 +165,14 @@ Building it
   it installs into, in `<data dir>/native/<tag>/` for Linux and
   `<data dir>/native/<tag>-windows/` for Windows (`--library-cache` for
   another place). The first build takes 5 to 7 minutes on four cores (`JOBS`,
-  default 4); after that the build is reused until a file in `ai/native`
-  changes, and a change rebuilds in seconds. `build.sh` writes
-  `reason8_library.json` next to the library: the platform, the engine tag and
-  commit, and the SHA-256 of the library and of `ai/native`.
-  `--library <folder>` takes a build made elsewhere (the folder, or the
-  `libSkirmishAI.so` or `SkirmishAI.dll` in it); it must be for the engine's
-  tag and platform.
+  default 4). After that the build is reused until a file in `ai/native`
+  changes, and a change rebuilds in seconds.
+
+  `build.sh` writes `reason8_library.json` next to the library: the platform,
+  the engine tag and commit, and the SHA-256 of the library and of
+  `ai/native`. `--library <folder>` takes a build made elsewhere (the folder,
+  or the `libSkirmishAI.so` or `SkirmishAI.dll` in it). It must be for the
+  engine's tag and platform.
 
 Platforms
 
@@ -184,19 +181,25 @@ Platforms
   Windows library. Both are built on Linux x86-64: Linux with the pinned Linux
   toolchain, Windows with `build.sh --platform windows`, which cross-compiles
   in BAR's own pinned build image with podman or docker and no container
-  network. Where neither can be built, `--library stock` installs the engine's
-  own library: the model cannot decide and BARb plays every order, under the
+  network.
+
+  Where neither can be built, `--library stock` installs the engine's own
+  library. The model cannot decide then: BARb plays every order, under the
   reaction delays but without the command budget, and the live state reads as
   unknown (-1).
 
 Engine version
 
 : The library is built for one engine tag. `reason8 bot build` stops when the
-  build it would use is for another tag, and the library logs, when it starts,
-  the engine it was built for and the one it runs in
-  (`Reason8 library: team 0: built for engine 2026.09.03, running in engine 2026.09.03`),
-  and an `engine mismatch` line when they differ. `build.sh` knows the commit
-  of one tag; another needs `--engine-commit`.
+  build it would use is for another tag. When the library starts, it logs the
+  engine it was built for and the one it runs in, and an `engine mismatch`
+  line when they differ:
+
+  ```
+  Reason8 library: team 0: built for engine 2026.09.03, running in engine 2026.09.03
+  ```
+
+  `build.sh` knows the commit of one tag. Another needs `--engine-commit`.
 
 Pinned downloads
 
@@ -228,62 +231,63 @@ In CI
   Linux and for Windows. The Linux build includes the tests with engine
   headers. Otherwise CI skips both builds. A run started by hand builds both.
 
-  On a cold build the runner spends most of its time compiling BARb. Each
-  native job keeps a separate `ccache` of compiler outputs, keyed by its
-  pinned engine and toolchain (`ai/native/engine.sh` and
-  `ai/native/toolchain.lock`, or `g++` for `library-tests`). When files in
-  `ai/native` change, CI restores the latest cache for that job and toolchain
-  when available. `main` saves updated caches on any miss, while pull requests
-  reuse `main`'s cache without saving per-push copies unless no cache matched
-  that toolchain yet. `ccache` checks the compiler, flags, source and headers
-  before reusing an object. CI still links the programs and runs the tests.
-  The Windows build shares the cache through its mounted work directory. The
-  runner compiles the Windows tests but cannot run them.
+  Each native job keeps a `ccache` of compiler outputs, keyed by its pinned
+  engine and toolchain (`ai/native/engine.sh` and `ai/native/toolchain.lock`,
+  or `g++` for `library-tests`). `main` saves updated caches. A pull request
+  reuses `main`'s and saves its own only when no cache matched its toolchain.
+  CI still links the programs and runs the tests. The runner compiles the
+  Windows tests but cannot run them.
 
   CI caches the engine sources separately, including BARb's jsoncpp for the
-  tests. It saves them after `build.sh --sources-only`, before adding our
-  files, and fetches them again when `ai/native/engine.sh` changes. When a
-  same-repo pull request closes, CI runs a best-effort cleanup of caches
-  scoped to that pull request
+  tests, and fetches them again when `ai/native/engine.sh` changes. It
+  downloads the toolchain and the Windows image on each build. When a
+  same-repo pull request closes, CI tries to remove the caches scoped to it
   ([`cleanup-pr-caches.yml`](../../.github/workflows/cleanup-pr-caches.yml)).
-  CI downloads the toolchain and Windows image on each build. The Python tests
-  check that the committed vectors match the exports. CI plays no games, so it
-  cannot check how well the library plays ([`evaluation.md`](evaluation.md)).
+
+  The Python tests check that the committed vectors match the exports. CI
+  plays no games, so it cannot check how well the library plays
+  ([`evaluation.md`](evaluation.md)).
 
 The command governor
 
-: Every command the library sends goes through one engine callback
-  (`Engine_handleCommand`). The governor counts each unit command as an action
-  the way a player's is counted
+: Holds the bot to a player's action budget. Every command the library sends
+  goes through one engine callback (`Engine_handleCommand`). The governor
+  counts it as an action the way a player's is counted
   ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and holds a
   command that would take an action the 30-40 band's budget has no room for.
+  It keeps every pending order, however large the formation.
+
   On every frame, before the AI's own commands, it sends what fits, oldest
-  first: once an action of one kind of order fits, every held command of that
-  kind goes in the same frame, which by the counting rule is the same action;
-  each other kind needs an action of its own. Commands to a unit in the frame
+  first. Once an action of one kind of order fits, every held command of that
+  kind goes in the same frame, which by the counting rule is the same action.
+  Each other kind needs an action of its own. Commands to a unit in the frame
   it was finished (the settings BARb gives a new unit) take no action, as in
-  BAR's own APM gadget. A unit with a held command has its later commands held
-  behind it. A new order to a mobile unit given without shift replaces the
-  held orders to that unit, as it would replace them a moment after they
-  arrived (a factory's orders add to its queue, so they never replace each
-  other). In `defer` mode, the player discards a direct army move without
-  Shift if its deadline has passed before dispatch. The deadline frame itself
-  is valid. Discarding the move preserves the route already in the game and
-  costs no action. A move can still expire in transit. When a unit dies or
-  leaves the team, the governor withdraws its unsent commands, including
-  settings BARb submits while cleaning up the old task. It accepts orders
-  again when the team receives the unit or creates a new one with that id. A
-  newly created unit cannot inherit held commands from a previous unit with
-  the same id. Orders to other units stay queued, even when they target the
-  lost unit. A large formation can exceed 1,024 units even though it takes
-  just one action. The governor keeps all pending orders, with a list per
-  priority and an index for each unit. A new move replaces only that unit's
-  pending orders that it supersedes. Spending is paced: each window also has a
-  bucket of a quarter of its cap that refills at the rate that spends the rest
-  evenly, so a busy AI acts every second or two instead of spending a window's
-  cap at once and then waiting. The logic is in `Budget.h`, which knows
-  nothing of the engine; `test_budget.cpp` tests it and `build.sh` runs the
-  test with the same compiler before every build.
+  BAR's own APM gadget.
+
+  Spending is paced. Besides its cap, each window of the budget has a small
+  allowance of at most 5 actions (a quarter of the cap when that is smaller)
+  that refills evenly. So a busy AI acts every second or two instead of
+  spending a window's cap at once and then waiting.
+
+What happens to a held command
+
+: A unit with a held command has its later commands held behind it, except
+  that:
+
+  - a new order to a mobile unit given without shift replaces the held orders
+    to that unit which it supersedes. A factory's orders add to its queue, so
+    they never replace each other;
+  - in `defer` mode, a direct army move without shift is discarded when its
+    deadline has passed before dispatch. The deadline frame itself is valid.
+    Discarding it keeps the route already in the game and costs no action. A
+    move can still expire in transit;
+  - when a unit dies or leaves the team, its unsent commands are withdrawn,
+    including settings BARb submits while cleaning up the old task. A new unit
+    with the same id does not inherit them. Orders to other units stay queued,
+    even when they target the lost unit.
+
+  The logic is in `Budget.h`, which knows nothing of the engine, and
+  `test_budget.cpp` tests it before every build.
 
 What it reports
 
@@ -296,33 +300,49 @@ What it reports
   Reason8 governor: team 0: total to frame 9000: seen 877, sent at once 241, sent later 533, deferred 636, collapsed 97, withdrawn 0, expired 0, dropped 0, failed 10, actions 234, worst delay 59 frames, held 6
   ```
 
-  `collapsed` commands were replaced by a newer order while held. `withdrawn`
-  counts unsent commands removed on unit loss or id reuse. `expired` counts
-  direct army moves discarded after their deadline. These cost no action.
-  `dropped` records evictions in older logs and stays zero with the growing
-  queue. `failed` counts held commands the engine refused at dispatch. Any
-  action charged for the attempt still counts. `held` is what was still
-  waiting when the game ended. The AI option `command_budget` (in the start
-  script's `[OPTIONS]` of the AI) switches it to `count` (log only) or `off`;
-  `defer` is the default.
+  `collapsed`
+  : Replaced by a newer order while held.
+
+  `withdrawn`
+  : Removed unsent because the unit was lost or its id reused.
+
+  `expired`
+  : Direct army moves discarded after their deadline. Like the two above, they
+    cost no action.
+
+  `dropped`
+  : Evictions in older logs. It stays zero with the growing queue.
+
+  `failed`
+  : Held commands the engine refused at dispatch. Any action charged for the
+    attempt still counts.
+
+  `held`
+  : Still waiting when the game ended.
+
+  The AI option `command_budget` (in the start script's `[OPTIONS]` of the AI)
+  switches it to `count` (log only) or `off`. `defer` is the default.
 
 The live state
 
 : Functions for the scripts, read from the engine when called:
-  `Reason8CurrentWind()`, `Reason8Resource(resource, what)` with `metal` or
-  `energy` and `current`, `storage`, `income`, `expense` or `pull`,
-  `Reason8UnitCount(name)` (the team's finished units of that name) and
-  `Reason8Standing()` (all of them by name). Two more report the team's first
-  contact, kept from the engine's unit-damaged events as they arrive:
-  `Reason8FirstContactFrame()`, the frame a unit of the team other than a
-  scout was first damaged by an enemy unit (-1 before that), and
-  `Reason8FirstContact()`, what was hit by what (`armck by corak`). A hit
-  counts when the attacker is an enemy unit, or a weapon whose unit the AI
-  cannot see (an ally's it always sees); damage with no unit behind it
+
+  - `Reason8CurrentWind()`;
+  - `Reason8Resource(resource, what)` with `metal` or `energy` and `current`,
+    `storage`, `income`, `expense` or `pull`;
+  - `Reason8UnitCount(name)`, the team's finished units of that name, and
+    `Reason8Standing()`, all of them by name;
+  - `Reason8FirstContactFrame()`, the frame a unit of the team other than a
+    scout was first damaged by an enemy unit (-1 before that), and
+    `Reason8FirstContact()`, what was hit by what (`armck by corak`).
+
+  A hit counts when the attacker is an enemy unit, or a weapon whose unit the
+  AI cannot see (an ally's it always sees). Damage with no unit behind it
   (debris, falling) does not. The scouts are those of
   [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md).
+
   The scripts call them through `live_state.as`, which `reason8 bot build`
-  generates for the library it installs: with the stock library they return -1
+  generates for the library it installs. With the stock library they return -1
   and an empty string, so the same scripts compile with either. `state.as`
   writes them every 30 s as a `state` event, through `Reason8LogState()`.
 
@@ -330,62 +350,62 @@ The next order
 
 : Functions for the scripts with which the bot decides the next order of an
   idle builder and gives it
-  ([When the model decides](#when-the-model-decides)): `Reason8ModelOrders()`
-  (the AI's folder has the policy and it can be read;
-  `reason8 bot build --limits-only` installs none),
-  `Reason8GiveOrder(builder)`, which consults the model, masks, chooses, logs
-  the decision, chooses the place or target, and returns the task that gives
-  the engine's commands for the order and follows it to its end (null when the
-  model has no answers for the unit), `Reason8UsualSpot(x, z)` (a usual metal
-  spot of the AI's position, in order), `Reason8BarbOrdered(builder, task)`
-  (BARb gave a unit left to it a task: an order for the model's history),
-  `Reason8SetStart(position, role)` and `Reason8Seat(position, x, z, role)`
-  (every start position of the map, for
-  [Sharing second-tier builders](#sharing-second-tier-builders)). What became
-  of each order is kept in `OrderBook.h`. The model sits behind one interface
-  (`AnswerModel` in `Model.h`): given the builder the order is for, a
-  probability per answer. The place or target sits behind another
-  (`PlacesAndTargets` in `PlacesAndTargets.h`): given the order and the
-  candidates the game allows, the one chosen. The bookkeeping of the orders
-  the bot gives (places and targets taken, a builder stuck, an order placed
-  again) is in `OwnOrders.h`. The policy is read and evaluated by `Policy.h`,
-  the decision table's inputs it reads computed in `NextOrder.cpp` with the
-  rules of `ModelInputs.h`, its entities in `LiveEntities.h`; the mask and the
-  choice are in `Choice.h`. The parts without the engine have tests that
-  `build.sh` runs before every build: `test_next_order.cpp` (mask, choice,
-  order history, the export's rounding, orders carried out and held back),
-  `test_own_orders.cpp` (the nearest candidate for places and targets, a stuck
-  builder, places and targets taken and refused) and `test_policy.cpp` (every
-  decision of the policy's test vectors, [`policy-file.md`](policy-file.md)).
+  ([When the model decides](#when-the-model-decides)):
+
+  - `Reason8ModelOrders()`: the AI's folder has a policy that can be read;
+  - `Reason8GiveOrder(builder)`: consult the model, choose the order and its
+    place or target, and return the task that carries it out. Null when the
+    model has no answers for the unit;
+  - `Reason8UsualSpot(x, z)`: a usual metal spot of the AI's position, in
+    order;
+  - `Reason8BarbOrdered(builder, task)`: BARb gave a unit left to it a task,
+    an order for the model's history;
+  - `Reason8SetStart(position, role)` and `Reason8Seat(position, x, z, role)`:
+    every start position of the map, for
+    [Sharing second-tier builders](#sharing-second-tier-builders).
+
+  Where the code is, in `ai/native`:
+
+  - `Model.h` (`AnswerModel`: a probability per answer), `Policy.h` (reads and
+    evaluates the policy) and `Choice.h` (the mask and the choice);
+  - `NextOrder.cpp` and `ModelInputs.h` (the decision table's inputs) and
+    `LiveEntities.h` (the entities);
+  - `PlacesAndTargets.h` (`PlacesAndTargets`: one place or target among the
+    candidates), `OwnOrders.h` (places and targets taken, stuck builders,
+    orders placed again) and `OrderBook.h` (what became of each order).
+
+  The parts without the engine have tests that `build.sh` runs before every
+  build: `test_next_order.cpp`, `test_own_orders.cpp` and `test_policy.cpp`,
+  which repeats every decision of the policy's test vectors
+  ([`policy-file.md`](policy-file.md)).
 
 The event file
 
-: Everything the library and the scripts report, the governor's minutes, the
-  live state, the reaction delays, every decision and order, the army's
-  threats and answers, the model files read with their SHA-256, goes as one
-  JSON line each into a file of the game in the engine's writable data
-  directory, `reason8/events/` next to its log and demos
+: Everything the library and the scripts report goes as one JSON line each
+  into a file of the game in the engine's writable data directory,
+  `reason8/events/` next to its log and demos
   ([`event-file.md`](event-file.md),
-  [ADR 0018](../decisions/0018-report-through-an-event-file.md)); the AI
+  [ADR 0018](../decisions/0018-report-through-an-event-file.md)). The AI
   option `event_file=off` writes none.
 
 Our changes to BARb's own files
 
-: A few lines in `AIExport.cpp` (install and release the governor, call it on
-  every update and unit-finished event; pass each unit-damaged event to the
-  live state; pass every update and each idle event to the next order, for the
-  model's inputs, each unit-created event, for what the bot's own build orders
-  started, and each command-finished event, for the commands that reached
-  their units). `InitScript.cpp` registers the live state and the next order.
-  `OrderEvents.patch` passes structure finishes and player commands from
-  `CircuitAI.cpp` and intercepts movement recovery in `UnitTask.cpp`.
-  `Cheating.patch` has `CircuitAI.cpp` take BARb's AI option `cheating`, which
-  shows the AI every unit of the map, only when the governor says so: in a
-  folder with the marker `reason8/honours_cheating`, which only
-  `bot build --limits-only` installs, so that BARbLimited plays as BARb plays.
-  Reason8, and any folder without a readable marker (an empty one counts as
-  none), ignores the option and writes the notice `cheating_ignored`. Only
-  BARbLimited's menu offers it. These patches live in `ai/native`.
+: These patches live in `ai/native`:
+
+  - `AIExport.cpp`, a few lines: install and release the governor, call it on
+    every update and unit-finished event, and pass the engine's events to the
+    live state and the next order;
+  - `InitScript.cpp`: register the live state and the next order;
+  - `OrderEvents.patch`: pass structure finishes and player commands from
+    `CircuitAI.cpp`, and intercept movement recovery in `UnitTask.cpp`;
+  - `Cheating.patch`: honour BARb's AI option `cheating`, which shows the AI
+    every unit of the map, only in a folder with the marker
+    `reason8/honours_cheating`.
+
+  Only `bot build --limits-only` installs that marker, so that BARbLimited
+  plays as BARb plays, and only its menu offers the option. Reason8, and any
+  folder without a readable marker (an empty one counts as none), ignores the
+  option and writes the notice `cheating_ignored`.
 
 [Governor measurements](../research/command-governor.md).
 
@@ -417,33 +437,32 @@ sequenceDiagram
 Builders and factories
 : `Builder::AiMakeTask` and `Factory::AiMakeTask` are called whenever a
   builder or factory has nothing to do. `next_order.as` returns the task our
-  library made for the order the model chose: a task of BARb's own
-  player-controlled type, which BARb's managers leave alone (they do not
-  reevaluate it, run no actions of theirs on the unit and pass its idle and
-  damage events to the task). When it starts, the library gives the engine's
-  commands; when the order ends, the library tells the scripts through
-  `AiTaskRemoved` and puts the unit back among its manager's idle units, whose
-  next `AiMakeTask` decides again. Only for a unit the model has no answers
-  for does BARb's default decide. See
-  [When the model decides](#when-the-model-decides).
+  library made for the order the model chose. It is of BARb's own
+  player-controlled type, which BARb's managers leave alone.
+: When the task starts, the library gives the engine's commands. When the
+  order ends, the library tells the scripts through `AiTaskRemoved` and puts
+  the unit back among its manager's idle units, whose next `AiMakeTask`
+  decides again. BARb's default decides only for a unit the model has no
+  answers for ([When the model decides](#when-the-model-decides)).
 
 Reaction delays
 : Every factory and builder of the AI waits before its next task as long as a
   player of the 30-40 band takes to notice it
   ([ADR 0004](../decisions/0004-play-under-human-like-limits.md),
-  [`reactions.md`](../research/reactions.md)). The hooks in `builder.as` and
-  `factory.as` ask `reaction.as` first: when a unit's batch of tasks is used
-  up, it draws a delay for its kind (factory, builder, construction turret)
-  and phase of the game from the table `reason8 bot export-reactions` writes,
-  and gives the unit a wait task; past the last phase, 10 minutes, it keeps
-  the last one. A batch is how many tasks one look gives a unit, drawn around
-  what players start between two idle events: about six units for a factory,
-  one or two structures for a builder. If a builder finishes only part of a
-  construction queue, only the finished sites count towards its next delay. A
-  retreat or the loss of the builder schedules no wait. The AI option
-  `reaction_delays=off` gives idle units their next task at once.
-  `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
-  same limits: it has no model in its folder, so BARb decides every order.
+  [`reactions.md`](../research/reactions.md)). When a unit's batch of tasks is
+  used up, `reaction.as` draws a delay for its kind (factory, builder,
+  construction turret) and phase of the game from `reactions.json`, and gives
+  the unit a wait task. Past the last phase, 10 minutes, it keeps the last
+  one.
+: A batch is how many tasks one look gives a unit, drawn around what players
+  start between two idle events: about six units for a factory, one or two
+  structures for a builder. If a builder finishes only part of a construction
+  queue, only the finished sites count towards its next delay. A retreat or
+  the loss of the builder schedules no wait.
+: The AI option `reaction_delays=off` gives idle units their next task at
+  once. `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb
+  under the same limits: it has no model in its folder, so BARb decides every
+  order.
 
 Hidden timers
 : BARb's configs hold some units back (`since` in `behaviour.json`): the radar
@@ -485,36 +504,32 @@ which has no model, BARb decides every order.
 
 The model
 
-: The neural policy of
-  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
-  `reason8/policy.r8onnx` in the AI folder
-  ([`policy-file.md`](policy-file.md)):
-  `neural_policy_v4_attention_stage2_opt1_v4`, Stage 2 outcome- and
-  action-weighted fine-tuning (0.05 forward KL anchor) on top of
-  `neural_policy_v4_attention_seed1`, trained without the strategy summary on
-  whole games of state format 8, its 96 entities nearest to the builder
-  attending to each other
-  ([`neural-policy.md`](../research/neural-policy.md#attention-between-nearby-entities)),
-  which `bot build` installs by default. It decides the answer, and for it the
+: The neural policy, `reason8/policy.r8onnx` in the AI folder
+  ([`policy-file.md`](policy-file.md)). It decides the answer, and for it the
   target, the metal spot or the place and facing, and whether another order of
-  the batch follows. The library reads the [policy file](policy-file.md) once
-  per process and logs the policy it read when the AI starts. When the AI's
-  folder has no policy, or one it cannot read, it logs why
-  (`no policy in the AI's folder ...` or
-  `cannot read reason8/policy.r8onnx: ...`, and the notices `no_model` and
-  `policy_unreadable` in the event file) and leaves every order to BARb.
+  the batch follows. By default `bot build` installs
+  `neural_policy_v4_attention_stage2_opt1_v4`, trained in two stages on whole
+  games ([`neural-policy.md`](../research/neural-policy.md),
+  [the result](evaluation.md#the-shipped-policy-against-barb)).
+
+  The library reads the file once per process and logs the policy it read when
+  the AI starts. When the AI's folder has no policy, or one it cannot read,
+  the bot leaves every order to BARb. The log then says
+  `no policy in the AI's folder ...` or
+  `cannot read reason8/policy.r8onnx: ...`, and the event file has the notice
+  `no_model` or `policy_unreadable`.
 
 The inputs
 
 : Computed from the live game for every decision, as the decision table
-  defines them ([The model's inputs](#the-models-inputs)), and for the policy
-  the units, features and metal spots the team has, as its samples hold them
-  ([The entities](#the-entities)). The AI option `skill` sets the skill the
-  model is told; empty, it is the 90th percentile of the training players'
-  skill (45.5, from the definition of the inputs and answers the policy was
-  exported with,
-  [`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
-  high but inside the range seen in training, as ADR 0007 asks.
+  defines them ([The model's inputs](#the-models-inputs)), with the units,
+  features and metal spots the team has ([The entities](#the-entities)).
+
+  The AI option `skill` sets the skill the model is told. Left empty, it is
+  the 90th percentile of the training players' skill (45.5, from the
+  [definition of the inputs and answers](context-dataset.md#the-inputs-and-answers-the-models-share)
+  the policy was exported with): high but inside the range seen in training,
+  as ADR 0007 asks.
 
 The answer
 
@@ -524,88 +539,106 @@ The answer
 The mask and the choice
 
 : The library removes the answers the idle builder can never carry out, by its
-  unit definition as the game loaded it: units outside its build list, jobs
-  its definition does not allow, every job for a factory, and a structure that
-  can stand nowhere on the map (a tidal generator or a shipyard on a map
-  without water: BARb's terrain has no sector for it), found the first time a
-  builder that can build it is decided for. It also holds back every answer
-  this builder could not carry out lately (below). It rescales the rest to sum
-  to one and draws among those of at least 5%, in proportion to their
-  probabilities. What the team cannot afford stays possible.
+  unit definition as the game loaded it:
+
+  - units outside its build list;
+  - jobs its definition does not allow, and every job for a factory;
+  - a structure that can stand nowhere on the map, such as a tidal generator
+    on a map without water.
+
+  It also holds back every answer this builder could not carry out lately
+  (below). It rescales the rest to sum to one and draws among those of at
+  least 5%, in proportion to their probabilities. What the team cannot afford
+  stays possible.
 
 Carrying it out
 
 : The bot gives the engine's commands itself
-  ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)):
-  the model decides what, and where or on what is chosen among the candidates
-  the game allows. Our library gathers the candidates, BARb's library
-  answering only questions (can this site be built on, can the builder get
-  there safely, which metal spots are free, which features the team sees).
-  With the policy, the candidate it finds most likely is taken
-  ([Places and targets from the policy](#places-and-targets-from-the-policy));
-  where the policy sees none of the candidates, `NearestCandidate` chooses:
-  for an extractor the metal spot its position's players usually take first
-  among those left, otherwise the nearest candidate. What a player means by
-  the order, which the library adds:
+  ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
+  The model decides what, and the place or target is chosen among the
+  candidates the game allows. Our library gathers the candidates. BARb's
+  library only answers questions: can this site be built on, can the builder
+  get there safely, which metal spots are free, which features the team sees.
 
-  - a unit, by a factory: build as many as players' orders of that unit type
-    make at that time of the game (`factory_counts.json`), a whole number
-    drawn with their mean, queued as a player clicks them: a ctrl-click for
-    each 20, a shift-click for each 5, a click for each unit left (players
-    click a few of one unit as plain clicks about 5 frames apart, a multiple
-    of 5 with shift), at most 100. The clicks go out in one frame; the
-    governor counts one action per kind of click, as many as a player's burst
-    counts or more (a burst's later clicks fall within 7 frames of the one
-    before and do not count, ADR 0004). The order history records one order,
-    as the decision table does. A factory's reaction batch counts the units
-    the order queued;
-  - a structure of a type the team is building already (with the table model):
-    help build it (repair the unfinished structure) instead of starting
-    another, a factory wherever it is, any other structure within 600 of the
-    builder (the distance within which BARb's builders assist a factory);
-  - an extractor: build it on a metal spot without an extractor of the team's
-    side, or with one finished extractor of a lower tier, the team's own or an
-    ally's, which the new one upgrades. An upgrade is ordered exactly on the
-    place the old extractor was built on, a few map units off the spot's own
-    place, where the engine set it down: the game takes an extractor ordered
-    exactly where one of the side stands for its upgrade and removes the old
-    one when the new one is finished, and refuses one ordered anywhere else on
-    that spot. An extractor built on an ally's is the ally's from its start,
-    as the game hands a player's over; the order counts as done when it stands
-    there, though the team is not told of its creation. A spot whose extractor
-    is no worse than the new one, unfinished, or not the only one on it is not
-    offered. The spot is also not taken by another order of the bot or refused
-    by the engine in the last 30 s, one the game lets the extractor be built
-    on, and one the builder can reach safely. The usual spots of its position
-    come first (`metal_spots` in `next_order.json`, those no further from the
-    AI's own start than the farthest usual spot is from its position's start:
-    a lobby game with fewer players than positions starts a team hundreds of
-    units from the nearest position), then the nearest;
-  - a geothermal plant: build it on the nearest free vent, likewise;
-  - any other structure: build it on the site BARb's site finder gives near
-    the builder (facing the middle of the map, not overlapping a site another
-    order of the bot plans, reachable safely); when there is none, a site
-    where the structure can stand (below);
-  - a job, on the nearest target within 1,500 that the builder can reach. To
-    repair, a damaged finished unit of the team or an ally; to assist, a unit
-    under construction (help build it) or a factory of the team that is the
-    bottleneck (guard it, below); to reclaim, a feature with metal or energy
-    in it (a rock, a wreck or a tree); to reclaim a unit (`reclaim_unit`,
-    neural policy only, commanders and construction units only, and only when
-    `reclaim_unit` is already the policy's top pre-holdback choice — never in
-    fallback, redraws, batches, or low-probability draws), an own reclaimable
-    structure (never a mobile unit, commander, or ally/enemy unit) that the
-    policy sees; to resurrect, a wreck. A feature is reclaimed or resurrected
-    by one order at a time. When the player orders a specific wreck revived,
-    the bot adds the game's unit limit to the wreck ID as it sends the order.
-    Recoil adds that offset itself for reclaim. Target selection, reservations
-    and logs all use the original wreck ID. A T1 factory (`cost < 1500` metal)
-    may also choose `stay_idle` under the neural policy, waiting 30 s before
-    deciding again without recording an order in history.
+  The candidate the policy finds most likely is taken
+  ([Places and targets from the policy](#places-and-targets-from-the-policy)).
+  Where the policy sees none of the candidates, an extractor goes to the metal
+  spot its position's players usually take first among those left, and
+  everything else to the nearest candidate.
 
-  Guarding a factory makes sense, as a player judges it, only when there is
-  too little build power: the factory is the bottleneck (`FactoryHelp.h`). It
-  is so when
+A factory's order
+
+: Build as many units as players' orders of that unit type make at that time
+  of the game (`factory_counts.json`): a whole number drawn with their mean,
+  at most 100. It is queued as a player clicks: a ctrl-click for each 20, a
+  shift-click for each 5, a click for each unit left. The clicks go out in one
+  frame, and the governor counts one action per kind of click, at least as
+  many as a player's burst counts.
+
+  The order history records one order, as the decision table does. A factory's
+  reaction batch counts the units the order queued.
+
+An extractor
+
+: Build it on the best free metal spot that the builder can reach safely. A
+  spot is offered when it has no extractor of the team's side, or one finished
+  extractor of a lower tier, the team's own or an ally's, which the new one
+  upgrades. It is not offered when another order of the bot has taken it, when
+  the engine refused it in the last 30 s, or when the game does not let the
+  extractor be built there.
+
+  When the policy sees none of the free spots, the usual spots of the start
+  position come first (`metal_spots` in `next_order.json`), then the nearest.
+  A usual spot farther from the AI's own start than the farthest usual spot is
+  from the position's start is left out: a lobby game with fewer players than
+  positions starts a team hundreds of units from the nearest position.
+
+  An upgrade is ordered exactly where the old extractor stands, a few map
+  units off the spot's own place. The game takes an extractor ordered there
+  for an upgrade, removes the old one when the new one is finished, and
+  refuses one ordered anywhere else on that spot. An extractor built on an
+  ally's is the ally's from its start, and the order counts as done when it
+  stands there.
+
+Other structures
+
+: A geothermal plant goes on the nearest free vent. Any other structure goes
+  on the site BARb's site finder gives near the builder: facing the middle of
+  the map, not overlapping a site another order of the bot plans, and
+  reachable safely. When there is none, the search widens (below).
+
+  With the older table model, a structure of a type the team is already
+  building is helped along instead of started again: a factory wherever it is,
+  any other structure within 600 of the builder.
+
+A job
+
+: On the nearest target within 1,500 that the builder can reach:
+
+  - `repair`: a damaged finished unit of the team or an ally;
+  - `assist`: a unit under construction, or a factory of the team that is the
+    bottleneck (below);
+  - `reclaim`: a feature with metal or energy in it (a rock, a wreck or a
+    tree);
+  - `reclaim_unit`: an own reclaimable structure that the policy sees, never a
+    mobile unit or an ally's or enemy's. Only commanders and construction
+    units do it, and only when it was the policy's most likely answer before
+    any was held back. It is never queued in a batch or drawn as a second
+    choice;
+  - `resurrect`: a wreck.
+
+  One order at a time reclaims or resurrects a feature. When the player orders
+  a specific wreck revived, the bot adds the game's unit limit to the wreck ID
+  as it sends the order. Recoil adds that offset itself for reclaim. Target
+  selection, reservations and logs all use the original wreck ID.
+
+  A T1 factory (cost below 1,500 metal) may also choose `stay_idle`. It then
+  waits 30 s before deciding again, and the history records no order.
+
+Guarding a factory
+
+: Makes sense, as a player judges it, only when there is too little build
+  power: the factory is the bottleneck (`FactoryHelp.h`). It is so when
 
   - it is building something: the last unit it started is still under
     construction;
@@ -615,26 +648,26 @@ Carrying it out
   - and both resources last with the helper: what is stored, plus 10 s of
     income less the team's pull and less what the helper would spend on that
     unit (its cost times the helper's build power over the unit's build time),
-    stays above zero. The time is BARb's own when it sends a builder to assist
-    a factory (8 to 10 s).
+    stays above zero.
 
-  The engine gives each number at once: a resource's stored amount, storage,
-  income and pull. A factory that is not the bottleneck is no target for
-  `assist`; when it was the only one, the order cannot be given with the
-  reason `no factory needs help and nothing is under construction`, and the
-  choice is drawn again. A running guard is checked every 3 s and ends
-  `not needed` once two checks in a row find the factory building nothing or
-  the team stalling (not between two of its units, nor for one second's
-  income), so that the builder is decided for again. That the stores last is
-  asked only to start one: a guard is meant to spend them down, and ending it
-  when they would not last 10 s more starts and ends guards over and over. A
-  factory whose guard ended `not needed` is no target for a guard for 30 s, so
-  that an economy that dips and recovers does not start and end guards on it
-  every few seconds; otherwise it ends after a minute, as before. Helping
-  build a structure under construction is not checked: it ends when the
-  structure is done.
+  A factory that is not the bottleneck is no target for `assist`. When it was
+  the only one, the order cannot be given (reason
+  `no factory needs help and nothing is under construction`), and the choice
+  is drawn again.
 
-  When no ranked cell works, the player starts from the most likely place. The
+  A running guard is checked every 3 s. It ends `not needed` once two checks
+  in a row find the factory building nothing or the team stalling, and
+  otherwise after a minute. A factory whose guard ended `not needed` is no
+  target for a guard for 30 s, so that an economy that dips and recovers does
+  not start and end guards every few seconds. Whether the stores last is asked
+  only at the start, since a guard is meant to spend them down.
+
+  Helping build a structure is not checked: it ends when the structure is
+  done.
+
+Looking for a site
+
+: When no ranked cell works, the player starts from the most likely place. The
   table model starts from the builder. On unsuitable terrain, the player moves
   the search centre to the nearest sector where the structure can stand, such
   as water for a shipyard.
@@ -661,15 +694,17 @@ Carrying it out
   again, the player keeps the attempt and retries the next frame for up to a
   second. `reason8 bot check` counts those refusals by team and minute.
 
-  A structure's site, while it is planned, is marked on BARb's blocking map,
-  as BARb's builder tasks mark theirs, so that BARb's block masks keep their
-  gap around it before it exists: around a metal maker 4 squares of 16 on each
-  side, a wind turbine or a light defence a circle of 4 or 5 squares against
+  A structure's planned site is marked on BARb's blocking map, as BARb's
+  builder tasks mark theirs, so that BARb's block masks keep their gap around
+  it before it exists: 4 squares of 16 on each side around a metal maker, a
+  circle of 4 or 5 squares around a wind turbine or a light defence against
   those of its kind, and none between walls, so dragged lines of dragon's
-  teeth stay closed. When construction starts, the player removes that site's
-  planned marker just before BARb marks the real building. Ending or
-  interrupting a batch clears only the remaining plans. Completed buildings
-  still count when the player looks for space for a factory exit.
+  teeth stay closed.
+
+  When construction starts, the player removes that site's planned marker just
+  before BARb marks the real building. Ending or interrupting a batch clears
+  only the remaining plans. Completed buildings still count when the player
+  looks for space for a factory exit.
 
   While the team stalls (metal or energy nearly gone), a structure that is not
   an extractor, a geothermal or another energy building is built at BAR's low
@@ -687,63 +722,72 @@ The policy chooses among these candidates:
 - an extractor: the free metal spot it scores highest;
 - a geothermal plant: the free vent nearest to the place it finds most likely;
 - any other structure: the policy's facing, and the first cell around its
-  three most likely anchors, in the order of the joint probability of anchor
-  and cell, where BARb's site finder finds a site within 16 of the cell's
-  centre (inside the map, free for BARb and the engine with that facing, with
-  the gap BARb's block masks keep around it, not overlapping a site another
-  order of the bot plans, reachable safely), at most 64 tried. When none
-  works, the player searches for a site as described above. A place the engine
-  refuses is not tried again for the order, and placing again goes on down the
-  same list; an order without such a list (a geothermal plant, an extractor
-  whose spots the policy did not see) is placed again by the nearest
-  candidate, since the policy's last decision is by then usually another
-  builder's;
-- a structure of a type the team is already building is not redirected to
-  help-build (including factories): the policy places its own structures,
-  points at a structure to help build with the answer `assist`, and a build
-  order on an unfinished structure's place helps build it.
+  three most likely anchors where the structure can stand, most likely first
+  and at most 64 tried. BARb's site finder must find a site within 16 of the
+  cell's centre that BARb and the engine allow with that facing, that overlaps
+  no other planned site and that the builder can reach safely. When none
+  works, the player searches for a site as described above.
+
+A place the engine refuses is not tried again for the order, and placing again
+goes on down the same list. An order without such a list (a geothermal plant,
+an extractor whose spots the policy did not see) is placed again by the
+nearest candidate.
+
+A structure of a type the team is already building is not turned into helping
+with that one. The policy places its own structures, and it helps by pointing
+at a structure with the answer `assist`. A build order on an unfinished
+structure's place helps build it.
+
+#### Batches, and following an order
 
 Batches
 
 : With the policy, an order can be the first of a batch, as a player's drag or
-  queue. The policy draws whether the order is the last of its batch with the
-  probability its stop answer gives; while it is not, the next order is
-  decided from the one before it (the policy's answers for that order of the
-  batch, masked and drawn as the first, and its place or target), up to 16
-  orders; the AI option `batch_cap` sets another most, 1 for one order a
-  decision. A later order that cannot be given ends the batch, and one does
-  not take a spot, target or site an earlier one took. A guard ends it too: it
-  never finishes by itself, so nothing is queued after one, and one is not
-  queued after another order, where its minute could not be followed. The
-  batch's orders are sent in one frame, the later ones queued with shift (a
-  factory queues without it), so the governor counts one action per kind of
-  order, as for a drag. The order ends when the builder is idle after the
-  last; it is stuck only when it is far from every place of the batch. All
-  orders of a batch that were sent enter the order history when the first is
-  carried out; one left out because its target went, or a batch dropped
-  because the builder had nothing queued when its first build started nothing,
-  does not.
+  queue. The policy's stop answer gives the probability that an order is the
+  last of its batch, and the bot draws from it. While it is not the last, the
+  next order is decided from the one before it, masked and drawn as the first,
+  up to 16 orders. The AI option `batch_cap` sets another most, 1 for one
+  order a decision.
+
+  A later order does not take a spot, target or site an earlier one took. The
+  batch ends when a later order cannot be given. It also ends at a guard,
+  which never finishes by itself, and a guard is never queued after another
+  order.
+
+  The batch's orders are sent in one frame, the later ones queued with shift
+  (a factory queues without it), so the governor counts one action per kind of
+  order, as for a drag. The batch ends when the builder is idle after the last
+  order, and it is stuck only when it is far from every place of the batch.
+
+  All orders of a batch that were sent enter the order history when the first
+  is carried out. An order left out because its target went does not, nor does
+  a batch dropped because its first build started nothing and nothing else was
+  queued.
 
 Following it
 
-: The order's task is of BARb's player-controlled type: BARb's managers leave
-  the unit alone until the order ends. It ends when the builder is idle again
-  (built, the target repaired, reclaimed, resurrected or gone), when a guard
-  has lasted a minute or its factory is no longer the bottleneck, or when the
-  builder has neither moved 32 nor been within reach of its place or target
-  for 20 s: stuck, it is stopped. A build that started nothing (a site or spot
-  the engine refused, or an order it dropped) is placed again without that
-  place, up to three times. An order's command reaches its builder some frames
-  after it is given: the governor may hold it for seconds, and the engine
-  applies an AI's command some frames after it gets it, 25 to 34 in the
-  evaluation's games, which run as fast as the machine plays them. So the
-  library follows the command: an idle event ends the order only once its
-  command was seen in the builder's queue, or the engine said it finished it;
-  before that the event is from before the command. A command the game denies
-  never shows (the game's Lua denies an extractor on a spot where another
-  stands elsewhere): a builder with no command 3 s after the governor let its
-  commands go is idle all the same. An idle event between deferred commands
-  does not end a batch.
+: BARb's managers leave the unit alone until the order ends. It ends when:
+
+  - the builder is idle again: built, or the target repaired, reclaimed,
+    resurrected or gone;
+  - a guard has lasted a minute, or its factory is no longer the bottleneck;
+  - the builder has neither moved 32 nor been within reach of its place or
+    target for 20 s. It is stuck, and the bot stops it.
+
+  A build that started nothing (a site or spot the engine refused, or an order
+  it dropped) is placed again without that place, up to three times.
+
+  A command reaches its builder some frames after it is given: the governor
+  may hold it for seconds, and the engine applies an AI's command some frames
+  later, 25 to 34 in the evaluation's games, which run as fast as the machine
+  plays them. So an idle event ends the order only once its command was seen
+  in the builder's queue, or the engine said it finished it. Before that the
+  event is older than the command.
+
+  A command the game denies never shows, such as an extractor on a spot where
+  another stands elsewhere. A builder with no command 3 s after the governor
+  let its commands go therefore counts as idle. An idle event between deferred
+  commands does not end a batch.
 
 Movement recovery during construction
 
@@ -790,26 +834,27 @@ Drawn again
   removed it: the model is not consulted again. This goes on until an order
   can be given or no answer of 5% is left, at most 10 times.
 
-Waiting, and BARb
+When nothing can be given
 
 : When no possible answer reaches 5%, or none is left after those that cannot
-  be given, the most likely answers the mask leaves, below 5% too, are tried
-  in their order, at most five: the first that can be given is the order, as a
-  player whose first idea does not work does the next best thing that does.
-  When none can, the builder waits 5 s and the model decides again. A rezbot,
-  which only does jobs, can do something new only when a target enters its
-  reach, the 1,500 around it: each time in a row it can do nothing it waits
-  twice as long, 5, 10, 20, 40 and then 60 s at most, and is decided for again
-  at once when a target it did not have when it began to wait (a unit to help
-  build or repair, a feature to reclaim or resurrect) enters its reach, looked
-  for every 6 s; a factory that is the bottleneck or not between two of its
-  units does not count as entering it. The wait ends without a stop command:
-  the rezbot has none to stop. The jobs that have a new target are then no
-  longer held back, and the count of waits goes on until it is given work, so
-  that a place where targets keep coming does not wake it more often than once
-  per target. Only a unit the model has no answers for at all is left to BARb,
-  until BARb gives it something to do; BARb's orders to it enter the model's
-  order history.
+  be given, the bot tries the most likely answers the mask leaves, below 5%
+  too, at most five in their order. The first that can be given is the order,
+  as a player whose first idea does not work does the next best thing that
+  does. When none can, the builder waits 5 s and the model decides again.
+
+  A rezbot, which only does jobs, can do something new only when a target
+  enters the 1,500 around it. Each time in a row that it can do nothing it
+  waits twice as long: 5, 10, 20, 40 and then 60 s at most. It is decided for
+  again at once when a new target enters its reach, looked for every 6 s: a
+  unit to help build or repair, or a feature to reclaim or resurrect. A
+  factory becoming the bottleneck does not count.
+
+  The jobs with a new target are then no longer held back. The count of waits
+  goes on until the rezbot is given work, so that a place where targets keep
+  coming does not wake it more often than once per target.
+
+  Only a unit the model has no answers for at all is left to BARb. BARb's
+  orders to it enter the model's order history.
 
 ```mermaid
 flowchart TD
@@ -831,37 +876,38 @@ flowchart TD
     history -->|"idle, stuck, timed out"| idle
 ```
 
+#### Construction turrets and the rest
+
 Construction turrets
 
-: A construction turret takes no decisions. When it is finished and idle,
-  after its reaction delay, the bot gives it one fight command, and that is
-  its order for the rest of the game. On a fight, a builder finds work in its
-  reach by itself: it helps build or repairs a unit there, then reclaims a
-  feature (with the meta option, enemy units too). That is how players play
-  turrets: in the held-out games of the decision table 93% of construction
-  turrets get a fight ([`context-dataset.md`](context-dataset.md#builders)),
-  almost all from BAR's own widget for immobile builders (`ImmobileBuilder`,
-  on by default), which gives a turret, when it is created and whenever it
-  falls idle, a fight with the meta option to a place 50 from it on each axis
-  towards the middle of the map. The bot gives the same command, and puts the
-  turret on low build priority, as BAR's builder priority widget (on by
-  default) puts players' turrets: a turret on low priority spends only the
-  metal and energy that the other builders and the factories leave, so that
-  helping every build in its reach does not take the economy from them. A
-  fight ends once its builder is within 64 of its place, and a turret cannot
-  move, so a fight to a place about 70 away never ends: the turret looks for
-  work again every slow update and is never idle, with one command. A fight to
-  its own place would end each time it found nothing, and a turret cannot take
-  the repeat state (`canrepeat` is false in every faction's turret file). The
-  move state is left as the unit file gives it, maneuver, as the widget sets
-  it: on hold position a turret would not help its factories build units, on
-  roam it would help allies build too. BARb gives a finished turret its low
-  build priority and then leaves it to the idle hook, which gives the fight;
-  the order is a task of ours, which BARb's managers leave alone, and the
-  turret no longer counts as idle build power. Should the turret be found with
-  an empty queue (BARb or an event cleared it), the bot's check of builders
-  with nothing to do, once a second, ends the order and the turret is given
-  its fight again.
+: A construction turret takes no decisions. When it is finished and idle, the
+  bot waits its reaction delay and gives it one fight command to a place about
+  70 away. That is its order for the rest of the game. On a fight, a builder
+  finds work in its reach by itself: it helps build or repairs a unit there,
+  then reclaims a feature (with the meta option, enemy units too).
+
+  This is how players play turrets. In the held-out games of the decision
+  table 93% of construction turrets get a fight
+  ([`context-dataset.md`](context-dataset.md#builders)), almost all from BAR's
+  own widget for immobile builders (`ImmobileBuilder`, on by default). It
+  gives the same command: a fight with the meta option to a place 50 away on
+  each axis towards the middle of the map.
+
+  A fight ends once its builder is within 64 of its place. A turret cannot
+  move, so this one never ends, and the turret keeps looking for work with one
+  command. A fight to its own place would end each time it found nothing, and
+  a turret cannot take the repeat state (`canrepeat` is false in every
+  faction's turret file).
+
+  The turret is on low build priority, as BAR's builder priority widget (on by
+  default) puts players' turrets. It spends only the metal and energy that the
+  other builders and the factories leave. Its move state stays maneuver, as
+  the unit file and the widget have it: on hold position a turret would not
+  help its factories build units, on roam it would help allies build too.
+
+  BARb's managers leave the order alone, and the turret no longer counts as
+  idle build power. Once a second the bot looks for turrets with an empty
+  queue (BARb or an event cleared it) and gives them their fight again.
 
 Until when
 
@@ -881,20 +927,12 @@ The usual order of metal spots
 
 Events
 
-: Every decision is an event in the event file
-  ([`event-file.md`](event-file.md)), and so is what came of it: the model
-  read (`model`, with the SHA-256 of its file; `read_seconds` is null for an
-  AI that shares the file another AI of the process read), the start position
-  (`start_position`), each decision (`decision`, with the five most likely
-  answers it could give and those held back), each order given or queued
-  (`order`, with how its place or target was chosen), what could not be given
-  (`not_carried_out`, `fell_back`), the orders carried out (`carried_out`) and
-  how they ended (`order_ended`: `done`, `unfinished`, the builder idle and
-  what it started still under construction, `nothing_started`, `stuck`,
-  `timed_out`, a guard of a minute, `not_needed`, `destroyed` or `given`),
-  waits (`order_wait`), BARb's orders to units left to it (`barb_ordered`) and
-  the team's first contact (`contact`). An order the policy placed says so in
-  its `place`:
+: Every decision and what came of it is in the event file
+  ([the kinds](event-file.md#the-kinds)): the decision with its most likely
+  answers, the order given and how its place or target was chosen, orders that
+  could not be given, orders carried out and how they ended, and waits. The
+  engine log names the model read, or why there is none, and gives a summary
+  per team when the AI ends. An order looks like this:
 
   ```json
   {
@@ -925,80 +963,16 @@ Events
   ```
 
   `rank` 62 is the rank of the target taken among every unit or feature the
-  policy sees: here its 61 more likely targets were none the game allows (no
+  policy sees: here the game allowed none of its 61 more likely targets (no
   metal in them, out of reach). For a place (`policy_cell`) it is the rank of
-  the cell taken among those tried; `p` is the policy's probability of that
-  target, spot or anchor and cell. The inputs of every fourth decision of a
-  team (`inputs`: every name, every number but zero, null for a missing one)
-  and the policy's entities of every 32nd (`entities`) are written, from the
-  first, for the check below; for those decisions also what each later order
-  of the batch is decided from and the stop answer computed (`batch_follows`),
-  which `reason8 bot check --policy FILE` computes again in PyTorch
-  (`policy_stops_by_team`). The time decisions take goes out every 512
-  decisions of a team and at its end (`decision_times`), the policy's every
-  256th (`policy_times`).
+  the cell taken among those tried. `p` is the policy's probability of that
+  target, spot or anchor and cell.
 
-  The engine log names the model read, or why there is none, and gives a
-  summary per team when the AI ends. The event file holds the details.
-
-  With the AI option `log_inputs` on, the inputs of every fourth decision of a
-  team (`inputs`) and the policy's entities of every 32nd (`entities`), with
-  what each later order of their batch is decided from (`batch_follows`), are
-  written for the comparisons with a state export; the option is off by
-  default, as in a lobby game, and evaluation games and `reason8 bot game`
-  turn it on. A `notice` at the start says which (`inputs_off`, `inputs_on`);
-  `reason8 bot check` with `--state` or `--policy` of a game without inputs
-  says so in `notes` and compares nothing.
-
-  An order ends `done`, `unfinished` (the builder is idle and what it started
-  is still under construction), `nothing_started`, `stuck`, `timed_out` (a
-  guard of a minute), `not_needed` (a guard of a factory that is no longer the
-  bottleneck), `destroyed` or `given` (the builder went to a teammate)
-  (`order_ended`). A wait has its length (`order_wait`); when something enters
-  a waiting rezbot's reach, a `rezbot_woken` follows. A construction turret
-  put on fight next to its own place is a `tower_on_fight`, which
-  `reason8 bot check` counts as `towers_on_fight`, the end of that order not
-  among the own orders' ends; a turret takes no decisions, so `by_kind` has
-  none for `tower`.
-
-  `reason8 bot check` counts them per team (`next_order_by_team`): how often
-  an idle builder needed an order, what came of each, the orders the model
-  chose, how often the order was decided by the model, how often it waited
-  (`without_order`) and how often it was left to BARb (only the units the
-  model has no answers for), how many ended at once (`ended_at_once`: given,
-  and the builder idle again or decided for again within a second), how many
-  choices were drawn again; by kind of answer (`by_answer`: each job,
-  extractor, factory, other structure, unit) how many were chosen, could not
-  be given, ended at once and were carried out; by kind of builder (`by_kind`)
-  and by game minute (`by_minute`) how many decisions there were, how many the
-  model chose an order for, carried out, ended at once and waited; the orders
-  carried out and those that helped build, where the extractors went, how long
-  the first AI took to read the model, the team's first contact, the orders
-  BARb gave the units left to it (`barb_orders`) and the decisions whose
-  inputs were logged. With the policy, `policy` counts the batches (how many
-  decisions queued later orders, how many orders were queued, by answer and by
-  their place in the batch, how many were carried out, how many batches ended
-  on an order that could not be given), how targets and metal spots were
-  chosen (the policy's pick, how often its first, and the nearest when it saw
-  none of the candidates), how places were chosen (a cell it scored, how often
-  its first, the median rank of the cell taken, and BARb's site finder when
-  none could be built on) and the time a decision took. Under `own_orders` it
-  counts the bot's own orders per game minute (`by_minute`) and per builder
-  unit (`by_builder`): given, carried out, refused (no place or target),
-  redrawn, ended at once, placed again and waits, and how they ended
-  (`ended`). `guards` counts, per kind of builder, the guards of a factory
-  that ended, the seconds they lasted, those of the first three minutes
-  (`early_seconds`) and how they ended. Outside `next_order_by_team`,
-  `log_size_by_team` gives each team's lines in the engine log, their bytes
-  and the bytes per game minute. A choice drawn again belongs to its decision,
-  whose outcome is its last choice's. The share ended at once is read from the
-  decisions alone, so it works for the logs of earlier builds too; those,
-  whose orders were BARb's tasks, have no `own_orders` and count a decision
-  without an order as left to BARb. A team passes when the model decided some
-  of its orders. An AI built under another short name (`--short-name`) writes
-  under that name; one built before that logs as Reason8, and
-  `reason8 bot check --ai NAME` reads its records for the teams the replay
-  gives it.
+  With the AI option `log_inputs` on, the event file also holds what the model
+  read, for the comparisons with a state export: the inputs of every fourth
+  decision of a team, and of every 32nd the policy's entities and what each
+  later order of the batch is decided from. The option is off by default, as
+  in a lobby game. Evaluation games and `reason8 bot game` turn it on.
 
 ### The model's inputs
 
@@ -1029,13 +1003,13 @@ flowchart LR
 The order history
 : Counted from the bot's orders, the model's and BARb's, as the table counts a
   player's: a run of orders of one answer at most 6 frames apart is one step.
-  BARb's order is the unit its task builds or the job it does, unless BARb
-  only reevaluates the task the builder is on; a model order counts once it is
-  carried out, at that frame, and one not carried out is no order. Each
-  decision is one order, the approximation the reference gives for
-  `decision_index` and the job counts. The position and its role come from the
-  script, which finds the position from the usual metal spots; `bot build`
-  adds each position's role from the map list's layout for two teams of eight.
+  A model order counts once it is carried out, at that frame. BARb's order is
+  the unit its task builds or the job it does, unless BARb only reevaluates
+  the task the builder is on.
+: Each decision is one order, the approximation the reference gives for
+  `decision_index` and the job counts. The start position comes from the
+  script, which finds it from the usual metal spots. Its role comes from the
+  map list's layout for two teams of eight.
 
 The economy
 : The values of the last whole second as the state export writes them: read at
@@ -1069,31 +1043,33 @@ and `NextOrder.cpp`. The state is that of the frame before the decision's,
 around the builder:
 
 Units
-: The team's own and its allies' (`getFriendlyUnits`), and the enemy units in
-  its sight or on its radar (`getEnemyUnits`); an enemy is in sight when the
-  engine tells its health. The 128 nearest to the builder, with their type
-  (the radar blip's for an enemy on radar only), side, what a builder of the
-  team works on (from its first command; -1 for one that never had work, and
-  for allies and enemies, whose commands the library does not see), place,
-  health, build progress, how long ago its place was seen, and whether it is
-  finished, in sight and of a type that moves. An unfinished unit gets its
-  place and progress from the last snapshot, at most 150 frames old.
+: The 128 nearest to the builder: the team's own, its allies'
+  (`getFriendlyUnits`), and the enemy units in its sight or on its radar
+  (`getEnemyUnits`). An enemy is in sight when the engine tells its health.
+: Each comes with its type (the radar blip's for an enemy on radar only),
+  side, place, health, build progress, how long ago its place was seen, and
+  whether it is finished, in sight and of a type that moves. A builder of the
+  team also has what it works on, from its first command. That is -1 for one
+  that never had work, and for allies and enemies, whose commands the library
+  does not see.
+: An unfinished unit gets its place and progress from the last snapshot, at
+  most 150 frames old.
 
 By the model's state format
 : A model's file names the state format of the entities it was trained on
   (`state_format` in its settings, [`policy-file.md`](policy-file.md)), and
-  the library gives each model the entities of its format (`LiveEntities.h`).
-  The shipped policy uses format 8, trained on whole games
+  the library gives each model the entities of its format. The shipped policy
+  uses format 8, trained on whole games
   ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). A
-  finished unit that moves is where the export's last position line saw it
-  (every 30 frames between the snapshots: the library takes the same), with
-  that line's health, and a finished structure has the health the export's
-  health lines leave known (the library reads it every 30 frames). A structure
-  with no line yet has full health when it is the team's or an ally's, as the
-  table has it from when it is finished, and the health the engine tells when
-  it is an enemy's that came into sight since. The library keeps the position
-  and health lines beside the snapshots. A file without a state format uses
-  the snapshot-based view (format 7).
+  file without a state format uses the snapshot-based view (format 7).
+: In format 8, a finished unit that moves is where the export's last position
+  line saw it, with that line's health. The library takes the same positions
+  every 30 frames between the snapshots. A finished structure has the health
+  the export's health lines leave known, which the library reads every 30
+  frames.
+: A structure with no line yet has full health when it is the team's or an
+  ally's, as the table has it from when it is finished. An enemy's that came
+  into sight since has the health the engine tells.
 
 Features
 : The player sees up to 256 nearby objects from `getFeatures`. Before
@@ -1153,6 +1129,7 @@ military manager keeps the army otherwise. Without the file, or with the
 option at `barb` (the default), BARb's manager keeps the whole army.
 
 The model
+
 : `reason8/army.r8army` in the AI folder
   ([`army-model-file.md`](army-model-file.md)), from `--army-model`: now
   `army_v6`, the model of moments that follow events. The library reads the
@@ -1161,119 +1138,136 @@ The model
   military manager keeps the whole army.
 
 Threats
+
 : The library sees the threats the army table defines
   ([`army-dataset.md`](army-dataset.md#threats-and-answers)), from what the
-  team sees, with the same thresholds (`ArmyState.h`): its own units hurt by
-  an enemy (a unit's first hit by each enemy team, a mobile unit's health
-  falling 3 points between two 5 s snapshots while an enemy damaged the team,
-  a loss) make economy, front, away and commander threats by the unit's class
-  and how far it is from the team's nearest finished structure; enemy army
-  entering sight within 1,200 of a structure makes a sighting (on radar the
-  team does not know it is army); enemy army in sight worth 1,500 metal within
-  2,500 of the structures, looked at every 5 s, is massing. An event within a
-  minute of the last of its kind continues that threat. A threat is open from
-  its first event to 30 s after its latest, at most 2 minutes.
+  team sees, with the same thresholds:
+
+  - an own unit hurt by an enemy: a unit's first hit by each enemy team, a
+    loss, or a mobile unit's health falling 3 points between two 5 s snapshots
+    while an enemy damaged the team. It is an economy, front, away or
+    commander threat, by the unit's class and how far it is from the team's
+    nearest finished structure;
+  - a sighting: enemy army entering sight within 1,200 of a structure. On
+    radar the team does not know it is army;
+  - massing: enemy army in sight worth 1,500 metal within 2,500 of the
+    structures, looked at every 5 s.
+
+: An event within a minute of the last of its kind continues that threat. A
+  threat is open from its first event to 30 s after its latest, at most 2
+  minutes.
 
 When it decides
-: At a moment, from the state of the frame before, while any threat is open:
-  when something happens, and 5 s after the last moment otherwise. What
-  happens is a threat opening (or opening again with a new event), enemy army
-  sighted or a unit or structure lost in an open threat, and an answering
-  group's own event: the units of one of its gestures going idle (the first,
-  as units do when they arrive at their place) or one of them lost, within 2
-  minutes of the gesture. A moment comes no sooner than 1 s after the last, so
-  a burst of events makes one. Every open threat is decided at once: those
-  whose latest events lie within 800 of each other (linked one to the next)
-  are joined into one, the most recent first, at most 8. A threat that opens
-  after the frame's update is decided one frame late; one whose first event is
-  known late (a health drop, seen at the next snapshot) when it is known.
+
+: While any threat is open: when something happens, and 5 s after the last
+  moment otherwise. A moment comes no sooner than 1 s after the last, so a
+  burst of events makes one. What happens is:
+
+  - a threat opens, or opens again with a new event;
+  - enemy army is sighted, or a unit or structure lost, in an open threat;
+  - the units of a gesture of the last 2 minutes go idle (the first of them,
+    as units do when they arrive), or one of them is lost.
+
+: Every open threat is decided at once, from the state of the frame before.
+  Those whose latest events lie within 800 of each other are joined into one,
+  the most recent first, at most 8. A threat that opens after the frame's
+  update is decided one frame late. One whose first event is known late (a
+  health drop, seen at the next snapshot) is decided when it is known.
 
 The inputs
-: Built as `reason8 army prepare` builds a sample (`ArmyState.h`): the
-  moment's features (gestures before, the joined threats, the threats open and
-  the seconds since the last moment, at most 60), the minute and the team's
-  start against the most recent threat; every joined threat (its place, kinds,
-  members, age, events so far and since the latest, the enemy army in sight
-  and on radar within 1,200 of it, the own army within 1,000, and whether a
-  gesture of the moment answered it); the team vector of the builders' last
-  decision, with its age; and the entities nearest any of the threats: the own
-  army with each unit's current order (the team's last step to it, from every
-  command the governor sends, folded into steps as the table folds a player's
-  gestures) and kept group, the enemy in sight or radar, own units hurt in the
-  last 30 s, the enemy seen before and not now at its last seen place
-  (structures always, mobile units for 2 minutes, with the type the engine
-  gave in the team's last contact with the unit: in sight, and on radar while
-  contact is unbroken since a sighting. A mobile unit found again on radar
-  after it left both sight and radar is a blip of no type, as the engine shows
-  it; the table keeps a type for the unit's whole life once in sight. A
-  structure keeps the type it was once seen with, also once its place is
-  forgotten, as a player sees its ghost, which the engine does not show an AI;
-  a structure that dies unseen passes its type on to a new enemy unit under
-  its id, and one an enemy gives another enemy out of sight keeps its type,
-  which the table, starting a new life at the change of owner, does not; not
-  one the team saw destroyed, which the engine tells it of an enemy in its
-  sight or on its radar, and which the table does not remember either), and
-  the allies' army. Places are those of the state export's snapshots, as for
-  the policy; an enemy on radar only has no type, no health, and the place
-  radar shows. For a model of state format 8
-  ([By the model's state format](#the-entities)) units are placed each second,
-  structures in sight have their health, the enemy is followed each second
-  (where radar shows a blip and where a remembered enemy was last seen), and a
-  remembered structure is forgotten once the team sees its place without it.
-  The table forgets a structure destroyed out of sight at the first 5 s sample
-  of the export's coverage grid after its death that has its square in sight,
-  and the library looks at the same samples and squares, read from the
-  engine's sight map. The library cannot know of that death, only that the
-  structure is not where it stood, so it forgets one only when the engine's
-  sight map also shows all the ground it could stand on: its footprint, by its
-  longer side, around the place the library knows. A square's middle in sight
-  does not show the whole square, and the engine gives an AI a structure's
-  middle where the table places it at its base. A destroyed structure by the
-  edge of a square or of what the team sees can therefore be forgotten later
-  than the table forgets it. When the game requires sonar under water, as BAR
-  does, the engine shows a structure under water only where sonar covers it
-  too: its middle plus its radius below the water, with the radius of the
-  unit's model, which a script can change for the engine and not for the
-  library. The library then forgets one it saw under water only when the
-  team's sonar map also covers its footprint. A standing one is still
+
+: Built as `reason8 army prepare` builds a sample (`ArmyState.h`):
+
+  - the moment: gestures before, the joined threats, the threats open, the
+    seconds since the last moment (at most 60), the minute, and the team's
+    start against the most recent threat;
+  - every joined threat: its place, kinds, members, age, events so far and
+    since the latest, the enemy army in sight and on radar within 1,200 of it,
+    the own army within 1,000, and whether a gesture of the moment answered
+    it;
+  - the team vector of the builders' last decision, with its age;
+  - the entities nearest any of the threats: the own army with each unit's
+    current order and kept group, the enemy in sight or on radar, own units
+    hurt in the last 30 s, the enemy remembered, and the allies' army.
+
+: Places are those of the state export's snapshots, as for the policy. An
+  enemy on radar only has no type, no health, and the place radar shows. For a
+  model of state format 8 ([by the model's state format](#the-entities)) units
+  and enemies are followed each second, and structures in sight have their
+  health.
+
+The enemy it remembers
+
+: An enemy seen before and not now stays at its last seen place: a structure
+  until the team sees its place without it, a mobile unit for 2 minutes. A
+  mobile unit keeps its type on radar while contact is unbroken since it was
+  in sight. One found again on radar after it left both sight and radar is a
+  blip of no type, as the engine shows it.
+
+: A structure keeps the type it was once seen with, as a player sees its
+  ghost, which the engine does not show an AI. When it dies unseen, its type
+  passes to a new enemy unit under its id. One the team saw destroyed is not
+  remembered.
+
+Where the memory differs from the training table
+
+: The table keeps a mobile unit's type for its whole life once it was in
+  sight. For a structure that one enemy gives another out of sight, the table
+  starts a new life and the library keeps the type.
+
+: The library cannot know that a structure died out of sight, only that it is
+  not where it stood. It looks at the same 5 s samples of the coverage grid as
+  the table, but forgets a structure only when the engine's sight map also
+  shows all the ground it could stand on: its footprint, by its longer side,
+  around the place the library knows. By the edge of a square or of what the
+  team sees, it can therefore forget later than the table.
+
+: Under water, where the game requires sonar as BAR does, the engine shows a
+  structure only where sonar covers it too. The library then forgets one only
+  when the team's sonar map also covers its footprint. A standing one is still
   forgotten when it stands there cloaked, stealthy to sonar or under a sonar
-  jammer. The general's table follows the same rule: it puts a structure under
-  water from the map's heights and the model's middle and radius, and forgets
-  one there only at a sample whose coverage grid has its square on radar as
-  well, which near the ground under water is sonar. The army table forgets by
-  sight alone, and under water it can forget a destroyed structure earlier
-  than the library does.
+  jammer. The general's table follows the same rule. The army table forgets by
+  sight alone, so under water it can forget a destroyed structure earlier than
+  the library does.
 
 The answer
-: Gestures, one after the other, each one action: an answer drawn from the
-  model's probabilities (send, pull back, move in place, another order or
-  nothing; the last two end the moment), then for one that moves units the
-  most likely threat, the units the model gives more than an even chance (at
-  least the most likely one; none a gesture of the moment already gave an
-  order), the most likely anchor and cell, and move or attack-move, whichever
-  is more likely. The next gesture sees those units with their new order and
-  the threat answered; a moment has at most 3. A place no chosen unit can
-  reach becomes, for each unit, the nearest place it can (BARb's terrain
-  manager).
 
-Taking units and handing them back
-: A gesture's units are taken from BARb's military manager into a task of
-  BARb's player-controlled type for its threat (the joined threat's member
-  with the latest event), as BARb's own `UnitControl` does, so BARb's manager
-  leaves them alone, and get the move or attack-move in one frame: one action
-  of the budget, through the governor, as a player's click on a selection. A
-  unit being built, retreating to repair, or not in BARb's army is not taken;
-  one already in another answer moves to the latest, and one BARb has
-  defending near the threat is taken too (leaving those to BARb did no
-  better). The units stay with their threat until a gesture moves them. When
-  the threat closes, at most 2 minutes after it began, they go to an open
-  threat joined with it if there is one, else back to BARb's manager's idle
-  units, which give them BARb's next task; a bound of 150 s from when the
-  units were first taken backs that up. A unit that dies or is captured leaves
-  its answer then. By the time the AI is released, BARb has let go of the
-  team's units; a unit still in an answer then counts as held at the end.
+: At most 3 gestures a moment, each one action, decided one after the other:
+
+  1. an answer drawn from the model's probabilities: send, pull back, move in
+     place, another order or nothing. The last two end the moment;
+  2. for one that moves units, the most likely threat;
+  3. the units the model gives more than an even chance, or else the most
+     likely one, but none a gesture of the moment already gave an order;
+  4. the most likely anchor and cell, and move or attack-move, whichever is
+     more likely.
+
+: The next gesture sees those units with their new order and the threat
+  answered. A place a chosen unit cannot reach becomes the nearest place it
+  can (BARb's terrain manager).
+
+Taking units
+
+: A gesture's units go from BARb's military manager into a task of BARb's
+  player-controlled type for its threat, so that BARb leaves them alone. They
+  get the move or attack-move in one frame, through the governor: one action,
+  as a player's click on a selection.
+
+: A unit being built, retreating to repair, or not in BARb's army is not
+  taken. One already in another answer moves to the latest. One BARb has
+  defending near the threat is taken too: leaving those to BARb did no better.
+
+Handing them back
+
+: The units stay with their threat until a gesture moves them. When the threat
+  closes, at most 2 minutes after it began, they go to an open threat joined
+  with it if there is one, else back to BARb's idle units, which give them
+  BARb's next task. No unit is kept longer than 150 s after it was first
+  taken. A unit that dies or is captured leaves its answer then. One still in
+  an answer when the AI is released counts as held at the end.
 
 Reaction delay
+
 : The first answer to a threat waits until a delay drawn from players' times
   has passed since its first event (for a joined threat, the earliest of its
   members' delays): one of 19 quantiles of the seconds to a player's first
@@ -1283,44 +1277,44 @@ Reaction delay
   not wait for it. With the AI option `reaction_delays` off there is none.
 
 What it reports
-: Every threat when it begins and when it is over (`threat_begins`,
-  `threat_over`), every gesture decided with its probabilities (`gesture`),
-  each moment's inputs with the AI option `log_inputs` on (`army_inputs`),
-  every answer given (`answer_given`), every hand over and hand back
-  (`hand_over`, `hand_back`) and the totals when the AI is released
-  (`army_totals`), in the event file ([`event-file.md`](event-file.md)); the
-  engine log keeps the model read, or why there is none, and the totals.
-  `reason8 bot check` counts them (`reason8/bot/army_answers.py`): threats by
+
+: In the event file ([`event-file.md`](event-file.md)): every threat, gesture
+  and answer, every unit handed over and back, the totals, and each moment's
+  inputs with the AI option `log_inputs` on. The engine log keeps the model
+  read, or why there is none, and the totals.
+
+: `reason8 bot check` counts them (`reason8/bot/army_answers.py`): threats by
   kind, moments, gestures and answers by kind, units sent, the time to the
-  first answer, the shares of threats sent to (a gesture answers every threat
-  joined into the one it answers) and pulled back, units taken from another
-  answer, handed over and handed back, and units never returned, which is an
-  error. With `--state` it compares the threats and inputs with the army table
-  built from the state export and the replay of the same game
+  first answer, the shares of threats sent to and pulled back, and units
+  handed over and back. A gesture answers every threat joined into the one it
+  answers. Units never returned are an error.
+
+: With `--state` it compares the threats and inputs with the army table built
+  from the state export and the replay of the same game
   (`reason8/bot/army_inputs.py`).
 
 ### The bot's own army control
 
-With `army_control=player` or `army_control=general` the library takes the
+With `army_control=general` or `army_control=player` the library takes the
 whole army from BARb's military manager for the bot's own controller
-(`ai/native/ArmyControl.cpp`): every mobile unit whose BARb manager is the
-military manager, scouts and Fleas included, but not the commander, builders,
-factories or static weapons. They go into one task of BARb's player-controlled
-type, which BARb's managers skip when they reconsider tasks and its military
-manager's watchdog skips when it looks for idle units. The army model's
-answers to threats are off in these modes; team pings run only under
+(`ai/native/ArmyControl.cpp`). That is every mobile unit whose BARb manager is
+the military manager, scouts and Fleas included, but not the commander,
+builders, factories or static weapons.
+
+The units go into one task of BARb's player-controlled type, which BARb's
+managers and its military manager's watchdog skip. The army model's answers to
+threats are off in these modes. Team pings run only under
 `army_control=general` with a ping-enabled general.
 
-- **When a unit is taken.** BARb gives a finished unit its idle task, and the
-  idle task gives it a fighting one 20 frames later at the earliest. The
-  library takes a unit on its next update after the idle task, before that. An
-  order the governor still holds for it is withdrawn; its settings (fire
-  state, stockpile) stay held and go out. A unit given by an ally is taken by
-  a sweep over the team's units every 10 frames, half the idle task's wait. A
-  unit BARb gave another task first (a resurrected one, sent to repair) keeps
-  the order that task sent (`control_taken_late`). A unit whose AI control the
-  game turned off, which BARb puts in a player-controlled task of its own, is
-  left alone.
+- **When a unit is taken.** On the library's next update after BARb gives a
+  finished unit its idle task, before BARb gives it a fighting one (20 frames
+  later at the earliest). An order the governor still holds for it is
+  withdrawn. Its settings (fire state, stockpile) stay held and go out.
+- **Units that come another way.** A unit given by an ally is found by a sweep
+  over the team's units every 10 frames. A unit BARb gave another task first
+  (a resurrected one, sent to repair) keeps the order that task sent
+  (`control_taken_late`). A unit whose AI control the game turned off is left
+  alone.
 - **What stays with BARb.** The units keep the military manager as their
   manager, so BARb still counts their cost and threat, which its builders ask
   for defences by. BARb is not told when one of them fails to move: its
@@ -1335,27 +1329,49 @@ answers to threats are off in these modes; team pings run only under
   army keeps its factory orders. In `general` mode the network below decides
   where each class should go.
 - **What is checked.** Every update the library checks that each unit taken is
-  still in the task, and the governor's observer counts commands to them that
-  the controller did not give: the governor marks the controller's own
-  (`MarkCommands`), so that one it holds and sends later is still told apart.
-  They make `control_left` and `control_foreign` events, and the counts per
-  minute and at the end (`control_minute`, `control_totals`);
-  `reason8 bot check` reports a unit that left, an order from elsewhere, and
-  an AI that took the army but wrote no totals (it did not end cleanly) as
-  errors.
+  still in the task, and counts commands to it that the controller did not
+  give (`control_left`, `control_foreign`, with counts in `control_minute` and
+  `control_totals`). `reason8 bot check` reports a unit that left, an order
+  from elsewhere, and an AI that took the army but wrote no totals (it did not
+  end cleanly) as errors.
 
 ### Placing the army by class
 
-With `bot build --army-general MODEL` and `army_control=general`, the network
-predicts where each class will stand in 60 seconds. Eight-class models leave
-scouts alone. With `pack --placed-classes 9`, the network also places scouts
-once the player holds at least one non-scout army unit. Both layouts count
-scouts separately from the player's army in the inputs and the combined army
-score. The retreat trees do not rate scouts. Every 30 seconds and after events
-such as a ping, a sighting or a loss, it divides each class's metal among
-1024-unit cells. It reads the team's units, allies, recent events and visible
-or radar contacts. What a general's file holds and what the library reads from
-it is in [`army-general-file.md`](army-general-file.md).
+With `bot build --army-general MODEL` and `army_control=general`, a network
+decides where the army goes. It predicts where each class of unit will stand
+in 60 seconds. Every 30 seconds, and after events such as a ping, a sighting
+or a loss, it divides each class's metal among 1024-unit cells of the map. It
+reads the team's units, allies, recent events and visible or radar contacts.
+[`army-general-file.md`](army-general-file.md) says what a general's file
+holds and what the library reads from it.
+
+Eight-class models leave scouts alone. With `pack --placed-classes 9`, the
+network also places scouts once the player holds at least one non-scout army
+unit. Both layouts count scouts separately from the player's army in the
+inputs and the combined army score. The retreat trees do not rate scouts.
+
+#### From shares to orders
+
+The controller rounds each class's shares to whole units by largest remainder.
+It uses the Hungarian algorithm, a method for the cheapest one-to-one
+matching, to assign units to those places with the least total travel. It
+leaves units already in place and units still following their order to the
+same cell alone. The rest get one group of attack-moves to cell centres
+through the command governor.
+
+Every half second the retreat trees rate ground and naval units hit in the
+last second. With the default `general_retreat=learned`, a risk of at least
+`general_retreat_cut=0.80` sends the unit to BARb's closest haven or the base.
+A retreating unit rejoins above 98% health. Use `general_retreat=off` to play
+without retreat, including with a general-only export. See the
+[training commands and evidence](../research/learned-retreat.md).
+
+Only accepted orders take units out of matching. If the move fails after
+dispatch, the controller retries once at base. If the engine rejects a
+deferred order or the retry fails, the unit rejoins matching immediately. It
+stays eligible for placement for 30 seconds before another retreat can start.
+
+#### Checking its inputs
 
 `reason8 bot check --state STATE --general FOLDER` compares the live inputs
 with those the training queries make from the game's state export, channel by
@@ -1367,29 +1383,37 @@ a commander leaves sight determines the age of its last sighting. The position
 on that frame is already hidden.
 
 The check fails when a channel differs beyond its group's limit, in metal or
-counts, not in the logarithms the network reads. The export holds own and
-allied units and buildings as the library sees them, so they may differ by at
-most 10% of a channel's values. What the export rebuilds from its 5 s samples
-(the enemy seen and remembered, hurt units, damage, wrecks and the events) may
-differ by 80%, the flags of one moment in 15% of the moments. A channel must
-differ in more than 5% of the moments to fail by its values. If the queries
-leave a channel empty, any difference fails, but for the kinds judged over the
-game below. The check also fails for a non-finite reading or a team with
-logged grids but no matching moments.
+counts, not in the logarithms the network reads. A channel must differ in more
+than 5% of the moments to fail by its values. The limits:
 
-The original comparison of four confirmation games and one smoke game used the
-queries from the frozen model's training. The largest sampled differences were
-71% for remembered radar contacts, 58% for damage to the player's army and 21%
-for lost metal. The library held 17% to 60% fewer remembered contacts per
-game. Training used the hidden type of a radar-only structure to keep it in
-memory. New examples forget every contact of unknown type after two minutes,
-as the library does. The limit on the sampled channels catches most of them
-doubled (85% or more), but not tower and anti-air reach or remembered towers
-and anti-air doubled (64% to 70%), nor any channel 70% too high: it guards
-against a change that parts the two further, and is to be tightened once the
-library reads the same 5 s samples. Three of the 40 teams failed: one on its
-losses, two on a fusion reactor on a cell's edge (its own energy buildings
-43%, an ally's 11%).
+- **At most 10% of a channel's values** for own and allied units and
+  buildings, which the export holds as the library sees them.
+- **At most 80%** for what the export rebuilds from its 5 s samples: the enemy
+  seen and remembered, hurt units, damage, wrecks and the events.
+- **At most 15% of the moments** for the flags of one moment.
+- **No difference** where the queries leave a channel empty, but for the kinds
+  judged over the game below.
+
+The check also fails for a non-finite reading or a team with logged grids but
+no matching moments.
+
+The 80% limit is loose. It guards against a change that parts the two sides
+further, and is to be tightened once the library reads the same 5 s samples.
+It catches most of the sampled channels doubled (85% or more), but not tower
+and anti-air reach or remembered towers and anti-air doubled (64% to 70%), nor
+any channel 70% too high.
+
+The limits come from four confirmation games and one smoke game, compared with
+the queries of the frozen model's training. The largest sampled differences
+were 71% for remembered radar contacts, 58% for damage to the player's army
+and 21% for lost metal. Three of the 40 teams failed: one on its losses, two
+on a fusion reactor on a cell's edge (its own energy buildings 43%, an ally's
+11%).
+
+In those games the library held 17% to 60% fewer remembered contacts, because
+training used the hidden type of a radar-only structure to keep it in memory.
+New examples forget every contact of unknown type after two minutes, as the
+library does.
 
 The two sides read different points of a unit. The library reads the middle of
 its body, the only point the engine's interface for AIs gives, and the export
@@ -1412,97 +1436,87 @@ library that never reports a big threat or reports every threat as big. It
 does not catch a size that is only somewhat off. A game of about 10 minutes
 has few big threats and can fail by chance.
 
-An enemy decoy commander counts as a commander in the general's inputs, as the
-engine shows it to an opponent.
-
 To judge a new kind of difference, run the network on both versions of the
 logged moments and count the moments whose main target changes. Accept the
 kind when that stays under 1%. For scale: all known differences together
 change it in 2.5% of moments, and two seeds of one network in 27.7%.
 
+#### What the general counts
+
+An enemy decoy commander counts as a commander, as the engine shows it to an
+opponent.
+
 A unit destroyed without a named attacker, such as a shot-down aircraft that
-crashes, counts as lost in the library as in the training: when an enemy hurt
-it in the 30 seconds before. Until it hits the ground, such an aircraft of the
-player or a teammate still counts in the general's view of its side, at
-negative health, since the training keeps a unit until its destroyed event.
-The library tells it from a unit in its death sequence, which the engine also
-still lists at no health, by the neutral mark BAR gives a falling aircraft.
-The mark stays through the aircraft's own death sequence after it hits the
-ground, so the library may count it for those few frames after the training
-stopped.
+crashes, counts as lost when an enemy hurt it in the 30 seconds before, as in
+the training. Until it hits the ground, such an aircraft of the player or a
+teammate still counts in the general's view of its side, at negative health,
+since the training keeps a unit until its destroyed event. The library tells
+it from a unit in its death sequence by the neutral mark BAR gives a falling
+aircraft. The mark outlasts the crash by a few frames, so the library may
+count it slightly longer than the training.
 
 A unit an enemy builder reclaimed is no loss. The state export names every
-destroyer, seen by the team or not. An explosion's destroyer is the exploding
-unit, which the game no longer names once it is gone, so the export names none
-for a chain of the team's own exploding buildings. The library therefore takes
-an unnamed weapon for an enemy out of sight, unless it is a death or
-self-destruct explosion: such a chain loses a unit only after an enemy hurt it
-in the 30 seconds before. Some cases still differ. The export can name an
-enemy whose own death explosion hurt the team, where the library is told of no
-attacker. A shell whose shooter died before it landed has no destroyer in the
-export, but counts as an unseen enemy's in the library.
+destroyer, seen by the team or not, but none for a chain of the team's own
+exploding buildings. The library takes an unnamed weapon for an enemy out of
+sight, unless it is a death or self-destruct explosion: such a chain loses a
+unit only after an enemy hurt it in the 30 seconds before.
+
+Two cases still differ. The export can name an enemy whose own death explosion
+hurt the team, where the library is told of no attacker. A shell whose shooter
+died before it landed has no destroyer in the export, but counts as an unseen
+enemy's in the library.
 
 BAR makes some units neutral that the team still sees: a nanoframe until 5% of
 its build, an aircraft while its plant builds it, a crashing aircraft and
 walls. The engine's enemy list leaves them out, so the general also reads the
 engine's list of neutral units the team has in sight or on radar, without its
-allies' and Gaia's. It takes from a unit's owner whether the unit is in sight,
-as the engine names the owner only then: a crashing aircraft in sight has
-negative health, like a blip on radar. That list holds what the team senses
-only when every alliance of the game goes both ways, as BAR's fixed teams do;
-otherwise the general reads no neutral units and says so in the engine log.
+allies' and Gaia's. The engine names a unit's owner only when the unit is in
+sight, so the general tells sight from radar by that. Health does not tell: a
+crashing aircraft in sight has negative health, like a blip on radar.
 
-One record decides which units are the enemy the general knows of
-(`EnemySightings.h`): the engine's events of sight, its listings, the look for
-sightings, the places of lines and snapshots and what the general reads of the
-army's memory all go through it. It refuses a unit the team saw destroyed, for
-ten seconds, though the engine lists it for some frames more and it may leave
-the team's sight and come back meanwhile, and a unit the team or its allies
-own. The ten seconds are an approximation: the engine does not promise to give
-the id to no other unit that soon. A new unit under it that stays in sight is
-entered at the first look after they pass. A unit leaves the record when the
-team sees it destroyed or when the team or an ally gains it, whether the
-engine tells the gain or the look at the friendly units finds it, up to a
-second late: its stretch of sight ends then, what was seen before stays, it
-counts as no sighting, and its place goes. A commander the team saw die, or
-that the team or an ally gained, is forgotten. When the army's memory hears
-that an enemy entered sight or radar, it forgets one the team sees to be
-Gaia's; it forgets a gained unit with the record. One the team gives back is
-entered again, at the place the team sees it. The retreat's inputs count a
-finished aircraft until its destruction, the team's own and the enemy's in
-sight, as the training does; an ally's only while its health is above zero,
-since the AI is not told of its allies' losses, so a falling allied aircraft
-counts in training only.
+That list holds what the team senses only when every alliance of the game goes
+both ways, as BAR's fixed teams do. Otherwise the general reads no neutral
+units and says so in the engine log.
+
+#### Which enemies it knows of
+
+One record holds the enemies the general and the army's memory know of
+(`EnemySightings.h`). It refuses units the team or its allies own. A unit
+leaves the record when:
+
+- the team sees it destroyed. For ten seconds the record refuses that unit's
+  id, though the engine lists it for some frames more. The ten seconds are an
+  approximation: the engine does not promise to keep the id unused that long,
+  and a new unit under it that stays in sight is entered after they pass;
+- the team or an ally gains it, up to a second late. What was seen before
+  stays, and it counts as no sighting. One the team gives back is entered
+  again, at the place the team sees it.
+
+A commander the team saw die, or that the team or an ally gained, is
+forgotten. So is a unit the team sees to be Gaia's when it enters sight or
+radar.
+
+The retreat's inputs count a finished aircraft until its destruction, the
+team's own and the enemy's in sight, as the training does. An ally's counts
+only while its health is above zero, since the AI is not told of its allies'
+losses, so a falling allied aircraft counts in training only.
 
 The general and the army's memory see only what the team sees when BARb's
 `cheating` option is off, which is the default. With it on, the engine lists
 every unit of the map and names every owner, so they see the whole map.
 
+#### Building its examples
+
 Build examples from saved state in a fresh directory with
-`tools.army_general_data`. Use `--from-state DIR` to choose a frozen
-clean-games table. Each game records its extraction window, unit definitions,
-calculation and output sizes. To detect replacements without scanning the full
-history, resume checks input paths, sizes and modification times. Run
-extraction again before packing to check those files. Packing also checks for
-incomplete games, changed calculations and overlap between training and
-validation. A checkpoint belongs to its pack of games.
+`tools.army_general_data` ([commands](../research/learned-retreat.md)). Use
+`--from-state DIR` to choose a frozen clean-games table. Each game records its
+extraction window, unit definitions, calculation and output sizes.
 
-The controller rounds each class's shares to whole units by largest remainder.
-It uses the Hungarian algorithm to assign units to those places with the least
-total travel. It leaves units already in place and units still following their
-order to the same cell alone. The rest get one group of attack-moves to cell
-centres through the command governor.
-
-Every half second the retreat trees rate ground and naval units hit in the
-last second. With the default `general_retreat=learned`, a risk of at least
-`general_retreat_cut=0.80` sends the unit to BARb's closest haven or the base.
-Only accepted orders take units out of matching. They rejoin above 98% health.
-If the move fails after dispatch, the controller retries once at base. If the
-engine rejects a deferred order or the retry fails, the unit rejoins matching
-immediately. It stays eligible for placement for 30 seconds before another
-retreat can start. Use `general_retreat=off` to play without retreat,
-including with a general-only export. See the
-[training commands and evidence](../research/learned-retreat.md).
+To detect replacements without scanning the full history, resume checks input
+paths, sizes and modification times. Run extraction again before packing to
+check those files. Packing also checks for incomplete games, changed
+calculations and overlap between training and validation. A checkpoint belongs
+to its pack of games.
 
 ### Receiving allied points on a trusted host
 
@@ -1534,14 +1548,15 @@ After a reload, the widget registers again. If the host resigns, switches
 sides or disables the widget, the old board resumes direct sharing.
 
 When the host plays on the same side, the board waits for the public echo of
-each local ping. Recoil sends it under the host's player ID. The oldest
+each local ping, which Recoil sends under the host's player ID. The oldest
 pending point with the same integer coordinates and label supplies the
 original team. An identical host point in flight can take that attribution. If
-the host misses the echo, the general misses the point. Without the widget,
-local bots still share their points directly. A spectator host also uses that
-direct path for its own bots because Recoil marks their echoes as spectator
-drawings. Only an engine event with sender and echo identity can remove these
-ambiguities.
+the host misses the echo, the general misses the point.
+
+Without the widget, local bots still share their points directly. A spectator
+host also uses that direct path for its own bots, because Recoil marks their
+echoes as spectator drawings. Only an engine event with sender and echo
+identity can remove these ambiguities.
 
 ### Pinging the team
 
@@ -1555,56 +1570,57 @@ general does not hold the army. Evaluation and rate limiting live in
 `ai/native/TeamPings.h` (`PingHost`).
 
 When it pings
-: At each decision moment of the general (every 30 s and at events), the ONNX
-  model outputs per-cell `ping_logits` over the 12 x 12 grid for three kinds:
-  `need_help` ("Bot: Need help"), `enemy_weak` ("Bot: Enemy weak here"), and
-  `enemy_coming` ("Bot: Enemy coming"). On-map logits pass through sigmoid; a
-  kind qualifies when its peak on-map cell reaches the manifest's threshold
-  (at least 0.50; calibrated defaults `0.50`, `0.65`, `0.90`). When multiple
-  kinds qualify, the kind with the largest margin above its threshold is
-  selected, placed at that cell's centre on the map.
+: At each decision moment of the general (every 30 s and at events), the model
+  gives each cell of a 12 x 12 grid a probability for three kinds of ping:
+  `need_help` ("Bot: Need help"), `enemy_weak` ("Bot: Enemy weak here") and
+  `enemy_coming` ("Bot: Enemy coming").
+: A kind qualifies when its highest cell on the map reaches the manifest's
+  threshold (at least 0.50; calibrated defaults `0.50`, `0.65`, `0.90`). Of
+  the kinds that qualify, the bot sends the one furthest above its threshold,
+  at that cell's centre.
 
 Limits
-: Each bot is limited by a rolling 20-minute cap (default 12 pings) and an
-  exact integer frame-credit burst bucket (default capacity 3, refilling 1
-  every 100 s). Bots of the same ally team in one process share a team burst
-  bucket (default capacity 6, refilling 1 every 15 s). Limiter parameters and
-  thresholds are read from `manifest.json`. There is no 2:00 start delay and
-  no spatial repeat guard.
+: Each bot sends at most 12 pings in any 20 minutes, and at most 3 in a burst,
+  regaining one every 100 s. Bots of the same ally team in one process also
+  share a burst of 6, regaining one every 15 s. These are the defaults: the
+  limits and thresholds are read from `manifest.json`. There is no 2:00 start
+  delay, and nothing stops a ping at the same place again.
 
 Who sees them
-: The engine sends an AI's marker as its host's, the player who runs it (in
-  the start script, `Host` of the AI's section): it shows under that player's
-  name, to that player's allies, and to spectators only when the host
-  spectates. The bot reads its host from the start script at startup and pings
-  only when the host plays on its ally team or spectates; when the host plays
-  for the enemy, or the script does not say, it does not ping. In headless
-  evaluation games the host spectates, so markers appear in the replay and
-  only spectators would see them.
+: The engine sends an AI's marker as its host's, the player who runs it. It
+  shows under that player's name, to that player's allies, and to spectators
+  only when the host spectates.
+: The bot reads its host from the start script (`Host` of the AI's section)
+  and pings only when the host plays on its ally team or spectates. When the
+  host plays for the enemy, or the script does not say, it does not ping. In
+  headless evaluation games the host spectates, so markers appear in the
+  replay and only spectators would see them.
 
 What it logs
-: With the prefix `Reason8 pings: team <id>:`, whether it pings and who sees
-  the markers (`pings_state`). In the event file, every decision moment of a
-  ping-enabled general writes `general_ping_eval` with all three heads' peak
-  probabilities, canonical cells, chosen kind, and limiter outcome; emitted
-  markers also write `ping` and limiter rejections write `ping_held_back`
-  ([`event-file.md`](event-file.md)). `reason8 bot check` summarizes them
-  (`reason8/bot/team_pings.py`): pings by kind, per game minute and in the
-  busiest minute, and pings held back by kind and limit; a team that pinged
+: In the engine log, with the prefix `Reason8 pings: team <id>:`, whether it
+  pings and who sees the markers.
+: In the event file, every decision moment of a ping-enabled general
+  (`general_ping_eval`), with the three kinds' highest probabilities and
+  cells, the kind chosen and what the limits said. Sent markers also write
+  `ping` and those the limits stopped `ping_held_back`
+  ([`event-file.md`](event-file.md)).
+: `reason8 bot check` summarizes pings by kind, per game minute and in the
+  busiest minute, and pings held back by kind and limit. A team that pinged
   with the option off is an error.
 
 ### Sharing second-tier builders
 
 Each bot gives second-tier builders to its team, pays for its own and takes
 the tech role of a side that has no teammate in its tech seat
-([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md));
-the AI option `share_builders` off turns all of it off. The rule and its
-numbers are in `ai/native/Sharing.h`, the game's side in
-`ai/native/SharingLive.cpp`; why these numbers is in
+([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md)).
+The AI option `share_builders` off turns all of it off. The model still
+decides the factory: the sharing starts with a builder that a second-tier
+factory of the bot finished. A bot without a model, which BARb plays, does not
+share.
+
+The rule and its numbers are in `ai/native/Sharing.h`, the game's side in
+`ai/native/SharingLive.cpp`. Why these numbers is in
 [`sharing-second-tier-builders.md`](../research/sharing-second-tier-builders.md).
-The model still decides the factory: the sharing starts with a builder that a
-second-tier factory of the bot finished. A bot without a model, which BARb
-plays, does not share.
 
 What counts
 : A second-tier builder is a unit that moves, is no commander and builds a
@@ -1625,38 +1641,36 @@ Giving
 : A builder the bot's factory finished goes to the next teammate that holds
   none, does not tech and has had none from this bot: those that paid first,
   then the back seats (air, tech, front/tech), then the nearest start. The bot
-  gives the first four it makes and keeps the fifth; while it holds one it
-  gives every following one that a teammate waits for. It sends one gift at a
-  time with the engine's send-units command and checks ownership on the next
-  whole second. A gift not carried out in 5 s goes to the next teammate, and
-  the refused one is tried again after a minute. After three gifts in a row
-  that the game did not carry out the bot gives no more in that game: the game
-  does not allow it, and each try stops the builder. Two bots of a process do
-  not give to the same teammate within 5 s.
+  gives the first four it makes and keeps the fifth. While it holds one, it
+  gives every following one that a teammate waits for.
+: It sends one gift at a time with the engine's send-units command and checks
+  ownership on the next whole second. A gift not carried out in 5 s goes to
+  the next teammate, and the refused one is tried again after a minute. After
+  three such gifts in a row the bot gives no more in that game: the game does
+  not allow it, and each try stops the builder. Two bots of a process do not
+  give to the same teammate within 5 s.
 
 Counting the gift
 : The engine sends a STOP when it accepts a unit for transfer. If that STOP
   would cost an action the player cannot yet spend, the gift waits outside the
   ordinary queue. Each frame the governor checks the gift first. Once it fits,
-  the player checks ownership, payments and recipient priority again. The
-  engine log records `transfer STOP` with the unit, recipient, dispatch frame
-  and whether it counted. The governor records this STOP as sent at once
-  because it comes into existence at dispatch. A request rejected before the
-  STOP costs nothing. A later refusal leaves the charge in place. The
-  `unit_given` event records confirmation, which can come several frames after
-  dispatch.
+  the player checks ownership, payments and recipient priority again.
+: A request rejected before the STOP costs nothing. A later refusal leaves the
+  charge in place. The engine log records `transfer STOP` with the unit,
+  recipient, dispatch frame and whether it counted, and the governor counts it
+  as sent at once. The `unit_given` event records confirmation, which can come
+  several frames later.
 
 Paying
 : A bot without a second-tier builder or factory, that never had a builder,
   pays once a teammate that techs (the tech seat's first, then the nearest).
-  It sends the price of the builder that teammate's factories make: the metal
-  cost in the game's unit definition, read while the bot plays, of the
-  cheapest second-tier builder among the build options of that teammate's
-  second-tier factories. It pays when it holds that price and 200 metal more
-  and the receiver's storage has room for the price below its share level,
-  counting the payments of the side's other bots still on their way. The
-  payment counts when the bot's stored metal has dropped by half of it 3 s
-  later; else the game refused it, and that teammate is not paid for a minute.
+  The price is the metal cost, in the game's unit definition, of the cheapest
+  second-tier builder that teammate's second-tier factories can build.
+: It pays when it holds that price and 200 metal more, and the receiver's
+  storage has room for the price below its share level, counting the payments
+  of the side's other bots still on their way. The payment counts when the
+  bot's stored metal has dropped by half of it 3 s later. Otherwise the game
+  refused it, and that teammate is not paid for a minute.
 
 Seeing a payment
 : The bots of a process tell each other who paid whom. A teammate that is no
@@ -1717,31 +1731,22 @@ position's role.*
 
 ## How to run it
 
-All paths are arguments; nothing under `data/` is committed. `data/bar` is the
-content folder made by `reason8 headless setup`
-([`state-extraction.md`](../research/state-extraction.md)).
+[`workflows.md`](workflows.md#exporting-for-the-bot-and-building-it) has the
+commands: build the bot,
+[play a headless game and check it](workflows.md#running-a-headless-game-and-checking-it),
+or [play it in a lobby](workflows.md#playing-a-lobby-game-with-the-bot). All
+paths are arguments, and nothing under `data/` is committed. The shared engine
+folder is never changed: `--engine-copy` makes a copy with the AI inside.
+
+`reason8 bot game` writes the start script of a game on the map's recommended
+positions, eight Reason8 teams against eight stock BARb teams.
+`--ai-option KEY=VALUE` gives the Reason8 teams an AI option, such as
+`reaction_delays=off` or `skill=30`.
+
+For a quick look, one Reason8 (Armada) can play one stock BARb (Cortex). Build
+the AI with `--skirmish-dir data/runs/reason8/AI/Skirmish`, then:
 
 ```sh
-# 0. what the bot uses besides the model: the reaction delays
-#    (ai/Reason8/reactions.json, from `reason8 analysis reactions`), the usual
-#    metal spots and the kind of each structure (ai/Reason8/next_order.json);
-#    the model itself is data/models/neural_policy_v4_attention_stage2_opt1_v4.r8onnx,
-#    from `reason8 policy export`
-uv run reason8 bot export-reactions
-uv run reason8 bot export-factory-counts
-uv run reason8 bot export-next-order --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9"
-
-# 1. build the AI into the folder the game will run in (the first time this
-#    also builds our BARb library, 5 to 7 minutes), with the policy
-#    data/models/neural_policy_v4_attention_stage2_opt1_v4.r8onnx, which must
-#    be there (--policy to pick another)
-uv run reason8 bot build --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --skirmish-dir data/runs/reason8/AI/Skirmish
-
-# 2. Reason8 (Armada) against stock BARb (Cortex), 5 game minutes, its
-#    inputs logged for step 4 (the AI option log_inputs)
 uv run reason8 headless run --data-dir data/bar --threads 1 \
     --run-dir data/runs/reason8 --timeout 300 \
     --var "MAP=Supreme Isthmus v2.1" \
@@ -1750,101 +1755,95 @@ uv run reason8 headless run --data-dir data/bar --threads 1 \
     --var "AI0=ShortName=Reason8; [OPTIONS] { log_inputs=on; }" \
     --var "AI1=ShortName=BARb; Version=stable;" \
     reason8/headless/startscripts/ai_vs_ai.txt
-
-# 3. optional: play the recorded game again and keep the state, to compare
-#    the live state and the model's inputs with it
-uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
-    --out data/runs/reason8.state.jsonl \
-    data/runs/reason8/demos/*.sdfz
-
-# 4. check the game: the model decided, no script errors, the budget kept
-#    (from the event file in data/runs/reason8/reason8/events/ and the log);
-#    the inputs against the state export, named by the definition of the
-#    inputs and answers and the policy table the policy was trained on
-uv run reason8 bot check data/runs/reason8/demos/*.sdfz \
-    --infolog data/runs/reason8/infolog.txt \
-    --state data/runs/reason8.state.jsonl \
-    --policy-table data/datasets/policy_v2 \
-    --policy data/models/neural_policy_v4_attention_stage2_opt1_v4.r8onnx
 ```
-
-For a team game on the map's recommended positions, `reason8 bot game` writes
-the start script in place of step 2's `ai_vs_ai.txt`: eight Reason8 teams of
-one side against eight stock BARb teams of the other. `--ai-option KEY=VALUE`
-gives the Reason8 teams an AI option, such as `reaction_delays=off` or
-`skill=30`.
-
-```sh
-uv run reason8 bot game --map "Supreme Isthmus v2.1" \
-    --game "Beyond All Reason test-32018-ad135b9" --minutes 10 \
-    --out data/runs/team-isthmus/script.txt
-uv run reason8 headless run --data-dir data/bar --threads 2 \
-    --engine-dir data/bar/engine-variants/reason8 \
-    --run-dir data/runs/team-isthmus --timeout 1500 \
-    data/runs/team-isthmus/script.txt
-```
-
-Step 1 can instead make a copy of the engine with the AI inside
-(`--engine-copy data/bar/engine-variants/reason8`, then
-`--engine-dir data/bar/engine-variants/reason8` in step 2). The shared engine
-folder is never changed.
 
 `AI0` and `AI1` hold everything that identifies an AI in the start script.
 Leaving `Version` out is what a lobby does.
 
-`reason8 bot check` reads what the library did from the game's event file
-([`event-file.md`](event-file.md)), found next to the engine log (`--infolog`,
-required; `--events` names the files), or, for a game without one, from the
-engine log itself (`log.source` says which; `--engine-log` reads the engine
-log even when there is a file). The engine log alone gives the scripts loaded
-and their errors. Per team it reports what came of the model's decisions
-(`next_order_by_team`, see [When the model decides](#when-the-model-decides)).
-It also checks each team's command governor (`governor_by_team`): the library
-ran in the engine it was built for, every command the AI gave was sent,
-replaced by a newer order to the same unit, withdrawn on unit loss or id
-reuse, expired before dispatch, or still held at the end (none dropped), the
-minutes add up, and the logged actions kept every window of the budget. With
-`--state` too it compares the live state the script logged with the export
-(`live_state_by_team`). `reaction_waits_by_team` tells how often each team's
-idle factories and builders waited out a reaction delay, for how long in all
-and at most: a bot whose units stand idle shows there. Each team also gets
-`replay_budget`: its commands in the replay counted as actions, and the most
-in each window, a cross-check that is not part of the verdict (see
-[`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
+### What bot check reads
 
-When two AIs built by `reason8 bot build` play in one game, the engine logs
-the scripts and lines of both under the name of the first one loaded. The
-lines carry their team, so they stay apart; checking the second AI by its name
-finds no scripts loaded.
+`reason8 bot check` reads the replay, the game's event file
+([`event-file.md`](event-file.md)) and the engine log (`--infolog`, required).
+It finds the event file next to the log, or `--events` names it. For a game
+without one it reads the engine log itself (`log.source` says which).
 
-`reason8 bot check` exits non-zero unless the AI loaded without errors, its
-governor kept the budget and lost nothing, and the model decided orders for
-every team it played. Its output has the `teams`, each with its `next_order`
-summary and `replay_budget` (from the replay's commands, read with
-`reason8.replays.parse`), and the `log`.
+It exits non-zero unless the AI loaded without errors, its governor kept the
+budget and lost nothing, and the model decided orders for every team it
+played. Its output has the `teams`, each with its `next_order` summary, and
+the `log`. Per team it reports:
+
+`next_order_by_team`
+: What came of the model's decisions. How often an idle builder needed an
+  order, how often the model decided it (`decided_by_model`), how often the
+  builder waited (`without_order`), and how often it was left to BARb
+  (`left_to_barb`). `ended_at_once` counts orders after which the builder was
+  idle, or decided for again, within a second.
+: The same counts by kind of answer (`by_answer`), by kind of builder
+  (`by_kind`) and by game minute (`by_minute`).
+
+`policy` (within it)
+: The batches, how targets, metal spots and places were chosen (the policy's
+  pick, how often its first, and the nearest when it saw none of the
+  candidates) and the time a decision took.
+
+`own_orders` and `guards` (within it)
+: The bot's own orders per game minute and per builder unit: given, carried
+  out, refused, redrawn, ended at once, placed again, waits, and how they
+  ended. For guards of a factory, how many, how long they lasted and how they
+  ended.
+
+`governor_by_team`
+: Whether the library ran in the engine it was built for, whether every
+  command the AI gave is accounted for (none dropped), whether the minutes add
+  up, and whether the logged actions kept every window of the budget.
+
+`reaction_waits_by_team`
+: How often each team's idle factories and builders waited out a reaction
+  delay, for how long in all and at most. A bot whose units stand idle shows
+  here.
+
+`replay_budget`
+: The team's commands in the replay counted as actions, and the most in each
+  window. This is a
+  [cross-check](../research/command-governor.md#the-replay-as-a-check) and not
+  part of the verdict.
+
+`live_state_by_team`, `model_inputs_by_team`, `policy_inputs_by_team`
+: With `--state`: the live state, the model's inputs and its entities compared
+  with the state export. A game without logged inputs says so in `notes`.
+
+`policy_stops_by_team`
+: With `--policy FILE`: whether each logged batch should have ended, computed
+  again in PyTorch.
+
+`log_size_by_team`
+: Each team's lines in the engine log, their bytes and the bytes per game
+  minute.
+
+Two versions of the bot can play in one game when they were built with
+different `--short-name`s. The engine logs the scripts and lines of both under
+the name of the first one loaded. The lines carry their team, so they stay
+apart, but checking the second AI by its name (`--ai NAME`) finds no scripts
+loaded.
 
 ### On Windows, from WSL
 
 The same steps run a Windows engine from WSL, which starts Windows programs
 directly. `reason8 headless run` gives `spring-headless.exe` Windows paths and
-passes `SPRING_DATADIR` on through `WSLENV`; keep its run folder on the
-Windows drive. A content folder of our own on the Windows drive keeps BAR's
-install untouched: a copy of the engine folder from the install
+passes `SPRING_DATADIR` on through `WSLENV`. Keep its run folder on the
+Windows drive.
+
+A content folder of our own on the Windows drive keeps BAR's install
+untouched. It holds a copy of the engine folder from the install
 (`<BAR install>/data/engine/recoil_<tag>`) under `engine/`, and the game's
 `rapid/`, `packages/` and `pool/` files and the map, copied from `data/bar`.
 The engine runs with `--isolation` and its own write folder, so it reads
 nothing else.
 
-```sh
-# the AI with our SkirmishAI.dll (built the first time, about 6 minutes)
-uv run reason8 bot build --data-dir /mnt/c/<folder>/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --skirmish-dir /mnt/c/<folder>/bar/engine/recoil_2026.09.03/AI/Skirmish
-
-# steps 2 to 4 as above, with --data-dir /mnt/c/<folder>/bar,
-# --engine-dir /mnt/c/<folder>/bar/engine/recoil_2026.09.03 and run
-# folders under /mnt/c/<folder>
-```
+Build the AI with `--data-dir /mnt/c/<folder>/bar`
+([command](workflows.md#build-it)). Then run the headless game with that
+`--data-dir`, with `--engine-dir` on that engine and with run folders under
+`/mnt/c/<folder>`.
 
 The engine's CPU time and memory are not measured on Windows: WSL sees only
 the process that relays to it.
@@ -1866,32 +1865,21 @@ models, the [markers widget](#receiving-allied-points-on-a-trusted-host) and
 version, which its text names
 ([how one is made](workflows.md#cutting-a-release)).
 
-How a build of your own is installed and checked, and what holds for both:
+To install a build of your own, follow
+[Playing a lobby game with the bot](workflows.md#playing-a-lobby-game-with-the-bot).
+What holds for both:
 
-- Point `reason8 bot build` at a separate test folder. Set `--data-dir` and
-  `--skirmish-dir` to the corresponding paths in a test copy of the game's
-  data, with the same engine and game version as the install. The built
-  `Reason8` folder is then copied by hand into the install's
-  `engine/<engine>/AI/Skirmish/`. The library has to match the engine, and an
-  engine update replaces the engine folder with the AI in it (Apex's README
-  says the same), so build and copy again after an update.
-- In the lobby the AI is added as `Reason8`, like any skirmish AI.
-- After the game, `reason8 bot check` reads the replay in the install's
-  `data/demos/`, the bot's event file in `data/reason8/events/` and the log
-  `data/infolog.txt`: what came of each team's decisions by the model, the
-  reaction waits and the governor's budget.
-- BAR's lobby lists every AI the engine finds (`VFS.GetAvailableAIs`), but its
-  "Simple AI list" setting, on by default, shows only AIs it knows by name.
-  Apex's installer turns the setting off for that reason.
-- The lobby sends the short name and no version, so the engine loads the
-  highest installed version. Keep one installed.
-- The lobby sends AI options to the host only when they are set, and fills in
-  a default profile only for the name `BARb`. Our `AIOptions.lua` defaults
-  make that unnecessary.
-- On Windows the library is `SkirmishAI.dll`. `reason8 bot build` builds ours
-  when the engine folder it installs into is a Windows one, for example from
-  WSL with `--data-dir "/mnt/c/<test copy>/data"` and `--skirmish-dir`
-  pointing at that engine's `AI/Skirmish`.
+- **The library has to match the engine.** An engine update replaces the
+  engine folder with the AI in it, so install again after an update.
+- **The AI may be missing from the lobby's list.** BAR's lobby lists every AI
+  the engine finds (`VFS.GetAvailableAIs`), but its "Simple AI list" setting,
+  on by default, shows only AIs it knows by name. Turn it off to see
+  `Reason8`.
+- **Keep one version installed.** The lobby sends the short name and no
+  version, so the engine loads the highest installed version.
+- **Options need no profile.** The lobby sends AI options to the host only
+  when they are set, and fills in a default profile only for the name `BARb`.
+  Our `AIOptions.lua` defaults make that unnecessary.
 
 ## Not covered
 
