@@ -534,15 +534,21 @@ class Collector:
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-            process_of(process.pid)
             stopped = False
-            while process.poll() is None:
-                if self.stop_requested(overridden_pause):
+            try:
+                process_of(process.pid)
+                while process.poll() is None:
+                    if self.stop_requested(overridden_pause):
+                        stopped = True
+                        break
+                    time.sleep(STOP_POLL_SECONDS)
+            finally:
+                # also after an error here: once its record is gone nothing could stop it
+                if process.poll() is None:
                     terminate_group(process.pid)
                     process.wait()
-                    stopped = True
-                    break
-                time.sleep(STOP_POLL_SECONDS)
+                elif process.returncode != 0:
+                    group_ends(process.pid)
         if stopped or self.stop_requested(overridden_pause):
             self.queue.log(f"{what} stopped", job=job.id, host=self.host.name)
             raise HostHeld("stopped: host paused or dispatcher stopping")
@@ -666,8 +672,7 @@ def stop_copy(queue: JobQueue, host_name: str) -> bool:
 
 
 def terminate_group(pid: int) -> None:
-    """TERM rsync and its ssh (a session of their own), KILL them after a few seconds if the
-    PID still names the same process.
+    """TERM rsync and its ssh (a session of their own), KILL what is left after a few seconds.
 
     rsync keeps the part of a file it copied when it gets TERM."""
     started = start_time(pid)
@@ -675,12 +680,8 @@ def terminate_group(pid: int) -> None:
         os.killpg(pid, signal.SIGTERM)
     except ProcessLookupError:
         return
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if start_time(pid) != started or process_state(pid) == "Z":
-            return
-        time.sleep(0.05)
-    if start_time(pid) != started:
+    # another start time means the group ended and its PID was given to a new process
+    if group_ends(pid) or start_time(pid) not in (started, None):
         return
     try:
         os.killpg(pid, signal.SIGKILL)
@@ -696,12 +697,27 @@ def start_time(pid: int) -> int | None:
     return int(stat.rsplit(")", 1)[1].split()[19])
 
 
-def process_state(pid: int) -> str | None:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    return stat.rsplit(")", 1)[1].split()[0]
+def group_ends(group: int, seconds: float = 5.0) -> bool:
+    """Wait until no process of the group is left. rsync's receiver outlives the process that
+    started it and only then saves the part of the file it copied."""
+    deadline = time.monotonic() + seconds
+    while group_is_alive(group):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def group_is_alive(group: int) -> bool:
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            stat = path.read_text()
+        except OSError:
+            continue  # it ended meanwhile
+        state, _, process_group = stat.rsplit(")", 1)[1].split()[:3]
+        if int(process_group) == group and state != "Z":
+            return True
+    return False
 
 
 def same_place(source: str, target: Path) -> bool:
