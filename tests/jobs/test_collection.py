@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from reason8 import cli
-from reason8.jobs import collect, pause, status
+from reason8.jobs import collect, collection, pause, status
 from reason8.jobs.collection import Collector, Declaration, needs_collection
 from reason8.jobs.dispatcher import HostWorker
 from reason8.jobs.hosts import load_hosts
@@ -359,6 +359,23 @@ def test_collect_waits_for_the_running_copy_and_then_obeys_a_pause_and_fresh_rec
     collector(queue, hosts, tmp_path).collect_now(stale, lines.append)
     assert lines == ["remote: job: collected meanwhile"]
     assert collection_of(queue, job)["state"] == "collected", "not tried again from a stale list"
+
+
+def test_two_writers_of_a_hosts_status_do_not_take_each_others_file(queue, tmp_path, monkeypatch):
+    path = tmp_path / "remote.json"
+    replace = os.replace
+    second = threading.Thread(target=collection.write_json, args=(path, {"writer": 2}))
+
+    def replace_after_the_second_writer(source, target):
+        monkeypatch.setattr(collection.os, "replace", replace)
+        second.start()
+        second.join()
+        replace(source, target)
+
+    monkeypatch.setattr(collection.os, "replace", replace_after_the_second_writer)
+    collection.write_json(path, {"writer": 1})
+    assert collection.read_json(path) == {"writer": 1}
+    assert [file.name for file in tmp_path.glob("remote.json*")] == ["remote.json"]
 
 
 def test_a_pause_with_an_earlier_time_than_the_collection_still_stops_it(queue, tmp_path):

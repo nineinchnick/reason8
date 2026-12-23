@@ -35,6 +35,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -729,7 +730,8 @@ def gigabytes(size: int) -> str:
 
 
 def write_json(path: Path, value: dict) -> None:
-    part = path.with_name(path.name + ".part")
+    # the dispatcher and `jobs collect` write a host's status at the same time
+    part = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.part")
     part.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
     os.replace(part, path)
 
