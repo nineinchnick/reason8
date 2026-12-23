@@ -433,11 +433,14 @@ def resolve_samples_dir(
     ``document["samples"]["directory"]`` under the data cache, under the data directory,
     or as a path, falling back to `samples.cache_dir()` only when the checkpoint records
     no samples directory. Raises `FileNotFoundError` when a recorded directory does not
-    exist on disk.
+    exist on disk, or holds samples built at another time than the checkpoint records:
+    `policy retrain --rebuild-samples` replaces them under the same name, and unit types or
+    answers in another order would pass `validate_inputs`, which compares only their counts.
     """
     if samples_dir is not None:
         return samples_dir
-    recorded = (document.get("samples") or {}).get("directory")
+    trained_on = document.get("samples") or {}
+    recorded = trained_on.get("directory")
     if not recorded:
         return samples.cache_dir()
     recorded_path = Path(recorded)
@@ -449,10 +452,20 @@ def resolve_samples_dir(
             data_dir() / recorded_path,
             recorded_path,
         ]
-    for candidate in candidates:
-        if (candidate / "manifest.json").is_file():
-            return candidate
     source = f"checkpoint {model_path}" if model_path is not None else "checkpoint"
+    for candidate in candidates:
+        manifest = candidate / "manifest.json"
+        if not manifest.is_file():
+            continue
+        built_at = trained_on.get("built_at")
+        found = json.loads(manifest.read_text()).get("built_at")
+        if built_at is not None and found != built_at:
+            raise FileNotFoundError(
+                f"{source} was trained on samples built at {built_at}, but those at "
+                f"{candidate} were built at {found}; when their inputs and answers are the "
+                "same, pass --samples explicitly"
+            )
+        return candidate
     raise FileNotFoundError(
         f"{source} recorded samples directory {recorded!r}, "
         f"but no manifest.json was found at {candidates[0]}; "

@@ -18,6 +18,7 @@ def _write_checkpoint(
     path: Path,
     model: network.Policy,
     samples_directory: str | None = "policy_samples_v4-v5",
+    built_at: str | None = None,
 ) -> Path:
     document: dict[str, Any] = {
         "format": "reason8.neural-policy/2",
@@ -34,6 +35,8 @@ def _write_checkpoint(
     }
     if samples_directory is not None:
         document["samples"] = {"directory": samples_directory}
+        if built_at is not None:
+            document["samples"]["built_at"] = built_at
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(document, path)
     return path
@@ -43,12 +46,14 @@ def _write_samples_manifest(
     directory: Path,
     inputs: dict[str, Any],
     policy_table: str = "policy_v2",
+    **extra: str,
 ) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     manifest = {
         "format": samples.FORMAT,
         "policy_table": policy_table,
         "inputs": inputs,
+        **extra,
     }
     (directory / "manifest.json").write_text(json.dumps(manifest))
     return directory
@@ -280,6 +285,30 @@ def test_policy_export_raises_when_recorded_samples_missing(
     with pytest.raises(FileNotFoundError, match=r"policy_samples_v4-v5.*--samples"):
         cli.main(["policy", "export", str(checkpoint), "--out", str(out)])
     assert not out.exists()
+
+
+def test_policy_export_refuses_samples_rebuilt_under_the_recorded_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(export, "skill_quantiles", lambda _path=None: {})
+    monkeypatch.setattr(export, "_onnx_subgraphs", lambda _model: {})
+    _write_policy_table(tmp_path)
+    model, inputs = export.synthetic_model()
+    first, second = "2026-12-01T00:00:00+00:00", "2026-12-20T00:00:00+00:00"
+    checkpoint = _write_checkpoint(tmp_path / "old.pt", model, "rebuilt", built_at=first)
+    out = tmp_path / "old.r8onnx"
+
+    directory = tmp_path / "cache" / "rebuilt"
+    # as many unit types as before, in another order
+    reordered = inputs | {"unit_types": inputs["unit_types"][::-1]}
+    _write_samples_manifest(directory, reordered, built_at=second)
+    with pytest.raises(FileNotFoundError, match=rf"{second.replace('+', '.')}.*--samples"):
+        cli.main(["policy", "export", str(checkpoint), "--out", str(out)])
+    assert not out.exists()
+
+    _write_samples_manifest(directory, inputs, built_at=first)
+    assert cli.main(["policy", "export", str(checkpoint), "--out", str(out)]) == 0
 
 
 def test_exported_bundle_names_nothing_of_the_exporting_machine(
