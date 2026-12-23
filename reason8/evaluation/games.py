@@ -273,7 +273,7 @@ def read_outcome(state_path: Path, ais: Sequence[str] | None = None) -> dict | N
     if source.suffix == ".parquet":
         try:
             row = pl.read_parquet(source).row(0, named=True)
-        except OSError:
+        except OSError, pl.exceptions.PolarsError:
             return None
         if not row.get("complete"):
             return None
