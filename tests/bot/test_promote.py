@@ -11,6 +11,7 @@ from pathlib import Path
 
 import boto3
 import pytest
+import torch
 from moto import mock_aws
 
 from reason8 import cli
@@ -41,6 +42,7 @@ def _make_policy_file(
     *,
     format_name: str = promote.POLICY_FORMAT,
     extra_payload: bytes = b"",
+    trained_at: str = "2026-12-09T02:13:14+00:00",
     with_vectors: bool = True,
     vectors_suffix: str = ".vectors.json",
 ) -> Path:
@@ -60,6 +62,8 @@ def _make_policy_file(
         "shape": {"answers": 7},
         "inputs": {"answers": ["armmex"]},
         "settings": {"state_format": 8},
+        "name": "trained_policy",
+        "training": {"trained_at": trained_at},
         "models": models_meta,
         "model_bytes": len(payload),
     }
@@ -74,6 +78,20 @@ def _make_policy_file(
             json.dumps({"model_file": path.name, "decisions": [{"inputs": {}, "orders": []}]}),
             encoding="utf-8",
         )
+    return path
+
+
+def _make_checkpoint(path: Path, *, trained_at: str = "2026-12-09T02:13:14+00:00") -> Path:
+    torch.save(
+        {
+            "format": "reason8.neural-policy/2",
+            "name": "trained_policy",
+            "state": {"weight": torch.ones(2)},
+            "config": {"init_from": "/home/alice/data/models/stage1.pt"},
+            "training": {"trained_at": trained_at, "torch": torch.__version__},
+        },
+        path,
+    )
     return path
 
 
@@ -236,6 +254,118 @@ def test_promote_policy_valid_installs_and_ships_with_diff(tmp_path, monkeypatch
     assert '+policy = "neural_policy_v5"' in output
     assert "uv run reason8 sync push models" in output
     assert shipped_models.load_shipped_models(manifest).policy == "neural_policy_v5"
+
+
+def test_promote_policy_installs_the_checkpoint_next_to_it(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    candidate = _make_policy_file(tmp_path / "run" / "model.r8onnx")
+    checkpoint = _make_checkpoint(tmp_path / "run" / "model.pt")
+
+    command = ["bot", "promote", "--policy", str(candidate), "--name", "policy_v6"]
+    assert cli.main(command) == 0
+
+    models = tmp_path / "data" / "models"
+    assert sorted(path.name for path in models.iterdir()) == ["policy_v6.pt", "policy_v6.r8onnx"]
+    assert (models / "policy_v6.pt").read_bytes() == checkpoint.read_bytes()
+    output = capsys.readouterr().out
+    assert f"Checkpoint: {checkpoint} (copied)" in output
+    assert f"policy_v6.pt: {_sha256(checkpoint.read_bytes())}" in output
+
+
+def test_promote_policy_takes_a_checkpoint_from_another_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    candidate = _make_policy_file(tmp_path / "export" / "policy_v6.r8onnx")
+    (tmp_path / "training").mkdir()
+    checkpoint = _make_checkpoint(tmp_path / "training" / "model.pt")
+
+    without = promote.promote(kind=promote.POLICY_KIND, source=candidate)
+    assert without.checkpoint is None
+    assert "no .pt file next to" in promote.format_result(without)
+
+    # the installed policy stays as it is; only its missing checkpoint is added
+    result = promote.promote(
+        kind=promote.POLICY_KIND,
+        source=without.destination,
+        checkpoint=checkpoint,
+        allow_no_vectors=True,
+    )
+    assert (result.action, result.checkpoint_action) == ("already in place", "copied")
+    installed = tmp_path / "data" / "models" / "policy_v6.pt"
+    assert installed.read_bytes() == checkpoint.read_bytes()
+
+
+def test_promote_policy_accepts_the_same_checkpoint_already_installed(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    models = tmp_path / "data" / "models"
+    models.mkdir(parents=True)
+    installed = _make_checkpoint(models / "policy_v6.pt")
+    candidate = _make_policy_file(tmp_path / "run" / "policy_v6.r8onnx")
+    (tmp_path / "run" / "policy_v6.pt").write_bytes(installed.read_bytes())
+
+    result = promote.promote(kind=promote.POLICY_KIND, source=candidate)
+    assert (result.action, result.checkpoint_action) == ("copied", "already in place")
+
+
+def test_promote_policy_replaces_another_checkpoint_only_with_overwrite(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    models = tmp_path / "data" / "models"
+    models.mkdir(parents=True)
+    installed = _make_checkpoint(models / "policy_v6.pt", trained_at="2026-12-01T00:00:00+00:00")
+    before = installed.read_bytes()
+    candidate = _make_policy_file(tmp_path / "run" / "policy_v6.r8onnx")
+    checkpoint = _make_checkpoint(tmp_path / "run" / "policy_v6.pt")
+
+    with pytest.raises(FileExistsError, match=r"policy_v6\.pt: released names are immutable"):
+        promote.promote(kind=promote.POLICY_KIND, source=candidate)
+    assert installed.read_bytes() == before
+    assert not (models / "policy_v6.r8onnx").exists()
+
+    result = promote.promote(kind=promote.POLICY_KIND, source=candidate, overwrite=True)
+    assert (result.action, result.checkpoint_action) == ("copied", "overwritten")
+    assert installed.read_bytes() == checkpoint.read_bytes()
+
+
+def test_promote_policy_leaves_the_checkpoint_when_the_policy_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    models = tmp_path / "data" / "models"
+    _make_policy_file(models / "policy_v6.r8onnx", extra_payload=b"-released")
+    candidate = _make_policy_file(tmp_path / "run" / "policy_v6.r8onnx")
+    _make_checkpoint(tmp_path / "run" / "policy_v6.pt")
+
+    with pytest.raises(FileExistsError, match="released names are immutable"):
+        promote.promote(kind=promote.POLICY_KIND, source=candidate)
+    assert not (models / "policy_v6.pt").exists()
+
+
+def test_promote_policy_rejects_a_checkpoint_of_another_training(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    candidate = _make_policy_file(tmp_path / "run" / "policy_v6.r8onnx")
+    sibling = _make_checkpoint(
+        tmp_path / "run" / "policy_v6.pt", trained_at="2026-12-01T00:00:00+00:00"
+    )
+    with pytest.raises(ValueError, match="was not exported from it"):
+        promote.promote(kind=promote.POLICY_KIND, source=candidate)
+
+    sibling.write_bytes(b"not a checkpoint")
+    with pytest.raises(ValueError, match="not the checkpoint of a finished training"):
+        promote.promote(kind=promote.POLICY_KIND, source=candidate)
+
+    with pytest.raises(FileNotFoundError, match="checkpoint not found"):
+        promote.promote(
+            kind=promote.POLICY_KIND, source=candidate, checkpoint=tmp_path / "missing.pt"
+        )
+    assert not (tmp_path / "data" / "models").exists()
+
+
+def test_promote_uses_a_checkpoint_only_for_a_policy(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    army = _make_army_model_file(tmp_path / "army_v7.r8army")
+    checkpoint = _make_checkpoint(tmp_path / "army_v7.pt")
+    with pytest.raises(ValueError, match="--checkpoint is only used with --policy"):
+        promote.promote(kind=promote.ARMY_MODEL_KIND, source=army, checkpoint=checkpoint)
+    promote.promote(kind=promote.ARMY_MODEL_KIND, source=army)
+    installed = tmp_path / "data" / "models"
+    assert [path.name for path in installed.iterdir()] == ["army_v7.r8army"]
 
 
 def test_promote_army_model_valid_installs_and_ships(tmp_path, monkeypatch):

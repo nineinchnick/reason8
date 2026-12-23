@@ -285,7 +285,8 @@ answers threats, and the army general places the whole army.
   limits ([workflow](workflows.md#exporting-for-the-bot-and-building-it)).
 
 `bot promote`
-: Check a trained candidate and copy it to the data directory's `models/`.
+: Check a trained candidate and copy it to the data directory's `models/`. A
+  policy's `.pt` file goes along, from the same folder or `--checkpoint`.
   `--ship` makes it the default of `bot build` and of a release. `--sync`
   uploads the models to S3 ([workflow](workflows.md#5-promote-it)).
 

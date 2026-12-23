@@ -223,13 +223,12 @@ Before 48 full games, run the
 
 `bot promote` checks the candidate's files, copies them to `data/models/`,
 names them in [`shipped_models.toml`](shipped-models.md) and uploads the
-models to the bucket that the release reads:
+models to the bucket that the release reads. With a policy it also copies the
+trained weights, the `.pt` file next to it, because the next gate compares
+with them:
 
 ```sh
 export REASON8_S3_URI=s3://<bucket>
-# the trained weights too: the next gate compares with them
-cp data/runs/v6-stage2/neural_policy_v6.pt data/models/
-
 uv run reason8 bot promote --ship \
     --policy data/runs/v6-stage2/neural_policy_v6.r8onnx
 uv run reason8 bot promote --ship --sync \
@@ -912,11 +911,13 @@ model memorised its games. A missing measure stays `unknown`.
 A finished build leaves the [release choices](shipped-models.md) unchanged. Go
 on with [the benchmark](#4-benchmark-it), using `data/candidates/trial/bot/`
 as the engine folder. To [promote](#5-promote-it) the models afterwards, give
-them names, since each is called `model` here:
+them names, since each is called `model` here, and say where the policy's
+trained weights are, since they are in another folder:
 
 ```sh
 uv run reason8 bot promote --ship --name neural_policy_v6 \
-    --policy data/candidates/trial/builder-export/model.r8onnx
+    --policy data/candidates/trial/builder-export/model.r8onnx \
+    --checkpoint data/candidates/trial/builder-stage2/model.pt
 uv run reason8 bot promote --ship --sync --name army_general_v5 \
     --army-general data/candidates/trial/army-model/model
 ```
