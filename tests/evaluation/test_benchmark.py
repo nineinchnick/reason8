@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 
 from reason8 import cli
+from reason8.bot import provenance
 from reason8.evaluation import benchmark, games
 from reason8.evaluation import scoreboard as score
 from reason8.jobs import queue
@@ -481,6 +482,10 @@ def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkey
     assert "| passed | 0 | 1 |" in text
     scores = json.loads(output.read_text())
     assert scores["baseline"]["seeds"] == [1]
+    assert scores["command"] == (
+        "reason8 eval scoreboard <candidate> --baseline <baseline> --jobs 1 --json <summary.json>"
+    )
+    assert scores["code"] == provenance.code_version()
     assert scores["candidate"]["pings"] == {"total": 2, "need_help": 2}
     assert scores["candidate"]["periods"]["end"]["commanders"]["Map"] == [1, 2]
 

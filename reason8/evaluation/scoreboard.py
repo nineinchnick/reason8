@@ -19,6 +19,7 @@ import polars as pl
 
 from reason8 import paths
 from reason8.analysis import player_objectives, unit_classes
+from reason8.bot import provenance
 from reason8.context import views_sql
 from reason8.evaluation import benchmark, games, report
 from reason8.markdown import table as markdown_table
@@ -82,7 +83,12 @@ def run(args: argparse.Namespace) -> int:
         if args.json != Path("-"):
             print(markdown(scores))
         if args.json:
-            payload = json.dumps(scores, indent=2, allow_nan=False)
+            # for `bot promote --benchmark`
+            made_by = {
+                "command": provenance.sanitize_command(args.argv),
+                "code": provenance.code_version(),
+            }
+            payload = json.dumps(made_by | scores, indent=2, allow_nan=False)
             if args.json == Path("-"):
                 print(payload)
             else:
