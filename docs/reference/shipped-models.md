@@ -37,9 +37,9 @@ Export an army general under the `reason8` CLI, bundling and verifying learned
 retreat files from an existing general folder when needed:
 
 ```sh
-uv run reason8 army export-general data/scratch/army_general_v5 \
-  --run data/models/army_general_v5_run \
+uv run reason8 army export-general data/models/army_general_v5_run \
   --packed data/cache/army_general_packed \
+  --out data/scratch/army_general_v5 \
   --unit-classes data/cache/army_general_games/unit_kinds.parquet \
   --retreat-from army_general_v4
 ```

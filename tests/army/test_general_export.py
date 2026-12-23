@@ -93,16 +93,19 @@ def test_export_general_delegates_bundles_retreat_and_verifies(tmp_path, monkeyp
     run_dir = tmp_path / "run"
     packed_dir = tmp_path / "packed"
     unit_classes = tmp_path / "unit_kinds.parquet"
+    policy_table = tmp_path / "policy_v2"
 
     exit_code = cli.main(
         [
             "army",
             "export-general",
-            str(out),
-            "--run",
             str(run_dir),
             "--packed",
             str(packed_dir),
+            "--out",
+            str(out),
+            "--policy-table",
+            str(policy_table),
             "--unit-classes",
             str(unit_classes),
             "--retreat-from",
@@ -134,7 +137,13 @@ def test_export_general_delegates_bundles_retreat_and_verifies(tmp_path, monkeyp
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["retreat"] == expected_retreat
     assert manifest["pings"]["thresholds"] == [0.55, 0.7, 0.85]
-    assert manifest["test_args"]["unit_classes"] == str(unit_classes)
+    assert manifest["test_args"] == {
+        "run": str(run_dir),
+        "packed": str(packed_dir),
+        "policy": str(policy_table),
+        "unit_classes": str(unit_classes),
+        "games": None,
+    }
     assert (out / "retreat_trees.json").read_bytes() == (
         retreat_dir / "retreat_trees.json"
     ).read_bytes()
