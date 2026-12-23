@@ -54,6 +54,10 @@ SHA256_LENGTH = 64
 LOCAL_PATH_PATTERN = re.compile(rb"/home/|/Users/|[A-Za-z]:\\+Users\\")
 SYNC_MODELS_COMMAND = "uv run reason8 sync push models"
 
+COPIED = "copied"
+OVERWRITTEN = "overwritten"
+ALREADY_IN_PLACE = "already in place"
+
 
 @dataclass(frozen=True, kw_only=True)
 class CandidateCheck:
@@ -187,7 +191,9 @@ def promote(
 
     destination_root = (data_dir() / "models") if models_root is None else models_root
     destination = _destination_path(destination_root, kind, target_name)
-    action = _install_candidate(checked, destination, overwrite=overwrite)
+    action = _choose_action(checked.source, destination, overwrite=overwrite)
+    if action != ALREADY_IN_PLACE:
+        _install_candidate(checked, destination, overwrite=overwrite)
     installed_files = (
         checked.files
         if kind == ARMY_GENERAL_KIND
@@ -582,25 +588,30 @@ def _parse_binary_bundle(
     return header, data[header_end:]
 
 
-def _install_candidate(checked: CandidateCheck, destination: Path, *, overwrite: bool) -> str:
-    if checked.source == destination.resolve():
-        return "already in place"
-    existed = destination.exists()
-    if existed and not overwrite:
+def _choose_action(source: Path, destination: Path, *, overwrite: bool) -> str:
+    """What installing `source` as `destination` does, or an error when it must not."""
+    if source == destination.resolve():
+        return ALREADY_IN_PLACE
+    if not destination.exists():
+        return COPIED
+    if not overwrite:
         raise FileExistsError(
             f"model already exists at {destination}: released names are immutable "
             "(choose a new --name or pass --overwrite)"
         )
-    if existed and checked.kind == ARMY_GENERAL_KIND and not destination.is_dir():
+    if source.is_dir() and not destination.is_dir():
         raise ValueError(f"destination exists and is not a directory: {destination}")
-    if existed and checked.kind != ARMY_GENERAL_KIND and destination.is_dir():
+    if not source.is_dir() and destination.is_dir():
         raise ValueError(f"destination exists and is a directory: {destination}")
+    return OVERWRITTEN
+
+
+def _install_candidate(checked: CandidateCheck, destination: Path, *, overwrite: bool) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if checked.kind == ARMY_GENERAL_KIND:
         _install_directory(checked.source, destination, list(checked.files), overwrite=overwrite)
     else:
         _install_file(checked.source, destination, overwrite=overwrite)
-    return "overwritten" if existed else "copied"
 
 
 def _install_file(source: Path, destination: Path, *, overwrite: bool) -> None:
