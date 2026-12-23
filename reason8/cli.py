@@ -215,7 +215,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
     ),
     (
         "context",
-        "the decision table: opening orders with the game state (docs/research/context.md)",
+        "the decision, policy and army tables: players' orders with the game state",
         [
             (
                 "sample",
@@ -300,7 +300,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
     (
         "policy",
         CommandTarget("reason8.policy.command"),
-        "prepare, train, score, gate and retrain the neural policy (ADR 0006)",
+        "prepare, train, score, export and gate the builders' policy (ADR 0006)",
     ),
     (
         "army",
@@ -324,7 +324,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             (
                 "export-next-order",
                 CommandTarget("reason8.bot.next_order"),
-                "export what the bot uses when the model decides orders",
+                "export the usual metal spots and each structure's BARb task",
             ),
             (
                 "export-reactions",
