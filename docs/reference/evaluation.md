@@ -419,7 +419,8 @@ uv run reason8 eval scoreboard data/eval/candidate \
 
 Scoring needs the replay parser (`tools/fetch-parser.sh`) and the matching
 game package (`--data-dir`, by default the data directory's `bar/`). The
-command prints Markdown. With `--json FILE` it also saves JSON. With `--json`
+command prints Markdown. With `--json FILE` it also saves JSON, with the
+command and commit that made it for `bot promote --benchmark`. With `--json`
 alone it prints only JSON. Omit `--baseline` for one run.
 
 Point the scorer at the folder with `benchmark.json`. It refuses missing or
