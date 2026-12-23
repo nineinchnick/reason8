@@ -55,6 +55,44 @@ def test_exported_files_name_nothing_of_the_exporting_machine(tmp_path, pings):
         assert_no_local_paths(path)
 
 
+def test_a_bottleneck_general_exports_the_same_contract_every_time(tmp_path):
+    torch.manual_seed(7)
+    model = general.General(
+        width=16,
+        blocks=2,
+        placed_classes=len(general.PLACED_CLASSES),
+        pings=True,
+        bottleneck=6,
+        attention_layers=1,
+        dropout=0.5,
+    )
+    for parameter in model.parameters():
+        torch.nn.init.normal_(parameter, std=0.2)
+    on_map = np.zeros((2, general.CELLS), bool)
+    on_map[:, :100] = True
+    shape = (2, len(general.CHANNELS), general.SIDE, general.SIDE)
+    inputs = np.random.default_rng(7).normal(size=shape).astype(np.float32)
+    cases = [
+        {"inputs": inputs, "on_map": on_map},
+        {"inputs": inputs[:1], "on_map": on_map[:1]},  # the library runs one moment at a time
+    ]
+    export.write_synthetic(tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+
+    network = export.write_network(tmp_path, model, cases)
+
+    assert network == {key: manifest["general"][key] for key in ("file", "inputs", "outputs")}
+    export.write_manifest(tmp_path, manifest | {"general": network})
+    assert export.check(tmp_path)["general"] <= export.TOLERANCE
+    assert_no_local_paths(tmp_path / "general.onnx")
+
+    again = tmp_path / "again"
+    again.mkdir()
+    export.write_network(again, model, cases)
+    for name in ("general.onnx", "vectors.json"):
+        assert (again / name).read_bytes() == (tmp_path / name).read_bytes()
+
+
 def test_committed_files_name_nothing_of_the_exporting_machine():
     for path in export.SYNTHETIC.iterdir():
         assert_no_local_paths(path)
@@ -676,6 +714,43 @@ def test_a_checkpoint_keeps_the_start_rule_its_pack_recorded(small_training, tmp
     train.main(small_training)
     saved = torch.load(tmp_path / "run" / "model.pt", map_location="cpu")
     assert saved["settings"]["starts"] == recorded.get("starts")
+
+
+def test_a_bottleneck_training_resumes_and_loads_as_it_was_trained(small_training, tmp_path):
+    settings = ["--bottleneck", "2", "--attention-layers", "1", "--dropout", "0.1"]
+    files = ["--cpu-inputs", "--inputs-folder", str(tmp_path / "inputs")]
+    train.main([*small_training, *settings, *files])
+    first = torch.load(tmp_path / "run" / "model.pt", map_location="cpu")["state"]
+    train.main([*small_training, *settings])  # already complete: loads the checkpoint
+    model, loaded = train.load_model(tmp_path / "run", torch.device("cpu"))
+    assert (loaded["bottleneck"], loaded["attention_layers"], loaded["dropout"]) == (2, 1, 0.1)
+    assert not model.training
+    for name, value in model.state_dict().items():
+        torch.testing.assert_close(value, first[name])
+
+
+def test_a_checkpoint_from_before_bottleneck_blocks_resumes_as_dense(small_training, tmp_path):
+    train.main(small_training)
+    trained = torch.load(tmp_path / "run" / "model.pt", map_location="cpu")["state"]
+    checkpoint = tmp_path / "state.pt"
+    saved = torch.load(checkpoint, map_location="cpu")
+    for name in ("bottleneck", "attention_layers", "attention_heads", "dropout"):
+        del saved["arguments"][name]
+    torch.save(saved, checkpoint)
+
+    train.main(small_training)
+
+    model, settings = train.load_model(tmp_path / "run", torch.device("cpu"))
+    assert settings["resumed_at_checks"] == [1]
+    torch.testing.assert_close(dict(model.state_dict()), dict(trained), rtol=0, atol=0)
+    for changed in (["--bottleneck", "2"], ["--rate", "1e-3"], ["--seed", "1"]):
+        with pytest.raises(ValueError, match="training with other arguments"):
+            train.main([*small_training, *changed])
+
+
+def test_files_for_inputs_on_the_gpu_are_refused(small_training, tmp_path):
+    with pytest.raises(ValueError, match="needs --cpu-inputs"):
+        train.main([*small_training, "--inputs-folder", str(tmp_path / "inputs")])
 
 
 def test_only_selected_games_supply_late_wins(small_training):

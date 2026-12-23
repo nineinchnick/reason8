@@ -8,6 +8,10 @@ uv run python -m tools.army_general_train fit PACKED RUN --without heading --bir
 them), so that one packing serves every comparison. ``--births`` trains the answer of
 where new units are sent at birth too, with that weight in the loss.
 
+``--bottleneck 48 --attention-layers 2 --dropout 0.1`` with ``--width 128 --blocks 8`` trains
+a network of a quarter of the arithmetic of ``--width 128 --blocks 10`` alone, with the same
+inputs and answers.
+
 """
 
 import argparse
@@ -24,6 +28,13 @@ import torch.nn.functional as F
 from reason8 import paths
 from reason8.army import general
 from tools import army_general_data
+
+#: Moments a check runs through the network at once: attention between the cells takes
+#: more memory than the rest of the network, and a 16 GB GPU also holds the examples.
+SCORED_AT_ONCE = 1024
+
+#: The layers' settings of the dense networks trained before runs and checkpoints recorded them.
+DENSE_LAYERS = {"bottleneck": 0, "attention_layers": 0, "attention_heads": 4, "dropout": 0.0}
 
 
 def main(argv=None):
@@ -50,6 +61,25 @@ def main(argv=None):
     fitting.add_argument("run", type=Path)
     fitting.add_argument("--width", type=int, default=32)
     fitting.add_argument("--blocks", type=int, default=4)
+    fitting.add_argument(
+        "--bottleneck",
+        type=int,
+        default=0,
+        help="numbers a cell on which each block mixes neighbouring cells; 0: all of --width",
+    )
+    fitting.add_argument(
+        "--attention-layers",
+        type=int,
+        default=0,
+        help="layers of attention between the cells, spread over the --bottleneck blocks",
+    )
+    fitting.add_argument("--attention-heads", type=int, default=4)
+    fitting.add_argument(
+        "--dropout",
+        type=float,
+        default=0.0,
+        help="share of what each --bottleneck block and attention layer adds left out in training",
+    )
     fitting.add_argument("--epochs", type=int, default=8)
     fitting.add_argument(
         "--steps", type=int, help="gradient steps in all, in place of --epochs passes"
@@ -276,6 +306,8 @@ def fit(arguments) -> None:
         )
     if arguments.inputs_folder and not arguments.cpu_inputs:
         raise ValueError("--inputs-folder needs --cpu-inputs")
+    layers = {name: getattr(arguments, name) for name in DENSE_LAYERS}
+    general.check_layers(arguments.width, arguments.blocks, **layers)
     manifest = arguments.packed / "pack.json"
     if (
         not manifest.is_file()
@@ -309,6 +341,7 @@ def fit(arguments) -> None:
         channels=channels,
         births=arguments.births > 0,
         pings=arguments.pings > 0,
+        **layers,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     train_pool = train.within(arguments.last_minute)
@@ -335,10 +368,11 @@ def fit(arguments) -> None:
     training = training_arguments(arguments)
     if arguments.checkpoint is not None and arguments.checkpoint.exists():
         saved = torch.load(arguments.checkpoint, map_location=device)
-        if saved.get("arguments") != training:
+        saved_training = DENSE_LAYERS | saved.get("arguments", {})
+        if saved_training != training:
             raise ValueError(
                 f"{arguments.checkpoint} is of a training with other arguments: "
-                f"{saved.get('arguments')}, not {training}"
+                f"{saved_training}, not {training}"
             )
         if (
             not train.unit_classes_sha256
@@ -444,6 +478,7 @@ def fit(arguments) -> None:
         "unit_classes_sha256": train.unit_classes_sha256,
         "width": arguments.width,
         "blocks": arguments.blocks,
+        **layers,
         "epochs": arguments.epochs,
         "steps": steps,
         "batch": arguments.batch,
@@ -490,6 +525,7 @@ def load_model(run, device):
         channels=tuple(settings.get("channels", general.CHANNELS)),
         births=settings.get("births", 0) > 0,
         pings=settings.get("pings", 0) > 0,
+        **{name: settings.get(name, dense) for name, dense in DENSE_LAYERS.items()},
     )
     model.load_state_dict(saved["state"])
     return model.to(device).eval(), settings
@@ -553,7 +589,7 @@ def _loss(
 
 
 @torch.no_grad()
-def _mean_ping_loss(model, data, pool, limit=None, batch=2048):
+def _mean_ping_loss(model, data, pool, limit=None, batch=SCORED_AT_ONCE):
     moments = pool
     if limit is not None and limit < len(pool):
         generator = torch.Generator(device="cpu").manual_seed(0)
@@ -609,7 +645,7 @@ def _mixed_batches(pool, late_pool, late_share, batch):
 
 
 @torch.no_grad()
-def _mean_loss(model, data, hide, pool, limit=None, batch=4096):
+def _mean_loss(model, data, hide, pool, limit=None, batch=SCORED_AT_ONCE):
     moments = pool
     if limit is not None and limit < len(pool):
         generator = torch.Generator(device="cpu").manual_seed(0)
@@ -688,8 +724,12 @@ def _sample_distances(model, data, pool, size=4096):
     targets = data.army_targets(moments)
     moved = 0.5 * (targets[:, 2] - targets[:, 0]).abs().sum(1) > general.MOVED
     moments = moments[moved][:size]
-    hidden = torch.zeros(len(moments), dtype=torch.bool, device=data.device)
-    predicted = model(data.inputs(moments, hidden), data.on_map(moments)).exp()
+    predicted = torch.cat(
+        [
+            model(data.inputs(chunk, torch.zeros_like(chunk, dtype=torch.bool)), data.on_map(chunk))
+            for chunk in moments.split(SCORED_AT_ONCE)
+        ]
+    ).exp()
     class_metal = data.class_metal[moments]
     targets = data.class_targets(moments)
     distances = _distances_on(data.device)

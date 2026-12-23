@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 import torch
 
 from reason8.army import general
@@ -81,6 +82,103 @@ def test_general_ping_head_outputs_shape_and_preserves_placement():
     placed_only, births_only = model.forward_births(inputs, on_map)
     torch.testing.assert_close(placed_only, placed)
     torch.testing.assert_close(births_only, births)
+
+
+def bottleneck_general(**changed) -> general.General:
+    settings = {"bottleneck": 6, "attention_layers": 2, "dropout": 0.1}
+    return general.General(width=16, blocks=4, births=True, pings=True, **(settings | changed))
+
+
+def test_bottleneck_general_answers_in_the_shapes_of_the_dense_one():
+    inputs = torch.randn(3, len(general.CHANNELS), general.SIDE, general.SIDE)
+    on_map = torch.ones(3, general.CELLS, dtype=torch.bool)
+    on_map[:, 96:] = False
+    dense = general.General(width=16, blocks=1, births=True, pings=True)
+    expected = dense.forward_all(inputs, on_map)
+    answers = bottleneck_general().forward_all(inputs, on_map)
+    for answer, like in zip(answers, expected, strict=True):
+        assert answer.shape == like.shape
+        assert torch.equal(torch.isneginf(answer), torch.isneginf(like))
+
+
+def test_attention_layers_are_spread_over_the_blocks_and_end_them():
+    def kinds(blocks, layers):
+        model = general.General(width=8, blocks=blocks, bottleneck=4, attention_layers=layers)
+        return "".join("A" if isinstance(x, general.MapAttention) else "." for x in model.blocks)
+
+    # the last dot is the norm before the heads
+    assert kinds(8, 2) == "....A....A."
+    assert kinds(4, 0) == "....."
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ({"width": 0}, "must be positive"),
+        ({"blocks": 0}, "must be positive"),
+        ({"bottleneck": -1}, "not between 0 and the width"),
+        ({"bottleneck": 17}, "not between 0 and the width"),
+        ({"attention_layers": -1}, "do not fit 4 blocks"),
+        ({"attention_layers": 5}, "do not fit 4 blocks"),
+        ({"attention_heads": 0}, "heads must be positive"),
+        ({"attention_heads": -4}, "heads must be positive"),
+        ({"attention_heads": 3}, "does not split into 3 heads"),
+        ({"dropout": -0.1}, "at least 0 and below 1"),
+        ({"dropout": 1.0}, "at least 0 and below 1"),
+        ({"dropout": math.nan}, "at least 0 and below 1"),
+        ({"bottleneck": 0, "attention_layers": 0}, "need bottleneck blocks"),
+        ({"bottleneck": 0, "dropout": 0.0}, "need bottleneck blocks"),
+    ],
+)
+def test_layers_that_cannot_be_built_are_refused_before_the_examples_load(
+    tmp_path, changed, message
+):
+    settings = {"width": 16, "blocks": 4, "bottleneck": 6, "attention_layers": 2}
+    settings |= {"attention_heads": 4, "dropout": 0.1} | changed
+    with pytest.raises(ValueError, match=message):
+        general.General(**settings)
+    # there are no examples: a check after loading them would name the pack instead
+    options = [f"--{name.replace('_', '-')}={value}" for name, value in settings.items()]
+    with pytest.raises(ValueError, match=message):
+        train.main(["fit", str(tmp_path), str(tmp_path / "run"), *options])
+
+
+def test_attention_bias_reads_the_offset_from_the_asking_cell():
+    layer = general.MapAttention(width=4, heads=1, dropout=0.0).eval()
+    for parameter in layer.parameters():
+        torch.nn.init.zeros_(parameter)
+    torch.nn.init.eye_(layer.query_key_value.weight[8:])  # values are the normed cells
+    torch.nn.init.eye_(layer.attended.weight)
+    # every cell attends only to the cell two rows down and one column to its left
+    offsets = 2 * general.SIDE - 1
+    down_two_left_one = (general.SIDE - 1 - 2) * offsets + general.SIDE - 1 + 1
+    layer.offset_bias.data[0, down_two_left_one] = 50.0
+    torch.nn.init.ones_(layer.attention_norm.weight)
+    cells = torch.randn(1, 4, general.SIDE, general.SIDE)
+
+    added = layer(cells) - cells
+
+    normed = layer.attention_norm(cells.permute(0, 2, 3, 1))[0]
+    torch.testing.assert_close(added[0, :, 3, 5], normed[5, 4])
+    torch.testing.assert_close(added[0, :, 0, 11], normed[2, 10])
+
+
+def test_a_cells_norm_does_not_depend_on_other_cells_or_examples():
+    norm = general.CellNorm(8)
+    cells = torch.randn(2, 8, general.SIDE, general.SIDE)
+    others = torch.randn_like(cells) * 100
+    others[0, :, 3, 4] = cells[0, :, 3, 4]
+    torch.testing.assert_close(norm(others)[0, :, 3, 4], norm(cells)[0, :, 3, 4])
+
+
+def test_dropout_only_changes_answers_in_training():
+    inputs = torch.randn(1, len(general.CHANNELS), general.SIDE, general.SIDE)
+    on_map = torch.ones(1, general.CELLS, dtype=torch.bool)
+    model = bottleneck_general(dropout=0.5)
+    model.train()
+    assert not torch.equal(model(inputs, on_map), model(inputs, on_map))
+    model.eval()
+    torch.testing.assert_close(model(inputs, on_map), model(inputs, on_map))
 
 
 def test_ping_loss_ignores_hidden_and_home_moments(monkeypatch):

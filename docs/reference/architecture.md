@@ -346,6 +346,16 @@ Layer norm
   the next layer reads them, so that training stays stable as layers are
   stacked.
 
+Bottleneck block
+: A step of a network that narrows each cell's numbers before mixing them with
+  the neighbouring cells', then widens them again. Mixing is the costly part,
+  so the same map is read for a fraction of the arithmetic.
+
+Dropout
+: Leaving out a random share of a network's inner results at each training
+  step, so that it cannot rely on any one of them to memorise its examples.
+  Nothing is left out in a game.
+
 Sample
 : One example a model learns from: what a team knew at a moment, and what the
   player did then.
