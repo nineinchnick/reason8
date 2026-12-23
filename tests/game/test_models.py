@@ -4,15 +4,32 @@ import numpy as np
 import pytest
 
 from reason8.army import general_data
-from reason8.game import models
+from reason8.game import models, unitdefs
 
 
-def s3o(radius, middle):
-    return struct.pack("<12si5f", models.S3O_MAGIC, 0, radius, 40.0, 0.0, middle, 0.0) + b"\0" * 8
+def s3o(radius, middle, side=0.0, forward=0.0):
+    header = struct.pack("<12si5f", models.S3O_MAGIC, 0, radius, 40.0, side, middle, forward)
+    return header + b"\0" * 8
 
 
 def test_a_model_gives_its_radius_and_the_height_of_its_middle():
     assert models.read_s3o_shape(s3o(24.0, 13.0)) == (24.0, 13.0)
+
+
+def test_a_model_gives_its_middle_from_its_base():
+    assert models.read_s3o_middle(s3o(24.0, 13.0, side=3.25, forward=-2.0)) == (3.25, 13.0, -2.0)
+
+
+def test_only_units_with_an_s3o_model_have_a_middle(monkeypatch):
+    files = {"units/lab.s3o": s3o(24.0, 13.0, side=3.25), "units/raptor.dae": b"<?xml version"}
+    monkeypatch.setattr(models, "find_game_package", lambda *_: None)
+    monkeypatch.setattr(models, "read_package", lambda *_: files)
+    units = [
+        unitdefs.UnitDef("lab", {"objectname": "Units/LAB.s3o"}),
+        unitdefs.UnitDef("raptor", {"objectname": "Units/raptor.dae"}),
+        unitdefs.UnitDef("missing", {"objectname": "Units/missing.s3o"}),
+    ]
+    assert models.unit_middles(None, "game", units) == {"lab": (3.25, 13.0, 0.0)}
 
 
 def test_a_file_that_is_no_s3o_model_is_refused():
