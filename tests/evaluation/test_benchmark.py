@@ -242,6 +242,22 @@ def test_every_team_must_load_the_installed_models(tmp_path):
             score.read_events(tmp_path, {2}, {**hashes, role: "wrong"}, options={})
 
 
+def test_the_general_must_load_only_where_it_commands_the_army(tmp_path):
+    events = tmp_path / "run/reason8/events"
+    events.mkdir(parents=True)
+    (tmp_path / "run/infolog.txt").touch()
+    records = [
+        {"team": 2, "kind": "model", "role": "policy", "sha256": "f" * 64},
+        {"team": 2, "kind": "decision_times", "final": True, "max_ms": 8},
+    ]
+    (events / "test_Reason8.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    hashes = benchmark.build_hashes(installed())
+    builders, _ = score.read_events(tmp_path, {2}, hashes, options={"army_control": "barb"})
+    assert len(builders) == 1
+    with pytest.raises(ValueError, match="missing general"):
+        score.read_events(tmp_path, {2}, hashes, options={"army_control": "general"})
+
+
 def test_checks_cache_the_inputs_and_keep_failed_results(tmp_path, monkeypatch):
     folder = tmp_path / "game"
     events = folder / "run/reason8/events"

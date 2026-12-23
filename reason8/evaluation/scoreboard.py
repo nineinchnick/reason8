@@ -282,6 +282,9 @@ def read_events(
                     raise ValueError(f"{path}: team {team} {role} SHA-256 mismatch")
                 found[role].add(team)
     for role, seen in {**found, "builder": set(builders)}.items():
+        # Under another army control the general stays unloaded and logs nothing.
+        if role == "general" and options.get("army_control") != "general":
+            continue
         if seen != teams:
             raise ValueError(f"{folder}: missing {role} events for teams {sorted(teams - seen)}")
     # Builder events carry quantiles only. The engine log has the mean.
