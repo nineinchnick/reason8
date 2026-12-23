@@ -1122,7 +1122,8 @@ governor kept the action budget and the model decided orders for every team.
 : Compute the inputs of every logged decision again from the state and say
   which differ ([`in-game.md`](in-game.md#the-models-inputs)). The units and
   features given to the policy and the army model are compared too. A
-  difference in one of the policy's twelve map inputs fails the check.
+  difference in one of the policy's twelve map inputs fails the check, unless
+  [a unit just destroyed or captured explains it](in-game.md#checking-map-inputs).
 
 `--max-decision-ms 50`
 : Fail when a decision takes longer than 50 ms, the limit for a stall.

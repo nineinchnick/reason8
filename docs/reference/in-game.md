@@ -1117,6 +1117,25 @@ at every logged decision. An omitted number means zero. A mismatch fails the
 check. See `global_awareness_scalars.first_mismatch` for the state frame,
 deciding unit and both values.
 
+The check accepts a difference when one or two units explain all twelve inputs
+together, counts and metal alike. `explained_decisions` counts these decisions
+by reason:
+
+`just_destroyed`
+: The library still counts an ally or an enemy destroyed in the state frame or
+  the frame before. The engine can list a crashing plane or a building that
+  long.
+
+`sight_after_capture`
+: BAR gives an extractor built over an enemy's to that enemy at once. The
+  export then keeps it in sight although the builder's side may have lost it,
+  as happens to one under water. Until the export's next line about its sight,
+  the check accepts that the library does not see it.
+
+Radar contacts can flicker for a few frames. One decision of each team may
+therefore be off by one contact with no unit to explain it, which
+`radar_flicker_decisions` counts. A second one fails the check.
+
 Map counts follow player ownership from creation to destruction. BAR
 temporarily marks some player units neutral, including aircraft under
 construction and crashing planes. The map counts include them from the
