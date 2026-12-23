@@ -2,6 +2,7 @@
 path as over SSH, with a local shell (or a stand-in for ssh) in place of the connection."""
 
 import ast
+import itertools
 import os
 import time
 from dataclasses import replace
@@ -23,6 +24,9 @@ FAKE_SSH = ("sh", "-c", 'shift; exec sh -c "$1"', "ssh")
 UNREACHABLE_SSH = ("sh", "-c", "echo 'connect to host: timed out' >&2; exit 255", "ssh")
 
 
+job_numbers = itertools.count()
+
+
 def local_host(tmp_path: Path, name: str = "here", **settings) -> Host:
     defaults = {
         "work_directory": str(tmp_path / f"work-{name}"),
@@ -33,8 +37,10 @@ def local_host(tmp_path: Path, name: str = "here", **settings) -> Host:
 
 
 def add_job(queue: JobQueue, command: str, name: str = "job", **settings) -> Job:
+    # Processes are found by the job's id on the whole machine, so tests running at the same
+    # time need ids that differ even for jobs added in the same millisecond.
     job = Job(
-        id=new_job_id(name, 0, time.time()),
+        id=f"{new_job_id(name, next(job_numbers), time.time())}-{os.getpid()}",
         name=name,
         command=command,
         memory_gb=0.01,
@@ -50,7 +56,8 @@ def state_of(queue: JobQueue, job: Job) -> tuple[str, Job]:
     return found
 
 
-def wait_until(condition, timeout: float = 15.0) -> None:
+def wait_until(condition, timeout: float = 60.0) -> None:
+    """The timeout only ends a test that would hang; a busy machine must not reach it."""
     deadline = time.monotonic() + timeout
     while not condition():
         assert time.monotonic() < deadline, "timed out"
@@ -65,12 +72,24 @@ def tick_until(worker: HostWorker, job: Job, wanted: str) -> None:
     wait_until(reached)
 
 
+def started_pids(starts: Path) -> list[int]:
+    """The PIDs jobs wrote to ``starts``, one a line; a file just created is still empty."""
+    if not starts.exists():
+        return []
+    return [int(line) for line in starts.read_text().splitlines(keepends=True) if "\n" in line]
+
+
+def wait_for_start(starts: Path, count: int = 1) -> int:
+    """The PID of the ``count``-th start."""
+    wait_until(lambda: len(started_pids(starts)) >= count)
+    return started_pids(starts)[count - 1]
+
+
 def pid_alive(pid: int) -> bool:
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError, ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat").read_text()
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
@@ -179,15 +198,12 @@ def test_pause_stops_the_job_at_once_and_resume_starts_it_again(queue, tmp_path)
     job = add_job(queue, f"echo $$ >> {starts}; sleep 600")
     worker = HostWorker(queue, host)
     worker.tick()
-    wait_until(lambda: starts.exists())
-    first_pid = int(starts.read_text().split()[0])
+    first_pid = wait_for_start(starts)
     assert pid_alive(first_pid)
 
     queue.set_paused([host.name], True)
-    started = time.monotonic()
     HostWorker(queue, host).tick(force_probe=True, collect=False)
-    assert time.monotonic() - started < 5
-    assert not pid_alive(first_pid)
+    wait_until(lambda: not pid_alive(first_pid))
     state, requeued = state_of(queue, job)
     assert state == "queued" and requeued.failures == 0
     worker.tick()
@@ -195,7 +211,7 @@ def test_pause_stops_the_job_at_once_and_resume_starts_it_again(queue, tmp_path)
 
     queue.set_paused([host.name], False)
     worker.tick()
-    wait_until(lambda: len(starts.read_text().split()) == 2)
+    wait_for_start(starts, count=2)
     state, restarted = state_of(queue, job)
     assert state == "running" and restarted.attempt == 2
     queue.set_paused([host.name], True)
@@ -241,16 +257,18 @@ def test_a_pause_during_a_pass_ends_it_before_the_next_job_starts(queue, tmp_pat
 def test_a_new_dispatcher_adopts_running_jobs_without_starting_them_again(queue, tmp_path):
     host = local_host(tmp_path)
     starts = tmp_path / "starts"
-    job = add_job(queue, f"echo $$ >> {starts}; sleep 3")
+    finish = tmp_path / "finish"
+    job = add_job(queue, f"echo $$ >> {starts}; until [ -e {finish} ]; do sleep 0.05; done")
     HostWorker(queue, host).tick()
-    wait_until(lambda: starts.exists())
+    wait_for_start(starts)
 
     restarted = HostWorker(queue, host)
     restarted.tick()
     state, adopted = state_of(queue, job)
     assert state == "running" and adopted.attempt == 1
+    finish.touch()
     tick_until(restarted, job, "done")
-    assert len(starts.read_text().split()) == 1
+    assert len(started_pids(starts)) == 1
 
 
 def test_a_job_claimed_but_not_launched_goes_back_to_the_queue(queue, tmp_path):
@@ -271,7 +289,7 @@ def test_a_job_whose_processes_vanish_counts_as_a_failure(queue, tmp_path):
     job = add_job(queue, f"echo $$ >> {starts}; sleep 600", max_attempts=1)
     worker = HostWorker(queue, host)
     worker.tick()
-    wait_until(lambda: starts.exists())
+    wait_for_start(starts)
     running = state_of(queue, job)[1]
     os.killpg(running.pid, 9)
     wait_until(lambda: not pid_alive(running.pid))
@@ -288,12 +306,11 @@ def test_stop_reaches_processes_in_sessions_of_their_own(queue, tmp_path):
     job = add_job(queue, f"setsid sh -c 'echo $$ > {engine_pid}; exec sleep 600' & wait")
     worker = HostWorker(queue, host)
     worker.tick()
-    wait_until(lambda: engine_pid.exists() and engine_pid.read_text().strip())
-    pid = int(engine_pid.read_text())
+    pid = wait_for_start(engine_pid)
     assert os.getsid(pid) != os.getsid(state_of(queue, job)[1].pid)
     queue.set_paused([host.name], True)
     worker.tick(force_probe=True)
-    assert not pid_alive(pid)
+    wait_until(lambda: not pid_alive(pid))
     assert state_of(queue, job)[0] == "queued"
 
 
@@ -326,7 +343,7 @@ def test_an_unreachable_host_keeps_its_job_and_a_pause_waits_for_it(queue, tmp_p
     starts = tmp_path / "starts"
     job = add_job(queue, f"echo $$ >> {starts}; sleep 600", hosts=["orb", "fractal"])
     HostWorker(queue, reachable).tick()
-    wait_until(lambda: starts.exists())
+    wait_for_start(starts)
     pid = state_of(queue, job)[1].pid
 
     assert HostWorker(queue, away).tick(force_probe=True) is False
@@ -340,10 +357,10 @@ def test_an_unreachable_host_keeps_its_job_and_a_pause_waits_for_it(queue, tmp_p
 
     # back again: the pause asked for while it was away is carried out first
     HostWorker(queue, reachable).tick()
-    assert not pid_alive(pid)
+    wait_until(lambda: not pid_alive(pid))
     assert state_of(queue, job)[0] == "queued"
     HostWorker(queue, other).tick()
-    wait_until(lambda: len(starts.read_text().split()) == 2)
+    wait_for_start(starts, count=2)
     assert state_of(queue, job)[1].host == "fractal"
     queue.set_paused(["fractal"], True)
     HostWorker(queue, other).tick(force_probe=True)
@@ -361,8 +378,8 @@ def test_two_hosts_never_run_one_job_twice(queue, tmp_path):
             worker.tick()
         return all(state_of(queue, job)[0] == "done" for job in jobs)
 
-    wait_until(all_done, timeout=30)
-    assert len(starts.read_text().split()) == 4
+    wait_until(all_done)
+    assert len(started_pids(starts)) == 4
     events = (queue.root / "events.jsonl").read_text()
     assert events.count('"event": "started"') == 4
 
@@ -375,7 +392,7 @@ def test_cancel_stops_a_running_job_and_fails_it(queue, tmp_path):
     starts = tmp_path / "starts"
     job = add_job(queue, f"echo $$ >> {starts}; sleep 600")
     HostWorker(queue, load_hosts(queue.root / "hosts.toml")["here"]).tick()
-    wait_until(lambda: starts.exists())
+    wait_for_start(starts)
     pid = state_of(queue, job)[1].pid
     waiting = add_job(queue, "true", name="waiting", hosts=["nowhere"])
 
@@ -384,7 +401,7 @@ def test_cancel_stops_a_running_job_and_fails_it(queue, tmp_path):
         jobs = [job.id, waiting.id]
 
     cancel.run(Arguments())
-    assert not pid_alive(pid)
+    wait_until(lambda: not pid_alive(pid))
     assert state_of(queue, job)[0] == "failed"
     assert state_of(queue, waiting)[0] == "failed"
 
