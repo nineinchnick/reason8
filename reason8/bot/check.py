@@ -62,7 +62,9 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   Unit positions and threats are judged over the game's team-moments instead, big
   threats over those in which either side has one (`general_inputs.kind_errors`), and
   the notes count the moments each accepted kind of
-  difference differs in (`general_inputs.kind_notes`). Non-finite inputs, a team
+  difference differs in (`general_inputs.kind_notes`). A library that remembers too
+  many of the dead buildings the queries forgot is an error too
+  (`general_inputs.memory_errors`). Non-finite inputs, a team
   without a matching grid and differences on other channels the queries leave empty
   always fail.
 
@@ -587,6 +589,8 @@ def run(args: argparse.Namespace) -> int:
         inputs = {team: report["inputs"] for team, report in log["general_inputs_by_team"].items()}
         log["errors"].extend(general_inputs.kind_errors(inputs))
         log["notes"].extend(general_inputs.kind_notes(inputs))
+        log["errors"].extend(general_inputs.memory_errors(log["general_inputs_by_team"]))
+        log["notes"].extend(general_inputs.memory_notes(log["general_inputs_by_team"]))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (
