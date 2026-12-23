@@ -25,7 +25,8 @@ commands default to `data/cache/army_samples_v6`.
 ## The format
 
 `reason8.army-model/2`, the layout of the
-[policy's file](policy-file.md#the-format) under its own magic bytes:
+[policy's file](policy-file.md#the-onnx-runtime-bundle-r8onnx) under its own
+magic bytes:
 
 1. the 8 bytes `R8ARMYMD`;
 2. the length of the header in bytes, a little-endian 32-bit number;
@@ -62,9 +63,9 @@ The header holds:
   The library refuses a file whose sizes, answers or threat features are not
   its own. `state_format` is the state format of the entities the model was
   trained on, as in the policy's file
-  ([`policy-file.md`](policy-file.md#the-format)): `reason8 army export` reads
-  it from the policy table the army table was built on. If the setting is
-  missing, the reader uses format 7.
+  ([`policy-file.md`](policy-file.md#the-onnx-runtime-bundle-r8onnx)):
+  `reason8 army export` reads it from the policy table the army table was
+  built on. If the setting is missing, the reader uses format 7.
 
 `skill_quantiles`
 : The skill quantiles of training, from the definition of the inputs and
