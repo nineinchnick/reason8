@@ -114,14 +114,27 @@ def ship_code(host: Host, commit: str, directory: str, timeout: float = 600) -> 
         raise HelperError(f"{host.name}: unpacking {commit[:10]} failed: {completed.stderr!r}")
 
 
-def copy_results(host: Host, job_directory: str, relative: str, target: Path) -> None:
+def copy_results(
+    host: Host, job_directory: str, relative: str, target: Path, timeout: float = 3600
+) -> None:
     """Copy ``relative`` (a path inside the job's directory on the host) to ``target`` on
-    Fractal with rsync, over the host's SSH command, keeping the relative path."""
+    Fractal with rsync, over the host's SSH command, keeping the relative path. A connection
+    that carries nothing for two minutes, as when the host fell asleep, ends the copy."""
     target.mkdir(parents=True, exist_ok=True)
     source = f"{job_directory.rstrip('/')}/./{relative}"
-    command = ["rsync", "-a", "--relative", *rsync_shell(host), rsync_path(host, source)]
+    command = [
+        "rsync",
+        "-a",
+        "--relative",
+        "--timeout=120",
+        *rsync_shell(host),
+        rsync_path(host, source),
+    ]
     command.append(f"{target}/")
-    completed = subprocess.run(command, capture_output=True, text=True, timeout=3600)
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise HelperError(f"{host.name}: copying {relative} took over {timeout:g} s") from error
     if completed.returncode != 0:
         raise HelperError(f"{host.name}: copying {relative} failed: {completed.stderr[-500:]}")
 
