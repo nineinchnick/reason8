@@ -12,6 +12,7 @@ Usage::
     uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
     uv run reason8 policy rollout data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
     uv run reason8 policy draws data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
+    uv run reason8 policy gate candidate.pt --anchor data/models/neural_policy_v4_attention_seed1.pt
 
 `prepare` turns every decision step of the decision table (``context_v4``) and the policy
 table (``policy_v2``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
@@ -27,7 +28,9 @@ reads, `vectors` the test vectors the library is checked with (`reason8.policy.e
 `rollout` decides the batches of held-out steps as the library does, from the policy's own
 earlier orders, and sets them beside the players' (`reason8.policy.rollout`). `draws` sets
 rules for which answers the library draws among beside each other on the steps of the first
-minutes, against what players did (`reason8.policy.draws`).
+minutes, against what players did (`reason8.policy.draws`). `gate` compares candidates with
+the shipped policy on held-out steps, early economy and late technology apart, and fails past
+its limits (`reason8.policy.gate`).
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from reason8.context import inputs_and_answers
 from reason8.context.policy import dataset_dir as policy_dir
 from reason8.context.table import dataset_dir
 from reason8.models.ngram import models_dir
-from reason8.policy import samples
+from reason8.policy import gate, samples
 
 NAME = "neural_policy_v2"
 INPUTS_HELP = (
@@ -241,6 +244,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     drawer.add_argument("--minutes", type=float, default=8.0)
     drawer.add_argument("--out", type=Path, default=None)
 
+    gater = commands.add_parser(
+        "gate", help="compare candidates with the shipped policy before playing them"
+    )
+    gater.add_argument("candidates", type=Path, nargs="+")
+    gater.add_argument("--samples", type=Path, default=samples.cache_dir())
+    gate.add_arguments(gater, anchor="the baseline")
+    gater.add_argument("--json", type=Path, default=None, help="write every measure here")
+    gater.add_argument("--out", type=Path, default=None, help="write the printed report here")
+
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
@@ -260,6 +272,8 @@ def run(args: argparse.Namespace) -> int:
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
+    if args.action == "gate":
+        return gate.run_command(args)
     if args.action == "train":
         from reason8.policy import training
 
