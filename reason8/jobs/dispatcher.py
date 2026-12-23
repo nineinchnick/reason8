@@ -378,6 +378,9 @@ class HostWorker:
                 except (Unreachable, HelperError) as error:
                     self.queue.log("code not shipped", host=self.host.name, error=str(error))
                     return
+                except transport.CommitUnavailable as error:
+                    self.reject(job, str(error))
+                    continue
                 present.add(self.code_directory(job.commit))
                 if self.is_paused():
                     return
@@ -387,6 +390,14 @@ class HostWorker:
             if result is LaunchOutcome.SKIPPED:
                 continue
             running.append(result)
+
+    def reject(self, queued: Job, reason: str) -> None:
+        """Fail a job that could not start on any host, without an attempt."""
+        job = self.queue.claim(queued.id)
+        if job is None:
+            return
+        job.host = self.host.name
+        self.finish(job, "failed", reason)
 
     def make_room(self, job: Job, to_stop: list[Job]) -> bool:
         """Stop the filler jobs and queue them again; ``False`` when one is not stopped yet."""

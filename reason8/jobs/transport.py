@@ -32,6 +32,10 @@ class HelperError(Exception):
     """The host answered, but the helper could not do what was asked."""
 
 
+class CommitUnavailable(Exception):
+    """This repository cannot give the commit's tree, whatever the host."""
+
+
 def call_helper(host: Host, request: dict, timeout: float = 60) -> dict:
     program = f"{HELPER_SOURCE}\nmain(json.loads({json.dumps(json.dumps(request))}))\n"
     try:
@@ -76,12 +80,18 @@ def command_environment(host: Host) -> dict[str, str] | None:
 def ship_code(host: Host, commit: str, directory: str, timeout: float = 600) -> None:
     """Unpack the commit's tree into ``directory`` on the host, from a `git archive`, so the
     host needs no checkout of its own; a partial unpack never takes the final name."""
-    archive = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", commit],
-        capture_output=True,
-        check=True,
-        timeout=timeout,
-    ).stdout
+    try:
+        archive = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", commit],
+            capture_output=True,
+            check=True,
+            timeout=timeout,
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        output = error.stderr.decode(errors="replace").strip()[-300:]
+        raise CommitUnavailable(f"no code of commit {commit[:10]}: {output}") from error
+    except subprocess.TimeoutExpired as error:
+        raise HelperError(f"archiving {commit[:10]} took over {timeout:.0f} s") from error
     quoted = directory.replace("~", "$HOME", 1) if directory.startswith("~") else directory
     part = f'"{quoted}.part"'
     script = (
