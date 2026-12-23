@@ -68,7 +68,11 @@ select
     kind.building,
     coalesce(kind.tech, 1) as tech,
     coalesce(kind.range, 0)::float as range,
-    coalesce(kind.map_weapon, false) as map_weapon
+    coalesce(kind.map_weapon, false) as map_weapon,
+    -- what an enemy takes for a commander: the engine gives an enemy a decoy commander as
+    -- the commander it copies, seen or on radar, and only its own team knows better
+    general.class = 'commander' or unit_types.unit_def in ('armdecom', 'cordecom', 'legdecom')
+        as enemy_reads_commander
 from general_lives as general
 join lives as life on life.unit_id = general.unit_id and life.from_frame = general.from_frame
 join unit_types using (type)
@@ -299,9 +303,9 @@ with sightings as (
     join enemy_sightings as sighting
         on sighting.viewer_ally_team = moment.ally_team and sighting.in_sight
         and sighting.seen_from <= moment.frame
-    join general_lives as life
+    join knowledge_lives as life
         on life.unit_id = sighting.unit_id and life.from_frame = sighting.from_frame
-        and life.class = 'commander'
+        and life.enemy_reads_commander
     group by all
 ),
 known as (
@@ -496,9 +500,9 @@ commanders as (
     join enemy_sightings as sighting
         on sighting.viewer_ally_team = samples.ally_team and sighting.in_sight
         and sighting.seen_from <= samples.frame and sighting.seen_until > samples.frame
-    join general_lives as life
+    join knowledge_lives as life
         on life.unit_id = sighting.unit_id and life.from_frame = sighting.from_frame
-        and life.class = 'commander'
+        and life.enemy_reads_commander
 ),
 commanders_placed as (
     select

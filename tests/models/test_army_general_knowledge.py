@@ -69,6 +69,7 @@ def build(
     sonar_first=False,
     patrol_ordered=False,
     given_unordered=False,
+    decoys=False,
     command_lag=0,
     factory_lag=10,
 ):
@@ -91,7 +92,9 @@ def build(
     in sight only from 3000. With `patrol_ordered`, a command of the player is behind
     the patrol too; with `given_unordered`, none is behind team 1's first order to tank
     20, given to it 20 frames after it was finished. The commands reach the queues
-    `command_lag` frames before their changes (after them when negative)."""
+    `command_lag` frames before their changes (after them when negative). With `decoys`,
+    teams 0 and 1 each have a decoy commander, and the viewer sees team 1's at (2600, 1500)
+    from 840 to 870."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -112,6 +115,11 @@ def build(
             (MATCH, 25, "tank", 0, 500, 500, 1000, 1500, 1530, True),
             (MATCH, 25, "tank", 1, 500, 500, 1530, 1500, NEVER, True),
         ]
+    if decoys:
+        units += [
+            (MATCH, 40, "cordecom", 0, 1500, 1500, 0, 0, NEVER, True),
+            (MATCH, 41, "cordecom", 1, 2600, 1500, 0, 0, NEVER, True),
+        ]
     if contacts:
         units.append((MATCH, 24, "tank", 1, 2560, 512, 0, 0, NEVER, True))
     if towers:
@@ -127,6 +135,8 @@ def build(
         (MATCH, 11, 0, "los", 100, 400),
         (MATCH, 12, 0, "radar", 100, 400),
     ]
+    if decoys:
+        sight += [(MATCH, 40, 0, "los", 840, 870), (MATCH, 41, 0, "los", 840, 870)]
     if contacts:
         sight += [
             (MATCH, 24, 0, "los", 100, 200),
@@ -374,14 +384,14 @@ def build(
     }
     kinds = pl.DataFrame(
         {
-            "unit_def": ["tank", "com", "mex", "tower", "silo"],
-            "class": ["assault", "commander", "structure", "defence", "defence"],
-            "metal": [100.0, 1000.0, 50.0, 300.0, 8000.0],
-            "extractor": [False, False, True, False, False],
-            "building": [None, None, "extractors", "towers", "towers"],
-            "tech": [1, 1, 1, 1, 2],
-            "range": [300.0, 300.0, 0.0, 600.0, 72000.0],
-            "map_weapon": [False, False, False, False, True],
+            "unit_def": ["tank", "com", "mex", "tower", "silo", "cordecom"],
+            "class": ["assault", "commander", "structure", "defence", "defence", "builder"],
+            "metal": [100.0, 1000.0, 50.0, 300.0, 8000.0, 750.0],
+            "extractor": [False, False, True, False, False, False],
+            "building": [None, None, "extractors", "towers", "towers", None],
+            "tech": [1, 1, 1, 1, 2, 1],
+            "range": [300.0, 300.0, 0.0, 600.0, 72000.0, 300.0],
+            "map_weapon": [False, False, False, False, True, False],
         },
         schema_overrides={"tech": pl.Int8},
     )
@@ -480,6 +490,13 @@ def test_commander_memory_excludes_the_exit_frame(game):
     assert cells_named(game, "enemy_commanders", 900) == [
         (2, 2, pytest.approx(1 / (1 + 30 / 1800)))
     ]
+
+
+def test_an_enemy_decoy_commander_is_remembered_as_a_commander(tmp_path, monkeypatch):
+    tables = build(tmp_path, monkeypatch, decoys=True)
+    weight = pytest.approx(1 / (1 + 30 / 1800))
+    # the enemy's commander (2, 2) and decoy (2, 1); the viewer's own decoy is no commander
+    assert cells_named(tables, "enemy_commanders", 900) == [(2, 1, weight), (2, 2, weight)]
 
 
 def test_sight_is_the_coverage_of_the_last_sample(game):
