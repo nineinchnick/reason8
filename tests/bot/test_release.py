@@ -36,12 +36,16 @@ def write(path: Path, content: bytes) -> None:
     path.write_bytes(content)
 
 
+POLICY = (release.TEST_MODELS / "policy_attention_vectors.r8onnx").read_bytes()
+ARMY_MODEL = (release.TEST_MODELS / "army_vectors.r8army").read_bytes()
+
+
 @pytest.fixture
 def models_dir(tmp_path):
     """The models of `ALL_MODELS`; the general's test vectors are not to be shipped."""
     directory = tmp_path / "models"
-    write(directory / "policy_v9.r8onnx", b"policy weights")
-    write(directory / "army_v9.r8army", b"army weights")
+    write(directory / "policy_v9.r8onnx", POLICY)
+    write(directory / "army_v9.r8army", ARMY_MODEL)
     manifest = {"format": build.ARMY_GENERAL_FORMAT}
     for section in ("general", "unit_classes", "maps", "vectors"):
         content = f"{section} contents".encode()
@@ -180,8 +184,8 @@ def test_archive_holds_the_ai_folder_and_what_a_player_needs(pack_release):
     assert files[f"{AI_FOLDER}/SkirmishAI.dll"] == b"windows library"
     assert files[f"{AI_FOLDER}/onnxruntime.dll"] == b"windows runtime"
     assert f"{AI_FOLDER}/libSkirmishAI.so" not in files
-    assert files[f"{AI_FOLDER}/reason8/policy.r8onnx"] == b"policy weights"
-    assert files[f"{AI_FOLDER}/reason8/army.r8army"] == b"army weights"
+    assert files[f"{AI_FOLDER}/reason8/policy.r8onnx"] == POLICY
+    assert files[f"{AI_FOLDER}/reason8/army.r8army"] == ARMY_MODEL
     assert files[f"{AI_FOLDER}/reason8/army_general/general.bin"] == b"general contents"
     assert not any("vectors" in name for name in files)
     assert files["LuaUI/Widgets/reason8_markers.lua"] == release.MARKERS_WIDGET.read_bytes()
@@ -205,6 +209,24 @@ def test_same_inputs_give_the_same_archives(pack_release):
 def test_check_accepts_what_pack_writes(pack_release, models):
     manifests = release.check_release(pack_release(models), models, test_models=False)
     assert [facts["library"]["platform"] for facts in manifests.values()] == ["linux", "windows"]
+
+
+@pytest.mark.parametrize("name", ["policy_v9.r8onnx", "army_v9.r8army"])
+def test_a_model_cut_short_is_not_packed(pack_release, models_dir, tmp_path, name):
+    path = models_dir / name
+    path.write_bytes(path.read_bytes()[:-1])
+    with pytest.raises(SystemExit, match=rf"cannot release .*{name}: payload length"):
+        pack_release(ALL_MODELS)
+    assert not (tmp_path / "dist").exists()
+
+
+@pytest.mark.parametrize("name", ["policy_v9.r8onnx", "army_v9.r8army"])
+def test_a_model_with_local_paths_is_not_packed_or_quoted(pack_release, models_dir, name):
+    path = models_dir / name
+    path.write_bytes(path.read_bytes() + b"/home/someone/export.py")
+    with pytest.raises(SystemExit, match="paths of the machine that exported it") as refusal:
+        pack_release(ALL_MODELS)
+    assert "someone" not in str(refusal.value)
 
 
 def test_pack_stops_when_the_game_changed_a_script_we_replace(pack_release, tmp_path):
@@ -310,7 +332,7 @@ def test_release_notes_name_the_engine_the_models_and_every_hash(pack_release):
     notes = release.release_notes(release.check_release(out, ALL_MODELS, test_models=False))
     assert f"recoil_{native.script_defaults()[0]}" in notes
     assert "Some Game test-1-abc1234" in notes
-    assert f"`policy_v9`: `{sha256(b'policy weights')}`" in notes
+    assert f"`policy_v9`: `{sha256(POLICY)}`" in notes
     assert f"`general_v9/general.bin`: `{sha256(b'general contents')}`" in notes
     for archive in out.glob("*.zip"):
         assert f"`{archive.name}`: `{sha256(archive.read_bytes())}`" in notes
