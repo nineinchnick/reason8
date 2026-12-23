@@ -102,6 +102,8 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
     assert json.loads((out / benchmark.PLAN).read_text()) == plan
     jobs = queue.JobQueue(root).jobs("queued")
     assert len(jobs) == 4
+    with pytest.raises(SystemExit, match="fresh output directory"):
+        cli.main(args)
     for i, job in enumerate(jobs):
         assert job.command == shlex.split(plan["jobs"][i])[-1]
         assert job.hosts == ["orb"] and job.priority == "urgent" and not job.gpu
@@ -188,6 +190,15 @@ def test_a_killed_attempt_leaves_nothing_behind_once_the_game_is_played(
     assert local_run(True, options=worker) == 0
     assert folders(tmp_path / "run/raw") == ["00"]
     assert folders(tmp_path / "run/raw/00") == ["result.json"]
+
+
+def test_a_stopped_local_run_goes_on_with_the_same_plan_only(local_run, tmp_path):
+    assert local_run(True, False) == 1
+    with pytest.raises(SystemExit, match="fresh output directory"):
+        local_run(options=["--ai-option", "team_pings=off"])
+    assert local_run(True, True, True) == 0
+    assert len(local_run.played) == 5  # the first game was not played again
+    assert folders(tmp_path / "run/raw") == ["00", "01", "02", "03"]
 
 
 def test_win_interval_counts_time_limits_as_nonwins():

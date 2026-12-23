@@ -404,7 +404,8 @@ failed moves to `failed/` beside `raw/`, and the job's next attempt plays it
 again.
 
 For local games, omit `--host` and both `--host-*-dir` flags. They run one at
-a time.
+a time. After a stop or a failed game, repeat the command: it goes on with the
+games that are missing.
 
 The defaults give the general army control, learned retreats at 0.80, team
 pings, deferred commands and reaction delays. Repeat `--ai-option KEY=VALUE`

@@ -93,10 +93,7 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(plan, indent=2))
         return 0
     if args.index is None:
-        if args.out.exists() and any(args.out.iterdir()):
-            raise SystemExit(f"{args.out}: use a fresh output directory")
-        args.out.mkdir(parents=True, exist_ok=True)
-        (args.out / PLAN).write_text(json.dumps(plan, indent=2) + "\n")
+        write_plan(args.out / PLAN, plan)
     if jobs:
         parser = argparse.ArgumentParser()
         add.add_arguments(parser)
@@ -114,6 +111,17 @@ def run(args: argparse.Namespace) -> int:
         timeout=timeout,
         content=content,
     )
+
+
+def write_plan(path: Path, plan: dict) -> None:
+    text = json.dumps(plan, indent=2) + "\n"
+    # Submitting a queued plan twice would play its games twice. A local run just goes on.
+    if "jobs" not in plan and path.is_file() and path.read_text() == text:
+        return
+    if path.parent.exists() and any(path.parent.iterdir()):
+        raise SystemExit(f"{path.parent}: use a fresh output directory")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
 
 
 def play(args, specs, *, data, engine, options, minutes, timeout, content) -> int:
