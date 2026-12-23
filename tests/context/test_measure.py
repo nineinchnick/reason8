@@ -1,5 +1,9 @@
 """Tests for the measurement on the decision table, on made-up steps."""
 
+import os
+import subprocess
+import sys
+
 import numpy as np
 import polars as pl
 
@@ -59,6 +63,22 @@ def test_tree_model_learns_from_context(monkeypatch):
     assert wind_scores.top1[second].mean() > 0.9
     assert wind_scores.log_loss.mean() < plain_scores.log_loss.mean()
     assert "wind" in windy.gain_by_feature()
+
+
+def test_default_device_is_the_cpu_when_no_gpu_is_visible():
+    # CUDA reads the variable once per process, so only a new process hides the GPU for sure
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from reason8.context import measure; print(measure.default_device())",
+        ],
+        env=os.environ | {"CUDA_VISIBLE_DEVICES": ""},
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.split() == ["cpu"]
 
 
 def test_variants():

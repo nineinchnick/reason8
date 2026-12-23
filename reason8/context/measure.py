@@ -99,12 +99,15 @@ def default_device() -> str:
     """``cuda`` when XGBoost can train on a GPU here, otherwise ``cpu``."""
     if not xgboost.build_info().get("USE_CUDA"):
         return "cpu"
+    probe = {"device": "cuda", "tree_method": "hist", "verbosity": 0}
     try:
         data = xgboost.DMatrix(np.zeros((2, 1), dtype=np.float32), label=[0, 1])
-        xgboost.train({"device": "cuda", "tree_method": "hist"}, data, num_boost_round=1)
+        trained = xgboost.train(probe, data, num_boost_round=1)
     except xgboost.core.XGBoostError:
         return "cpu"
-    return "cuda"
+    # without a visible GPU, XGBoost trains on the CPU and only warns about it
+    used = json.loads(trained.save_config())["learner"]["generic_param"]["device"]
+    return "cpu" if used == "cpu" else "cuda"
 
 
 @dataclass
