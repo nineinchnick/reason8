@@ -1,19 +1,24 @@
 """Per-sample outcome weights and per-order action leverage weights for policy fine-tuning.
 
 Computes training weights on the fly from the existing policy sample arrays
-(``match_id``, ``player_slot``, ``clicked``, ``builder_kind``, ``orders_what``) and the
-player-objectives tables (``players.parquet``, ``minutes.parquet``, ``unit_types.parquet``)
-without rebuilding the sample cache.
+(``match_id``, ``player_slot``, ``clicked``, ``builder_kind``, ``frame``, ``orders_what``)
+and the player-objectives tables (``players.parquet``, ``minutes.parquet``,
+``unit_types.parquet``) without rebuilding the sample cache.
 
 Outcome weights compare each player against other players in the same ``(map, position)``
-at minutes 10 and 15 using median and interquartile range (IQR), combined with the match
-outcome (``won``). Comparing within ``(map, position)`` judges backline economy players and
-frontline fighters against their own role rather than against each other.
+at the available minutes in ``OUTCOME_MINUTES`` using median and interquartile range
+(IQR), combined with the full-match outcome (``won``). Comparing within
+``(map, position)`` judges backline economy players and frontline fighters against their
+own role rather than against each other.
 
-Action leverage weights downweight unclicked/widget orders and static construction turrets
-(where pure imitation overbuilds heavily), while keeping mobile constructors at baseline
-and upweighting high-leverage decisions: factory production, metal extractors, defence
-structures, T2 structures and factories, and combat units.
+Action leverage weights downweight unclicked/widget orders (exempting Tech 2+ metal
+extractors and geothermal plants, which strong players place almost exclusively via BAR's
+Area-Mex and geo-snap widgets, while leaving Tech 1 extractors subject to the unclicked
+multiplier so early extractor vs wind/solar balance stays intact) and static construction
+turrets (where pure imitation overbuilds heavily), keep mobile constructors at baseline,
+time-gate T1 factory boosting to early/mid recovery so late-game T1 factory spam is
+downweighted, and upweight high-leverage decisions: factory production, T2 metal
+extractors, defence structures, T2/T3 structures and factories, and combat units.
 """
 
 from __future__ import annotations
@@ -28,9 +33,13 @@ import polars as pl
 
 from reason8.paths import data_dir
 from reason8.policy import samples
+from reason8.replays.replay import GAME_SPEED
 
 #: Game minutes sampled from ``minutes.parquet`` for player performance scoring.
-OUTCOME_MINUTES = (10, 15)
+#: Every listed minute present in ``minutes.parquet`` is used: existing 20-minute tables
+#: score (10, 15, 20) alongside full-match ``won``, and tables built with
+#: ``--last-minute >= 30`` automatically score minutes 25 and 30 as well.
+OUTCOME_MINUTES = (10, 15, 20, 25, 30)
 #: Columns read at each minute to score economy and military strength.
 OUTCOME_METRICS = ("eco_value", "mil_value")
 #: Clip bound for per-metric robust z-scores so outliers cannot dominate a player's score.
@@ -51,15 +60,23 @@ UNCLICKED_MULTIPLIER = 0.35
 FACTORY_BUILDER_MULTIPLIER = 1.5
 
 #: Order-level multipliers by BAR unit category and tech tier (``T2`` covers all
-#: ``tech >= 2``, including Tech 3 gantries and units). Values are anchored to
-#: ``eval breakdown`` gaps against stock BARb (under-built fighters/defences/extractors
-#: and ~5x over-built static construction turrets) while keeping mobile constructors at
-#: ``1.0`` so factories and shipyards do not starve; adjust via Tier 0 validation
-#: probability-mass slices followed by Tier 2 game checks.
+#: ``tech >= 2``, including Tech 3 gantries and units). Tech 1 extractors stay subject to
+#: ``UNCLICKED_MULTIPLIER`` at ``1.6`` (effective ~0.56 on Area-Mex orders, matching
+#: dragged-line wind/solar balance so early energy does not stall), whereas Tech 2+
+#: extractors are exempt from ``UNCLICKED_MULTIPLIER`` and use ``1.2`` (recovering T2
+#: mexes without crowding out ``armfus``/``armafus``/``armmmkr`` at ``1.6``). Mobile
+#: constructors stay at ``1.0`` so factories and shipyards do not starve.
 EXTRACTOR_MULTIPLIER = 1.6
+EXTRACTOR_T2_MULTIPLIER = 1.2
 DEFENSE_MULTIPLIER = 2.0
 DEFENSE_T2_MULTIPLIER = 2.2
 FACTORY_T1_MULTIPLIER = 1.8
+#: T1 factories are boosted through 15:00 (opening + raid recovery while T2 comes online,
+#: median 8.8m / p90 12.4m), left at baseline in 15:00-20:00, and downweighted after 20:00
+#: so Stage 2 does not amplify late-game T1 factory spam.
+FACTORY_T1_BOOST_END_FRAME = 15 * 60 * GAME_SPEED
+FACTORY_T1_LATE_START_FRAME = 20 * 60 * GAME_SPEED
+FACTORY_T1_LATE_MULTIPLIER = 0.5
 FACTORY_T2_MULTIPLIER = 2.2
 T2_STRUCTURE_MULTIPLIER = 1.6
 COMBAT_UNIT_MULTIPLIER = 2.3
@@ -69,6 +86,11 @@ DEFAULT_ANSWER_MULTIPLIER = 1.0
 
 #: Non-unit routine builder job answers.
 ROUTINE_JOBS = frozenset({"assist", "reclaim", "repair", "resurrect"})
+#: Spot-placed geothermal powerplants queued via BAR's geo-snap widget (93-98% unclicked),
+#: exempted from ``UNCLICKED_MULTIPLIER`` alongside Tech 2+ metal extractors.
+GEOTHERMAL_ANSWERS = frozenset(
+    {"armgeo", "corgeo", "armageo", "corageo", "armgmm", "corbhmth", "leggeo", "legageo"}
+)
 #: Unit buckets considered combat / fighting units.
 COMBAT_BUCKETS = frozenset({"army", "air", "sea", "strategic"})
 #: Fallback classifications for valid unit answers absent from ``unit_types.parquet``.
@@ -154,7 +176,7 @@ def answer_leverage_weights(
         elif info.bucket == "factories":
             weights[index] = FACTORY_T2_MULTIPLIER if info.tech >= 2 else FACTORY_T1_MULTIPLIER
         elif answer in extractor_names:
-            weights[index] = T2_STRUCTURE_MULTIPLIER if info.tech >= 2 else EXTRACTOR_MULTIPLIER
+            weights[index] = EXTRACTOR_T2_MULTIPLIER if info.tech >= 2 else EXTRACTOR_MULTIPLIER
         elif info.static and info.tech >= 2:
             weights[index] = T2_STRUCTURE_MULTIPLIER
         elif info.bucket in COMBAT_BUCKETS:
@@ -162,6 +184,35 @@ def answer_leverage_weights(
         elif info.bucket == "builders" and info.static:
             weights[index] = CONSTRUCTION_TURRET_MULTIPLIER
     return weights
+
+
+def unclicked_exempt_answer_mask(
+    answers: Sequence[str],
+    unit_types: Mapping[str, AnswerClassification] | None = None,
+    extractors: Sequence[str] | None = None,
+) -> np.ndarray:
+    """Boolean mask of Tech 2+ extractors and geothermals exempt from ``UNCLICKED_MULTIPLIER``."""
+    classified = classify_answers(answers, unit_types)
+    extractor_names = frozenset(extractors or ())
+    return np.array(
+        [
+            answer in GEOTHERMAL_ANSWERS or (answer in extractor_names and info.tech >= 2)
+            for answer, info in zip(answers, classified, strict=True)
+        ],
+        dtype=bool,
+    )
+
+
+def t1_factory_answer_mask(
+    answers: Sequence[str],
+    unit_types: Mapping[str, AnswerClassification] | None = None,
+) -> np.ndarray:
+    """Boolean mask of Tech 1 factory answers subject to late-game time gating."""
+    classified = classify_answers(answers, unit_types)
+    return np.array(
+        [info.bucket == "factories" and info.tech < 2 for info in classified],
+        dtype=bool,
+    )
 
 
 def _pack_keys(match_ids: np.ndarray, player_slots: np.ndarray) -> np.ndarray:
@@ -193,17 +244,19 @@ class OutcomeTable:
 def load_outcome_table(
     directory: Path,
     *,
+    outcome_minutes: Sequence[int] = OUTCOME_MINUTES,
     win_coefficient: float = OUTCOME_WIN_COEFFICIENT,
     performance_coefficient: float = OUTCOME_PERFORMANCE_COEFFICIENT,
     bounds: tuple[float, float] = OUTCOME_WEIGHT_BOUNDS,
 ) -> OutcomeTable:
     """Compute position-normalised outcome weights per ``(match_id, team)``.
 
-    Joins ``players.parquet`` and ``minutes.parquet`` on ``(replay, team)`` at minutes
-    10 and 15, compares ``eco_value`` and ``mil_value`` against the median and IQR of
-    training-split players in the same ``(map, position)``, combines with ``won``, clamps
-    to ``bounds``, and normalises the reference split to mean 1.0. Runs once at training
-    startup in Polars (~80 ms) so weights stay independent of the cached sample files.
+    Joins ``players.parquet`` and ``minutes.parquet`` on ``(replay, team)`` at every
+    minute in ``outcome_minutes`` present in ``minutes.parquet``, compares ``eco_value``
+    and ``mil_value`` against the median and IQR of training-split players in the same
+    ``(map, position)``, combines with ``won``, clamps to ``bounds``, and normalises the
+    reference split to mean 1.0. Runs once at training startup in Polars (~80 ms) so
+    weights stay independent of the cached sample files.
     """
     players = pl.read_parquet(directory / "players.parquet")
     required_player_columns = {"match_id", "replay", "map", "position", "team", "won"}
@@ -221,8 +274,10 @@ def load_outcome_table(
         directory / "minutes.parquet",
         columns=["replay", "team", "minute", *OUTCOME_METRICS],
     )
+    available_minutes = set(minutes["minute"].unique().to_list())
+    selected_minutes = tuple(minute for minute in outcome_minutes if minute in available_minutes)
     metric_columns: list[str] = []
-    for minute in OUTCOME_MINUTES:
+    for minute in selected_minutes:
         renamed = {metric: f"{metric}_{minute}" for metric in OUTCOME_METRICS}
         metric_columns.extend(renamed.values())
         slice_table = (
@@ -241,31 +296,37 @@ def load_outcome_table(
         reference_mask = np.ones(joined.height, dtype=bool)
         reference = joined
 
-    agg_expressions = []
-    for column in metric_columns:
-        agg_expressions.append(pl.col(column).median().alias(f"{column}__median"))
-        agg_expressions.append(
-            (pl.col(column).quantile(0.75) - pl.col(column).quantile(0.25)).alias(f"{column}__iqr")
-        )
-    group_stats = reference.group_by(["map", "position"]).agg(agg_expressions)
-    scored = joined.join(group_stats, on=["map", "position"], how="left")
-
-    row_count = scored.height
+    row_count = joined.height
     z_sum = np.zeros(row_count, dtype=np.float64)
     z_count = np.zeros(row_count, dtype=np.float64)
-    for column in metric_columns:
-        values = scored[column].cast(pl.Float64).to_numpy()
-        medians = scored[f"{column}__median"].cast(pl.Float64).to_numpy()
-        iqrs = scored[f"{column}__iqr"].cast(pl.Float64).to_numpy()
-        usable = np.isfinite(values) & np.isfinite(medians) & np.isfinite(iqrs) & (iqrs > MIN_IQR)
-        safe_iqrs = np.where(usable, iqrs, 1.0)
-        z_scores = np.where(
-            usable,
-            np.clip((values - medians) / safe_iqrs, -OUTCOME_Z_CLIP, OUTCOME_Z_CLIP),
-            0.0,
-        )
-        z_sum += z_scores
-        z_count += usable.astype(np.float64)
+    if metric_columns:
+        agg_expressions = []
+        for column in metric_columns:
+            agg_expressions.append(pl.col(column).median().alias(f"{column}__median"))
+            agg_expressions.append(
+                (pl.col(column).quantile(0.75) - pl.col(column).quantile(0.25)).alias(
+                    f"{column}__iqr"
+                )
+            )
+        group_stats = reference.group_by(["map", "position"]).agg(agg_expressions)
+        scored = joined.join(group_stats, on=["map", "position"], how="left")
+        for column in metric_columns:
+            values = scored[column].cast(pl.Float64).to_numpy()
+            medians = scored[f"{column}__median"].cast(pl.Float64).to_numpy()
+            iqrs = scored[f"{column}__iqr"].cast(pl.Float64).to_numpy()
+            usable = (
+                np.isfinite(values) & np.isfinite(medians) & np.isfinite(iqrs) & (iqrs > MIN_IQR)
+            )
+            safe_iqrs = np.where(usable, iqrs, 1.0)
+            z_scores = np.where(
+                usable,
+                np.clip((values - medians) / safe_iqrs, -OUTCOME_Z_CLIP, OUTCOME_Z_CLIP),
+                0.0,
+            )
+            z_sum += z_scores
+            z_count += usable.astype(np.float64)
+    else:
+        scored = joined
 
     performance = np.where(z_count > 0.0, z_sum / np.maximum(z_count, 1.0), 0.0)
     won = scored["won"].fill_null(False).to_numpy().astype(bool)
@@ -289,29 +350,58 @@ def raw_action_weights(
     orders_what: np.ndarray,
     answer_weights: np.ndarray,
     *,
+    frame: np.ndarray | None = None,
+    unclicked_exempt_answers: np.ndarray | None = None,
+    t1_factory_answers: np.ndarray | None = None,
     bounds: tuple[float, float] = ACTION_WEIGHT_BOUNDS,
 ) -> np.ndarray:
     """Compute clamped, unnormalised per-order action weights (float32, shape ``(N, S)``).
 
-    Padded orders (``orders_what < 0``) receive weight ``0.0``.
+    Padded orders (``orders_what < 0``) receive weight ``0.0``. When
+    ``unclicked_exempt_answers`` is supplied, those spot-placed eco orders (extractors and
+    geothermals, queued 93-99% unclicked by BAR widgets) issued by an identified builder
+    are exempt from ``UNCLICKED_MULTIPLIER``. When ``frame`` and ``t1_factory_answers``
+    are supplied, Tech 1 factory orders keep ``FACTORY_T1_MULTIPLIER`` through
+    ``FACTORY_T1_BOOST_END_FRAME``, return to ``DEFAULT_ANSWER_MULTIPLIER`` through
+    ``FACTORY_T1_LATE_START_FRAME``, and drop to ``FACTORY_T1_LATE_MULTIPLIER``
+    afterwards.
     """
-    step_weights = np.ones(len(clicked), dtype=np.float32)
-    unclicked_or_none = (clicked == 0) | (builder_kind == _BUILDER_KIND_NONE)
-    step_weights = np.where(unclicked_or_none, step_weights * UNCLICKED_MULTIPLIER, step_weights)
-    is_factory = builder_kind == _BUILDER_KIND_FACTORY
-
     valid = orders_what >= 0
     safe_what = np.clip(orders_what, 0, len(answer_weights) - 1)
     order_multipliers = answer_weights[safe_what]
+
+    if frame is not None and t1_factory_answers is not None:
+        is_t1_factory = t1_factory_answers[safe_what]
+        after_boost = (frame > FACTORY_T1_BOOST_END_FRAME)[:, None]
+        after_late = (frame > FACTORY_T1_LATE_START_FRAME)[:, None]
+        order_multipliers = np.where(
+            is_t1_factory & after_late,
+            np.float32(FACTORY_T1_LATE_MULTIPLIER),
+            np.where(
+                is_t1_factory & after_boost,
+                np.float32(DEFAULT_ANSWER_MULTIPLIER),
+                order_multipliers,
+            ),
+        )
+
+    is_none = (builder_kind == _BUILDER_KIND_NONE)[:, None]
+    is_unclicked = (clicked == 0)[:, None]
+    if unclicked_exempt_answers is not None:
+        is_unclicked = is_unclicked & ~unclicked_exempt_answers[safe_what]
+    step_weights = np.where(
+        is_none | is_unclicked,
+        np.float32(UNCLICKED_MULTIPLIER),
+        np.float32(1.0),
+    )
+
+    is_factory = builder_kind == _BUILDER_KIND_FACTORY
     # Apply the factory boost only to non-downweighted orders.
     factory_boost = np.where(
         is_factory[:, None] & (order_multipliers >= DEFAULT_ANSWER_MULTIPLIER),
         np.float32(FACTORY_BUILDER_MULTIPLIER),
         np.float32(1.0),
     )
-    combined = np.clip(
-        step_weights[:, None] * order_multipliers * factory_boost, bounds[0], bounds[1]
-    )
+    combined = np.clip(step_weights * order_multipliers * factory_boost, bounds[0], bounds[1])
     return np.where(valid, combined, np.float32(0.0)).astype(np.float32)
 
 
@@ -336,6 +426,8 @@ class SampleWeighter:
         self.objectives_path = objectives_path or objectives_dir()
         self.outcome_table: OutcomeTable | None = None
         self.answer_weights: np.ndarray | None = None
+        self.unclicked_exempt_answers: np.ndarray | None = None
+        self.t1_factory_answers: np.ndarray | None = None
         self.action_scale: float = 1.0
         self.combined_scale: float = 1.0
 
@@ -344,11 +436,19 @@ class SampleWeighter:
         if use_action_weights:
             unit_types_path = self.objectives_path / "unit_types.parquet"
             unit_types = load_unit_types(unit_types_path) if unit_types_path.is_file() else None
+            answers = manifest["inputs"]["answers"]
+            extractors = manifest["inputs"].get("extractors")
             self.answer_weights = answer_leverage_weights(
-                manifest["inputs"]["answers"],
+                answers,
                 unit_types,
-                extractors=manifest["inputs"].get("extractors"),
+                extractors=extractors,
             )
+            self.unclicked_exempt_answers = unclicked_exempt_answer_mask(
+                answers,
+                unit_types,
+                extractors=extractors,
+            )
+            self.t1_factory_answers = t1_factory_answer_mask(answers, unit_types)
         if train_parts and (use_outcome_weights or use_action_weights):
             self._calibrate(train_parts)
 
@@ -362,7 +462,7 @@ class SampleWeighter:
         if self.use_outcome_weights:
             needed.extend(["match_id", "player_slot"])
         if self.use_action_weights:
-            needed.extend(["clicked", "builder_kind"])
+            needed.extend(["clicked", "builder_kind", "frame"])
         return needed
 
     def _raw_weights(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -378,6 +478,9 @@ class SampleWeighter:
                 group["builder_kind"],
                 orders_what,
                 self.answer_weights,
+                frame=group.get("frame"),
+                unclicked_exempt_answers=self.unclicked_exempt_answers,
+                t1_factory_answers=self.t1_factory_answers,
             )
             weights = weights * (per_order / self.action_scale)
         if self.use_outcome_weights and self.use_action_weights:
@@ -390,11 +493,15 @@ class SampleWeighter:
             order_count = 0
             for part in parts:
                 orders_what = np.load(part / "orders_what.npy")
+                frame_path = part / "frame.npy"
                 raw = raw_action_weights(
                     np.load(part / "clicked.npy"),
                     np.load(part / "builder_kind.npy"),
                     orders_what,
                     self.answer_weights,
+                    frame=np.load(frame_path) if frame_path.is_file() else None,
+                    unclicked_exempt_answers=self.unclicked_exempt_answers,
+                    t1_factory_answers=self.t1_factory_answers,
                 )
                 action_sum += float(raw.sum(dtype=np.float64))
                 order_count += int((orders_what >= 0).sum())
