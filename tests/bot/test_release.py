@@ -8,13 +8,18 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import torch
 
-from reason8.bot import build
+from reason8 import cli
+from reason8.bot import build, provenance
 from reason8.bot import library as native
+from reason8.bot.provenance import Artifact, Provenance, Stage
 from reason8.bot.shipped_models import ShippedModels, load_shipped_models
+from tests.policy import test_pipeline
 from tools import release
 
 AI_FOLDER = "Reason8/0.1"
+PACK_COMMAND = "python -m tools.release pack --version v1.2.3"
 MODELS = ShippedModels(policy="policy_v9", army_model="none", army_general="none")
 ALL_MODELS = ShippedModels(policy="policy_v9", army_model="army_v9", army_general="general_v9")
 
@@ -92,13 +97,14 @@ def pack_release(tmp_path, models_dir, monkeypatch):
     next_order = json.loads((source / "next_order.json").read_text())
     roles = {(row["map"], row["position"]): "front" for row in next_order["metal_spots"]}
 
-    def pack(models: ShippedModels, *, test_models: bool = False, **changes) -> Path:
+    def pack(models: ShippedModels, /, *, test_models: bool = False, **changes) -> Path:
         out = tmp_path / "dist"
         archives = [
             release.pack(
                 **{
                     "version": "v1.2.3",
                     "commit": "f" * 40,
+                    "command": PACK_COMMAND,
                     "game": "Some Game test-1-abc1234",
                     "game_source": tmp_path / "game",
                     "library_dir": write_library(tmp_path / platform, platform),
@@ -118,6 +124,22 @@ def pack_release(tmp_path, models_dir, monkeypatch):
         return out
 
     return pack
+
+
+def write_records(models_dir: Path) -> None:
+    """How the policy and the general were made, as `bot promote` leaves it."""
+    for model, described in (
+        ("policy_v9.r8onnx", "policy_v9.r8onnx"),
+        ("general_v9", "general_v9/manifest.json"),
+    ):
+        exported = Artifact(name=described, sha256=sha256((models_dir / described).read_bytes()))
+        export = Stage(stage="export", command=f"reason8 export {model}", outputs=(exported,))
+        content = Provenance(stages=(export,)).to_bytes()
+        provenance.companion(models_dir / model).write_bytes(content)
+
+
+def read_provenance(archive: Path) -> Provenance:
+    return Provenance.from_bytes(read_archive(archive)["provenance.json"])
 
 
 def read_archive(path: Path) -> dict[str, bytes]:
@@ -325,6 +347,196 @@ def test_check_refuses_archives_of_different_builds(pack_release):
     (out / release.CHECKSUMS_NAME).write_text(release.archive_checksums([linux, windows]))
     with pytest.raises(SystemExit, match="differ by more than the library"):
         release.check_release(out, MODELS, test_models=False)
+
+
+def test_fetch_models_takes_the_records_that_the_bucket_has(tmp_path, models_dir):
+    write_records(models_dir)
+    files = {
+        f"models/{path.relative_to(models_dir).as_posix()}": path.read_bytes()
+        for path in models_dir.rglob("*")
+        if path.is_file()
+    }
+    fetched = release.fetch_models(FakeBucket(files), ALL_MODELS, tmp_path / "fetched")
+    records = [path for path in fetched if path.name.endswith("provenance.json")]
+    assert [path.relative_to(tmp_path / "fetched").as_posix() for path in records] == [
+        "policy_v9.provenance.json",
+        "general_v9/provenance.json",
+    ]
+    assert all(path.is_file() for path in records)
+
+
+def test_an_archive_says_how_everything_in_it_was_made(pack_release, models_dir):
+    write_records(models_dir)
+    out = pack_release(ALL_MODELS)
+    record = read_provenance(out / "Reason8-v1.2.3-windows.zip")
+    assert [(stage.part, stage.stage) for stage in record.stages] == [
+        ("policy", "export"),
+        ("army_general", "export"),
+        ("library", "library"),
+        ("release", "release"),
+    ]
+    assert record.not_recorded == ("army_model",)
+    library, packing = record.stages[2:]
+    tag, engine_commit = native.script_defaults()
+    assert library.command == (
+        f"ai/native/build.sh --platform windows <build-folder> {tag} {engine_commit}"
+    )
+    assert library.commit == packing.commit == "f" * 40
+    assert library.outputs[0] == Artifact(name="SkirmishAI.dll", sha256=sha256(b"windows library"))
+    assert packing.command == PACK_COMMAND
+
+    notes = release.release_notes(release.check_release(out, ALL_MODELS, test_models=False))
+    _, made = notes.split("<details><summary>Build and training commands</summary>")
+    assert made.count("reason8 export policy_v9.r8onnx") == 1
+    assert made.count(PACK_COMMAND) == 1
+    assert "--platform linux" in made
+    assert "--platform windows" in made
+    assert "#### Army model\n\nnot recorded (legacy model)" in made
+    assert made.rstrip().endswith("</details>")
+
+
+def test_models_without_a_record_are_released(pack_release):
+    out = pack_release(MODELS)
+    notes = release.release_notes(release.check_release(out, MODELS, test_models=False))
+    assert "#### Policy\n\nnot recorded (legacy model)" in notes
+    assert "Army general\n" not in notes
+
+
+@pytest.mark.parametrize(
+    ("record", "problem"),
+    [
+        (b"{}", "not a reason8.provenance/1 record"),
+        (Provenance(stages=(Stage(stage="export"),)).to_bytes(), "it is not of this policy"),
+        (
+            b'{"format": "reason8.provenance/1", "stages": '
+            b'[{"stage": "export", "command": "reason8 policy export /home/alice/v9.pt"}]}',
+            r"stages\[0\].command holds a local filesystem path",
+        ),
+    ],
+)
+def test_a_wrong_record_is_not_packed_or_quoted(pack_release, models_dir, record, problem):
+    (models_dir / "policy_v9.provenance.json").write_bytes(record)
+    with pytest.raises(SystemExit, match=problem) as refusal:
+        pack_release(MODELS)
+    assert "alice" not in str(refusal.value)
+
+
+def without_stages(record: Provenance, part: str) -> Provenance:
+    return replace(record, stages=tuple(stage for stage in record.stages if stage.part != part))
+
+
+def with_policy_of(record: Provenance, sha256: str) -> Provenance:
+    policy, *others = record.stages
+    policy = replace(policy, outputs=(Artifact(name="policy", sha256=sha256),))
+    return replace(record, stages=(policy, *others))
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (lambda record: None, "is missing or empty"),
+        (lambda record: b"{}", "is not valid"),
+        (
+            lambda record: record.to_bytes().replace(b"reason8 export", b"/home/alice/export"),
+            "holds a local filesystem path",
+        ),
+        (lambda record: without_stages(record, "policy"), "does not say how the policy was made"),
+        (lambda record: with_policy_of(record, "0" * 64), "is of another policy"),
+        (lambda record: without_stages(record, "library"), "is of another library"),
+        (lambda record: without_stages(record, "release"), "is of another release"),
+    ],
+)
+def test_check_finds_a_wrong_provenance(pack_release, models_dir, change, problem):
+    write_records(models_dir)
+    archive = pack_release(MODELS) / "Reason8-v1.2.3-linux.zip"
+    changed = change(read_provenance(archive))
+    content = changed.to_bytes() if isinstance(changed, Provenance) else changed
+    rewrite(archive, {"provenance.json": content})
+    with pytest.raises(SystemExit, match=problem):
+        release.check_archive(archive, MODELS, test_models=False)
+
+
+def test_check_refuses_archives_whose_models_were_made_differently(pack_release, models_dir):
+    write_records(models_dir)
+    out = pack_release(MODELS)
+    linux, windows = sorted(out.glob("*.zip"))
+    content = read_provenance(windows).to_bytes()
+    rewrite(windows, {"provenance.json": content.replace(b"reason8 export", b"another command")})
+    (out / release.CHECKSUMS_NAME).write_text(release.archive_checksums([linux, windows]))
+    with pytest.raises(SystemExit, match="made differently"):
+        release.check_release(out, MODELS, test_models=False)
+
+
+class ExportsThePolicy(test_pipeline.Steps):
+    """A retraining whose files `bot promote` and a release accept."""
+
+    def __call__(self, command):
+        code = super().__call__(command)
+        args = cli.make_parser().parse_args(command)
+        header_length = int.from_bytes(POLICY[8:12], "little")
+        header = json.loads(POLICY[12 : 12 + header_length])
+        match args.action:
+            case "train":
+                training = {"trained_at": header.get("training", {}).get("trained_at")}
+                torch.save(
+                    {"name": header["name"], "training": training}, args.out / f"{args.name}.pt"
+                )
+            case "export":
+                args.out.write_bytes(POLICY)
+            case "vectors":
+                args.out.write_text(json.dumps({"decisions": [{}]}))
+        return code
+
+
+def test_every_command_from_the_samples_to_the_release_is_published(
+    pack_release, tmp_path, monkeypatch
+):
+    data = test_pipeline.write_data(tmp_path / "data", monkeypatch)
+    steps = ExportsThePolicy()
+    assert test_pipeline.retrain(data, "--rebuild-samples", steps=steps)[0] == 0
+
+    report = tmp_path / "scoreboard.json"
+    scoreboard = ["reason8", "eval", "scoreboard", str(data / "eval" / "v9"), f"--json={report}"]
+    overall = {"wins": 30, "losses": 10, "draws": 8, "wilson95": [0.48, 0.75]}
+    scores = {
+        "command": provenance.sanitize_command(scoreboard),
+        "code": provenance.code_version(),
+        "candidate": {
+            "sha256": {"policy": sha256(POLICY)},
+            "opponent": "BARb",
+            "seeds": [111],
+            "checks": {"games": 48, "passed": 48},
+            "results": {"Overall": overall},
+        },
+    }
+    report.write_text(json.dumps(scores))
+    candidate = data / "run" / "candidate.r8onnx"
+    promotion = ["bot", "promote", f"--policy={candidate}", "--name=policy_v9"]
+    assert cli.main([*promotion, f"--benchmark={report}"]) == 0
+
+    bucket = FakeBucket(
+        {
+            path.relative_to(data).as_posix(): path.read_bytes()
+            for path in (data / "models").rglob("policy_v9*")
+        }
+    )
+    fetched = tmp_path / "fetched"
+    release.fetch_models(bucket, MODELS, fetched)
+    out = pack_release(MODELS, models=release.shipped_model_paths(MODELS, fetched))
+    notes = release.release_notes(release.check_release(out, MODELS, test_models=False))
+
+    expected = [*test_pipeline.STEPS, "benchmark", "library", "release"]
+    for archive in out.glob("*.zip"):
+        content = read_archive(archive)["provenance.json"]
+        assert str(tmp_path).encode() not in content
+        record = Provenance.from_bytes(content)
+        assert [stage.stage for stage in record.stages] == expected
+        assert all(stage.command and stage.command in notes for stage in record.stages)
+        assert all(stage.commit for stage in record.stages)
+    assert "reason8 policy train --samples=$DATA_DIR/cache/" in notes
+    assert "reason8 eval scoreboard $DATA_DIR/eval/v9 --json=<scoreboard.json>" in notes
+    assert "30-10-8 (W-L-D) in 48 games against BARb" in notes
+    assert str(tmp_path) not in notes
 
 
 def test_release_notes_name_the_engine_the_models_and_every_hash(pack_release):
