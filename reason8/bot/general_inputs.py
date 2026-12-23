@@ -37,6 +37,16 @@ remembered or not at all. A remembered unit last seen on radar only also stands 
 each side's radar error puts it, so it can fall in another cell without either side
 being wrong.
 
+In three cases the library knows what the export cannot tell, or tells otherwise, and
+the queries take the library's side, so that the rest is compared in full:
+
+- a building once seen and last on radar stands where it was built, not where radar's
+  error puts it (``sql/general_library_memory.sql``);
+- a dead building the queries have forgotten counts for them while the library remembers
+  it (same file): `memory_errors` fails a library that keeps too many;
+- a unit killed by a shot whose shooter died first is lost to the enemy
+  (`name_unseen_shooters`).
+
 The library also logs each threat of the team's news it reads (``general_threat``): the
 size it measured then and the enemy units that made it, the threat's size when it opens
 and a later look when its first event moved earlier. `threat_openings` gives
@@ -63,6 +73,7 @@ from reason8.analysis import army as analysis
 from reason8.analysis.unit_classes import ARMY, SCOUT
 from reason8.army import general
 from reason8.army import general_data as training
+from reason8.army.own_games import chains
 from reason8.bot.events import Event
 from reason8.context import army as context_army
 from reason8.context import entities, views_sql
@@ -248,6 +259,13 @@ KIND_LIMITS = {
 #: The kinds whose share is of the team-moments in which either side has one of their
 #: channels lit, not of all compared.
 LIT_KINDS = frozenset({"big threats"})
+#: The share of the moments since the queries forgot a dead building at which the library
+#: may still remember it, on average over the buildings, and the fewest buildings that
+#: can fail a game (`memory_errors`). In 96 saved full games the share was 5% at the median
+#: and up to 34% with three buildings or more kept; two of only four gave 50%. A library
+#: that never forgot would give 100%.
+FORGET_LIMIT = 0.60
+FORGET_BUILDINGS = 3
 #: The channels `reason8.army.general.pack` writes as logarithms of metal and of counts.
 LOG_SCALES = {
     **dict.fromkeys(general.LOG_METAL_CHANNELS, 100),
@@ -270,6 +288,10 @@ MOMENT_FILES = 6
 LIVE_MOMENTS = Path(__file__).parent / "sql" / "general_live_moments.sql"
 #: The cells the library can count each unit in, after the training's queries.
 EDGE_CELLS = Path(__file__).parent / "sql" / "general_edge_cells.sql"
+#: The remembered buildings as the library has them, before what the team knew is counted.
+LIBRARY_MEMORY = Path(__file__).parent / "sql" / "general_library_memory.sql"
+#: The query of `training.KNOWLEDGE_FILES` that counts what the team knew.
+KNOWLEDGE_CELLS = "08_knowledge.sql"
 
 
 def compare_game(
@@ -315,7 +337,9 @@ def compare_game(
     game = GameTables(state, data, map_name, bundle_kinds(bundle) if bundle else None)
     read = bundle_channels(bundle) if bundle else list(general.CHANNELS)
     with TemporaryDirectory() as temporary:
-        built = game.run(Path(temporary), decisions, pings, unclamped)
+        built = game.run(
+            Path(temporary), decisions, pings, unclamped, structures=remembered_structures(logged)
+        )
     cells = (
         int(game.teams["map_x"][0]) // training.CELL,
         int(game.teams["map_z"][0]) // training.CELL,
@@ -332,6 +356,10 @@ def compare_game(
                 edges=built["edges"],
             ),
             "units": compare_units(logged[team], built["units"], built["frames"], team, cells),
+            "forgotten": forgotten_structures(built["forgotten"], team),
+            "unseen_shooters": None
+            if game.unseen_shooters is None
+            else game.unseen_shooters.get(team, 0),
         }
         for team in logged
     }
@@ -392,6 +420,77 @@ def middle_reaches(content_dir: Path, game: str) -> pl.DataFrame:
         ],
         schema=REACH_SCHEMA,
     )
+
+
+def explosion_weapons(game_data: Path, game: str) -> set[int] | None:
+    """The weapon numbers of units' death and self-destruct explosions in `game`, or None
+    without its weapon table (`chains.read_weapons`)."""
+    try:
+        owners = chains.read_weapons(game_data, game, {}).owners
+    except FileNotFoundError:
+        return None
+    return set(
+        owners.filter(pl.col("role").is_in([chains.EXPLOSION, chains.SELF_DESTRUCT]))["weapon_def"]
+    )
+
+
+def name_unseen_shooters(
+    events: pl.DataFrame, ally_teams: Mapping[int, int], explosions: set[int] | None
+) -> tuple[pl.DataFrame, dict[int, int] | None]:
+    """`events` with the units a shot killed after its shooter died, whose destroyer the
+    export cannot name, given to an enemy team, as the library counts them
+    (``LostToTheEnemy`` of ``ai/native/ArmyState.h``), and how many each team has. The
+    unnamed weapon is an enemy's unless it is one of `explosions`. Without those, nothing
+    tells a shot from a chain of the team's own exploding buildings: every event stays as
+    the export has it, and the counts are None."""
+    if explosions is None:
+        return events, None
+    enemy_of = {
+        team: next((other for other in sorted(ally_teams) if ally_teams[other] != ally), -1)
+        for team, ally in ally_teams.items()
+    }
+    unnamed = (
+        (pl.col("kind") == "destroyed")
+        & (pl.col("by_team") < 0)
+        & (pl.col("weapon_def") >= 0)
+        & ~pl.col("weapon_def").is_in(sorted(explosions))
+        & ~pl.col("reclaimed").fill_null(False)
+    ).fill_null(False)
+    counts = events.filter(unnamed).group_by("team").len().iter_rows()
+    enemy = pl.col("team").replace_strict(enemy_of, default=-1, return_dtype=pl.Int16)
+    named = events.with_columns(
+        pl.when(unnamed).then(enemy).otherwise(pl.col("by_team")).alias("by_team")
+    )
+    return named, {int(team): count for team, count in counts}
+
+
+def remembered_structures(logged: Mapping[int, Sequence[Event]]) -> pl.DataFrame:
+    """The buildings the library remembers at each logged moment, by team and frame."""
+    rows = [
+        (team, int(event.moment), unit)
+        for team, events in logged.items()
+        for event in events
+        for unit, _x, _z, _age, moves, *_ in event.remembered or []
+        if not moves
+    ]
+    schema = {"team": pl.Int32, "frame": pl.Int32, "unit_id": pl.Int32}
+    return pl.DataFrame(rows, schema=schema, orient="row").unique(maintain_order=True)
+
+
+def forgotten_structures(forgotten: pl.DataFrame, team: int) -> dict[str, Any]:
+    """The dead buildings the queries have forgotten (``buildings``), and of those the
+    library still remembered at a later moment, by unit id, the share of the moments since
+    at which it did (``kept``)."""
+    shares = (
+        forgotten.filter(pl.col("team") == team)
+        .group_by("unit_id")
+        .agg(pl.col("kept").mean())
+        .sort("unit_id")
+    )
+    return {
+        "buildings": shares.height,
+        "kept": {unit: round(share, 4) for unit, share in shares.iter_rows() if share},
+    }
 
 
 def live_settings(span: int) -> dict:
@@ -478,6 +577,8 @@ class GameTables:
         }
         class_of = {name: kind for name, (kind, *_) in unit_class.items()}
         ally = {int(row["team"]): int(row["ally_team"]) for row in teams}
+        explosions = explosion_weapons(data / "bar", str(rows["game"][0]))
+        events, self.unseen_shooters = name_unseen_shooters(found["events"], ally, explosions)
         map_spots = self.spots.filter(pl.col("map") == map_name).select("spot", "x", "z", "metal")
         analysed = analysis.Game(
             self.timelines,
@@ -488,9 +589,7 @@ class GameTables:
             map_spots,
             state=found,
         )
-        hurt = analysis.hurt_events(
-            analysed, found["hits"], found["events"], found["damage"], self.span
-        )
+        hurt = analysis.hurt_events(analysed, found["hits"], events, found["damage"], self.span)
         threat_events = analysis.threat_events(
             analysed,
             hurt,
@@ -517,10 +616,14 @@ class GameTables:
         decisions: Mapping[int, Sequence[Event]],
         pings: list[dict],
         unclamped: set[int],
+        *,
+        structures: pl.DataFrame | None = None,
     ) -> dict[str, Any]:
         """The queries' moments (``queried``), the inputs at the library's moments
-        (``inputs``, by team and frame of ``frames``) and what of them the library can
-        count in another cell (``edges``, `EDGE_SCHEMA`)."""
+        (``inputs``, by team and frame of ``frames``), what of them the library can
+        count in another cell (``edges``, `EDGE_SCHEMA`) and the dead buildings the
+        queries forgot (``forgotten``), with whether the library, which remembers
+        `structures` (`remembered_structures`), kept them."""
         files = {
             **{
                 f"{name}_file": self.timelines[name]
@@ -586,6 +689,11 @@ class GameTables:
             views_sql.table_of(connection, "middle_reach", self.middle_reaches)
             views_sql.table_of(connection, "pings", pings_frame(pings))
             views_sql.table_of(connection, "live_moments", live)
+            views_sql.table_of(
+                connection,
+                "live_structures",
+                remembered_structures({}) if structures is None else structures,
+            )
             for name, value in variables.items():
                 connection.execute(f"set variable {name} = ?", [value])
             training.load_sight_entries(connection, self.visibility)
@@ -608,7 +716,14 @@ class GameTables:
                 resources=self.resources,
                 submerged=self.submerged,
             )
-            training.run_files(connection, [*training.KNOWLEDGE_FILES, EDGE_CELLS])
+            for file in training.KNOWLEDGE_FILES:
+                if file == KNOWLEDGE_CELLS:
+                    training.run_files(connection, [LIBRARY_MEMORY])
+                training.run_files(connection, [file])
+            training.run_files(connection, [EDGE_CELLS])
+            forgotten = read(
+                connection, "select team, frame, unit_id, kept from forgotten_structures"
+            )
             units = {
                 "enemies": read(
                     connection,
@@ -638,6 +753,7 @@ class GameTables:
                     "frames": moments.select("team", "frame"),
                     "units": units,
                     "edges": pl.DataFrame(schema=EDGE_SCHEMA),
+                    "forgotten": forgotten,
                 }
             directory = temporary / "game"
             directory.mkdir()
@@ -668,6 +784,7 @@ class GameTables:
             "frames": frames,
             "units": units,
             "edges": packed_edges(edge_cells, packed.moments, columns, rows),
+            "forgotten": forgotten,
         }
 
 
@@ -1206,6 +1323,47 @@ def kind_notes(inputs_by_team: Mapping[int, dict]) -> list[str]:
         "team-moments"
         for kind in [*ACCEPTED_KINDS, EDGE_KIND]
     ]
+
+
+def memory_errors(reports: Mapping[int, dict]) -> list[str]:
+    """Whether the library remembers the dead buildings the queries have forgotten for more
+    than `FORGET_LIMIT` of the moments since, on average over the buildings of
+    `compare_game`'s teams, so that one it never forgets weighs no more than another. A
+    corner of its ground the team never sees again keeps a building for the rest of the
+    game, so fewer than `FORGET_BUILDINGS` are no error."""
+    buildings, kept = _kept_buildings(reports)
+    if len({unit for unit, _ in kept}) < FORGET_BUILDINGS:
+        return []
+    share = sum(share for _, share in kept) / buildings
+    if share <= FORGET_LIMIT:
+        return []
+    return [
+        f"general inputs, dead buildings: the library remembers the {buildings} the queries "
+        f"forgot for {share:.0%} of the moments since, more than {FORGET_LIMIT:.0%}"
+    ]
+
+
+def memory_notes(reports: Mapping[int, dict]) -> list[str]:
+    """What the queries took from the library's side (module docs), so that a count that
+    grows is seen."""
+    buildings, kept = _kept_buildings(reports)
+    shot = [report["unseen_shooters"] for report in reports.values()]
+    return [
+        f"general inputs, dead buildings: the library forgets {len(kept)} of {buildings} later "
+        "than the queries, counted per team",
+        "general inputs, units shot by an enemy that died first: not counted as lost, without "
+        "the game's weapon table (tools/own_games_weapons.py)"
+        if None in shot
+        else f"general inputs, units shot by an enemy that died first: {sum(shot)} counted as lost",
+    ]
+
+
+def _kept_buildings(reports: Mapping[int, dict]) -> tuple[int, list[tuple[int, float]]]:
+    found = [report["forgotten"] for report in reports.values()]
+    return (
+        sum(forgotten["buildings"] for forgotten in found),
+        [kept for forgotten in found for kept in forgotten["kept"].items()],
+    )
 
 
 def beyond_tolerance(channels_differ: Mapping[str, dict], compared: int) -> list[str]:

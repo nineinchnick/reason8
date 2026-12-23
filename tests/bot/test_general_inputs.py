@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 from reason8.army import general
+from reason8.army.own_games import chains
 from reason8.bot import events, general_inputs
 from reason8.context import entities
 from reason8.headless import tables
@@ -437,6 +438,222 @@ def test_a_building_can_count_in_the_cells_its_middle_can_fall_in(
         base = x // 1024
         assert edges.filter(pl.col("cell") == base)["leaving"].to_list() == [470.0]
         assert edges.filter(pl.col("cell") != base)["entering"].to_list() == [470.0]
+
+
+HALFWAY = 30 * general.SECOND
+
+
+def coverage_with_square(frame: int, x: int, z: int) -> dict:
+    """A sample of the first side's sight with only the 256-unit square of a place seen."""
+    columns = 2048 // 256
+    bits = ["0"] * (columns * columns)
+    bits[z // 256 * columns + x // 256] = "1"
+    grid = f"{int(''.join(bits), 2):0{len(bits) // 4}x}"
+    sample = {"match_id": 0, "ally_team": 0, "frame": frame, "cell": 256, "columns": columns}
+    return sample | {"los": grid, "radar": grid}
+
+
+def tower_grid(
+    tmp_path,
+    library_remembers: list[int],
+    *,
+    destroyed: bool = True,
+    looked_at: bool = True,
+) -> tuple[dict, np.ndarray]:
+    """The queries' run and grid at the end of a game in which team 3 lost sight of the
+    enemy tower 100, which then may be destroyed and its place seen again."""
+    span = 60 * general.SECOND
+    game = counted_game(span, [(1, 3, "tank", 200, 200), (100, 4, "tower", 1500, 200)], {})
+    if destroyed:
+        game.timelines["units"] = game.timelines["units"].with_columns(
+            until_frame=pl.when(pl.col("unit_id") == 100)
+            .then(HALFWAY + 60)
+            .otherwise("until_frame")
+        )
+    place = (1500, 200) if looked_at else (100, 1900)
+    game.timelines["coverage"] = pl.DataFrame(
+        [coverage_with_square(HALFWAY + 300, *place)], schema=entities.COVERAGE_SCHEMA
+    )
+    logged = logged_units(span, [], [[unit, 1500, 200, 900, 0, 0, 1] for unit in library_remembers])
+    built = general_inputs.GameTables.run(
+        game,
+        tmp_path,
+        {3: [decision(span, True, [])]},
+        [],
+        {3},
+        structures=general_inputs.remembered_structures({3: [logged]}),
+    )
+    grid = general_inputs.in_units(built["inputs"][0].reshape(len(general.CHANNELS), general.CELLS))
+    return built, grid
+
+
+@pytest.mark.parametrize(
+    ("library_remembers", "metal"),
+    [
+        pytest.param([100], 90, id="the library still remembers it"),
+        pytest.param([], 0, id="the library forgot it too"),
+        pytest.param([555], 0, id="the library remembers a building that never was"),
+    ],
+)
+def test_a_dead_building_counts_for_the_queries_only_while_the_library_remembers_it(
+    tmp_path, flat_ground, library_remembers, metal
+):
+    built, grid = tower_grid(tmp_path, library_remembers)
+
+    towers = grid[general.CHANNELS.index("enemy_remembered_buildings_towers")]
+    assert towers.sum() == pytest.approx(metal, abs=1)
+    assert bool(grid[general.CHANNELS.index("enemy_tower_reach")].any()) is bool(metal)
+    assert general_inputs.forgotten_structures(built["forgotten"], 3) == {
+        "buildings": 1,
+        "kept": {100: 1.0} if metal else {},
+    }
+
+
+@pytest.mark.parametrize(
+    ("destroyed", "looked_at"),
+    [
+        pytest.param(False, True, id="it still stands"),
+        pytest.param(True, False, id="its place was not seen again"),
+    ],
+)
+def test_a_building_the_library_forgets_too_early_stays_with_the_queries(
+    tmp_path, flat_ground, destroyed, looked_at
+):
+    built, grid = tower_grid(tmp_path, [], destroyed=destroyed, looked_at=looked_at)
+
+    towers = grid[general.CHANNELS.index("enemy_remembered_buildings_towers")]
+    assert towers.sum() == pytest.approx(90, abs=1)
+    assert built["forgotten"].is_empty()
+
+
+@pytest.mark.parametrize(
+    ("once_in_sight", "typed"),
+    [pytest.param(True, True, id="seen before"), pytest.param(False, False, id="never seen")],
+)
+def test_radar_moves_only_a_building_the_team_never_saw(
+    tmp_path, flat_ground, once_in_sight, typed
+):
+    span = 60 * general.SECOND
+    game = counted_game(span, [(1, 3, "tank", 200, 200), (100, 4, "tower", 1500, 200)], {})
+    contacts = [("los", 0, 300)] * once_in_sight + [("radar", 600, 900)]
+    game.timelines["sight"] = pl.DataFrame(
+        [
+            {"match_id": 0, "unit_id": 100, "ally_team": 0, "sense": sense}
+            | {"from_frame": start, "until_frame": end}
+            for sense, start, end in contacts
+        ],
+        schema=game.timelines["sight"].schema,
+    )
+
+    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [], {3})
+
+    (remembered,) = built["units"]["remembered"].to_dicts()
+    assert remembered["typed"] is typed
+    assert ((remembered["x"], remembered["z"]) == (1500, 200)) is once_in_sight
+
+
+def test_each_building_weighs_by_the_share_of_the_moments_it_was_kept():
+    forgotten = pl.DataFrame(
+        [(3, 300, 7, True), (3, 600, 7, True), (3, 600, 8, True), (3, 900, 8, False)]
+        + [(3, 900, 9, False), (4, 900, 7, True)],
+        schema=["team", "frame", "unit_id", "kept"],
+        orient="row",
+    )
+    assert general_inputs.forgotten_structures(forgotten, 3) == {
+        "buildings": 3,
+        "kept": {7: 1.0, 8: 0.5},
+    }
+
+
+def forgotten_report(buildings: int, kept: dict[int, float], shot: int | None = 0) -> dict:
+    return {"forgotten": {"buildings": buildings, "kept": kept}, "unseen_shooters": shot}
+
+
+@pytest.mark.parametrize(
+    ("reports", "fails"),
+    [
+        pytest.param({3: (0, {}), 4: (0, {})}, False, id="no dead building"),
+        pytest.param({3: (1, {7: 1.0}), 4: (1, {7: 1.0})}, False, id="one building for all teams"),
+        pytest.param({3: (2, {7: 1.0, 8: 1.0})}, False, id="two buildings, never forgotten"),
+        pytest.param({3: (9, {6: 1.0, 7: 1.0, 8: 1.0})}, False, id="three of many"),
+        pytest.param({3: (9, dict.fromkeys(range(9), 0.2))}, False, id="all a little late"),
+        pytest.param({3: (9, dict.fromkeys(range(9), 0.8))}, True, id="all very late"),
+        pytest.param({3: (9, dict.fromkeys(range(9), 1.0))}, True, id="none ever forgotten"),
+        pytest.param({3: (2, {6: 1.0, 7: 1.0}), 4: (1, {8: 1.0})}, True, id="three over two teams"),
+    ],
+)
+def test_a_library_that_keeps_many_dead_buildings_fails(reports, fails):
+    found = {team: forgotten_report(*report) for team, report in reports.items()}
+    assert bool(general_inputs.memory_errors(found)) is fails
+
+
+def test_the_notes_count_what_the_queries_took_from_the_library():
+    reports = {3: forgotten_report(6, {7: 0.1}, 2), 4: forgotten_report(4, {7: 1.0, 8: 0.2}, 1)}
+    assert general_inputs.memory_notes(reports) == [
+        "general inputs, dead buildings: the library forgets 3 of 10 later than the queries, "
+        "counted per team",
+        "general inputs, units shot by an enemy that died first: 3 counted as lost",
+    ]
+    without_table = general_inputs.memory_notes({3: forgotten_report(0, {}, None)})
+    assert "tools/own_games_weapons.py" in without_table[1]
+
+
+SHOT, EXPLOSION, CRASH = 218, 857, -8
+
+
+def destroyed_unit(
+    unit: int, weapon: int | None, by_team: int = -1, *, reclaimed: bool = False
+) -> dict:
+    return {"kind": "destroyed", "unit_id": unit, "team": 3, "by_team": by_team} | {
+        "weapon_def": weapon,
+        "reclaimed": reclaimed,
+    }
+
+
+def test_only_a_shot_without_a_shooter_is_given_to_the_enemy():
+    events_schema = {
+        "kind": pl.String,
+        "unit_id": pl.Int32,
+        "team": pl.Int16,
+        "by_team": pl.Int16,
+        "weapon_def": pl.Int32,
+        "reclaimed": pl.Boolean,
+    }
+    found = pl.DataFrame(
+        [
+            destroyed_unit(1, SHOT),
+            destroyed_unit(2, EXPLOSION),
+            destroyed_unit(3, CRASH),
+            destroyed_unit(4, SHOT, reclaimed=True),
+            destroyed_unit(5, SHOT, by_team=5),
+            destroyed_unit(6, None),
+            destroyed_unit(7, SHOT) | {"kind": "created"},
+        ],
+        schema=events_schema,
+    )
+    allies = {3: 0, 5: 0, 4: 1}
+
+    named, counts = general_inputs.name_unseen_shooters(found, allies, {EXPLOSION})
+
+    assert named["by_team"].to_list() == [4, -1, -1, -1, 5, -1, -1]
+    assert counts == {3: 1}
+    unknown, uncounted = general_inputs.name_unseen_shooters(found, allies, None)
+    assert unknown.equals(found)
+    assert uncounted is None
+
+
+def test_the_explosions_come_from_the_games_weapon_table(tmp_path):
+    folder = chains.weapon_folder(tmp_path, "Game 1")
+    folder.mkdir(parents=True)
+    (folder / chains.NAMES_FILE).write_text(
+        "weapon_def\tname\tarea_of_effect\n218\trocket\t64\n857\tboom\t90\n900\tselfd\t90\n"
+    )
+    (folder / chains.UNIT_WEAPONS_FILE).write_text(
+        "unit_def\trole\tweapon\ntank\tshot\trocket\ntank\texplosion\tboom\n"
+        "tank\tself_destruct\tselfd\n"
+    )
+    assert general_inputs.explosion_weapons(tmp_path, "Game 1") == {857, 900}
+    assert general_inputs.explosion_weapons(tmp_path, "Game 2") is None
 
 
 def test_how_far_a_middle_lies_from_its_base_counts_height_only_for_units_that_tilt(monkeypatch):

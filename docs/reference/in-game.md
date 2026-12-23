@@ -1442,6 +1442,27 @@ when they differ in more than 20% of the game's team-moments, its allies' in
 more than 65%. The notes count the moments each accepted kind of difference
 differs in.
 
+In three cases the library knows what the export cannot tell. The check then
+gives the queries what the library knows and compares the rest in full:
+
+- **A building last seen on radar.** Once the team has seen a building, the
+  engine shows it where it stands. The training's queries add radar's error to
+  its place, up to about 70 map units.
+- **A dead building.** The queries forget it when the middle of its map square
+  is in sight, the library when all the ground it stood on is. It counts for
+  both until the library forgets it. The check fails when the library still
+  remembers such buildings for more than 60% of the moments since, on average
+  over the buildings, and keeps at least three. A library that only forgets
+  somewhat late passes.
+- **A unit shot by an enemy that died first.** The export names no destroyer.
+  The check counts the unit as lost to the enemy, as the library does, unless
+  the weapon is a building's or unit's own explosion. It reads that from the
+  game version's weapon table (`tools/own_games_weapons.py`). Without the
+  table it leaves the unit out, says so in its notes and can fail a team that
+  lost nothing else.
+
+The notes count the last two. The training still reads the export's side.
+
 The big threats (`event_big`, 2,000 metal and more) reach every teammate, and
 the library sizes one as it opens while the queries use what came later. They
 fail when they differ in more than 75% of the team-moments in which either
@@ -1478,7 +1499,7 @@ unit only after an enemy hurt it in the 30 seconds before.
 Two cases still differ. The export can name an enemy whose own death explosion
 hurt the team, where the library is told of no attacker. A shell whose shooter
 died before it landed has no destroyer in the export, but counts as an unseen
-enemy's in the library.
+enemy's in the library, and in [the check](#checking-its-inputs).
 
 BAR makes some units neutral that the team still sees: a nanoframe until 5% of
 its build, an aircraft while its plant builds it, a crashing aircraft and
