@@ -1,0 +1,719 @@
+"""Validate, install, ship, and optionally sync a candidate model for the bot.
+
+Usage::
+
+    uv run reason8 bot promote --policy candidate.r8onnx --name neural_policy_v5 --ship
+    uv run reason8 bot promote --army-general ./exported_general --name army_general_v5 \\
+        --ship --sync-dry-run
+    uv run reason8 bot promote --army-model ./army_v7.r8army --allow-no-vectors
+
+Checks format headers, manifest SHA-256 digests, test vectors, and local filesystem path
+hygiene before atomically installing the candidate under ``$REASON8_DATA_DIR/models/``.
+Refuses to overwrite an existing released name unless ``--overwrite`` is passed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import struct
+import sys
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from reason8.bot import shipped_models
+from reason8.paths import data_dir
+
+ARMY_GENERAL_FORMAT = "reason8.army-general/3"
+ARMY_GENERAL_MANIFEST = "manifest.json"
+ARMY_GENERAL_VECTORS = "vectors"
+
+POLICY_KIND = "policy"
+ARMY_MODEL_KIND = "army_model"
+ARMY_GENERAL_KIND = "army_general"
+
+POLICY_MAGIC = b"R8ONNX01"
+POLICY_FORMAT = "reason8.neural-policy-onnx/1"
+POLICY_SUBGRAPHS = frozenset({"encode", "order", "heads", "cell"})
+
+ARMY_MODEL_MAGIC = b"R8ARMYMD"
+ARMY_MODEL_FORMAT = "reason8.army-model/2"
+
+ARMY_GENERAL_REQUIRED = ("general", "unit_classes", "maps")
+RETREAT_KEYS = ("trees", "units")
+SHA256_LENGTH = 64
+LOCAL_PATH_PATTERN = re.compile(rb"/home/|/Users/|[A-Za-z]:\\+Users\\")
+SYNC_MODELS_COMMAND = "uv run reason8 sync push models"
+
+
+@dataclass(frozen=True, kw_only=True)
+class CandidateCheck:
+    """Validated metadata and files of a candidate ready for installation."""
+
+    kind: str
+    format: str
+    source: Path
+    files: dict[str, tuple[int, str]]
+    vectors: Path | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class PromoteResult:
+    """Outcome of promoting a candidate model."""
+
+    kind: str
+    name: str
+    format: str
+    source: Path
+    destination: Path
+    action: str
+    files: dict[str, tuple[int, str]]
+    vectors: Path | None
+    shipped: bool
+    toml_diff: str
+    sync_mode: str | None
+    sync_summary: dict[str, Any] | None
+    sync_command: str
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    candidate = parser.add_mutually_exclusive_group(required=True)
+    candidate.add_argument("--policy", type=Path, help="candidate .r8onnx policy file")
+    candidate.add_argument("--army-model", type=Path, help="candidate .r8army army model file")
+    candidate.add_argument(
+        "--army-general", type=Path, help="candidate army general export directory"
+    )
+    parser.add_argument(
+        "--name",
+        default=None,
+        help="model name under $REASON8_DATA_DIR/models/ without file suffix "
+        "(default: stem of the file or name of the folder)",
+    )
+    parser.add_argument(
+        "--vectors",
+        type=Path,
+        default=None,
+        help="explicit test vectors JSON for --policy or --army-model",
+    )
+    parser.add_argument(
+        "--allow-no-vectors",
+        action="store_true",
+        help="allow promoting a candidate without companion test vectors",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="allow replacing an existing released model under $REASON8_DATA_DIR/models/",
+    )
+    parser.add_argument(
+        "--ship",
+        action="store_true",
+        help="update reason8/bot/shipped_models.toml to select the promoted model",
+    )
+    sync_group = parser.add_mutually_exclusive_group()
+    sync_group.add_argument(
+        "--sync-dry-run",
+        action="store_true",
+        help="preview `reason8 sync push models` against the configured S3 bucket",
+    )
+    sync_group.add_argument(
+        "--sync",
+        action="store_true",
+        help="run `reason8 sync push models` against the configured S3 bucket",
+    )
+    parser.add_argument(
+        "--s3-uri",
+        metavar="URI",
+        default=None,
+        help="shared data in S3, e.g. s3://bucket/prefix (default: $REASON8_S3_URI)",
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    kind, source = _selected_candidate(args)
+    sync_mode = "sync" if args.sync else ("dry-run" if args.sync_dry_run else None)
+    try:
+        result = promote(
+            kind=kind,
+            source=source,
+            name=args.name,
+            vectors=args.vectors,
+            allow_no_vectors=args.allow_no_vectors,
+            overwrite=args.overwrite,
+            ship=args.ship,
+            sync_mode=sync_mode,
+            s3_uri=args.s3_uri,
+        )
+    except (FileExistsError, FileNotFoundError, ValueError) as error:
+        raise SystemExit(str(error)) from error
+    print(format_result(result))
+    return 0
+
+
+def promote(
+    *,
+    kind: str,
+    source: Path,
+    name: str | None = None,
+    vectors: Path | None = None,
+    allow_no_vectors: bool = False,
+    overwrite: bool = False,
+    ship: bool = False,
+    sync_mode: str | None = None,
+    s3_uri: str | None = None,
+    models_root: Path | None = None,
+    manifest_path: Path | None = None,
+) -> PromoteResult:
+    """Validate, atomically install, optionally ship, and optionally sync a model."""
+    if sync_mode not in (None, "dry-run", "sync"):
+        raise ValueError(f"unsupported sync_mode {sync_mode!r}")
+    resolved_source = source.resolve()
+    target_name = _resolve_name(kind, resolved_source, name)
+    checked = validate_candidate(
+        kind=kind,
+        source=resolved_source,
+        vectors=vectors,
+        allow_no_vectors=allow_no_vectors,
+    )
+
+    destination_root = (data_dir() / "models") if models_root is None else models_root
+    destination = _destination_path(destination_root, kind, target_name)
+    action = _install_candidate(checked, destination, overwrite=overwrite)
+    installed_files = (
+        checked.files
+        if kind == ARMY_GENERAL_KIND
+        else {destination.name: next(iter(checked.files.values()))}
+    )
+
+    toml_diff = ""
+    if ship:
+        toml_diff = _update_shipped_manifest(kind, target_name, manifest_path=manifest_path)
+
+    sync_summary: dict[str, Any] | None = None
+    if sync_mode is not None:
+        sync_summary = _run_models_sync(
+            dry_run=sync_mode == "dry-run",
+            s3_uri=s3_uri,
+            data_directory=destination_root.parent if models_root is not None else data_dir(),
+        )
+
+    return PromoteResult(
+        kind=kind,
+        name=target_name,
+        format=checked.format,
+        source=resolved_source,
+        destination=destination,
+        action=action,
+        files=installed_files,
+        vectors=checked.vectors,
+        shipped=ship,
+        toml_diff=toml_diff,
+        sync_mode=sync_mode,
+        sync_summary=sync_summary,
+        sync_command=SYNC_MODELS_COMMAND,
+    )
+
+
+def validate_candidate(
+    *,
+    kind: str,
+    source: Path,
+    vectors: Path | None = None,
+    allow_no_vectors: bool = False,
+) -> CandidateCheck:
+    """Validate format, internal SHA-256 hashes, test vectors, and local-path hygiene."""
+    if kind == POLICY_KIND:
+        return _validate_policy(source, vectors=vectors, allow_no_vectors=allow_no_vectors)
+    if kind == ARMY_MODEL_KIND:
+        return _validate_army_model(source, vectors=vectors, allow_no_vectors=allow_no_vectors)
+    if kind == ARMY_GENERAL_KIND:
+        if vectors is not None:
+            raise ValueError("--vectors is not used with --army-general (vectors live in manifest)")
+        return _validate_army_general(source, allow_no_vectors=allow_no_vectors)
+    raise ValueError(f"unknown model kind {kind!r}")
+
+
+def check_no_local_paths(path: Path, data: bytes | None = None) -> None:
+    """Raise ``ValueError`` if ``path`` contains a local filesystem path leak."""
+    content = path.read_bytes() if data is None else data
+    match = LOCAL_PATH_PATTERN.search(content)
+    if match is None:
+        return
+    snippet = content[match.start() : match.start() + 80].decode("latin-1", errors="replace")
+    raise ValueError(f"{path}: contains local filesystem path {snippet!r}")
+
+
+def format_result(result: PromoteResult) -> str:
+    """Render a human-readable summary with SHA-256 digests, TOML diff, and sync info."""
+    lines = [
+        f"Promoted {result.kind} '{result.name}' -> {result.destination} ({result.action})",
+        f"Format: {result.format}",
+        "SHA-256:",
+    ]
+    for filename, (size, digest) in result.files.items():
+        lines.append(f"  {filename}: {digest} ({size} bytes)")
+    if result.vectors is not None:
+        lines.append(f"Vectors: {result.vectors}")
+    else:
+        lines.append("Vectors: skipped (--allow-no-vectors)")
+    if result.shipped:
+        if result.toml_diff:
+            lines.append("Updated reason8/bot/shipped_models.toml:")
+            lines.append(result.toml_diff.rstrip("\n"))
+        else:
+            lines.append("reason8/bot/shipped_models.toml: unchanged")
+    if result.sync_summary is not None:
+        verb = "to copy" if result.sync_mode == "dry-run" else "copied"
+        lines.append(
+            f"Sync (models): {result.sync_summary['files']} files, "
+            f"{result.sync_summary['already_there']} already there, "
+            f"{result.sync_summary['copied']} {verb} "
+            f"({result.sync_summary['bytes']} bytes)"
+        )
+    else:
+        lines.append(f"Sync command: {result.sync_command}")
+    return "\n".join(lines)
+
+
+def _selected_candidate(args: argparse.Namespace) -> tuple[str, Path]:
+    if args.policy is not None:
+        return POLICY_KIND, args.policy
+    if args.army_model is not None:
+        return ARMY_MODEL_KIND, args.army_model
+    return ARMY_GENERAL_KIND, args.army_general
+
+
+def _resolve_name(kind: str, source: Path, name: str | None) -> str:
+    if name is None:
+        if kind == ARMY_GENERAL_KIND:
+            derived = source.name
+        else:
+            derived = source.stem
+    else:
+        derived = name
+    return shipped_models.validate_model_name(derived, key=kind, allow_none=False)
+
+
+def _destination_path(models_root: Path, kind: str, name: str) -> Path:
+    if kind == POLICY_KIND:
+        return models_root / f"{name}{shipped_models.POLICY_SUFFIX}"
+    if kind == ARMY_MODEL_KIND:
+        return models_root / f"{name}{shipped_models.ARMY_MODEL_SUFFIX}"
+    return models_root / name
+
+
+def _validate_policy(
+    source: Path, *, vectors: Path | None, allow_no_vectors: bool
+) -> CandidateCheck:
+    if not source.is_file():
+        raise FileNotFoundError(f"policy file not found: {source}")
+    if source.suffix != shipped_models.POLICY_SUFFIX:
+        raise ValueError(f"{source}: expected a {shipped_models.POLICY_SUFFIX} file for --policy")
+    data = source.read_bytes()
+    header, payload = _parse_binary_bundle(source, data, POLICY_MAGIC, "ONNX policy")
+    if header.get("format") != POLICY_FORMAT:
+        raise ValueError(f"{source}: expected format {POLICY_FORMAT}, got {header.get('format')!r}")
+    for key in ("shape", "inputs", "settings", "models", "model_bytes"):
+        if key not in header:
+            raise ValueError(f"{source}: policy header missing '{key}'")
+    model_bytes = header["model_bytes"]
+    if not isinstance(model_bytes, int) or len(payload) != model_bytes:
+        raise ValueError(
+            f"{source}: payload length {len(payload)} does not match model_bytes {model_bytes!r}"
+        )
+    models_meta = header["models"]
+    if not isinstance(models_meta, Mapping) or set(models_meta) != POLICY_SUBGRAPHS:
+        raise ValueError(f"{source}: policy header models must contain {sorted(POLICY_SUBGRAPHS)}")
+    for subgraph, meta in models_meta.items():
+        if (
+            not isinstance(meta, Mapping)
+            or not isinstance(meta.get("offset"), int)
+            or not isinstance(meta.get("size"), int)
+            or meta["offset"] < 0
+            or meta["size"] <= 0
+            or meta["offset"] + meta["size"] > model_bytes
+        ):
+            raise ValueError(f"{source}: invalid subgraph bounds for {subgraph!r}")
+
+    check_no_local_paths(source, data)
+    vectors_path = _validate_companion_vectors(
+        source, vectors=vectors, allow_no_vectors=allow_no_vectors
+    )
+    return CandidateCheck(
+        kind=POLICY_KIND,
+        format=POLICY_FORMAT,
+        source=source,
+        files={source.name: (len(data), _sha256(data))},
+        vectors=vectors_path,
+    )
+
+
+def _validate_army_model(
+    source: Path, *, vectors: Path | None, allow_no_vectors: bool
+) -> CandidateCheck:
+    if not source.is_file():
+        raise FileNotFoundError(f"army model file not found: {source}")
+    if source.suffix != shipped_models.ARMY_MODEL_SUFFIX:
+        raise ValueError(
+            f"{source}: expected a {shipped_models.ARMY_MODEL_SUFFIX} file for --army-model"
+        )
+    data = source.read_bytes()
+    header, payload = _parse_binary_bundle(source, data, ARMY_MODEL_MAGIC, "army model")
+    if header.get("format") != ARMY_MODEL_FORMAT:
+        raise ValueError(
+            f"{source}: expected format {ARMY_MODEL_FORMAT}, got {header.get('format')!r}"
+        )
+    for key in ("shape", "inputs", "settings", "tensors", "floats"):
+        if key not in header:
+            raise ValueError(f"{source}: army model header missing '{key}'")
+    floats = header["floats"]
+    if not isinstance(floats, int) or floats < 0 or len(payload) != 4 * floats:
+        raise ValueError(
+            f"{source}: payload length {len(payload)} does not match 4 * floats ({floats!r})"
+        )
+    header_length = struct.unpack_from("<I", data, len(ARMY_MODEL_MAGIC))[0]
+    header_bytes = data[len(ARMY_MODEL_MAGIC) + 4 : len(ARMY_MODEL_MAGIC) + 4 + header_length]
+    check_no_local_paths(source, header_bytes)
+
+    vectors_path = _validate_companion_vectors(
+        source, vectors=vectors, allow_no_vectors=allow_no_vectors
+    )
+    return CandidateCheck(
+        kind=ARMY_MODEL_KIND,
+        format=ARMY_MODEL_FORMAT,
+        source=source,
+        files={source.name: (len(data), _sha256(data))},
+        vectors=vectors_path,
+    )
+
+
+def _validate_army_general(source: Path, *, allow_no_vectors: bool) -> CandidateCheck:
+    if not source.exists():
+        raise FileNotFoundError(f"army general directory not found: {source}")
+    if not source.is_dir():
+        raise ValueError(f"army general must be a directory: {source}")
+    manifest_path = source / ARMY_GENERAL_MANIFEST
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"{source}: missing {ARMY_GENERAL_MANIFEST}")
+    manifest_bytes = manifest_path.read_bytes()
+    check_no_local_paths(manifest_path, manifest_bytes)
+    try:
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"{manifest_path}: invalid JSON ({error})") from error
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{manifest_path}: expected a JSON object")
+    if manifest.get("format") != ARMY_GENERAL_FORMAT:
+        raise ValueError(
+            f"{manifest_path}: expected format {ARMY_GENERAL_FORMAT}, "
+            f"got {manifest.get('format')!r}"
+        )
+    for section in ARMY_GENERAL_REQUIRED:
+        entry = manifest.get(section)
+        if not isinstance(entry, Mapping) or "file" not in entry or "sha256" not in entry:
+            raise ValueError(f"{manifest_path}: missing required section '{section}'")
+    if "retreat" in manifest:
+        retreat = manifest["retreat"]
+        if not isinstance(retreat, Mapping):
+            raise ValueError(f"{manifest_path}: 'retreat' section must be an object")
+        for key in RETREAT_KEYS:
+            entry = retreat.get(key)
+            if not isinstance(entry, Mapping) or "file" not in entry or "sha256" not in entry:
+                raise ValueError(f"{manifest_path}: retreat missing required '{key}' entry")
+
+    verified: dict[str, tuple[int, str]] = {
+        ARMY_GENERAL_MANIFEST: (len(manifest_bytes), _sha256(manifest_bytes))
+    }
+    for entry in _manifest_model_files(manifest):
+        name, size, digest = _verify_manifest_file(source, manifest_path, entry, seen=verified)
+        verified[name] = (size, digest)
+
+    vectors_path = _validate_general_vectors(
+        source, manifest_path, manifest, verified=verified, allow_no_vectors=allow_no_vectors
+    )
+    return CandidateCheck(
+        kind=ARMY_GENERAL_KIND,
+        format=ARMY_GENERAL_FORMAT,
+        source=source,
+        files=verified,
+        vectors=vectors_path,
+    )
+
+
+def _validate_general_vectors(
+    source: Path,
+    manifest_path: Path,
+    manifest: Mapping[str, Any],
+    *,
+    verified: dict[str, tuple[int, str]],
+    allow_no_vectors: bool,
+) -> Path | None:
+    vectors_entry = manifest.get(ARMY_GENERAL_VECTORS)
+    if vectors_entry is None:
+        if allow_no_vectors:
+            return None
+        raise ValueError(
+            f"{manifest_path}: missing '{ARMY_GENERAL_VECTORS}' section "
+            "(pass --allow-no-vectors to skip)"
+        )
+    if (
+        not isinstance(vectors_entry, Mapping)
+        or "file" not in vectors_entry
+        or "sha256" not in vectors_entry
+    ):
+        raise ValueError(f"{manifest_path}: invalid '{ARMY_GENERAL_VECTORS}' section")
+    name = vectors_entry["file"]
+    if not isinstance(name, str) or not name or Path(name).name != name or name.startswith("."):
+        raise ValueError(f"{manifest_path}: invalid vectors file {name!r}")
+    target = source / name
+    if not target.is_file():
+        if allow_no_vectors:
+            return None
+        raise FileNotFoundError(f"{target}: missing test vectors (pass --allow-no-vectors to skip)")
+    name, size, digest = _verify_manifest_file(source, manifest_path, vectors_entry, seen=verified)
+    try:
+        document = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"{target}: invalid test vectors JSON ({error})") from error
+    if (
+        not isinstance(document, dict)
+        or not isinstance(document.get("general"), list)
+        or not document["general"]
+    ):
+        raise ValueError(f"{target}: test vectors must contain a non-empty 'general' list")
+    verified[name] = (size, digest)
+    return target
+
+
+def _verify_manifest_file(
+    source: Path,
+    manifest_path: Path,
+    entry: Mapping[str, Any],
+    *,
+    seen: Mapping[str, object],
+) -> tuple[str, int, str]:
+    name = entry.get("file")
+    if (
+        not isinstance(name, str)
+        or not name
+        or Path(name).name != name
+        or name.startswith(".")
+        or name in seen
+    ):
+        raise ValueError(f"{manifest_path}: invalid or duplicate model file {name!r}")
+    target = source / name
+    if not target.is_file():
+        raise FileNotFoundError(f"{manifest_path}: missing model file {name}")
+    content = target.read_bytes()
+    digest = _sha256(content)
+    expected = entry.get("sha256")
+    if not _is_sha256(expected) or digest != expected:
+        raise ValueError(f"{target}: SHA-256 differs from manifest")
+    check_no_local_paths(target, content)
+    return name, len(content), digest
+
+
+def _validate_companion_vectors(
+    source: Path, *, vectors: Path | None, allow_no_vectors: bool
+) -> Path | None:
+    if vectors is not None:
+        resolved = vectors.resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"test vectors file not found: {vectors}")
+        _check_companion_vectors_file(resolved, expected_model_file=source.name)
+        return resolved
+
+    candidates = [source.with_suffix(".vectors.json"), source.with_suffix(".json")]
+    for candidate in candidates:
+        if candidate.is_file():
+            _check_companion_vectors_file(candidate, expected_model_file=source.name)
+            return candidate
+    if allow_no_vectors:
+        return None
+    searched = ", ".join(str(path) for path in candidates)
+    raise FileNotFoundError(
+        f"no test vectors found for {source} (checked {searched}; "
+        "pass --vectors or --allow-no-vectors)"
+    )
+
+
+def _check_companion_vectors_file(path: Path, *, expected_model_file: str) -> None:
+    content = path.read_bytes()
+    check_no_local_paths(path, content)
+    try:
+        document = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"{path}: invalid test vectors JSON ({error})") from error
+    if not isinstance(document, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    decisions = document.get("decisions")
+    if not isinstance(decisions, list) or not decisions:
+        raise ValueError(f"{path}: test vectors must contain a non-empty 'decisions' list")
+    model_file = document.get("model_file")
+    if model_file is not None and model_file != expected_model_file:
+        raise ValueError(f"{path}: vectors target {model_file!r}, expected {expected_model_file!r}")
+
+
+def _parse_binary_bundle(
+    source: Path, data: bytes, magic: bytes, label: str
+) -> tuple[dict[str, Any], bytes]:
+    prefix_length = len(magic) + 4
+    if len(data) < prefix_length or data[: len(magic)] != magic:
+        raise ValueError(f"{source}: not a {label} file (bad magic)")
+    (header_length,) = struct.unpack_from("<I", data, len(magic))
+    header_end = prefix_length + header_length
+    if header_end > len(data):
+        raise ValueError(f"{source}: truncated {label} header")
+    try:
+        header = json.loads(data[prefix_length:header_end].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"{source}: invalid {label} JSON header ({error})") from error
+    if not isinstance(header, dict):
+        raise ValueError(f"{source}: {label} header must be a JSON object")
+    return header, data[header_end:]
+
+
+def _install_candidate(checked: CandidateCheck, destination: Path, *, overwrite: bool) -> str:
+    if checked.source == destination.resolve():
+        return "already in place"
+    existed = destination.exists()
+    if existed and not overwrite:
+        raise FileExistsError(
+            f"model already exists at {destination}: released names are immutable "
+            "(choose a new --name or pass --overwrite)"
+        )
+    if existed and checked.kind == ARMY_GENERAL_KIND and not destination.is_dir():
+        raise ValueError(f"destination exists and is not a directory: {destination}")
+    if existed and checked.kind != ARMY_GENERAL_KIND and destination.is_dir():
+        raise ValueError(f"destination exists and is a directory: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if checked.kind == ARMY_GENERAL_KIND:
+        _install_directory(checked.source, destination, list(checked.files), overwrite=overwrite)
+    else:
+        _install_file(checked.source, destination, overwrite=overwrite)
+    return "overwritten" if existed else "copied"
+
+
+def _install_file(source: Path, destination: Path, *, overwrite: bool) -> None:
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=destination.parent,
+            prefix=f".{destination.name}.tmp-",
+            delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            with source.open("rb") as reader:
+                shutil.copyfileobj(reader, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if overwrite:
+            os.replace(temporary_path, destination)
+            temporary_path = None
+        else:
+            os.link(temporary_path, destination)
+            temporary_path.unlink()
+            temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def _install_directory(
+    source: Path, destination: Path, filenames: list[str], *, overwrite: bool
+) -> None:
+    staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}.tmp-", dir=destination.parent))
+    try:
+        for name in filenames:
+            shutil.copyfile(source / name, staging / name)
+        if not destination.exists():
+            staging.rename(destination)
+            return
+        if not overwrite:
+            raise FileExistsError(f"model already exists at {destination}")
+        backup = destination.parent / f".{destination.name}.old-{secrets.token_hex(4)}"
+        destination.rename(backup)
+        try:
+            staging.rename(destination)
+        except BaseException:
+            if not destination.exists() and backup.exists():
+                backup.rename(destination)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _update_shipped_manifest(kind: str, name: str, *, manifest_path: Path | None) -> str:
+    target = shipped_models.MANIFEST if manifest_path is None else manifest_path
+    current = shipped_models.load_shipped_models(target)
+    before = target.read_text(encoding="utf-8")
+    updated = replace(current, **{kind: name})
+    after = shipped_models.write_shipped_models(updated, manifest=target)
+    if before == after:
+        return ""
+    diff_lines = difflib.unified_diff(
+        before.splitlines(keepends=True),
+        after.splitlines(keepends=True),
+        fromfile="a/reason8/bot/shipped_models.toml",
+        tofile="b/reason8/bot/shipped_models.toml",
+    )
+    return "".join(diff_lines)
+
+
+def _run_models_sync(*, dry_run: bool, s3_uri: str | None, data_directory: Path) -> dict[str, Any]:
+    from reason8.data import storage, sync
+
+    bucket = storage.configured_bucket(s3_uri)
+    if bucket is None:
+        raise ValueError(f"no S3 location: pass --s3-uri or set {storage.S3_URI_VARIABLE}")
+    summary = sync.sync_area(
+        bucket,
+        "models",
+        sync.PUSH,
+        data_directory=data_directory,
+        dry_run=dry_run,
+        log=lambda line: print(line, file=sys.stderr),
+    )
+    return {
+        "files": summary.files,
+        "already_there": summary.already_there,
+        "copied": summary.copied,
+        "bytes": summary.bytes,
+    }
+
+
+def _manifest_model_files(manifest: Mapping[str, Any], key: str = "") -> list[Mapping[str, Any]]:
+    """Every manifest entry that names a file and its SHA-256, excluding test vectors."""
+    if key == ARMY_GENERAL_VECTORS:
+        return []
+    found: list[Mapping[str, Any]] = (
+        [manifest] if "file" in manifest and "sha256" in manifest else []
+    )
+    for name, value in manifest.items():
+        if isinstance(value, Mapping):
+            found.extend(_manifest_model_files(value, name))
+    return found
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _is_sha256(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == SHA256_LENGTH
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
