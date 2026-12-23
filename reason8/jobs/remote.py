@@ -95,7 +95,11 @@ def probe(request):
         result["gpu"] = gpu(request["nvidia_smi"])
     keep_awake = request.get("keep_awake")
     if keep_awake is not None:
-        result["keep_awake"] = manage_keep_awake(keep_awake, processes)
+        try:
+            result["keep_awake"] = manage_keep_awake(keep_awake, processes)
+        except (OSError, subprocess.SubprocessError) as error:
+            # the host may fall asleep, but its jobs still have to be followed and stopped
+            result["keep_awake_error"] = f"{type(error).__name__}: {error}"
     return result
 
 
@@ -466,7 +470,7 @@ def remove_marker(settings):
 
 def windows_path(path):
     return subprocess.run(
-        ["wslpath", "-w", path], capture_output=True, text=True, check=True
+        ["wslpath", "-w", path], capture_output=True, text=True, check=True, timeout=15
     ).stdout.strip()
 
 

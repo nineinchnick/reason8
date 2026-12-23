@@ -2,13 +2,14 @@
 loopback interface: the dispatcher's hosts wake through a command that writes to a file."""
 
 import socket
+import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from reason8 import cli
-from reason8.jobs import wake, wol
+from reason8.jobs import status, wake, wol
 from reason8.jobs.dispatcher import HostWorker
 from reason8.jobs.hosts import EXAMPLE, Host, load_hosts
 from tests.jobs.test_dispatcher import (
@@ -161,6 +162,20 @@ def test_a_host_is_held_awake_for_the_grace_period_after_a_job_ends(queue, tmp_p
     status = queue.host_status(kept.name)
     queue.write_host_status(kept.name, {**status, "job_ended": status["job_ended"] - 601})
     assert not keep_awake_wanted(HostWorker(queue, kept))
+
+
+def test_a_host_that_cannot_be_kept_awake_still_runs_its_jobs(queue, tmp_path):
+    # a file where the keep-awake folder belongs, so the hold cannot be set up
+    host = local_host(tmp_path, keep_awake=True)
+    Path(host.work_directory).mkdir()
+    (Path(host.work_directory) / "keep-awake").touch()
+    job = add_job(queue, "true")
+    worker = HostWorker(queue, host)
+    tick_until(worker, job, "done")
+    worker.tick()
+    lines = status.status_lines(queue, {host.name: host}, 0, time.time())
+    assert any(line.startswith("  here may fall asleep: FileExistsError") for line in lines)
+    assert queue.events.read_text().count('"keep awake failed"') == 1, "logged once"
 
 
 def write_hosts(queue, settings: str) -> None:
