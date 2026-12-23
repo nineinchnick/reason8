@@ -1848,7 +1848,14 @@ issued no model orders.
 
 ## Installing it in a real game
 
-How it is installed and checked:
+A [GitHub release](https://github.com/nineinchnick/reason8/releases) has an
+archive for Linux and one for Windows, each with the `Reason8` folder, the
+models, the [markers widget](#receiving-allied-points-on-a-trusted-host) and
+`INSTALL.md` with the steps for a player. A release works with one engine
+version, which its text names
+([how one is made](workflows.md#cutting-a-release)).
+
+How a build of your own is installed and checked, and what holds for both:
 
 - Point `reason8 bot build` at a separate test folder. Set `--data-dir` and
   `--skirmish-dir` to the corresponding paths in a test copy of the game's
