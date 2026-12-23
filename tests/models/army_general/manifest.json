@@ -213,7 +213,7 @@
    "log_shares",
    "ping_logits"
   ],
-  "sha256": "4ccbc40c2326d27ef454320053501d918eb8cfc92b67b9970020ae5d467a1d16"
+  "sha256": "6398bae42e36e72b22664a19944cac27cb32ff6c4690cb4bd9c0ac4fd970d610"
  },
  "unit_classes": {
   "file": "unit_classes.json",

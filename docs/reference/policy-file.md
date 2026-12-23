@@ -31,6 +31,9 @@ uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_sta
 4. four serialized ONNX graphs (opset 18), concatenated back-to-back:
    `encode`, `order`, `heads` and `cell`.
 
+The graphs carry none of the exporter's debug text (`doc_string`,
+`metadata_props`), which holds paths of the exporting machine.
+
 The header holds:
 
 `format`, `name`

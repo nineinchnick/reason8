@@ -10,6 +10,7 @@ import torch
 
 from reason8 import cli
 from reason8.policy import export, network, samples
+from tests.portable import assert_no_local_paths
 
 
 def _write_checkpoint(
@@ -259,3 +260,25 @@ def test_policy_export_raises_when_recorded_samples_missing(
     with pytest.raises(FileNotFoundError, match=r"policy_samples_v4-v5.*--samples"):
         cli.main(["policy", "export", str(checkpoint), "--out", str(out)])
     assert not out.exists()
+
+
+def test_exported_bundle_names_nothing_of_the_exporting_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(export, "skill_quantiles", lambda _path=None: {})
+    _write_policy_table(tmp_path)
+    model, inputs = export.synthetic_model()
+    samples_dir = _write_samples_manifest(tmp_path / "cache" / "my_samples", inputs)
+
+    checkpoint = _write_checkpoint(tmp_path / "models" / "v5.pt", model, str(samples_dir))
+    out = tmp_path / "out" / "v5.r8onnx"
+    export.export(checkpoint, None, out)
+
+    assert_no_local_paths(out)
+    assert export.read_header(out)["training"]["samples"] == "my_samples"
+
+
+@pytest.mark.parametrize("vectors", [export.VECTORS, export.ATTENTION_VECTORS])
+def test_committed_bundles_name_nothing_of_the_exporting_machine(vectors: Path) -> None:
+    assert_no_local_paths(vectors.with_suffix(export.SUFFIX))
