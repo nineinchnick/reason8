@@ -116,6 +116,10 @@ same command with `--resume`. To judge other files, run
 When the baseline was trained on other samples than yours, the gate also needs
 its exported `.r8onnx` next to its `.pt`. The dry run says so.
 
+Next to the exported policy the run writes `neural_policy_v6.provenance.json`:
+the commands, commits and file hashes of these steps, which a release
+[publishes](#what-a-release-says-about-its-models).
+
 A pass says that the candidate is worth playing, not that it plays better.
 Train a candidate at least twice, with another `--train-options='--seed 2'`,
 `--name` and `--out`, and play each training
@@ -165,7 +169,8 @@ uv run reason8 army export-general <training run> \
 `--retreat-from` copies the learned retreat of an existing general, which
 decides when a damaged unit pulls back. The command checks the exported
 network against PyTorch and every file against its recorded hash before it
-puts the folder in place.
+puts the folder in place. The folder's `provenance.json` holds this command
+and the settings of the training. The trainer does not record its own command.
 
 ### 3. Build the candidate
 
@@ -209,12 +214,13 @@ uv run reason8 eval benchmark --dry-run --host orb \
     --seeds 111-114 --full-game --minutes 45 --out data/eval/candidate
 
 # once every game is back
-uv run reason8 eval scoreboard data/eval/candidate --baseline data/eval/base
+uv run reason8 eval scoreboard data/eval/candidate \
+    --baseline data/eval/base --json data/eval/candidate/scoreboard.json
 ```
 
 `--baseline` names an earlier benchmark of the shipped bot on the same starts.
 The scoreboard compares wins, economy, fights and decision times, and fails
-when a replay breaks the bot's limits.
+when a replay breaks the bot's limits. Keep the JSON file for the next step.
 [Matched benchmarks](evaluation.md#matched-benchmarks) explains every column.
 Before 48 full games, run the
 [cheaper screens](machines.md#the-four-tier-fast-fail-evaluation-funnel).
@@ -230,10 +236,16 @@ with them:
 ```sh
 export REASON8_S3_URI=s3://<bucket>
 uv run reason8 bot promote --ship \
-    --policy data/runs/v6-stage2/neural_policy_v6.r8onnx
+    --policy data/runs/v6-stage2/neural_policy_v6.r8onnx \
+    --benchmark data/eval/candidate/scoreboard.json
 uv run reason8 bot promote --ship --sync \
-    --army-general data/scratch/army_general_v5
+    --army-general data/scratch/army_general_v5 \
+    --benchmark data/eval/candidate/scoreboard.json
 ```
+
+`--benchmark` adds the wins and the scoreboard's command to the model's
+[provenance](shipped-models.md#how-a-model-was-made). The benchmark must have
+played this very model.
 
 To see first what a command would copy and change, run it with `--dry-run` and
 without `--sync`. Pass `--sync` on the last command only, since it uploads all
@@ -923,6 +935,9 @@ uv run reason8 bot promote --ship --sync --name army_general_v5 \
     --army-general data/candidates/trial/army-model/model
 ```
 
+A candidate's models have no provenance yet, so a release says "not recorded"
+for them. `--benchmark` still adds their games.
+
 ## Training the neural policy
 
 For experiments with the builders' policy. To retrain the shipped recipe, use
@@ -1385,6 +1400,23 @@ The archives are put together by `tools/release.py` with the code of
 replaces the one file the build takes from the engine, and BARb's scripts come
 from BAR's repository at the game version's commit, a few megabytes instead of
 the whole game from BAR's servers.
+
+### What a release says about its models
+
+The release's text ends with "Build and training commands". It lists, in the
+order they ran, the commands that made the policy, the army general, each
+library and the archives, with their commits and the first digits of the
+files' hashes. `provenance.json` in each archive has the same with the full
+hashes.
+
+The models' part comes from
+[`bot promote`](shipped-models.md#how-a-model-was-made) through the bucket. A
+model without it is released as "not recorded".
+
+A release is public, so no path of the machine that ran a command may be in
+it. Commands show `$DATA_DIR`, `$REPO` or only a file's name, as `<model.pt>`.
+The packing and the check stop when a record still holds a path, or belongs to
+another file than the one released.
 
 ### The role that reads the models
 

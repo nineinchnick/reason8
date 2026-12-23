@@ -62,3 +62,33 @@ the `.pt` file next to the policy, or the one that `--checkpoint` names:
   missing. To add it later, promote the installed policy with `--checkpoint`.
 
 [Promote it](workflows.md#5-promote-it) has the commands.
+
+## How a model was made
+
+A model's *provenance* is the list of commands that made it, each with its
+commit and the SHA-256 of the files it read and wrote. A release
+[publishes it](workflows.md#what-a-release-says-about-its-models). The format
+is `reason8.provenance/1`:
+
+| model        | file in `models/`      | first written by                          |
+| ------------ | ---------------------- | ----------------------------------------- |
+| policy       | `NAME.provenance.json` | `policy retrain`                          |
+| army general | `NAME/provenance.json` | `army export-general`                     |
+| army model   | `NAME.provenance.json` | nothing yet, only `--provenance` adds one |
+
+`bot promote` finds the file next to the candidate and copies it along:
+
+- `--provenance FILE` takes another file.
+- `--benchmark FILE` adds the result of `eval scoreboard --json FILE`. It is
+  refused when the games were played with another model.
+- The provenance must name the candidate's SHA-256, for an army general that
+  of its `manifest.json`. After you export a model again by hand, remove the
+  old file.
+- It may contain no path of the machine that made it.
+- Another provenance of an installed model is replaced only with
+  `--overwrite`. Adding a stage at its end needs no flag.
+- Without one, the model is still installed and the output says "not
+  recorded".
+
+A fine-tuned policy's provenance starts with the samples and training of the
+model it started from, if that has a provenance next to its `.pt` file.

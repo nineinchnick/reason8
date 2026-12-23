@@ -6,7 +6,9 @@ a game is in [`in-game.md`](in-game.md#placing-the-army-by-class). The code is
 `tools/export_army_general.py`, `tools/export_army_orders.py`,
 `ai/native/GeneralController.h` and `ai/native/ArmyOrders.h`. The ONNX files
 carry none of the exporter's debug text (`doc_string`, `metadata_props`),
-which holds paths of the exporting machine.
+which holds paths of the exporting machine. `provenance.json` in the folder
+says [how the general was made](shipped-models.md#how-a-model-was-made). The
+manifest does not list it, and the library never gets it.
 
 ## Format 3
 

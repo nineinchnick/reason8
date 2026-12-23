@@ -245,12 +245,14 @@ answers threats, and the army general places the whole army.
   anyway. Rebuild samples of `context rebuild` with that command.
 : *Resuming:* `--resume` skips finished steps whose command and files are the
   same, and continues a stopped training from its checkpoint. The record is
-  `DIR/retrain.json`.
+  `DIR/retrain.json`. `DIR/NAME.provenance.json` is
+  [the part of it that a release publishes](shipped-models.md#how-a-model-was-made).
 
 `army export-general RUN --packed DIR --out DIR`
 : Write the folder the bot reads for an army general from its training run,
   and check it. `--retreat-from` adds the learned retreat of an existing
-  general ([workflow](workflows.md#2-export-the-army-general),
+  general. `provenance.json` in the folder records how it was made
+  ([workflow](workflows.md#2-export-the-army-general),
   [the files](army-general-file.md)).
 
 `army prepare`, `army train`, `army score`, `army rollout`
@@ -289,6 +291,10 @@ answers threats, and the army general places the whole army.
   policy's `.pt` file goes along, from the same folder or `--checkpoint`.
   `--ship` makes it the default of `bot build` and of a release. `--sync`
   uploads the models to S3 ([workflow](workflows.md#5-promote-it)).
+: *Provenance:* the record of how the candidate was made goes along, from next
+  to it or `--provenance FILE`. `--benchmark FILE` adds the result of
+  `eval scoreboard --json FILE`
+  ([what is checked](shipped-models.md#how-a-model-was-made)).
 
 `bot export-reactions`, `bot export-factory-counts`, `bot export-next-order`
 : Write the data files that the bot uses besides its models into `ai/Reason8`:
@@ -325,7 +331,8 @@ these to use when.
 
 `eval scoreboard RUN`
 : Check the games of a benchmark and print wins, economy, fights and decision
-  times. `--baseline RUN` compares the same starts. `--json` writes numbers.
+  times. `--baseline RUN` compares the same starts. `--json FILE` writes the
+  numbers, which `bot promote --benchmark` reads.
 
 `eval fights RUN [OTHER]`
 : Measure the fights at every threat, and tell whether two runs differ
