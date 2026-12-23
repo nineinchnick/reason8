@@ -368,6 +368,16 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "play baseline and candidate 8v8 games interleaved in one pool",
             ),
             (
+                "benchmark",
+                CommandTarget("reason8.evaluation.benchmark"),
+                "play balanced starts locally or queue them for one host",
+            ),
+            (
+                "scoreboard",
+                CommandTarget("reason8.evaluation.scoreboard"),
+                "check benchmark games and compare matched results",
+            ),
+            (
                 "report",
                 CommandTarget("reason8.evaluation.report"),
                 "compare the evaluated AI with its opponent",

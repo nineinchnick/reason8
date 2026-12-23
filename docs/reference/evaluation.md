@@ -237,6 +237,88 @@ army model and run the fixed situations.
 that `reason8 bot check --state` can compare the logged inputs with the state
 export; `--ai-option log_inputs=off` plays as a lobby game logs.
 
+### Matched benchmarks
+
+Use `eval benchmark` to play both slots with both faction orders. One seed on
+all three maps gives 12 starts. For 48, use `--seeds 111-114`. As in
+`eval games`, a single number is a count starting at 1. To select just seed
+111, use `111-111`.
+
+```sh
+uv run reason8 eval benchmark --dry-run --host orb --priority normal \
+    --data-dir data/bar --host-data-dir '~/data/bar-resim' \
+    --engine-dir data/bar/engine-variants/reason8 \
+    --host-engine-dir '~/src/reason8/data/bar/engine-variants/reason8' \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --maps all --seeds 111-111 --opponent BARb --full-game --minutes 45 \
+    --ai-option general_retreat_cut=0.80 --out data/eval/candidate
+```
+
+Install matching engines, bots, game and maps on both hosts first. On each
+host that plays games, run `uv run reason8 maps fetch` once for the
+recommended start positions. The dry run reads the local files and prints the
+plan with the exact queue commands. Remove `--dry-run` to submit the current
+commit. The queue runs one start per job with two threads and 8 GB, as in the
+full-game benchmark. The worker checks its files against the plan before play.
+The dispatcher collects each result under the same relative path in the data
+directory. Choose a fresh `--out` under that directory. For local games, omit
+`--host` and both `--host-*-dir` flags. The local runner plays one game at a
+time.
+
+The defaults give the general army control, learned retreats at 0.80, team
+pings, deferred commands and reaction delays. Repeat `--ai-option KEY=VALUE`
+to override them. For a fixed duration, omit `--full-game` and set
+`--minutes`. Timing and victory rules follow `eval games`.
+
+```sh
+uv run reason8 eval scoreboard data/eval/candidate \
+    --baseline data/eval/base --workers 2 --json scores.json
+```
+
+Scoring needs the replay parser (`tools/fetch-parser.sh`) and the matching
+game package (`--data-dir`, by default the data directory's `bar/`). The
+command prints Markdown. With `--json FILE` it also saves JSON. With `--json`
+alone it prints only JSON. Omit `--baseline` for one run.
+
+Point the scorer at the folder with `benchmark.json`. It refuses missing or
+duplicate starts, failed games and mixed builds. For older archives without a
+plan, select the folder containing one arm's results. Only a plan can detect a
+missing start in the candidate. A larger baseline contributes only starts
+matching the candidate's maps, seeds, AI slots and factions. The engine, game,
+maps, opponent and game settings must match across arms.
+
+The scorer checks the policy and general hashes in every Reason8 team's log
+against the installed files recorded for its game. It runs `bot check` with a
+50 ms limit and returns a failure status if any check fails. Two workers check
+replays concurrently by default. The scorer caches check JSON by replay, logs,
+checker code, parser version and time limit under `scoreboard-checks/` in the
+data directory. Use `--cache DIR` to keep the archive read-only elsewhere.
+
+Read the scoreboard as follows.
+
+- Wins use every start, including draws at the cap. The 95% Wilson interval
+  shows the uncertainty in the win rate. Each minute includes only games that
+  reached it. End includes all games.
+- Standing compares the sides' total surviving finished metal. Trade compares
+  enemy metal lost with ours, excluding reclaims and unfinished units.
+  Commander counts show our losses first, then theirs.
+- For ground and naval fighters, `army_dmg` compares damage dealt with damage
+  taken, valued in metal. `army_kill` compares their lost metal with ours.
+  `own_bars` divides damage taken by our lost fighter metal. `own_healed`
+  compares observed health regained with health lost, weighted by metal. Hits
+  between samples can hide healing.
+- `mex20` gives each game equal weight through the geometric mean of our
+  extractor count divided by theirs at 20:00. The two counts alongside it are
+  totals. The benchmark floors ratio denominators at one.
+- Production counts completions. Gantries also show model choices, orders
+  placed and construction starts. T2 economy metal includes fusions, advanced
+  fusions, advanced geothermal plants and advanced converters. Metal per game
+  after 20:00 includes zeros for early endings.
+- Latency shows the maximum, highest team 99th percentile and mean weighted by
+  decisions or retreat checks. The logs do not give a pooled percentile. A
+  dash (JSON `null`) marks unavailable measurements, including the retreat
+  percentile and the builder mean in older logs.
+
 ### Resuming a run
 
 Repeat the command to reuse completed games. Before starting any game,

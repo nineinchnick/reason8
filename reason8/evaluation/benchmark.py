@@ -1,0 +1,249 @@
+"""Play both slots and faction orders per map and seed. Queue one game per job
+with --host, using a matching installation on the submitter and the worker.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import shlex
+from functools import cache
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from reason8 import paths
+from reason8.evaluation import games
+from reason8.jobs import add, queue
+
+FACTIONS = (("Armada", "Cortex"), ("Cortex", "Armada"))
+DEFAULT_OPTIONS = (
+    "army_control=general",
+    "general_retreat=learned",
+    "general_retreat_cut=0.80",
+    "team_pings=on",
+    "command_budget=defer",
+    "reaction_delays=on",
+)
+PLAN = "benchmark.json"
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--data-dir", type=Path, required=True, help="installed game and maps")
+    parser.add_argument("--engine-dir", type=Path, required=True, help="engine with both AIs")
+    parser.add_argument("--game", required=True, help="installed game version")
+    parser.add_argument("--out", type=Path, required=True, help="fresh folder under data for jobs")
+    parser.add_argument("--seeds", default="111-111", help="count, first-last or comma list")
+    parser.add_argument("--maps", default="all", help="all or comma-separated names")
+    parser.add_argument("--opponent", default="BARb")
+    parser.add_argument("--ai-option", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--full-game", action="store_true", help="commander victory")
+    parser.add_argument("--minutes", type=float, help="game length or full-game cap")
+    parser.add_argument("--host", help="queue on this host instead of playing locally")
+    parser.add_argument("--host-data-dir", type=Path, help="game and maps path on the worker")
+    parser.add_argument("--host-engine-dir", type=Path, help="matching engine path on the worker")
+    parser.add_argument("--priority", choices=queue.PRIORITIES, default=queue.DEFAULT_PRIORITY)
+    parser.add_argument("--dry-run", action="store_true", help="print the plan without writing it")
+    parser.add_argument("--index", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--expected", help=argparse.SUPPRESS)
+
+
+def run(args: argparse.Namespace) -> int:
+    specs = starts(args.seeds, args.maps, args.opponent)
+    options = games.parse_options([*DEFAULT_OPTIONS, *args.ai_option])
+    minutes, timeout = games.resolve_timing(args.minutes, None, full_game=args.full_game)
+    if not math.isfinite(minutes) or minutes <= 0 or args.opponent == "Reason8":
+        raise SystemExit("Choose a positive duration and a different opponent.")
+    engine = args.engine_dir.expanduser().resolve()
+    data = args.data_dir.expanduser().resolve()
+    digest = cache(games._sha256)
+    content = {}
+    if args.index is not None:
+        specs = [specs[args.index]]
+    for spec in specs:
+        if spec.map_name not in content:
+            content[spec.map_name] = games.installed_content(
+                engine, data, args.game, spec.map_name, spec.ais, digest
+            )
+    try:
+        hashes = build_hashes(content[specs[0].map_name])
+    except KeyError as error:
+        raise SystemExit(f"{engine}: missing benchmark file {error}") from error
+    if args.index is not None:
+        if fingerprint(content[specs[0].map_name]) != args.expected:
+            raise SystemExit("Installed files differ from the submitted benchmark plan.")
+        args.out = paths.data_dir() / args.out
+    plan = {
+        "game": args.game,
+        "minutes": minutes,
+        "full_game": args.full_game,
+        "options": options,
+        "sha256": hashes,
+        "starts": [
+            {"key": start_key(spec), "content": fingerprint(content[spec.map_name])}
+            for spec in specs
+        ],
+    }
+    jobs = []
+    if args.host:
+        jobs = job_arguments(args, plan["starts"])
+        plan["jobs"] = [shlex.join(["reason8", "jobs", "add", *job]) for job in jobs]
+    if args.dry_run:
+        print(json.dumps(plan, indent=2))
+        return 0
+    if args.index is None:
+        if args.out.exists() and any(args.out.iterdir()):
+            raise SystemExit(f"{args.out}: use a fresh output directory")
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / PLAN).write_text(json.dumps(plan, indent=2) + "\n")
+    if jobs:
+        parser = argparse.ArgumentParser()
+        add.add_arguments(parser)
+        for job in jobs:
+            add.run(parser.parse_args(job))
+        return 0
+
+    return play(
+        args,
+        specs,
+        data=data,
+        engine=engine,
+        options=options,
+        minutes=minutes,
+        timeout=timeout,
+        content=content,
+    )
+
+
+def play(args, specs, *, data, engine, options, minutes, timeout, content) -> int:
+    definitions = games.game_unit_defs(data, args.game)
+    for index, spec in enumerate(specs):
+        out = args.out if args.index is not None else args.out / "raw" / f"{index:02}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # A preempted attempt must not leave a half-written game at the collection path.
+        with TemporaryDirectory(dir=out.parent) as stage:
+            result = games.play_game(
+                spec,
+                out_dir=out if out.exists() else Path(stage),
+                map_name=spec.map_name,
+                game=args.game,
+                data_dir=data,
+                engine_dir=engine,
+                minutes=minutes,
+                timeout=timeout,
+                unit_defs=definitions,
+                options=options,
+                full_game=args.full_game,
+                expected_content=content[spec.map_name],
+            )
+            if not out.exists():
+                Path(stage).rename(out)
+        print(f"{out}: {spec.name} {'ok' if result['ok'] else 'failed'}", flush=True)
+        if not result["ok"]:
+            return 1
+    return 0
+
+
+def starts(seeds: str, maps: str, opponent: str) -> list[games.GameSpec]:
+    selected = games.resolve_maps(maps_arg=maps)
+    numbers = games.parse_seeds(seeds)
+    if not numbers or len(set(numbers)) != len(numbers):
+        raise SystemExit("Choose at least one seed and do not repeat seeds.")
+    specs = [
+        spec
+        for sides in FACTIONS
+        for spec in games.game_specs(numbers, "Reason8", opponent, sides, maps=selected)
+    ]
+    # Keep the interleaved order of the saved 48-start benchmark.
+    return sorted(
+        specs,
+        key=lambda s: (
+            s.seed,
+            (s.game == "b") ^ (s.sides[0] == "Cortex") ^ (selected.index(s.map_name) % 2),
+            s.sides[0],
+            s.map_name,
+        ),
+    )
+
+
+def start_key(spec: games.GameSpec) -> list:
+    return [spec.map_name, spec.seed, *spec.ais, *spec.sides]
+
+
+def build_hashes(content: dict) -> dict:
+    files = content["bots"]["Reason8"]["files_sha256"]
+    library = next((name for name in games.library.LIBRARY_NAMES.values() if name in files), None)
+    if library is None:
+        raise KeyError("Reason8 library")
+    return {
+        "engine": content["engine_sha256"],
+        "library": files[library],
+        "policy": files["reason8/policy.r8onnx"],
+        "general": files["reason8/army_general/general.onnx"],
+    }
+
+
+def fingerprint(content: dict) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def job_arguments(args: argparse.Namespace, planned: list[dict]) -> list[list[str]]:
+    try:
+        target = args.out.resolve().relative_to(paths.data_dir().resolve())
+    except ValueError as error:
+        raise SystemExit(f"--host needs --out under {paths.data_dir()}") from error
+    if not target.parts:
+        raise SystemExit("Choose a subdirectory for --out.")
+    commit = add.resolve_commit("HEAD")
+    command = [
+        "reason8",
+        "eval",
+        "benchmark",
+        "--data-dir",
+        str(args.host_data_dir or args.data_dir.expanduser().resolve()),
+        "--engine-dir",
+        str(args.host_engine_dir or args.engine_dir.expanduser().resolve()),
+        "--game",
+        args.game,
+        "--seeds",
+        args.seeds,
+        "--maps",
+        args.maps,
+        "--opponent",
+        args.opponent,
+    ]
+    if args.full_game:
+        command.append("--full-game")
+    if args.minutes is not None:
+        command.extend(["--minutes", str(args.minutes)])
+    for option in args.ai_option:
+        command.extend(["--ai-option", option])
+    jobs = []
+    for index, start in enumerate(planned):
+        folder = str(target / "raw" / f"{index:02}")
+        worker = [*command, "--index", str(index), "--expected", start["content"], "--out", folder]
+        jobs.append(
+            [
+                "--host",
+                args.host,
+                "--priority",
+                args.priority,
+                "--commit",
+                commit,
+                "--name",
+                f"benchmark-{args.out.name}-{index:02}",
+                "--no-samples",
+                "--engines",
+                "1",
+                "--threads",
+                "2",
+                "--memory-gb",
+                "8",
+                "--collect",
+                folder,
+                folder,
+                shlex.join(worker),
+            ]
+        )
+    return jobs

@@ -1,0 +1,540 @@
+"""Check and score one benchmark run, optionally against matching saved starts."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import statistics
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import duckdb
+import polars as pl
+
+from reason8 import paths
+from reason8.analysis import player_objectives, unit_classes
+from reason8.context import views_sql
+from reason8.evaluation import benchmark, games, report
+from reason8.markdown import table as markdown_table
+from reason8.replays.parse import PARSER_VERSION
+
+LIMIT_MS = 50
+SQL = Path(__file__).parent / "sql"
+GANTRIES = ("armshltx", "corgant", "armshltxuw", "corgantuw")
+EVENT_TOKENS = (
+    b'"model"',
+    b'"general_models"',
+    b'"decision_times"',
+    *(u.encode() for u in GANTRIES),
+)
+PERIODS = ("10", "20", "30", "end")
+CONTENT = ("engine_sha256", "game_package_sha256", "widget_sha256", "map_sha256", "bots")
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("directory", type=Path, help="one run or an archived arm's raw directory")
+    parser.add_argument("--baseline", type=Path, help="select the same starts from this run")
+    parser.add_argument("--data-dir", type=Path, default=paths.data_dir() / "bar")
+    parser.add_argument("--workers", type=int, default=2, help="concurrent replay checks")
+    parser.add_argument("--cache", type=Path, default=paths.data_dir() / "scoreboard-checks")
+    parser.add_argument(
+        "--json",
+        type=Path,
+        nargs="?",
+        const=Path("-"),
+        help="also save JSON to FILE, or print only JSON without FILE",
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        candidate = load_arm(args.directory)
+        arms = {"candidate": candidate}
+        if args.baseline:
+            baseline = load_arm(args.baseline)
+            for key, (_, result) in candidate.items():
+                if (
+                    key not in baseline
+                    or match_inputs(result) != match_inputs(baseline[key][1])
+                    or result["identity"]["map_sha256"]
+                    != baseline[key][1]["identity"]["map_sha256"]
+                ):
+                    raise ValueError(f"{args.baseline}: no matching baseline for {key}")
+            arms["baseline"] = {key: baseline[key] for key in candidate}
+        types = unit_table(args.data_dir, next(iter(candidate.values()))[1]["identity"])
+        scores = {name: score_arm(arm, types, args) for name, arm in arms.items()}
+        if args.json != Path("-"):
+            print(markdown(scores))
+        if args.json:
+            payload = json.dumps(scores, indent=2, allow_nan=False)
+            if args.json == Path("-"):
+                print(payload)
+            else:
+                args.json.write_text(payload + "\n")
+        return int(any(s["checks"]["passed"] != s["checks"]["games"] for s in scores.values()))
+    except (OSError, KeyError, ValueError, duckdb.Error) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def load_arm(directory: Path) -> dict:
+    plan_path = directory / benchmark.PLAN
+    plan = json.loads(plan_path.read_text()) if plan_path.exists() else None
+    raw = directory / "raw" if (directory / "raw").is_dir() else directory
+    arm = {}
+    reference = None
+    maps = {}
+    for path in sorted(raw.rglob(games.RESULT_NAME)):
+        try:
+            result = json.loads(path.read_text())
+            identity = result["identity"]
+            ais = identity["ais"]
+            if (
+                len(ais) != 2
+                or ais.count("Reason8") != 1
+                or tuple(identity["sides"]) not in benchmark.FACTIONS
+            ):
+                raise ValueError("expected Reason8 against one opponent with opposite factions")
+            side = ais.index("Reason8")
+            key = (identity["map"], identity["seed"], *ais, *identity["sides"])
+            if key in arm:
+                raise ValueError(f"duplicate start {key}, select a single arm")
+            run = result["run"]
+            if not result["ok"] or run["exit_code"] or run["timed_out"] or run["desyncs"]:
+                raise ValueError("failed game")
+            if result["outcome"] != games.read_outcome(path.parent / "state.game.parquet", ais):
+                raise ValueError("incomplete state or outcome differs from the game export")
+            teams = result["teams"]
+            if (
+                len({t["team"] for t in teams}) != 16
+                or len(teams) != 16
+                or any(
+                    t["ai"] != ais[t["ally_team"]]
+                    or t["faction"] != identity["sides"][t["ally_team"]]
+                    for t in teams
+                )
+                or sum(t["ai"] == "Reason8" for t in teams) != 8
+            ):
+                raise ValueError("expected two complete teams of eight")
+            options = identity["options"][side]
+            build = (match_inputs(result), identity["bots"], options)
+            if reference is None:
+                reference = build
+            if (
+                build != reference
+                or maps.setdefault(key[0], identity["map_sha256"]) != identity["map_sha256"]
+            ):
+                raise ValueError("mixed builds, maps, options or game settings")
+            arm[key] = (path.parent, result)
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise ValueError(f"{path}: {error}") from error
+    if not arm:
+        raise ValueError(f"{directory}: no games")
+    if plan is not None:
+        expected = {tuple(start["key"]): start["content"] for start in plan["starts"]}
+        if arm.keys() != expected.keys():
+            raise ValueError(
+                f"{directory}: collected starts differ from plan ({len(arm)} of {len(expected)})"
+            )
+        for key, (folder, result) in arm.items():
+            ident = result["identity"]
+            if (
+                benchmark.fingerprint({k: ident[k] for k in CONTENT}) != expected[key]
+                or ident["options"][ident["ais"].index("Reason8")] != plan["options"]
+                or ident["game"] != plan["game"]
+                or ident["full_game"] != plan["full_game"]
+                or ident["frames"] != round(plan["minutes"] * games.FRAMES_PER_MINUTE)
+            ):
+                raise ValueError(f"{folder}: inputs differ from plan")
+    return arm
+
+
+def match_inputs(result: dict) -> tuple:
+    identity = result["identity"]
+    opponent = identity["ais"][1 - identity["ais"].index("Reason8")]
+    return (
+        identity["game"],
+        identity["game_package_sha256"],
+        identity["engine_sha256"],
+        identity["widget_sha256"],
+        identity["settings"],
+        identity["frames"],
+        identity["full_game"],
+        identity["deathmode"],
+        opponent,
+        identity["bots"][opponent],
+        identity["options"][identity["ais"].index(opponent)],
+    )
+
+
+def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
+    rows = []
+    timings = defaultdict(list)
+    pings = Counter()
+    gantries = Counter(gantry_chosen=0, gantry_placed=0)
+    failed = []
+    governors = 0
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        checks = [pool.submit(check_game, folder, args.cache) for folder, _ in arm.values()]
+        for (folder, result), future in zip(arm.values(), checks, strict=True):
+            identity = result["identity"]
+            side = identity["ais"].index("Reason8")
+            teams = {t["team"] for t in result["teams"] if t["ai"] == "Reason8"}
+            hashes = benchmark.build_hashes(identity)
+            options = identity["options"][side]
+            builders, orders = read_events(folder, teams, hashes, options=options)
+            gantries.update(orders)
+            check = future.result()
+            log = check["log"]
+            pings.update((log["pings"] or {}).get("pings_by_kind", {}))
+            failures = sum(not log["governor_by_team"].get(str(t), {}).get("ok") for t in teams)
+            governors += failures
+            timings["builder"].extend(builders)
+            for role, name in (("general", "general_times"), ("retreat", "general_retreats")):
+                # The general emits no timing summary without a decision.
+                samples = log[f"{name}_by_team"]
+                timings[role].extend(samples[str(t)] for t in sorted(teams) if str(t) in samples)
+            if not check["ok"] or failures or any(t["max_ms"] > LIMIT_MS for t in builders):
+                failed.append(str(folder))
+            rows.append(
+                {
+                    "map": identity["map"],
+                    "faction": identity["sides"][side],
+                    "winner": result["outcome"]["winner_ai"],
+                    "scores": game_scores(folder, result, types),
+                }
+            )
+    return {
+        "sha256": hashes,
+        "opponent": identity["ais"][1 - side],
+        "options": options,
+        "seeds": sorted({key[1] for key in arm}),
+        "checks": {
+            "games": len(rows),
+            "passed": len(rows) - len(failed),
+            "governor_failures": governors,
+            "failed": failed,
+        },
+        "results": results(rows),
+        "periods": {period: period_scores(rows, period) for period in PERIODS},
+        "production": production(rows) | dict(gantries),
+        "pings": {"total": pings.total(), **dict(sorted(pings.items()))},
+        "latency_ms": {role: latency(samples) for role, samples in timings.items()},
+    }
+
+
+def read_events(
+    folder: Path, teams: set[int], hashes: dict, *, options: dict
+) -> tuple[list, Counter]:
+    found = {"policy": set(), "general": set()}
+    builders = {}
+    orders = Counter()
+    for path in event_files(folder):
+        with path.open("rb") as stream:
+            for line in stream:
+                # Input snapshots dominate the log and need no decoding here.
+                if not any(token in line for token in EVENT_TOKENS):
+                    continue
+                event = json.loads(line)
+                team = event["team"]
+                if team not in teams:
+                    continue
+                match event:
+                    case {"kind": "model", "role": "policy", "sha256": digest}:
+                        role = "policy"
+                    case {"kind": "general_models", "general_sha256": digest}:
+                        role = "general"
+                        if (
+                            options.get("general_retreat") == "learned"
+                            and "general_retreat_cut" in options
+                            and abs(float(options["general_retreat_cut"]) - event["retreat_cut"])
+                            > 1e-6
+                        ):
+                            raise ValueError(f"{path}: team {team} retreat cut differs from plan")
+                    case {"kind": "decision_times", "final": True}:
+                        builders[team] = event
+                        continue
+                    case {"kind": kind, "answer": answer} if answer in GANTRIES:
+                        if kind == "decision" and event["outcome"] == "model_chose":
+                            orders["gantry_chosen"] += 1
+                        if kind == "order":
+                            orders["gantry_placed"] += 1
+                        continue
+                    case _:
+                        continue
+                if digest != hashes[role]:
+                    raise ValueError(f"{path}: team {team} {role} SHA-256 mismatch")
+                found[role].add(team)
+    for role, seen in {**found, "builder": set(builders)}.items():
+        if seen != teams:
+            raise ValueError(f"{folder}: missing {role} events for teams {sorted(teams - seen)}")
+    # Builder events carry quantiles only. The engine log has the mean.
+    log = (folder / "run/infolog.txt").read_text(errors="replace")
+    for team, mean in re.findall(
+        r"Reason8 next order: team (\d+): mean decision ms ([^,\s]+)", log
+    ):
+        if int(team) in builders:
+            builders[int(team)]["mean_ms"] = float(mean)
+    return list(builders.values()), orders
+
+
+def latency(samples: list[dict]) -> dict:
+    if not samples:
+        return {"max": None, "worst_team_p99": None, "mean": None}
+    counts = [s.get("decisions", s.get("checks")) for s in samples]
+    return {
+        "max": max(s["max_ms"] for s in samples),
+        "worst_team_p99": max(s["p99_ms"] for s in samples)
+        if all("p99_ms" in s for s in samples)
+        else None,
+        "mean": statistics.fmean([s["mean_ms"] for s in samples], weights=counts)
+        if sum(counts) and all("mean_ms" in s for s in samples)
+        else None,
+    }
+
+
+def results(rows: list[dict]) -> dict:
+    groups = {"Overall": rows}
+    for field in ("map", "faction"):
+        for value in sorted({r[field] for r in rows}):
+            groups[value] = [r for r in rows if r[field] == value]
+    scores = {}
+    for label, group in groups.items():
+        counts = Counter(r["winner"] for r in group)
+        wins, draws = counts["Reason8"], counts["draw"]
+        scores[label] = {
+            "wins": wins,
+            "losses": len(group) - wins - draws,
+            "draws": draws,
+            "wilson95": report.wilson_interval(wins, len(group)),
+        }
+    return scores
+
+
+def period_scores(rows: list[dict], period: str) -> dict:
+    scores = [r["scores"][period] for r in rows if period in r["scores"]]
+    if not scores:
+        return {"games": 0}
+    us, them = Counter(), Counter()
+    for score in scores:
+        us.update(score["us"])
+        them.update(score["them"])
+    commanders = {}
+    for row in rows:
+        if period not in row["scores"]:
+            continue
+        lost = commanders.setdefault(row["map"], [0, 0])
+        for i, side in enumerate(("us", "them")):
+            lost[i] += row["scores"][period][side]["commanders"]
+    values = {
+        "games": len(scores),
+        "standing": us["assets"] / max(them["assets"], 1),
+        "trade": them["lost"] / max(us["lost"], 1),
+        "army_dmg": them["taken"] / max(us["taken"], 1),
+        "army_kill": them["army_lost"] / max(us["army_lost"], 1),
+        "own_bars": us["taken"] / max(us["army_lost"], 1),
+        "own_healed": us["regained"] / max(us["dropped"], 1),
+        "commanders": {"Overall": [us["commanders"], them["commanders"]], **commanders},
+    }
+    if period == "20":
+        ratios = [s["us"]["mex"] / max(s["them"]["mex"], 1) for s in scores]
+        values["mex20"] = statistics.geometric_mean(ratios) if all(ratios) else 0
+        values["mex"] = [us["mex"], them["mex"]]
+    return values
+
+
+def production(rows: list[dict]) -> dict:
+    total = Counter()
+    late = Counter()
+    for row in rows:
+        scores = row["scores"]
+        total.update(scores["end"]["us"])
+        if "20" in scores:
+            late.update(scores["end"]["us"])
+            late.subtract(scores["20"]["us"])
+    return {
+        **{
+            key: total[key]
+            for key in (
+                "t2_mex",
+                "fus",
+                "afus",
+                "ageo",
+                "t2_eco",
+                "gantry_started",
+                "gantry_finished",
+                "t3_army",
+            )
+        },
+        "t2_mex_after20": late["t2_mex"],
+        "t2_eco_after20_per_game": late["t2_eco"] / len(rows),
+        "t3_army_after20_per_game": late["t3_army"] / len(rows),
+    }
+
+
+def markdown(scores: dict) -> str:
+    lines = []
+
+    def table(title, rows):
+        lines.extend([f"### {title}", ""])
+        lines.extend(markdown_table(["Metric", *scores], ([k, *v] for k, v in rows.items())))
+        lines.append("")
+
+    def section(name, label):
+        rows = {}
+        for key in dict.fromkeys(k for score in scores.values() for k in score[name]):
+            rows[key] = [cell(score[name].get(key)) for score in scores.values()]
+        table(label, rows)
+
+    def cell(value):
+        if value is None:
+            return "-"
+        if isinstance(value, float):
+            return f"{value:.4f}"
+        if isinstance(value, list):
+            return " / ".join(map(str, value)) or "-"
+        return str(value)
+
+    def record(row):
+        low, high = row["wilson95"]
+        return f"{row['wins']}-{row['losses']}-{row['draws']} ({low:.1%} to {high:.1%})"
+
+    first = scores["candidate"]
+    seeds = ", ".join(map(str, first["seeds"]))
+    lines.extend([f"## Benchmark against {first['opponent']} (seeds {seeds})", ""])
+    table(
+        "W-L-D (95% Wilson interval for wins)",
+        {
+            group: [record(s["results"][group]) for s in scores.values()]
+            for group in first["results"]
+        },
+    )
+    section("checks", "Replay checks")
+    for period in PERIODS:
+        periods = [s["periods"][period] for s in scores.values()]
+        rows = {}
+        for key in dict.fromkeys(k for p in periods for k in p):
+            if key == "commanders":
+                for name in sorted({m for p in periods for m in p.get(key, {})}):
+                    rows[f"Commanders lost / killed, {name}"] = [
+                        cell(p.get(key, {}).get(name)) for p in periods
+                    ]
+                continue
+            rows[key] = [
+                f"{p[key]:.2%}"
+                if key in ("standing", "own_healed") and key in p
+                else cell(p.get(key))
+                for p in periods
+            ]
+        table("End" if period == "end" else f"{period}:00", rows)
+    section("production", "Production (counts and metal)")
+    section("pings", "Live pings")
+    table(
+        "Decision latency (ms)",
+        {
+            f"{role} {stat}": [cell(s["latency_ms"][role][stat]) for s in scores.values()]
+            for role, values in first["latency_ms"].items()
+            for stat in values
+        },
+    )
+    section("options", "Reason8 options")
+    section("sha256", "SHA-256")
+    return "\n".join(lines)
+
+
+def check_game(folder: Path, cache: Path) -> dict:
+    run = folder / "run"
+    demos = list((run / "demos").glob("*.sdfz"))
+    events = event_files(folder)
+    if len(demos) != 1 or not events:
+        raise ValueError(f"{run}: expected one replay and Reason8 events")
+    infolog = run / "infolog.txt"
+    digest = hashlib.sha256(f"{PARSER_VERSION}:{LIMIT_MS}".encode())
+    for path in [*demos, infolog, *events, *sorted((paths.REPO_ROOT / "reason8/bot").glob("*.py"))]:
+        digest.update(games._sha256(path).encode())
+    saved = cache / f"{digest.hexdigest()}.json"
+    if saved.is_file():
+        return json.loads(saved.read_text())
+    checked = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "reason8.cli",
+            "bot",
+            "check",
+            str(demos[0]),
+            "--infolog",
+            str(infolog),
+            "--max-decision-ms",
+            str(LIMIT_MS),
+            "--events",
+            *map(str, events),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if checked.returncode not in (0, 1) or not checked.stdout:
+        raise ValueError(f"{folder}: bot check failed: {checked.stderr.strip()}")
+    result = json.loads(checked.stdout)
+    if result["ok"] != (checked.returncode == 0):
+        raise ValueError(f"{folder}: inconsistent bot check exit status")
+    cache.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=cache, delete=False) as temporary:
+        temporary.write(checked.stdout.encode())
+    Path(temporary.name).replace(saved)
+    return result
+
+
+def event_files(folder: Path) -> list[Path]:
+    return sorted((folder / "run/reason8/events").glob("*Reason8.jsonl"))
+
+
+def unit_table(data: Path, identity: dict) -> pl.DataFrame:
+    game = identity["game"]
+    if games._sha256(games.find_game_package(data, game)) != identity["game_package_sha256"]:
+        raise ValueError(f"{data}: installed game package differs from the benchmark")
+    classes = unit_classes.unit_classes([game], data)
+    types = player_objectives.unit_types([game], data)
+    return classes.join(types.select("unit_def", "bucket", "static", "tech"), on="unit_def")
+
+
+def game_scores(folder: Path, result: dict, types: pl.DataFrame) -> dict:
+    from reason8.army.own_games.outcomes import SQL as ownership_sql
+
+    players = pl.DataFrame(
+        [{"team": t["team"], "ours": t["ai"] == "Reason8"} for t in result["teams"]]
+    )
+    variables = {
+        "minute": games.FRAMES_PER_MINUTE,
+        "last_frame": result["outcome"]["end_frame"],
+        "gantries": list(GANTRIES),
+        **{
+            f"{name}_file": str(folder / f"state.{name}.parquet")
+            for name in ("events", "units", "positions", "unit_damage")
+        },
+    }
+    with views_sql.temporary_database(memory_limit="2GB") as connection:
+        for key, value in variables.items():
+            connection.execute(f"set variable {key} = ?", [value])
+        views_sql.table_of(connection, "players", players)
+        views_sql.table_of(connection, "types", types)
+        for query in (
+            SQL / "scoreboard_events.sql",
+            ownership_sql / "00_ownership.sql",
+            SQL / "scoreboard_scores.sql",
+        ):
+            connection.execute(query.read_text())
+        fields = [field[0] for field in connection.description]
+        rows = [dict(zip(fields, row, strict=True)) for row in connection.fetchall()]
+    scores = {}
+    for row in rows:
+        period = row.pop("period")
+        side = "us" if row.pop("ours") else "them"
+        scores.setdefault(period, {})[side] = {key: value or 0 for key, value in row.items()}
+    return scores
