@@ -1408,7 +1408,7 @@ the queries of the frozen model's training. The largest sampled differences
 were 71% for remembered radar contacts, 58% for damage to the player's army
 and 21% for lost metal. Three of the 40 teams failed: one on its losses, two
 on a fusion reactor on a cell's edge (its own energy buildings 43%, an ally's
-11%).
+11%), which the check no longer takes for an error.
 
 In those games the library held 17% to 60% fewer remembered contacts, because
 training used the hidden type of a radar-only structure to keep it in memory.
@@ -1418,9 +1418,16 @@ library does.
 The two sides read different points of a unit. The library reads the middle of
 its body, the only point the engine's interface for AIs gives, and the export
 and the training read its base. A unit near a cell's edge can then count in
-the next cell. When a channel's total stays the same, the check counts the
-moment as a unit position, accepted in up to 25% of the game's team-moments
-and printed. A total that changes is judged by the channel's own limit.
+the next cell. A building placed right on an edge does so for the whole game:
+a Cortex bot lab's middle is 3 map units beside its base, and even a building
+with both in one place can be read a hair before the edge.
+
+The check takes the size of that offset from each unit's model and works out
+the cells the middle can fall in. A difference that such units explain, with
+the channel's total kept, is no error. The notes count it as
+`units at a cell's edge`. A unit in any other cell counts as a wrong unit
+position, and the check fails when those reach more than 5% of the game's
+team-moments. A total that changes is judged by the channel's own limit.
 
 A threat that only one side opens differs whole for as long as it lasts. So
 the threat channels are judged over the whole game too: the player's own fail

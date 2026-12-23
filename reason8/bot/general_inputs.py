@@ -24,6 +24,12 @@ Radar blips stand where radar's error puts them: the engine's error in the game,
 queries' own error (``radar_error.sql``) in the training, so ``enemy_radar`` differs in
 place where the enemy is on radar only.
 
+The library reads the middle of a unit's model and the export its base, so a unit near a
+cell's edge can count in the next cell for as long as it stands there.
+``sql/general_edge_cells.sql`` gives the cells each unit's middle can fall in, from the
+size of that offset in its model, and `compare_inputs` takes such a place for no
+difference. A unit in any other cell is one.
+
 The inputs lines also list the enemies of the general's view with their ids. `compare_units`
 joins them with the queries' enemies at the same moments (``enemy_placed`` and
 ``view_remembered``) and counts how each side holds a unit: in sight, on radar,
@@ -42,6 +48,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -61,7 +68,8 @@ from reason8.context import army as context_army
 from reason8.context import entities, views_sql
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
-from reason8.game import maps, terrain
+from reason8.game import maps, models, terrain, unitdefs
+from reason8.game.versions import current_unit_name
 from reason8.headless import tables
 from reason8.paths import data_dir
 
@@ -78,6 +86,18 @@ UNIT_SCHEMA = {
     # whether the side knows the unit's type: in sight always, on radar alone never;
     # null for a remembered unit of an older log, which said nothing of it
     "typed": pl.Boolean,
+}
+#: How far a unit's middle can lie from its base, for `middle_reaches`.
+REACH_SCHEMA = {"unit_def": pl.String, "reach": pl.Float64}
+#: What the library may count in another cell than the queries (``edge_cells``), by the
+#: network's channels and cells.
+EDGE_SCHEMA = {
+    "team": pl.Int32,
+    "frame": pl.Int32,
+    "channel": pl.Int32,
+    "cell": pl.Int32,
+    "leaving": pl.Float64,
+    "entering": pl.Float64,
 }
 #: The game every table of the check is keyed by.
 MATCH = 0
@@ -162,8 +182,7 @@ MOMENTS_LIMIT = 0.05
 #: moments or fewer (``docs/reference/in-game.md``), with their channels; the notes count
 #: the team-moments in which a channel of a kind differs.
 ACCEPTED_KINDS = {
-    # the library reads a unit's middle, the export its base: a unit near a cell's edge
-    # can count in the next cell
+    # a unit in another cell than its model's middle can fall in (`EDGE_CHANNELS`)
     "unit positions": (
         "own_army",
         "own_scouts",
@@ -193,13 +212,27 @@ ACCEPTED_KINDS = {
     "tower reach": tuple(name for name in general.CHANNELS if name.endswith("_reach")),
     "losses and help": ("event_loss", "loss", "event_help", "help"),
 }
+#: The channels of units whose place both sides know: the library reads the middle of a
+#: unit's model and the export its base, so a unit near a cell's edge can count in the next
+#: cell, for a whole game when it is a building. Such moments are counted as `EDGE_KIND`
+#: and are no difference.
+EDGE_CHANNELS = (
+    *ACCEPTED_KINDS["unit positions"],
+    *(name for name in general.STRUCTURE_CHANNELS if name != "enemy_remembered_blips"),
+)
+EDGE_KIND = "units at a cell's edge"
+#: How far the engine's arithmetic can put a middle off its exact place, in map units: a
+#: building whose base and middle share a cell's edge reads as 1023.9999 or as 1024.
+PLACE_ROUNDING = 0.01
 #: The kinds judged over all the game's team-moments, not per channel and team
 #: (`kind_errors`), and the share of them each may differ in. In seven check games the
-#: unit positions differed in up to 13.3% (most of it falling aircraft, which the library
-#: now counts as the training does), own threats, then with the big ones, in 14.0% and
-#: allies' in 51.2%; a library that dated threats late gave 24.7% and 86.2%, and one a
-#: decision late in placing units would differ in their positions in 96% to 100% of the
-#: moments.
+#: own threats, then with the big ones, differed in up to 14.0% and allies' in 51.2%; a
+#: library that dated threats late gave 24.7% and 86.2%.
+#:
+#: The unit positions leave out the units at a cell's edge (`EDGE_KIND`), which alone
+#: reached 100% in games with a building on an edge. The rest differed in up to 1.5% of
+#: the moments of 48 full games. With the armies of one of them logged a decision late,
+#: 91.5% differed, and 9.0% with one decision in ten late.
 #:
 #: The big threats are judged over the team-moments in which either side lights them
 #: (`LIT_KINDS`): the share of all moments grows with a game's length, from a median of 0%
@@ -207,7 +240,7 @@ ACCEPTED_KINDS = {
 #: lit ones; a library that never lit them would differ in 100%, and one that took every
 #: threat for big in 87% or more.
 KIND_LIMITS = {
-    "unit positions": 0.25,
+    "unit positions": 0.05,
     "own threats": 0.20,
     "big threats": 0.75,
     "allies' threats": 0.65,
@@ -235,6 +268,8 @@ ARMY_UNITS = general.CHANNELS.index("army_units")
 MOMENT_FILES = 6
 #: The live moments, in place of the queries' own, for the queries after `MOMENT_FILES`.
 LIVE_MOMENTS = Path(__file__).parent / "sql" / "general_live_moments.sql"
+#: The cells the library can count each unit in, after the training's queries.
+EDGE_CELLS = Path(__file__).parent / "sql" / "general_edge_cells.sql"
 
 
 def compare_game(
@@ -289,7 +324,12 @@ def compare_game(
         team: {
             "moments": compare_moments(decisions[team], built["queried"], team),
             "inputs": compare_inputs(
-                logged[team], built["inputs"], built["frames"], team, channels=read
+                logged[team],
+                built["inputs"],
+                built["frames"],
+                team,
+                channels=read,
+                edges=built["edges"],
             ),
             "units": compare_units(logged[team], built["units"], built["frames"], team, cells),
         }
@@ -333,6 +373,25 @@ def bundle_channels(bundle: Path) -> list[str]:
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
     channels = manifest["channels"]
     return [*channels["cells"], *channels["static"], *channels["global"]]
+
+
+def middle_reaches(content_dir: Path, game: str) -> pl.DataFrame:
+    """How far the middle of each unit's model can lie from its base over the map, in map
+    units: a building stands upright and only turns, and a unit that moves also tilts."""
+    units = unitdefs.game_unit_defs(content_dir, game)
+    middles = models.unit_middles(content_dir, game, units.values())
+    return pl.DataFrame(
+        [
+            {
+                "unit_def": current_unit_name(name),
+                "reach": math.hypot(side, forward)
+                if units[name].is_static
+                else math.hypot(side, up, forward),
+            }
+            for name, (side, up, forward) in sorted(middles.items())
+        ],
+        schema=REACH_SCHEMA,
+    )
 
 
 def live_settings(span: int) -> dict:
@@ -401,6 +460,7 @@ class GameTables:
             training.structure_shapes(data / "bar", [str(rows["game"][0])], self.kinds["unit_def"]),
             terrain.map_heights(map_name, data / "bar" / "maps"),
         )
+        self.middle_reaches = middle_reaches(data / "bar", str(rows["game"][0]))
         self.army_queues = found["army_queues"]
         self.visibility = found["visibility"]
         self.resources = found["resources"]
@@ -458,8 +518,9 @@ class GameTables:
         pings: list[dict],
         unclamped: set[int],
     ) -> dict[str, Any]:
-        """The queries' moments (``queried``) and the inputs at
-        the library's moments (``inputs``, by team and frame of ``frames``)."""
+        """The queries' moments (``queried``), the inputs at the library's moments
+        (``inputs``, by team and frame of ``frames``) and what of them the library can
+        count in another cell (``edges``, `EDGE_SCHEMA`)."""
         files = {
             **{
                 f"{name}_file": self.timelines[name]
@@ -490,6 +551,7 @@ class GameTables:
             **training.KNOWLEDGE_SETTINGS,
             "game": MATCH,
             "game_end_frame": self.span,
+            "place_rounding": PLACE_ROUNDING,
             "horizons": list(training.HORIZONS),
             "army_classes": [name for name in ARMY if name != SCOUT] + [training.FIGHTER],
             "moment_kinds": list(training.MOMENT_KINDS),
@@ -521,6 +583,7 @@ class GameTables:
             ]
             set_numbering(connection, vocabulary, type_class)
             views_sql.table_of(connection, "kinds", self.kinds)
+            views_sql.table_of(connection, "middle_reach", self.middle_reaches)
             views_sql.table_of(connection, "pings", pings_frame(pings))
             views_sql.table_of(connection, "live_moments", live)
             for name, value in variables.items():
@@ -545,7 +608,7 @@ class GameTables:
                 resources=self.resources,
                 submerged=self.submerged,
             )
-            training.run_files(connection, training.KNOWLEDGE_FILES)
+            training.run_files(connection, [*training.KNOWLEDGE_FILES, EDGE_CELLS])
             units = {
                 "enemies": read(
                     connection,
@@ -574,6 +637,7 @@ class GameTables:
                     "inputs": np.empty((0, len(general.CHANNELS) * general.CELLS), np.float32),
                     "frames": moments.select("team", "frame"),
                     "units": units,
+                    "edges": pl.DataFrame(schema=EDGE_SCHEMA),
                 }
             directory = temporary / "game"
             directory.mkdir()
@@ -592,12 +656,43 @@ class GameTables:
                 ("globals", "select * from knowledge_globals order by team, frame"),
             ):
                 read(connection, query).write_parquet(directory / f"{name}.parquet")
+            edge_cells = read(connection, "select * from edge_cells")
         packed = general.pack(temporary, ["game"], self.spots)
         clamp_times(packed, unclamped)
         on_cpu = general.OnDevice(packed, torch.device("cpu"))
         inputs = on_cpu.inputs(torch.arange(on_cpu.size)).reshape(on_cpu.size, -1).numpy()
         frames = packed.moments.select("team", "frame")
-        return {"queried": queried, "inputs": inputs, "frames": frames, "units": units}
+        return {
+            "queried": queried,
+            "inputs": inputs,
+            "frames": frames,
+            "units": units,
+            "edges": packed_edges(edge_cells, packed.moments, columns, rows),
+        }
+
+
+def packed_edges(
+    edge_cells: pl.DataFrame, moments: pl.DataFrame, columns: int, rows: int
+) -> pl.DataFrame:
+    """The ``edge_cells`` of the queries by the network's channels and cells
+    (`EDGE_SCHEMA`), flipped as `general.pack` flipped each of `moments`."""
+    flips = pl.col("flips")
+    column = pl.when(flips & 1 != 0).then(columns - 1 - pl.col("cx")).otherwise("cx")
+    row = pl.when(flips & 2 != 0).then(rows - 1 - pl.col("cz")).otherwise("cz")
+    channels = {name: general.CHANNELS.index(name) for name in EDGE_CHANNELS}
+    return (
+        edge_cells.with_columns(pl.col("team", "frame").cast(pl.Int32))
+        .join(
+            moments.select(pl.col("team", "frame").cast(pl.Int32), "flips"),
+            on=["team", "frame"],
+        )
+        .with_columns(
+            channel=pl.col("name").replace_strict(channels, return_dtype=pl.Int32),
+            cell=row * general.SIDE + column,
+        )
+        .select(*EDGE_SCHEMA)
+        .cast(EDGE_SCHEMA)
+    )
 
 
 def pings_frame(pings: list[dict]) -> pl.DataFrame:
@@ -945,12 +1040,14 @@ def compare_inputs(
     team: int,
     *,
     channels: Sequence[str] = general.CHANNELS,
+    edges: pl.DataFrame | None = None,
 ) -> dict:
     """Per channel of `channels`, the moments where a cell of the library's grid differs
     from the queries' and by how much: the largest difference, and the differences summed
     over all moments and cells, in metal or counts, as a share of the queries' values
     summed (``difference_share``, None where the queries' are all zero), with the first
-    such moment's cells."""
+    such moment's cells. `edges` (`EDGE_SCHEMA`) are the units the library can count in
+    another cell than the queries: there they are no difference."""
     index = {
         (int(row_team), int(frame)): row for row, (row_team, frame) in enumerate(frames.iter_rows())
     }
@@ -961,11 +1058,17 @@ def compare_inputs(
     totals = np.zeros(len(names))
     first: dict[str, dict] = {}
     non_finite: dict[str, int] = {}
-    kinds = dict.fromkeys(ACCEPTED_KINDS, 0)
+    kinds = dict.fromkeys([*ACCEPTED_KINDS, EDGE_KIND], 0)
     kind_rows = {
         kind: [names.index(name) for name in found if name in channels]
         for kind, found in ACCEPTED_KINDS.items()
     }
+    edge_rows = [names.index(name) for name in EDGE_CHANNELS if name in channels]
+    edges_at = (
+        {}
+        if edges is None
+        else edges.filter(pl.col("team") == team).partition_by("frame", as_dict=True)
+    )
     lit = dict.fromkeys(LIT_KINDS, 0)
     compared = 0
     for event in logged:
@@ -990,15 +1093,19 @@ def compare_inputs(
         mine_units, theirs_units = in_units(mine), in_units(theirs)
         # a unit counted one cell over keeps the channel's total within the cells' rounding;
         # a total that differs is judged by the channel's own limit
-        rounding = (in_units(theirs + tolerance) - theirs_units).sum(axis=1)
-        moved = [
-            channel
-            for channel in kind_rows["unit positions"]
-            if wrong[channel].any()
-            and abs(mine_units[channel].sum() - theirs_units[channel].sum()) <= rounding[channel]
+        rounding = in_units(theirs + tolerance) - theirs_units
+        same_total = np.abs((mine_units - theirs_units).sum(axis=1)) <= rounding.sum(axis=1)
+        moved = wrong.any(axis=1) & same_total
+        rounding += in_units(mine + ABSOLUTE_TOLERANCE + TOLERANCE * np.abs(mine)) - mine_units
+        lowest, highest = edge_bounds(theirs_units, edges_at.get((int(event.moment),)))
+        within = (mine_units >= lowest - rounding) & (mine_units <= highest + rounding)
+        at_edge = [row for row in edge_rows if moved[row] and within[row].all()]
+        elsewhere = [
+            row for row in kind_rows["unit positions"] if moved[row] and row not in at_edge
         ]
-        wrong[moved] = False
-        kinds["unit positions"] += bool(moved)
+        wrong[at_edge + elsewhere] = False
+        kinds[EDGE_KIND] += bool(at_edge)
+        kinds["unit positions"] += bool(elsewhere)
         for kind in LIT_KINDS:
             rows = kind_rows[kind]
             lit[kind] += bool(mine[rows].any() or theirs[rows].any())
@@ -1044,6 +1151,19 @@ def compare_inputs(
     }
 
 
+def edge_bounds(
+    theirs_units: np.ndarray, edges: pl.DataFrame | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """The least and the most a cell can hold for the library, in metal and counts, where
+    the queries hold `theirs_units` and `edges` are the moment's rows of `EDGE_SCHEMA`."""
+    lowest, highest = theirs_units.copy(), theirs_units.copy()
+    if edges is not None:
+        places = (edges["channel"].to_numpy(), edges["cell"].to_numpy())
+        np.subtract.at(lowest, places, edges["leaving"].to_numpy())
+        np.add.at(highest, places, edges["entering"].to_numpy())
+    return lowest, highest
+
+
 def comparison_errors(team: int, inputs: dict) -> list[str]:
     if inputs["logged"] and not inputs["compared"]:
         return [f"team {team} has no matching general inputs ({inputs['logged']} logged)"]
@@ -1077,14 +1197,14 @@ def kind_errors(inputs_by_team: Mapping[int, dict]) -> list[str]:
 
 
 def kind_notes(inputs_by_team: Mapping[int, dict]) -> list[str]:
-    """Per kind of `ACCEPTED_KINDS`, the game's team-moments in which it differs, so that
-    a count that grows is seen."""
+    """Per kind of `ACCEPTED_KINDS` and for `EDGE_KIND`, the game's team-moments in which
+    it differs, so that a count that grows is seen."""
     compared = sum(inputs["compared"] for inputs in inputs_by_team.values())
     return [
         f"general inputs, {kind}: differ in "
         f"{sum(inputs['kinds'][kind] for inputs in inputs_by_team.values())} of {compared} "
         "team-moments"
-        for kind in ACCEPTED_KINDS
+        for kind in [*ACCEPTED_KINDS, EDGE_KIND]
     ]
 
 
