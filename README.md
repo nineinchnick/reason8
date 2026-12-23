@@ -102,17 +102,24 @@ Evaluation
 
 ## Playing against the bot
 
-Build the AI into a test copy of the game's data with the same engine and game
-version as your BAR install. Then copy the folder over by hand. The AI shows
-up in the lobby as `Reason8`, next to BARb. `reason8 bot build` writes to the
-directory you specify and builds BARb's library for Linux or, from WSL,
-Windows. After an engine update, build and copy again.
+Once a version ships, its
+[GitHub release](https://github.com/nineinchnick/reason8/releases) has a
+ready-made AI folder for Linux and for Windows, with the trained models and
+the steps to install it. A release works only with the engine version it
+names.
+
+To build it yourself, build the AI into a test copy of the game's data with
+the same engine and game version as your BAR install. Then copy the folder
+over by hand. The AI shows up in the lobby as `Reason8`, next to BARb.
+`reason8 bot build` writes to the directory you specify and builds BARb's
+library for Linux or, from WSL, Windows. After an engine update, build and
+copy again.
 [`workflows.md`](docs/reference/workflows.md#playing-a-lobby-game-with-the-bot)
 has the commands.
 
 Building a bot that plays needs the neural policy's file, the model that
-decides the bot's orders. It is trained from players' data and is not
-published, so a playing bot cannot be built from this repo alone:
+decides the bot's orders. It is trained from players' data and is published
+only inside the archives of a tagged release, never in this repo:
 `reason8 bot build` stops without it.
 
 ## Getting started
@@ -293,7 +300,7 @@ reason8/              # the Python package and the `reason8` command (cli.py)
   analysis/           #   measurements behind the research docs
 ai/Reason8/           # the AI's files on top of BARb's (AngelScript, Lua, JSON)
 ai/native/            # our changes to BARb's library (C++)
-tools/                # fetch-parser.sh: the pinned sdfz-demo-parser
+tools/                # fetch-parser.sh: the pinned sdfz-demo-parser; release.py: the release archives
 tests/                # mirrors reason8/; fixtures/ holds an anonymised replay
 notebooks/            # exploration of the match dumps
 docs/                 # decisions, reference and research; see docs/README.md

@@ -1,0 +1,246 @@
+# Builds the Reason8 AI for Linux and Windows with the models that
+# reason8/bot/shipped_models.toml names, checks the archives and puts them in a
+# GitHub release. See docs/reference/workflows.md, "Cutting a release".
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check the archives, create no release
+        type: boolean
+        default: true
+      test_models:
+        description: Dry run only - pack small random networks, needs no secrets
+        type: boolean
+        default: false
+      draft:
+        description: Leave the release a draft, to publish by hand
+        type: boolean
+        default: true
+      game_version:
+        description: Game version to take BARb's scripts from (default - the one in ai/Reason8/base.json)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  # What is wrong with the request, before the builds rather than after them.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # a draft release is visible only with it
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      game: ${{ steps.plan.outputs.game }}
+      game_commit: ${{ steps.plan.outputs.game_commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          TEST_MODELS: ${{ inputs.test_models || false }}
+          GAME_VERSION: ${{ inputs.game_version }}
+          HAS_BUCKET: ${{ secrets.REASON8_S3_URI != '' }}
+          HAS_ROLE: ${{ secrets.AWS_ROLE_ARN != '' }}
+          HAS_REGION: ${{ vars.AWS_REGION != '' }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          version=dry-run-${GITHUB_SHA::8}
+          if [ "$DRY_RUN" != true ]; then
+            [ "$TEST_MODELS" != true ] || fail "test_models needs dry_run: a release holds the shipped models"
+            [[ $GITHUB_REF = refs/tags/v* ]] || fail "a release is cut from a tag v*: run the workflow from one, or with dry_run"
+            version=$GITHUB_REF_NAME
+            releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+            if grep -Fxq -- "$version" <<<"$releases"; then
+              fail "$version has a release or a draft: delete it first"
+            fi
+          fi
+          if [ "$TEST_MODELS" != true ]; then
+            [[ $GITHUB_REF = refs/heads/main || $GITHUB_REF = refs/tags/v* ]] ||
+              fail "the role trusts main and the tags v* only: run from one, or with test_models"
+            [ "$HAS_BUCKET" = true ] || fail "no secret REASON8_S3_URI, the bucket with the models"
+            [ "$HAS_ROLE" = true ] || fail "no secret AWS_ROLE_ARN, the role that reads the models"
+            [ "$HAS_REGION" = true ] || fail "no variable AWS_REGION, the bucket's region"
+          fi
+
+          # a game version's name ends in the commit it was built from
+          game=${GAME_VERSION:-$(jq -r .game ai/Reason8/base.json)}
+          [[ $game =~ -([0-9a-f]{7,40})$ ]] || fail "no commit at the end of the game version $game"
+          game_commit=$(gh api "repos/beyond-all-reason/Beyond-All-Reason/commits/${BASH_REMATCH[1]}" --jq .sha)
+          {
+            echo "version=$version"
+            echo "game=$game"
+            echo "game_commit=$game_commit"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # The two builds have the names of ci.yml's jobs, and with them their ccache.
+  library-linux:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/library-sources
+      - uses: ./.github/actions/library-ccache
+      - name: Build, with the native tests
+        run: TEST_RECOIL_DIR=~/native/recoil JOBS=$(nproc) ai/native/build.sh ~/native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: library-linux
+          if-no-files-found: error
+          path: |
+            ~/native/libSkirmishAI.so
+            ~/native/libonnxruntime.so.1
+            ~/native/reason8_library.json
+
+  library-windows:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/library-sources
+      - uses: ./.github/actions/library-ccache
+      - run: JOBS=$(nproc) ai/native/build.sh --platform windows ~/native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: library-windows
+          if-no-files-found: error
+          path: |
+            ~/native/SkirmishAI.dll
+            ~/native/onnxruntime.dll
+            ~/native/reason8_library.json
+
+  # A library that does not load leaves its team standing still, without an
+  # error. The Windows build cannot run its tests where it is compiled, so this
+  # is the only time the DLL runs on Windows before players get it.
+  load:
+    needs: [library-linux, library-windows]
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux
+            libraries: libonnxruntime.so.1 libSkirmishAI.so
+          - runner: windows-latest
+            platform: windows
+            libraries: onnxruntime.dll SkirmishAI.dll
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: library-${{ matrix.platform }}
+          path: library
+      - name: Load the libraries
+        run: |
+          for library in ${{ matrix.libraries }}; do
+            python -c 'import ctypes, os, sys; print(ctypes.CDLL(os.path.abspath(sys.argv[1])))' "library/$library"
+          done
+
+  # Packing and publishing are one job because the archives must not leave it
+  # any other way: whoever is signed in to GitHub can download the workflow
+  # artifacts of a public repo, also those of a dry run.
+  release:
+    needs: [plan, load]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write # the token AWS exchanges for a short session of the role
+    env:
+      TEST_MODELS: ${{ inputs.test_models || false }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: library-*
+          path: ${{ runner.temp }}/libraries
+      - name: BARb's scripts of the game version
+        env:
+          COMMIT: ${{ needs.plan.outputs.game_commit }}
+        run: |
+          git init -q "$RUNNER_TEMP/game"
+          cd "$RUNNER_TEMP/game"
+          git remote add origin https://github.com/beyond-all-reason/Beyond-All-Reason
+          git sparse-checkout set --no-cone /luarules/configs/BARb/stable/
+          git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
+          git checkout -q "$COMMIT"
+      - name: ONNX Runtime's licence
+        run: |
+          version=$(sed -n 's/^ort_version=//p' ai/native/fetch_onnxruntime.sh)
+          mkdir "$RUNNER_TEMP/notices"
+          for name in LICENSE ThirdPartyNotices.txt; do
+            curl -fsSL -o "$RUNNER_TEMP/notices/$name" \
+              "https://raw.githubusercontent.com/microsoft/onnxruntime/v$version/$name"
+          done
+      - name: The role that reads the models
+        if: env.TEST_MODELS != 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Models
+        if: env.TEST_MODELS != 'true'
+        env:
+          REASON8_S3_URI: ${{ secrets.REASON8_S3_URI }}
+        run: uv run python -m tools.release models "$RUNNER_TEMP/models"
+      - name: Pack
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          GAME: ${{ needs.plan.outputs.game }}
+        run: |
+          models=(--models "$RUNNER_TEMP/models")
+          if [ "$TEST_MODELS" = true ]; then
+            models=(--test-models)
+          fi
+          uv run python -m tools.release pack --version "$VERSION" \
+            --game "$GAME" --game-source "$RUNNER_TEMP/game" \
+            --library "$RUNNER_TEMP/libraries/library-linux" \
+            --library "$RUNNER_TEMP/libraries/library-windows" \
+            --notices "$RUNNER_TEMP/notices" --out "$RUNNER_TEMP/dist" "${models[@]}"
+      - name: Check the archives
+        run: |
+          options=(--notes "$RUNNER_TEMP/release-notes.md")
+          if [ "$TEST_MODELS" = true ]; then
+            options+=(--test-models)
+          fi
+          uv run python -m tools.release check "$RUNNER_TEMP/dist" "${options[@]}"
+          cat "$RUNNER_TEMP/release-notes.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: Keep the archives of a run with test models
+        if: env.TEST_MODELS == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-archives
+          path: ${{ runner.temp }}/dist
+      - name: Create the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DRAFT: ${{ github.event_name == 'push' || inputs.draft }}
+        run: |
+          gh release create "$VERSION" "$RUNNER_TEMP"/dist/* --verify-tag \
+            --draft="$DRAFT" --title "Reason8 $VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

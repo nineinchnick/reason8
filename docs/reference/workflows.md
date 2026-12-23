@@ -1232,6 +1232,10 @@ the enemy's units; `result.json` says so.
 
 ## Playing a lobby game with the bot
 
+To play a released version, follow the install steps in its
+[GitHub release](https://github.com/nineinchnick/reason8/releases). The rest
+of this section is for a build of your own.
+
 To play with the bot in the BAR client, point the build at a test copy of the
 game's data with the same engine and game version. Then copy the AI folder
 into the BAR install by hand. The build writes to the path you supply.
@@ -1284,3 +1288,148 @@ The lobby sends the short name and no version, so the engine loads the highest
 version installed: keep one. An engine update replaces the engine folder and
 the AI in it, and the library must match the engine, so build and copy again
 after an update. The AI option `skill` sets the skill the model is told.
+
+## Cutting a release
+
+When a new model has passed its gate and
+[`shipped_models.toml`](shipped-models.md) names it. A tag starts
+[`release.yml`](../../.github/workflows/release.yml), which builds the AI for
+Linux and Windows and leaves a draft release. Nobody else sees the draft until
+you publish it.
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant Plan as plan
+    participant Libraries as library-linux, library-windows
+    participant Load as load
+    participant Release as release
+    participant GitHub as GitHub release
+    Person->>Plan: push the tag v1.0.0
+    Plan->>Plan: tag, secrets and game version
+    Plan->>Libraries: build with ai/native/build.sh, run the native tests
+    Libraries->>Load: load each library on its own system
+    Load->>Release: fetch the models and BARb's scripts, pack, check
+    Release->>GitHub: draft with two archives and SHA256SUMS.txt
+    Person->>GitHub: try an archive, publish
+```
+
+```sh
+uv run reason8 sync push models      # the models must be in the bucket
+gh workflow run release.yml          # a dry run on main: everything but the release
+git tag v1.0.0 origin/main && git push origin v1.0.0
+```
+
+The repository needs these settings once:
+
+- secret `REASON8_S3_URI`: the bucket, `s3://<bucket>`;
+- secret `AWS_ROLE_ARN`: the role that may read the models
+  ([below](#the-role-that-reads-the-models));
+- variable `AWS_REGION`: the bucket's region.
+
+A run started by hand has these inputs:
+
+`dry_run` (on by default)
+: Build and check the archives without a release. The summary of the run shows
+  the release's text. With the real models it runs only from `main` or a tag
+  `v*`, the refs the role trusts. Turn it off only on a tag `v*`.
+
+`test_models`
+: In a dry run, pack the small random networks of `tests/models` instead of
+  the models. It needs no secrets and runs from any branch. Only these
+  archives are kept as artifacts of the run: anyone signed in to GitHub can
+  download the artifacts of a public repository.
+
+`draft` (on by default)
+: Turn it off to publish at once. A pushed tag always makes a draft.
+
+`game_version`
+: The game version whose BARb scripts go in, by default the one in
+  `ai/Reason8/base.json`. The packing stops when that version changed a script
+  ours replaces.
+
+A tag with a release or a draft is refused. To repeat a release, delete its
+draft and run the workflow again on the tag. Never move a published tag.
+
+The archives are put together by `tools/release.py` with the code of
+`bot build`. The workflow installs neither the engine nor the game: ours
+replaces the one file the build takes from the engine, and BARb's scripts come
+from BAR's repository at the game version's commit, a few megabytes instead of
+the whole game from BAR's servers.
+
+### The role that reads the models
+
+The workflow holds no AWS key. GitHub signs a token that says which repository
+and ref the job runs for, and AWS exchanges it for a session of one role that
+ends within the hour. Set it up once in the bucket's AWS account:
+
+1. Reuse the account's IAM identity provider
+   `token.actions.githubusercontent.com`. An account holds one, which all
+   repositories share. Check that its audiences include `sts.amazonaws.com`.
+   If the account has none, add it: type OpenID Connect, URL
+   `https://token.actions.githubusercontent.com`, audience
+   `sts.amazonaws.com`.
+
+2. Create a new role for this repository alone, such as
+   `reason8-release-models`. Do not add this repository to another one's role,
+   or another repository to this role: the provider only says who a job is,
+   and the role decides what it may do. Its trust policy lets in `main` and
+   the tags `v*` only:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Principal": {
+           "Federated": "arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com"
+         },
+         "Action": "sts:AssumeRoleWithWebIdentity",
+         "Condition": {
+           "StringEquals": {
+             "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
+           },
+           "StringLike": {
+             "token.actions.githubusercontent.com:sub": [
+               "repo:nineinchnick@795177/reason8@1467631280:ref:refs/heads/main",
+               "repo:nineinchnick@795177/reason8@1467631280:ref:refs/tags/v*"
+             ]
+           }
+         }
+       }
+     ]
+   }
+   ```
+
+   The numbers are the ids of the owner and the repository. GitHub puts them
+   in the token of every repository created since July 2026, so a policy with
+   `repo:nineinchnick/reason8:` alone refuses this one.
+   `gh api repos/nineinchnick/reason8/actions/oidc/customization/sub` shows
+   the prefix.
+
+3. Give the role this policy and no other. It reads the models in Reason8's
+   bucket and lists the names of the bucket's files:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": "s3:GetObject",
+         "Resource": "arn:aws:s3:::<bucket>/models/*"
+       },
+       {
+         "Effect": "Allow",
+         "Action": "s3:ListBucket",
+         "Resource": "arn:aws:s3:::<bucket>"
+       }
+     ]
+   }
+   ```
+
+   Without `s3:ListBucket`, S3 answers a missing model with "access denied".
+   When `REASON8_S3_URI` has a prefix, it goes before `models/*`.
+
+4. Save the role's ARN as the secret `AWS_ROLE_ARN`.
