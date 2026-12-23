@@ -18,6 +18,9 @@ RICH_ANSWERS = [
     "armnanotc",
     "armmex",
     "armwin",
+    "armgeo",
+    "armageo",
+    "armfus",
     "armllt",
     "armvp",
     "armavp",
@@ -150,6 +153,9 @@ def _write_objectives(directory: Path) -> Path:
         {"unit_def": "armnanotc", "bucket": "builders", "tech": 1, "static": True},
         {"unit_def": "armmex", "bucket": "economy", "tech": 1, "static": True},
         {"unit_def": "armwin", "bucket": "economy", "tech": 1, "static": True},
+        {"unit_def": "armgeo", "bucket": "economy", "tech": 1, "static": True},
+        {"unit_def": "armageo", "bucket": "economy", "tech": 2, "static": True},
+        {"unit_def": "armfus", "bucket": "economy", "tech": 2, "static": True},
         {"unit_def": "armllt", "bucket": "defense", "tech": 1, "static": True},
         {"unit_def": "armvp", "bucket": "factories", "tech": 1, "static": True},
         {"unit_def": "armavp", "bucket": "factories", "tech": 2, "static": True},
@@ -216,8 +222,11 @@ def test_action_leverage_weights_prioritise_factories_defences_and_t2(tmp_path: 
     assert answer_weights[index_of["armshltx"]] == pytest.approx(outcomes.FACTORY_T2_MULTIPLIER)
     assert answer_weights[index_of["armraz"]] == pytest.approx(outcomes.COMBAT_T2_UNIT_MULTIPLIER)
     assert answer_weights[index_of["armllt"]] > answer_weights[index_of["armwin"]]
-    assert answer_weights[index_of["armmex"]] > answer_weights[index_of["armwin"]]
+    assert answer_weights[index_of["armmex"]] == pytest.approx(outcomes.EXTRACTOR_MULTIPLIER)
+    assert answer_weights[index_of["armmoho"]] == pytest.approx(outcomes.EXTRACTOR_T2_MULTIPLIER)
+    assert answer_weights[index_of["armfus"]] > answer_weights[index_of["armmoho"]]
     assert answer_weights[index_of["armmoho"]] > answer_weights[index_of["armwin"]]
+    assert answer_weights[index_of["armmex"]] > answer_weights[index_of["armwin"]]
     assert answer_weights[index_of["armpw"]] > answer_weights[index_of["assist"]]
     assert answer_weights[index_of["armck"]] == pytest.approx(1.0)  # mobile constructors preserved
     assert answer_weights[index_of["armnanotc"]] == pytest.approx(
@@ -247,6 +256,181 @@ def test_action_leverage_weights_prioritise_factories_defences_and_t2(tmp_path: 
     assert raw[0, 0] > 2.0 * raw[0, 1]  # fighters favoured over mobile builders in factories
     assert raw[2, 0] == pytest.approx(outcomes.UNCLICKED_MULTIPLIER)  # builder_kind == "none"
     assert raw[3, 1] > raw[3, 0] > 1.0  # T2 factory > T1 defence > baseline
+
+
+def test_unclicked_t2_extractors_and_geothermals_are_exempt_while_t1_stays_downweighted(
+    tmp_path: Path,
+):
+    objectives = _write_objectives(tmp_path / "objectives")
+    unit_types = outcomes.load_unit_types(objectives / "unit_types.parquet")
+    extractors = ["armmex", "armmoho"]
+    answer_weights = outcomes.answer_leverage_weights(
+        RICH_ANSWERS, unit_types, extractors=extractors
+    )
+    exempt_mask = outcomes.unclicked_exempt_answer_mask(
+        RICH_ANSWERS, unit_types, extractors=extractors
+    )
+    index_of = {name: idx for idx, name in enumerate(RICH_ANSWERS)}
+
+    construction_kind = samples.BUILDER_KINDS.index("construction")
+    none_kind = samples.BUILDER_KINDS.index("none")
+
+    # Row 0: unclicked batch mixing armmoho, armmex, armgeo, armageo, armwin, and assist.
+    # Only Tech 2+ extractors and geothermals are exempt; T1 armmex stays downweighted.
+    # Row 1: unclicked armmoho with unknown builder ("none") stays downweighted.
+    clicked = np.array([0, 0], dtype=np.uint8)
+    builder_kind = np.array([construction_kind, none_kind], dtype=np.int8)
+    orders_what = np.array(
+        [
+            [
+                index_of["armmoho"],
+                index_of["armmex"],
+                index_of["armgeo"],
+                index_of["armageo"],
+                index_of["armwin"],
+                index_of["assist"],
+            ],
+            [index_of["armmoho"], -1, -1, -1, -1, -1],
+        ],
+        dtype=np.int16,
+    )
+    raw = outcomes.raw_action_weights(
+        clicked,
+        builder_kind,
+        orders_what,
+        answer_weights,
+        unclicked_exempt_answers=exempt_mask,
+    )
+    assert raw[0, 0] == pytest.approx(outcomes.EXTRACTOR_T2_MULTIPLIER)
+    assert raw[0, 1] == pytest.approx(outcomes.UNCLICKED_MULTIPLIER * outcomes.EXTRACTOR_MULTIPLIER)
+    assert raw[0, 2] == pytest.approx(outcomes.DEFAULT_ANSWER_MULTIPLIER)
+    assert raw[0, 3] == pytest.approx(outcomes.T2_STRUCTURE_MULTIPLIER)
+    assert raw[0, 4] == pytest.approx(outcomes.UNCLICKED_MULTIPLIER)
+    assert raw[0, 5] == pytest.approx(outcomes.UNCLICKED_MULTIPLIER)
+    assert raw[1, 0] == pytest.approx(
+        outcomes.UNCLICKED_MULTIPLIER * outcomes.EXTRACTOR_T2_MULTIPLIER
+    )
+
+
+def test_t1_factory_multiplier_is_time_gated_while_t2_and_t3_stay_boosted(tmp_path: Path):
+    objectives = _write_objectives(tmp_path / "objectives")
+    unit_types = outcomes.load_unit_types(objectives / "unit_types.parquet")
+    answer_weights = outcomes.answer_leverage_weights(
+        RICH_ANSWERS, unit_types, extractors=["armmex", "armmoho"]
+    )
+    t1_factory_mask = outcomes.t1_factory_answer_mask(RICH_ANSWERS, unit_types)
+    index_of = {name: idx for idx, name in enumerate(RICH_ANSWERS)}
+
+    construction_kind = samples.BUILDER_KINDS.index("construction")
+    frames = np.array(
+        [
+            outcomes.FACTORY_T1_BOOST_END_FRAME,  # exactly 15:00 -> boosted
+            outcomes.FACTORY_T1_BOOST_END_FRAME + 1,  # 15:00 + 1 frame -> baseline
+            outcomes.FACTORY_T1_LATE_START_FRAME,  # exactly 20:00 -> baseline
+            outcomes.FACTORY_T1_LATE_START_FRAME + 1,  # >20:00 -> downweighted
+        ],
+        dtype=np.int32,
+    )
+    clicked = np.ones(len(frames), dtype=np.uint8)
+    builder_kind = np.full(len(frames), construction_kind, dtype=np.int8)
+    # Each row compares T1 factory (armvp), T2 factory (armavp), and T3 gantry (armshltx).
+    orders_what = np.tile(
+        np.array([index_of["armvp"], index_of["armavp"], index_of["armshltx"]], dtype=np.int16),
+        (len(frames), 1),
+    )
+    raw = outcomes.raw_action_weights(
+        clicked,
+        builder_kind,
+        orders_what,
+        answer_weights,
+        frame=frames,
+        t1_factory_answers=t1_factory_mask,
+    )
+    assert raw[0, 0] == pytest.approx(outcomes.FACTORY_T1_MULTIPLIER)
+    assert raw[1, 0] == pytest.approx(outcomes.DEFAULT_ANSWER_MULTIPLIER)
+    assert raw[2, 0] == pytest.approx(outcomes.DEFAULT_ANSWER_MULTIPLIER)
+    assert raw[3, 0] == pytest.approx(outcomes.FACTORY_T1_LATE_MULTIPLIER)
+    # T2 factories and T3 gantries keep full FACTORY_T2_MULTIPLIER at every minute.
+    np.testing.assert_allclose(raw[:, 1], outcomes.FACTORY_T2_MULTIPLIER)
+    np.testing.assert_allclose(raw[:, 2], outcomes.FACTORY_T2_MULTIPLIER)
+
+
+def test_outcome_table_scores_minute_20_and_late_minutes_when_present(tmp_path: Path):
+    directory = tmp_path / "late_objectives"
+    directory.mkdir()
+    # Two teams on the same (map, position) with identical minute 10/15 values and won=True:
+    # team 0 scales strongly at minutes 20/25/30; team 1 stalls after minute 15.
+    players = []
+    minutes_rows = []
+    for idx in range(6):
+        replay = f"late_{idx}"
+        scaled = idx % 2 == 0
+        players.append(
+            {
+                "match_id": 500 + idx,
+                "replay": replay,
+                "map": "MapA",
+                "split": "train",
+                "team": 0,
+                "position": "P1",
+                "won": True,
+            }
+        )
+        for minute, eco, mil in (
+            (10, 3000.0, 2000.0),
+            (15, 6000.0, 4000.0),
+            (20, 18000.0 if scaled else 7000.0, 12000.0 if scaled else 4500.0),
+            (25, 36000.0 if scaled else 8000.0, 22000.0 if scaled else 5000.0),
+            (30, 60000.0 if scaled else 9000.0, 35000.0 if scaled else 5500.0),
+        ):
+            # Game 504 ends before minute 20 to verify short-game fallback.
+            if idx == 4 and minute >= 20:
+                continue
+            minutes_rows.append(
+                {
+                    "replay": replay,
+                    "team": 0,
+                    "minute": minute,
+                    "eco_value": eco,
+                    "mil_value": mil,
+                }
+            )
+    pl.DataFrame(players).with_columns(
+        pl.col("match_id").cast(pl.Int64),
+        pl.col("team").cast(pl.Int16),
+    ).write_parquet(directory / "players.parquet")
+    full_minutes = pl.DataFrame(minutes_rows).with_columns(
+        pl.col("team").cast(pl.Int16),
+        pl.col("minute").cast(pl.Int32),
+    )
+
+    # 1. Existing 20-minute table (minutes 10, 15, 20): minute 20 separates scaler vs staller.
+    full_minutes.filter(pl.col("minute") <= 20).write_parquet(directory / "minutes.parquet")
+    table_20 = outcomes.load_outcome_table(directory)
+    scaler_20, staller_20, short_20 = table_20.lookup(
+        np.array([500, 501, 504], dtype=np.int64),
+        np.array([0, 0, 0], dtype=np.int16),
+    )
+    assert scaler_20 > staller_20 * 1.15
+    assert np.isfinite(short_20) and short_20 > 0.0
+
+    # 2. Extended 30-minute table (minutes 10, 15, 20, 25, 30): late scaling separates even more.
+    full_minutes.write_parquet(directory / "minutes.parquet")
+    table_30 = outcomes.load_outcome_table(directory)
+    scaler_30, staller_30 = table_30.lookup(
+        np.array([500, 501], dtype=np.int64),
+        np.array([0, 0], dtype=np.int16),
+    )
+    assert scaler_30 > staller_30 * 1.35
+
+    # 3. Table with no matching OUTCOME_MINUTES still scores cleanly from won alone.
+    full_minutes.filter(pl.col("minute") == 5).write_parquet(directory / "minutes.parquet")
+    table_empty = outcomes.load_outcome_table(directory)
+    empty_weights = table_empty.lookup(
+        np.array([500, 501], dtype=np.int64),
+        np.array([0, 0], dtype=np.int16),
+    )
+    np.testing.assert_allclose(empty_weights, 1.0, atol=1e-5)
 
 
 def test_sample_weighter_calibrates_and_streams_through_pinned_pool(
@@ -279,7 +463,7 @@ def test_sample_weighter_calibrates_and_streams_through_pinned_pool(
     ):
         assert "order_weights" in batch
         # Temporary metadata arrays used to compute weights should not stay in model batches.
-        assert "match_id" not in batch and "clicked" not in batch
+        assert "match_id" not in batch and "clicked" not in batch and "frame" not in batch
         all_weights.append(batch["order_weights"].clone())
         all_valid.append(batch["orders_what"] >= 0)
 
