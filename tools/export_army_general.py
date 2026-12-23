@@ -60,6 +60,7 @@ from reason8.army.general_data import (
 from reason8.context import army
 from reason8.game import maps as map_list
 from reason8.game import terrain
+from reason8.onnx_export import serialize_without_debug_info
 from tools import army_general_data, army_general_train
 
 ONNX_OPSET = 18
@@ -615,7 +616,7 @@ def export_onnx(module, args, path, input_names, output_names, dynamic):
     )
     proto = program.model_proto
     onnx.checker.check_model(proto)
-    path.write_bytes(proto.SerializeToString())
+    path.write_bytes(serialize_without_debug_info(proto))
 
 
 def file_sha256(path: Path) -> str:

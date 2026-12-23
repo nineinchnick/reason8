@@ -42,6 +42,7 @@ from torch.nn import functional
 from reason8.context import inputs_and_answers
 from reason8.context.entities import RADAR_BLIP, state_format
 from reason8.headless.tables import WORK_TASKS
+from reason8.onnx_export import serialize_without_debug_info
 from reason8.paths import data_dir
 from reason8.policy import network, samples, training
 
@@ -274,7 +275,7 @@ def _export_subgraph(
     assert program is not None
     proto = program.model_proto
     onnx.checker.check_model(proto)
-    return proto.SerializeToString()
+    return serialize_without_debug_info(proto)
 
 
 def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
@@ -510,14 +511,14 @@ def export(
     resolved_samples = resolve_samples_dir(document, samples_dir, model_path=model_path)
     manifest = json.loads((resolved_samples / "manifest.json").read_text())
     validate_inputs(model.shape, manifest["inputs"])
-    recorded_samples = (document.get("samples") or {}).get("directory") or resolved_samples.name
+    recorded_samples = (document.get("samples") or {}).get("directory") or resolved_samples
     extra = {
         "name": document["name"],
         "skill_quantiles": skill_quantiles(inputs_file),
         "training": {
             "trained_at": document["training"]["trained_at"],
             "code": document["training"]["code"],
-            "samples": recorded_samples,
+            "samples": Path(recorded_samples).name,
             "weights": document["training"]["weights"],
             "multiply_adds": document["training"]["multiply_adds"],
         },

@@ -13,6 +13,7 @@ from reason8.army.general_data import (
     unit_classes_sha256,
 )
 from reason8.game import maps
+from tests.portable import assert_no_local_paths
 from tools import army_general_data
 from tools import army_general_train as train
 from tools import export_army_general as export
@@ -44,6 +45,19 @@ def test_export_supports_both_ping_and_non_ping_models(tmp_path):
         export.base_manifest(pings=True, ping_thresholds=(0.49999999, 0.6, 0.8))
     with pytest.raises(ValueError, match="Ping thresholds"):
         export.base_manifest(pings=True, ping_thresholds=(0.5, 0.6, 0.99999999))
+
+
+@pytest.mark.parametrize("pings", [True, False])
+def test_exported_files_name_nothing_of_the_exporting_machine(tmp_path, pings):
+    export.write_synthetic(tmp_path, seed=41, pings=pings)
+    assert export.check(tmp_path)["general"] <= export.TOLERANCE
+    for path in tmp_path.iterdir():
+        assert_no_local_paths(path)
+
+
+def test_committed_files_name_nothing_of_the_exporting_machine():
+    for path in export.SYNTHETIC.iterdir():
+        assert_no_local_paths(path)
 
 
 def test_manifest_names_the_channels_and_settings_the_training_used():

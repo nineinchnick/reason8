@@ -4,7 +4,9 @@ The files the bot's library reads the army's general from, the network that
 places the army by class with `army_control=general`. What the general does in
 a game is in [`in-game.md`](in-game.md#placing-the-army-by-class). The code is
 `tools/export_army_general.py`, `tools/export_army_orders.py`,
-`ai/native/GeneralController.h` and `ai/native/ArmyOrders.h`.
+`ai/native/GeneralController.h` and `ai/native/ArmyOrders.h`. The ONNX files
+carry none of the exporter's debug text (`doc_string`, `metadata_props`),
+which holds paths of the exporting machine.
 
 ## Format 3
 

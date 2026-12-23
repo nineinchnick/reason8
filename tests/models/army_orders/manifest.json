@@ -192,7 +192,7 @@
     "plan",
     "features"
    ],
-   "sha256": "596bc8523868ccc5e7f64f562d40bf92d20e11cef50ce3562b93b65535063556"
+   "sha256": "c8918825e90ef16bbf41c1b94cc5b9ad58ecdf249f1a083cd0451f719e93c97a"
   },
   "destinations": {
    "file": "orders_destinations.onnx",
@@ -204,7 +204,7 @@
    "outputs": [
     "destinations"
    ],
-   "sha256": "33038eb9474633f4391591e734d47fba470292b47e589862650f1be108f721be"
+   "sha256": "2fa2736fd351fd3e91a246a6a14392c5dce0458d97a620c4e5959ced16dbe158"
   }
  },
  "unit_classes": {

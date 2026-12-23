@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from reason8.army import general
+from tests.portable import assert_no_local_paths
 from tools import export_army_general as shares_export
 from tools import export_army_orders as export
 
@@ -37,6 +38,8 @@ def test_the_onnx_networks_give_pytorchs_answers_at_any_main_target(tmp_path):
     model = small_orders()
     moments = random_moments(2)
     export.write_networks(tmp_path, model, [moments])
+    for path in tmp_path.iterdir():
+        assert_no_local_paths(path)
     inputs, on_map = torch.from_numpy(moments["inputs"]), torch.from_numpy(moments["on_map"])
     # any cell the player may choose, not only those the vectors hold
     cells = torch.tensor([5, 97])
@@ -59,6 +62,11 @@ def test_the_onnx_networks_give_pytorchs_answers_at_any_main_target(tmp_path):
     # within the vectors' tolerance, relative to log-shares below minus one
     assert shares_export.difference(answer[mask], expected[mask]) <= shares_export.TOLERANCE
     assert np.isneginf(answer[~mask]).all()
+
+
+def test_committed_files_name_nothing_of_the_exporting_machine():
+    for path in export.SYNTHETIC.iterdir():
+        assert_no_local_paths(path)
 
 
 def test_a_library_that_ignores_the_main_target_fails_the_vectors():
