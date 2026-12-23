@@ -171,9 +171,10 @@ def test_a_team_that_logs_its_inputs_needs_them_at_every_decision_of_a_block(blo
     assert "no inputs" in error
 
 
-def test_inputs_cut_short_are_an_error():
+@pytest.mark.parametrize("bad_grid", ["AAAA", 123, ["AAAA"]])
+def test_inputs_cut_short_or_not_text_are_an_error(bad_grid):
     line = decision(EXPLORED)
-    grid = events.make("general_inputs", team=TEAM, moment=line.moment, grid="AAAA")
+    grid = events.make("general_inputs", team=TEAM, moment=line.moment, grid=bad_grid)
     (error,) = errors_of([started(), line, grid])
     assert "not a whole grid" in error
 
@@ -193,11 +194,17 @@ def test_without_logged_inputs_only_the_draws_are_compared():
     [
         ([], "0 general_explore lines"),
         ([started(), started()], "2 general_explore lines"),
+        ([started(mode="other")], "mode 'other' is unknown"),
         ([started(block_frames=3600)], "unknown"),
         ([started(seed=None)], "the seed is None"),
+        ([started(seed=True)], "the seed is True"),
+        ([started(seed=-1)], "the seed is -1"),
+        ([started(seed=1 << 32)], f"the seed is {1 << 32}"),
         ([started(seed=[SEED])], "the seed is [11]"),
         ([started(seed={"value": SEED})], "the seed is {'value': 11}"),
         ([started(strengths=[1.0, None, 1.0, 1.0, 1.0])], "not five numbers"),
+        ([started(strengths=[0.0, 0.0, 0.0, 0.0, 0.0])], "not positive shifts"),
+        ([started(strengths=[-1.0, 1.0, 1.0, 1.0, 1.0])], "not positive shifts"),
     ],
 )
 def test_a_start_line_the_check_cannot_use_is_an_error(starts, problem):
@@ -266,6 +273,28 @@ def test_the_check_fails_teams_with_different_seeds(checked):
     (error,) = log["errors"]
     assert "one seed" in error
     assert str({TEAM: SEED, TEAM + 1: SEED + 1}) in error
+
+
+def test_the_check_fails_teams_with_different_strengths(checked):
+    other = list(general_explore.STRENGTHS)
+    other[0] += 0.5
+    code, log = checked([started(), replace(started(strengths=other), team=TEAM + 1)])
+    assert code == 1
+    (error,) = log["errors"]
+    assert "one set of strengths" in error
+
+
+def test_the_check_fails_a_general_started_with_blocks_that_logged_no_explore_line(checked):
+    start = events.make("start", team=TEAM, options={"general_explore": "blocks"})
+    models = events.make("general_models", team=TEAM, log_inputs=False)
+    code, log = checked([start, models])
+    assert code == 1
+    assert any("0 general_explore lines" in error for error in log["errors"])
+
+    # without the army general running, the option is unused and does not fail
+    _, log = checked([start])
+    assert "general_explore_by_team" not in log
+    assert not any("general_explore" in error for error in log["errors"])
 
 
 def test_an_unknown_option_value_fails_the_check():

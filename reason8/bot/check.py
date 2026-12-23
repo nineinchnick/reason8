@@ -596,11 +596,13 @@ def run(args: argparse.Namespace) -> int:
         log["notes"].extend(general_inputs.kind_notes(inputs))
         log["errors"].extend(general_inputs.memory_errors(log["general_inputs_by_team"]))
         log["notes"].extend(general_inputs.memory_notes(log["general_inputs_by_team"]))
-    if not reason and any(events.explores(event) for event in game.events):
+    if not reason:
         from reason8.bot import general_explore
 
-        log["general_explore_by_team"] = general_explore.compare_game(by_team)
-        log["errors"].extend(general_explore.errors(log["general_explore_by_team"]))
+        explored = general_explore.compare_game(by_team)
+        if explored:
+            log["general_explore_by_team"] = explored
+            log["errors"].extend(general_explore.errors(explored))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (
