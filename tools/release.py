@@ -18,20 +18,33 @@ Each LIBRARY is a build folder of ai/native/build.sh.
 `pack --test-models` takes the small random networks of tests/models instead of the models
 that reason8/bot/shipped_models.toml names, to try all of this without the bucket. `check`
 refuses such an archive unless it is given `--test-models` too.
+
+Each archive holds `provenance.json` (`reason8.bot.provenance`): the commands, commits and
+hashes behind its models, its library and the archive itself. The models' part is what
+`reason8 bot promote` put next to them in the bucket. A model without it is still released.
 """
 
 import argparse
 import json
 import subprocess
+import sys
 import tempfile
 import zipfile
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from reason8.bot import build, promote
+from reason8.bot import build, promote, provenance
 from reason8.bot import library as native
 from reason8.bot.local_paths import LOCAL_PATH_PATTERN
+from reason8.bot.provenance import (
+    LIBRARY_PART,
+    MODEL_PARTS,
+    RELEASE_PART,
+    Artifact,
+    Provenance,
+    Stage,
+)
 from reason8.bot.shipped_models import (
     ARMY_MODEL_SUFFIX,
     NO_MODEL,
@@ -74,24 +87,35 @@ class ModelPaths:
 
 
 def fetch_models(bucket: storage.Bucket, models: ShippedModels, directory: Path) -> list[Path]:
-    """Copy the release's models from the bucket's models/ into `directory`."""
+    """Copy the release's models from the bucket's models/ into `directory`, each with the
+    record of how it was made when the bucket has one."""
 
-    def fetch(name: str) -> Path:
+    def fetch_if_there(name: str) -> list[Path]:
         content = bucket.read(f"models/{name}")
         if content is None:
-            raise SystemExit(f"the bucket has no models/{name}: `reason8 sync push models`")
+            return []
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-        return path
+        return [path]
 
-    fetched = [fetch(f"{models.policy}{POLICY_SUFFIX}")]
+    def fetch(name: str) -> Path:
+        if found := fetch_if_there(name):
+            return found[0]
+        raise SystemExit(f"the bucket has no models/{name}: `reason8 sync push models`")
+
+    def fetch_record(model: str) -> list[Path]:
+        return fetch_if_there(provenance.companion(Path(model)).as_posix())
+
+    names = [f"{models.policy}{POLICY_SUFFIX}"]
     if models.army_model != NO_MODEL:
-        fetched.append(fetch(f"{models.army_model}{ARMY_MODEL_SUFFIX}"))
+        names.append(f"{models.army_model}{ARMY_MODEL_SUFFIX}")
+    fetched = [path for name in names for path in (fetch(name), *fetch_record(name))]
     if models.army_general != NO_MODEL:
         manifest = fetch(f"{models.army_general}/{build.ARMY_GENERAL_MANIFEST}")
         entries = build.model_files(json.loads(manifest.read_bytes()))
         fetched += [manifest, *(fetch(f"{models.army_general}/{row['file']}") for row in entries)]
+        fetched += fetch_record(models.army_general)
     return fetched
 
 
@@ -138,6 +162,7 @@ def pack(
     *,
     version: str,
     commit: str,
+    command: str,
     game: str,
     game_source: Path,
     library_dir: Path,
@@ -181,6 +206,7 @@ def pack(
 
     ai_folder = f"{facts['short_name']}/{facts['version']}"
     files = {f"{ai_folder}/{name}": content for name, content in ai_files.items()}
+    files[provenance.FILE_NAME] = release_provenance(facts, models, command=command).to_bytes()
     files[MARKERS_WIDGET_NAME] = MARKERS_WIDGET.read_bytes()
     files[INSTALL_NAME] = install_text(facts).encode()
     files["LICENSE"] = (REPO_ROOT / "LICENSE").read_bytes()
@@ -193,6 +219,68 @@ def pack(
     archive = out / f"Reason8-{version}{models_note}-{platform}.zip"
     write_archive(archive, files)
     return archive
+
+
+def release_provenance(facts: dict, models: ModelPaths, *, command: str) -> Provenance:
+    """How everything in one platform's archive was made, from the build's `facts`, the
+    records next to the models and the packing's own `command`."""
+    stages: list[Stage] = []
+    not_recorded = []
+    shipped = shipped_hashes(facts)
+    for part, sha256 in shipped.items():
+        path = provenance.companion(getattr(models, part))
+        if not path.is_file():
+            not_recorded.append(part)
+            continue
+        try:
+            record = Provenance.from_bytes(path.read_bytes())
+        except ValueError as error:
+            raise SystemExit(f"cannot release {path.name} of the {part}: {error}") from error
+        if not record.names(sha256):
+            raise SystemExit(f"cannot release {path.name}: it is not of this {part}")
+        stages += [replace(stage, part=part) for stage in record.stages]
+
+    library = facts["library"]
+    platform, commit = library["platform"], facts["release"]["commit"]
+    stages.append(
+        Stage(
+            part=LIBRARY_PART,
+            stage="library",
+            command=f"ai/native/build.sh --platform {platform} <build-folder> "
+            f"{library['engine_tag']} {library['engine_commit']}",
+            commit=commit if library["sources_current"] else None,
+            inputs=(Artifact(name="ai/native", sha256=library["sources_sha256"]),),
+            outputs=(
+                Artifact(name=native.LIBRARY_NAMES[platform], sha256=library["library_sha256"]),
+                Artifact(
+                    name=native.RUNTIME_LIBRARY_NAMES[platform],
+                    sha256=library["runtime_library_sha256"],
+                ),
+            ),
+            summary=f"for {platform}, engine {library['engine_tag']}",
+        )
+    )
+    stages.append(
+        Stage(
+            part=RELEASE_PART,
+            stage="release",
+            command=command,
+            commit=commit,
+            inputs=tuple(Artifact(name=part, sha256=sha256) for part, sha256 in shipped.items()),
+            summary=f"{facts['release']['version']} for {facts['engine']} and {facts['game']}",
+        )
+    )
+    return Provenance(stages=tuple(stages), not_recorded=tuple(not_recorded))
+
+
+def shipped_hashes(facts: dict) -> dict[str, str]:
+    """The SHA-256 by which the provenance knows each model of a build: of the file, or of the
+    manifest of an army general's files."""
+    hashes = {part: facts[part]["sha256"] for part in ("policy", "army_model") if facts[part]}
+    if facts["army_general"]:
+        manifest = facts["army_general"]["files"][build.ARMY_GENERAL_MANIFEST]
+        hashes["army_general"] = manifest["sha256"]
+    return hashes
 
 
 def read_game_side(game_source: Path) -> dict[str, bytes]:
@@ -300,7 +388,40 @@ def check_archive(path: Path, models: ShippedModels, *, test_models: bool) -> di
         require(test_models or general["name"] == choice, f"army_general is not {choice}")
         for name, entry in general["files"].items():
             require_content(f"{build.ARMY_GENERAL}/{name}", entry["sha256"])
+    if problem := provenance_problem(files.get(provenance.FILE_NAME), facts):
+        raise SystemExit(f"{path}: {provenance.FILE_NAME} {problem}")
     return facts
+
+
+def provenance_problem(content: bytes | None, facts: dict) -> str | None:
+    """What is wrong with an archive's provenance, given its build manifest."""
+    if not content:
+        return "is missing or empty"
+    try:
+        record = Provenance.from_bytes(content)
+    except ValueError as error:
+        return f"is not valid: {error}"
+
+    def of(part: str) -> Provenance:
+        return Provenance(stages=tuple(s for s in record.stages if s.part == part))
+
+    shipped = shipped_hashes(facts)
+    for part in MODEL_PARTS:
+        recorded = bool(of(part).stages)
+        if (recorded or part in record.not_recorded) != (part in shipped):
+            return f"does not say how the {part} was made"
+        if recorded and not of(part).names(shipped[part]):
+            return f"is of another {part}"
+    if not of(LIBRARY_PART).names(facts["library"]["library_sha256"]):
+        return "is of another library"
+    if [stage.commit for stage in of(RELEASE_PART).stages] != [facts["release"]["commit"]]:
+        return "is of another release"
+    return None
+
+
+def archive_provenance(path: Path) -> Provenance:
+    with zipfile.ZipFile(path) as archive:
+        return Provenance.from_bytes(archive.read(provenance.FILE_NAME))
 
 
 def check_release(directory: Path, models: ShippedModels, *, test_models: bool) -> dict:
@@ -322,6 +443,12 @@ def check_release(directory: Path, models: ShippedModels, *, test_models: bool) 
     ]
     if any(facts != shared[0] for facts in shared):
         raise SystemExit(f"the archives in {directory} differ by more than the library")
+    models_made = [
+        [stage for stage in archive_provenance(path).stages if stage.part in MODEL_PARTS]
+        for path in manifests
+    ]
+    if any(stages != models_made[0] for stages in models_made):
+        raise SystemExit(f"the archives in {directory} say that their models were made differently")
     return manifests
 
 
@@ -407,7 +534,26 @@ SHA-256 of the archives, also in `{CHECKSUMS_NAME}`:
 SHA-256 of the models:
 
 {models}
+
+How the models and the archives were made, also in each archive's \
+`{provenance.FILE_NAME}` with the full hashes:
+
+<details><summary>Build and training commands</summary>
+
+{provenance.render_markdown(joint_provenance(manifests))}
+
+</details>
 """
+
+
+def joint_provenance(archives: Iterable[Path]) -> Provenance:
+    """The stages of all `archives`, those that they share once."""
+    joint = Provenance()
+    for record in map(archive_provenance, archives):
+        joint = replace(joint, not_recorded=record.not_recorded)
+        for stage in record.stages:
+            joint = joint.with_stage(stage)
+    return joint
 
 
 def head_commit() -> str:
@@ -429,10 +575,12 @@ def run_pack(args: argparse.Namespace) -> None:
         random_model_paths(models) if args.test_models else shipped_model_paths(models, args.models)
     )
     roles = build.position_roles(load_map_list(fetch_map_list()))
+    command = provenance.sanitize_command(["python", "-m", "tools.release", *sys.argv[1:]])
     archives = [
         pack(
             version=args.version,
             commit=head_commit(),
+            command=command,
             game=args.game,
             game_source=args.game_source,
             library_dir=library_dir,
