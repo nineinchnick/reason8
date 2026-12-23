@@ -23,7 +23,6 @@ import hashlib
 import json
 import os
 import pickle
-import re
 import secrets
 import shutil
 import struct
@@ -35,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from reason8.bot import shipped_models
+from reason8.bot.local_paths import check_no_local_paths
 from reason8.paths import data_dir
 
 ARMY_GENERAL_FORMAT = "reason8.army-general/3"
@@ -57,7 +57,6 @@ ARMY_MODEL_FORMAT = "reason8.army-model/2"
 ARMY_GENERAL_REQUIRED = ("general", "unit_classes", "maps")
 RETREAT_KEYS = ("trees", "units")
 SHA256_LENGTH = 64
-LOCAL_PATH_PATTERN = re.compile(rb"/home/|/Users/|[A-Za-z]:\\+Users\\")
 SYNC_MODELS_COMMAND = "uv run reason8 sync push models"
 
 COPIED = "copied"
@@ -303,16 +302,6 @@ def validate_candidate(
             raise ValueError("--vectors is not used with --army-general (vectors live in manifest)")
         return _validate_army_general(source, allow_no_vectors=allow_no_vectors)
     raise ValueError(f"unknown model kind {kind!r}")
-
-
-def check_no_local_paths(path: Path, data: bytes | None = None) -> None:
-    """Raise ``ValueError`` if ``path`` contains a local filesystem path leak."""
-    content = path.read_bytes() if data is None else data
-    match = LOCAL_PATH_PATTERN.search(content)
-    if match is None:
-        return
-    snippet = content[match.start() : match.start() + 80].decode("latin-1", errors="replace")
-    raise ValueError(f"{path}: contains local filesystem path {snippet!r}")
 
 
 def format_result(result: PromoteResult) -> str:
