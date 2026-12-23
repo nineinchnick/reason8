@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from reason8 import cli
-from reason8.policy import gate, samples, training
+from reason8.policy import export, gate, samples, training
 
 MINUTE = 60 * 30
 WEIGHTS = {
@@ -360,6 +360,26 @@ def test_an_answer_one_model_lacks_does_not_count_against_the_other(directory, t
         assert entry["steps"] - entry["scored_steps"] == 4  # the factories left idle
     assert found["candidate"]["log_loss"] == pytest.approx(found["shipped"]["log_loss"])
     assert document["passed"]
+
+
+@pytest.mark.parametrize("size", [0, 100, 2000])
+def test_a_damaged_checkpoint_is_not_a_failed_candidate(directory, tmp_path, capsys, size):
+    """Exit code 1 says that the candidate plays differently, which nobody measured."""
+    shipped, candidate = policy(tmp_path / "shipped.pt"), policy(tmp_path / "candidate.pt")
+    shipped.write_bytes(shipped.read_bytes()[:size])
+    command = ["policy", "gate", str(candidate), f"--baseline={shipped}", f"--samples={directory}"]
+    assert cli.main(command) == 2
+    assert f"{shipped} is damaged or not a trained policy" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("size", [len(export.MAGIC) + 2, len(export.MAGIC) + 100])
+def test_a_damaged_export_is_not_a_failed_candidate(directory, tmp_path, capsys, size):
+    shipped = policy(tmp_path / "shipped.pt", built_at=OTHER)
+    whole = export.VECTORS.with_suffix(export.SUFFIX).read_bytes()
+    shipped.with_suffix(export.SUFFIX).write_bytes(whole[:size])
+    command = ["policy", "gate", str(shipped), f"--baseline={shipped}", f"--samples={directory}"]
+    assert cli.main(command) == 2
+    assert f"{shipped.with_suffix(export.SUFFIX)}: the ONNX" in capsys.readouterr().err
 
 
 def test_models_the_samples_cannot_judge_are_refused(directory, tmp_path, capsys):

@@ -25,6 +25,7 @@ import dataclasses
 import enum
 import json
 import math
+import pickle
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -409,13 +410,20 @@ def _load(
     missing = [str(path) for path in paths.values() if not path.is_file()]
     if missing:
         raise ValueError(f"no model at {', '.join(missing)}")
-    loaded = {name: training.load(path, device) for name, path in paths.items()}
+    loaded = {name: _load_policy(path, device) for name, path in paths.items()}
     trained_with = own_inputs(paths, loaded, manifest)
     models = {name: model for name, (model, _) in loaded.items()}
     return models, {
         name: translation(name, model.shape, trained_with[name], manifest["inputs"], device)
         for name, model in models.items()
     }
+
+
+def _load_policy(path: Path, device: torch.device) -> tuple[network.Policy, Mapping[str, Any]]:
+    try:
+        return training.load(path, device)
+    except (EOFError, KeyError, RuntimeError, TypeError, pickle.UnpicklingError) as error:
+        raise ValueError(f"{path} is damaged or not a trained policy: {error}") from error
 
 
 def _first_orders(
