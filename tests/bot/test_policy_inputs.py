@@ -1,7 +1,8 @@
 import numpy as np
 import polars as pl
+import pytest
 
-from reason8.bot import policy_inputs
+from reason8.bot import events, policy_inputs
 from reason8.context import entities
 
 LINE = (
@@ -226,8 +227,6 @@ def test_compare_global_awareness_scalars_verifies_all_twelve_with_parity():
 
 
 def test_map_input_support_is_decided_per_team_even_when_all_counts_are_zero():
-    from reason8.bot import events
-
     zero = events.make("inputs", inputs={"time_s": 1.0})
     legacy = events.make("model", role="policy")
     current = events.make("model", role="policy", map_awareness=True)
@@ -236,3 +235,141 @@ def test_map_input_support_is_decided_per_team_even_when_all_counts_are_zero():
     assert policy_inputs.uses_map_awareness(
         [legacy, zero, events.make("inputs", inputs={"ally_air": 1})]
     )
+
+
+# A side of teams 0 and 1 against team 2. Team 0's decision at frame 101 reads the state of 100.
+MAP_TYPES = {
+    # type: (moves, metal, flies, armed)
+    "armpw": (True, 48.0, False, True),
+    "armhawk": (True, 150.0, True, True),
+    "armllt": (False, 85.0, False, True),
+    "coruwmme": (False, 640.0, False, False),
+}
+ALLY_AIRCRAFT = {"ally_air": 1, "ally_combat_metal": 150}
+
+
+def _map_differences(units, live, sight=(), state_events=None):
+    """What the check makes of decisions at frame 101 that logged the inputs `live`, with an
+    allied armpw always there besides `units` (id, type, team, first frame, last frame)."""
+
+    def frame(name, rows):
+        return pl.DataFrame(rows, schema=entities.TIMELINES[name], orient="row")
+
+    rows = [
+        (0, unit, name, team, 100, 100, begin, begin, end, MAP_TYPES[name][0])
+        for unit, name, team, begin, end in [(1, "armpw", 1, 0, None), *units]
+    ]
+    tables = {
+        "units": frame("units", rows),
+        "sight": frame("sight", [(0, *line) for line in sight]),
+        **{name: frame(name, []) for name in ("places", "features", "reclaim", "work")},
+    }
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    game = entities.GameEntities(tables, {0: 0, 1: 0, 2: 1}, spots, list(MAP_TYPES), [])
+    moves, metal, flies, armed = (
+        np.array(column) for column in zip(*MAP_TYPES.values(), strict=True)
+    )
+    decisions = [
+        events.make("inputs", team=0, frame=101, unit=unit, inputs=inputs)
+        for unit, inputs in enumerate(live)
+    ]
+    return policy_inputs.compare_global_awareness_scalars(
+        decisions, game, 0, moves, metal, flies, armed, state_events=state_events
+    )
+
+
+def _logged(**extra):
+    base = {"ally_mobile_light": 1, "ally_combat_metal": 48}
+    return {name: base.get(name, 0) + extra.get(name, 0) for name in base | extra}
+
+
+@pytest.mark.parametrize("destroyed", [99, 100])
+def test_a_unit_destroyed_as_the_team_was_read_may_still_count(destroyed):
+    aircraft = [(5, "armhawk", 1, 0, destroyed)]
+    found = _map_differences(aircraft, [_logged(**ALLY_AIRCRAFT), _logged()])
+    assert found["first_mismatch"] == {}
+    assert found["explained_decisions"] == {"just_destroyed": 1}
+    # the raw counts still show the difference
+    assert found["equal"]["ally_air"] == 1
+
+
+@pytest.mark.parametrize(
+    ("units", "live"),
+    [
+        pytest.param([(5, "armhawk", 1, 0, 98)], ALLY_AIRCRAFT, id="destroyed too long ago"),
+        pytest.param([(5, "armhawk", 0, 0, 100)], ALLY_AIRCRAFT, id="the team's own"),
+        pytest.param([(5, "armhawk", 1, 0, 100)], {"ally_air": 1}, id="counted without its metal"),
+        pytest.param(
+            [(5, "armhawk", 1, 0, 100)],
+            {"ally_mobile_light": 1, "ally_combat_metal": 150},
+            id="counted as another kind",
+        ),
+        pytest.param(
+            [(5, "armhawk", 1, 0, 100)],
+            {"ally_air": -1, "ally_combat_metal": -150},
+            id="missing instead of kept",
+        ),
+        pytest.param(
+            [(5, "armhawk", 1, 0, 100), (5, "armhawk", 0, 100, None)],
+            ALLY_AIRCRAFT,
+            id="given to the team, not destroyed",
+        ),
+        pytest.param(
+            [(unit, "armhawk", 1, 0, 100) for unit in (5, 6, 7)],
+            {"ally_air": 3, "ally_combat_metal": 450},
+            id="more units than may explain a decision",
+        ),
+    ],
+)
+def test_other_differences_near_a_destroyed_unit_fail(units, live):
+    found = _map_differences(units, [_logged(**live)])
+    assert found["first_mismatch"].keys() == live.keys()
+    assert found["explained_decisions"] == {}
+
+
+def test_a_cloaked_enemy_can_show_as_it_is_destroyed():
+    seen = {"enemy_seen_mobile_light": 1, "enemy_seen_metal": 48}
+    found = _map_differences([(5, "armpw", 2, 0, 99)], [_logged(**seen)])
+    assert found["first_mismatch"] == {}
+
+
+@pytest.mark.parametrize(
+    ("sight_from", "from_team", "accepted"),
+    [
+        pytest.param(50, 0, True, id="seen by its builder's side until the capture"),
+        pytest.param(60, 0, False, id="seen again after the capture"),
+        pytest.param(50, 2, False, id="passed on between enemies"),
+    ],
+)
+def test_sight_of_a_captured_extractor_is_open_until_the_export_confirms_it(
+    sight_from, from_team, accepted
+):
+    given = pl.DataFrame(
+        {"kind": ["given"], "frame": [50], "unit_id": [9], "from_team": [from_team], "team": [2]}
+    )
+    found = _map_differences(
+        [(9, "coruwmme", 2, 50, None)],
+        [_logged()],
+        sight=[(9, 0, "los", sight_from, None)],
+        state_events=given,
+    )
+    assert (not found["first_mismatch"]) == accepted
+    assert found["explained_decisions"] == ({"sight_after_capture": 1} if accepted else {})
+
+
+def test_one_decision_may_be_one_radar_contact_off():
+    contact = _logged(enemy_radar_count=1)
+    once = _map_differences([], [contact, _logged()])
+    assert once["first_mismatch"] == {} and once["radar_flicker_decisions"] == 1
+    twice = _map_differences([], [contact, _logged(), contact])
+    assert twice["first_mismatch"].keys() == {"enemy_radar_count"}
+    two_contacts = _map_differences([], [_logged(enemy_radar_count=2)])
+    assert two_contacts["first_mismatch"].keys() == {"enemy_radar_count"}
+
+
+def test_a_missing_input_fails_even_when_a_destroyed_unit_would_explain_the_rest():
+    live = _logged(**ALLY_AIRCRAFT) | {"enemy_seen_air": None}
+    found = _map_differences([(5, "armhawk", 1, 0, 100)], [live])
+    assert "enemy_seen_air" in found["first_mismatch"]

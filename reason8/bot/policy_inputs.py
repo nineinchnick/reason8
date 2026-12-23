@@ -25,8 +25,9 @@ with the positions each second and structures' health of format 8, or without.
 from __future__ import annotations
 
 import bisect
+import itertools
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,15 @@ from reason8.policy import samples
 UNIT_FIELDS = ("type", "side", "task", "dx", "dz", "health", "build", "age", "flags")
 FEATURE_FIELDS = ("dx", "dz", "metal", "energy", "wreck")
 V5_SCALAR_TOLERANCE = 1e-3
+#: The engine can still list a unit destroyed in the state frame or the one before: crashing
+#: aircraft, buildings and cloaked units whose health does not show yet that they are gone.
+JUST_DESTROYED_FRAMES = 2
+#: The most units that may explain one decision's map inputs. One explains each difference
+#: measured; the second allows for two aircraft shot down together.
+MAX_EXPLAINING_UNITS = 2
+#: The decisions of a team that may be one enemy radar contact off with no unit to explain
+#: it. A contact at the edge of radar can flicker between the live read and the export.
+RADAR_FLICKER_DECISIONS = 1
 #: A place within this many map units of the export's is the same: units that move are
 #: where the last snapshot saw them in both, but the export rounds places to whole units.
 PLACE_TOLERANCE = 2
@@ -350,11 +360,33 @@ def compare_global_awareness_scalars(
     type_can_fly: np.ndarray,
     type_armed: np.ndarray,
     enemy_types_by_id: np.ndarray | None = None,
+    state_events: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Compare the 12 global map awareness scalars logged in ``inputs`` lines against the
     state export at each decision's state frame (`frame - 1`), using the exact same
-    formulas as `reason8.policy.samples`."""
+    formulas as `reason8.policy.samples`.
+
+    A difference is accepted when units the two may disagree about (`_disputed_units`)
+    account for all 12 inputs at once, and counted in ``explained_decisions``. Everything
+    else is a mismatch, but for `RADAR_FLICKER_DECISIONS`."""
     names = global_awareness.GLOBAL_AWARENESS_NUMERIC
+
+    def scalars(units: Mapping[str, np.ndarray]) -> np.ndarray:
+        return np.array(
+            global_awareness.global_awareness_scalars(
+                units,
+                type_moves,
+                type_metal_costs,
+                type_can_fly,
+                type_armed,
+                enemy_types_by_id,
+            )
+        )
+
+    captured = _given_to_the_enemy(game, team, state_events)
+    one_radar_contact = np.array([name == "enemy_radar_count" for name in names], float)
+    explained: dict[str, int] = {}
+    radar_flickers = []
     checked = dict.fromkeys(names, 0)
     equal = dict.fromkeys(names, 0)
     max_diff = dict.fromkeys(names, 0.0)
@@ -365,17 +397,11 @@ def compare_global_awareness_scalars(
             continue
         decisions += 1
         state_frame = max(event.frame - 1, 0)
-        values = global_awareness.global_awareness_scalars(
-            game.units_at(state_frame, team),
-            type_moves,
-            type_metal_costs,
-            type_can_fly,
-            type_armed,
-            enemy_types_by_id,
-        )
-        for name, target in zip(names, values, strict=True):
-            # LogInputs omits numeric zero. A missing model input is explicitly null.
-            actual = event.inputs.get(name, 0)
+        values = scalars(game.units_at(state_frame, team))
+        # LogInputs omits numeric zero. A missing model input is explicitly null.
+        logged = [event.inputs.get(name, 0) for name in names]
+        mismatches = {}
+        for name, actual, target in zip(names, logged, values.tolist(), strict=True):
             checked[name] += 1
             if isinstance(actual, (int, float)):
                 diff = abs(actual - target)
@@ -383,18 +409,113 @@ def compare_global_awareness_scalars(
                 if diff <= V5_SCALAR_TOLERANCE:
                     equal[name] += 1
                     continue
-            if name not in first_mismatch:
-                first_mismatch[name] = dict(
-                    state_frame=state_frame, unit=event.unit, live=actual, replay=target
-                )
+            mismatches[name] = dict(
+                state_frame=state_frame, unit=event.unit, live=actual, replay=target
+            )
+        if not mismatches:
+            continue
+        if all(isinstance(actual, (int, float)) for actual in logged):
+            difference = np.array(logged, float) - values
+            disputed = _disputed_units(game, team, state_frame, captured, scalars)
+            if reasons := _explanation(difference, disputed):
+                for reason in reasons:
+                    explained[reason] = explained.get(reason, 0) + 1
+                continue
+            if np.allclose(np.abs(difference), one_radar_contact, rtol=0, atol=V5_SCALAR_TOLERANCE):
+                radar_flickers.append(mismatches)
+                if len(radar_flickers) <= RADAR_FLICKER_DECISIONS:
+                    continue
+        for name, mismatch in mismatches.items():
+            first_mismatch.setdefault(name, mismatch)
     return {
         "decisions": decisions,
         "first_mismatch": first_mismatch,
+        "explained_decisions": explained,
+        "radar_flicker_decisions": len(radar_flickers),
         "checked": checked,
         "equal": equal,
         "equal_share": {name: _share(equal[name], checked[name]) for name in names},
         "max_diff": {name: round(max_diff[name], 5) for name in names},
     }
+
+
+def _given_to_the_enemy(
+    game: entities.GameEntities, team: int, state_events: pl.DataFrame | None
+) -> dict[int, int]:
+    """The units `team`'s side gave to its enemy, with the frame of each: BAR gives an
+    extractor built over an enemy's to that enemy at once."""
+    if state_events is None:
+        return {}
+    ally_team = game.teams[team]
+    given = state_events.filter(pl.col("kind").cast(pl.String) == "given")
+    return {
+        unit: frame
+        for frame, unit, giver, receiver in given.select(
+            "frame", "unit_id", "from_team", "team"
+        ).iter_rows()
+        if game.teams.get(giver) == ally_team and game.teams.get(receiver) != ally_team
+    }
+
+
+def _disputed_units(
+    game: entities.GameEntities,
+    team: int,
+    state_frame: int,
+    captured: Mapping[int, int],
+    scalars: Callable[[Mapping[str, np.ndarray]], np.ndarray],
+) -> list[tuple[str, np.ndarray]]:
+    """The units the library and the export may rightly disagree about at `state_frame`: why,
+    and what the library's reading adds to the 12 scalars of the export."""
+    ally_team = game.teams[team]
+    alive = (game.from_frame <= state_frame) & (game.until_frame > state_frame)
+
+    def contribution(row: int) -> np.ndarray:
+        side = entities.ALLY if game.ally_team[row] == ally_team else entities.ENEMY
+        return scalars(
+            {
+                "type": game.unit_type[[row]],
+                "side": np.array([side]),
+                "in_sight": np.array([True]),
+            }
+        )
+
+    just_gone = (game.until_frame <= state_frame) & (
+        game.until_frame > state_frame - JUST_DESTROYED_FRAMES
+    )
+    # a unit given away lives on under its new owner; the team's own are not counted
+    destroyed = just_gone & ~np.isin(game.unit_id, game.unit_id[alive])
+    destroyed &= (game.team != team) & (game.ally_team >= 0)
+    found = [("just_destroyed", contribution(row)) for row in np.nonzero(destroyed)[0]]
+
+    # The engine reports such a unit as seen while its builder's side still owns it. If the
+    # side loses sight of it with the change of owner, no line tells the export.
+    unconfirmed = (
+        (game.sight_ally == ally_team)
+        & game.sight_los
+        & (game.sight_from <= state_frame)
+        & (game.sight_until > state_frame)
+    )
+    for unit, sight_from in zip(
+        game.sight_unit[unconfirmed].tolist(), game.sight_from[unconfirmed].tolist(), strict=True
+    ):
+        if captured.get(unit) != sight_from:
+            continue
+        rows = np.nonzero(alive & (game.unit_id == unit) & (game.ally_team != ally_team))[0]
+        found += [("sight_after_capture", -contribution(row)) for row in rows]
+    return found
+
+
+def _explanation(
+    difference: np.ndarray, disputed: Sequence[tuple[str, np.ndarray]]
+) -> set[str] | None:
+    """Why the fewest of the `disputed` units add up to `difference` in every scalar, or None
+    when no `MAX_EXPLAINING_UNITS` of them do."""
+    for count in range(1, MAX_EXPLAINING_UNITS + 1):
+        for units in itertools.combinations(disputed, count):
+            total = np.sum([change for _, change in units], axis=0)
+            if np.allclose(total, difference, rtol=0, atol=V5_SCALAR_TOLERANCE):
+                return {reason for reason, _ in units}
+    return None
 
 
 def _logged_factory_orders(records: Sequence[Event], factory_units: set[str]) -> pl.DataFrame:
@@ -561,6 +682,7 @@ def compare_game(
                 can_fly,
                 armed,
                 enemy_types_by_id,
+                state_events=raw_game["events"],
             )
             if awareness_result["decisions"] > 0:
                 entry["global_awareness_scalars"] = awareness_result
