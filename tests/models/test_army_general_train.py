@@ -305,8 +305,21 @@ def test_on_device_sparse_transfer_handles_shuffled_repeated_and_empty(tmp_path)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     same = general.OnDevice(loaded, device)
     split = general.OnDevice(loaded, device, sparse_device=torch.device("cpu"))
+    others = {"slot.bin": b"another run's", "value.bin": b"unrelated"}
+    folder = tmp_path / "inputs"
+    folder.mkdir()
+    for name, content in others.items():
+        (folder / name).write_bytes(content)
+    in_files, beside = (
+        general.OnDevice(loaded, device, sparse_device=torch.device("cpu"), sparse_folder=folder)
+        for _ in range(2)
+    )
+    beside.slot.zero_()
+    beside.value.zero_()
+    assert {file.name: file.read_bytes() for file in folder.iterdir()} == others
     batch = torch.tensor([1, 0, 1, 0], device=device)
     got = split.inputs(batch)
+    torch.testing.assert_close(in_files.inputs(batch), got)
     torch.testing.assert_close(same.inputs(batch), got)
 
     expected_own_army = torch.zeros(4, general.SIDE, general.SIDE, device=device)
@@ -323,7 +336,8 @@ def test_on_device_sparse_transfer_handles_shuffled_repeated_and_empty(tmp_path)
     )
 
 
-def test_cpu_inputs_flag_is_ignored_in_training_arguments():
-    assert train.training_arguments(fitting(cpu_inputs=True)) == train.training_arguments(
-        fitting(cpu_inputs=False)
+def test_where_the_inputs_are_held_is_ignored_in_training_arguments():
+    elsewhere = fitting(cpu_inputs=True, inputs_folder=Path("job/inputs"))
+    assert train.training_arguments(elsewhere) == train.training_arguments(
+        fitting(cpu_inputs=False, inputs_folder=None)
     )

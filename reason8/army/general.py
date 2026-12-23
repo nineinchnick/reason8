@@ -19,6 +19,7 @@ the whole army's shares are the classes' weighed by their metal (`army_shares`).
 from __future__ import annotations
 
 import math
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -891,7 +892,8 @@ class OnDevice:
 
     With `sparse_device` (e.g. CPU for a 16 GB GPU), the large sparse cell arrays
     (`offsets`, `slot`, `value`) stay on `sparse_device` and only each batch's entries
-    are copied to `device`."""
+    are copied to `device`. With `sparse_folder` too, `slot` and `value` are mapped from
+    files on its disk: the system can take their pages back when other work needs them."""
 
     def __init__(
         self,
@@ -899,7 +901,12 @@ class OnDevice:
         device: torch.device,
         *,
         sparse_device: torch.device | None = None,
+        sparse_folder: Path | None = None,
     ) -> None:
+        if sparse_folder is not None:
+            if sparse_device != torch.device("cpu"):
+                raise ValueError("Only inputs held on the CPU can be files")
+            sparse_folder.mkdir(parents=True, exist_ok=True)
         self.device = device
         input_device = sparse_device or device
         self.size = len(packed.moments)
@@ -908,8 +915,8 @@ class OnDevice:
         # kept small on the device and widened a batch at a time: an entry's channel and
         # cell as one place in a moment's cells, made a piece at a time on the device so
         # that a large split is never held whole in memory
-        self.slot = _slots(packed.channel, packed.cell, input_device)
-        self.value = _on_device(packed.value, input_device)
+        self.slot = _slots(packed.channel, packed.cell, input_device, sparse_folder)
+        self.value = _on_device(packed.value, input_device, sparse_folder)
         self.static = torch.from_numpy(packed.static).to(device)
         self.player = torch.from_numpy(packed.player.astype(np.int64)).to(device)
         self.globals = torch.from_numpy(packed.globals).to(device)
@@ -1076,12 +1083,13 @@ class OnDevice:
 PIECE = 1 << 26
 
 
-def _on_device(values: np.ndarray, device: torch.device) -> torch.Tensor:
+def _on_device(
+    values: np.ndarray, device: torch.device, folder: Path | None = None
+) -> torch.Tensor:
     """`values` on `device`, copied a piece at a time from an array that may be mapped
     from its file."""
-    placed = torch.empty(
-        len(values), dtype=torch.from_numpy(values[:0].copy()).dtype, device=device
-    )
+    dtype = torch.from_numpy(values[:0].copy()).dtype
+    placed = _unfilled(len(values), dtype, device, folder)
     for start in range(0, len(values), PIECE):
         placed[start : start + PIECE] = torch.from_numpy(
             np.ascontiguousarray(values[start : start + PIECE])
@@ -1089,11 +1097,13 @@ def _on_device(values: np.ndarray, device: torch.device) -> torch.Tensor:
     return placed
 
 
-def _slots(channels: np.ndarray, cells: np.ndarray, device: torch.device) -> torch.Tensor:
+def _slots(
+    channels: np.ndarray, cells: np.ndarray, device: torch.device, folder: Path | None = None
+) -> torch.Tensor:
     """Each entry's place among a moment's `CELL_CHANNELS` x `CELLS` cells, as 16 bits."""
     if len(CELL_CHANNELS) * CELLS > torch.iinfo(torch.int16).max:
         raise ValueError(f"{len(CELL_CHANNELS)} channels of {CELLS} cells do not fit 16 bits")
-    slots = torch.empty(len(channels), dtype=torch.int16, device=device)
+    slots = _unfilled(len(channels), torch.int16, device, folder)
     for start in range(0, len(channels), PIECE):
         channel = torch.from_numpy(np.ascontiguousarray(channels[start : start + PIECE]))
         cell = torch.from_numpy(np.ascontiguousarray(cells[start : start + PIECE]))
@@ -1101,6 +1111,20 @@ def _slots(channels: np.ndarray, cells: np.ndarray, device: torch.device) -> tor
             channel.to(device).to(torch.int32) * CELLS + cell.to(device).to(torch.int32)
         ).to(torch.int16)
     return slots
+
+
+def _unfilled(
+    size: int, dtype: torch.dtype, device: torch.device, folder: Path | None
+) -> torch.Tensor:
+    """A tensor to fill, on `device` or, with `folder`, mapped from a file of its own there."""
+    if folder is None or size == 0:
+        return torch.empty(size, dtype=dtype, device=device)
+    # The file is deleted once mapped. Its space lasts as long as the tensor, so even a killed
+    # job leaves nothing behind, and jobs that share the folder cannot touch each other's.
+    with tempfile.TemporaryDirectory(prefix="inputs-", dir=folder) as private:
+        return torch.from_file(
+            str(Path(private) / "entries.bin"), shared=True, size=size, dtype=dtype
+        )
 
 
 def _entries(offsets: torch.Tensor, moments: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
