@@ -13,6 +13,7 @@ Usage::
     uv run reason8 policy rollout data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
     uv run reason8 policy draws data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
     uv run reason8 policy gate candidate.pt --anchor data/models/neural_policy_v4_attention_seed1.pt
+    uv run reason8 policy retrain --out data/runs/candidate --name candidate --dry-run
 
 `prepare` turns every decision step of the decision table (``context_v4``) and the policy
 table (``policy_v2``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
@@ -30,7 +31,8 @@ earlier orders, and sets them beside the players' (`reason8.policy.rollout`). `d
 rules for which answers the library draws among beside each other on the steps of the first
 minutes, against what players did (`reason8.policy.draws`). `gate` compares candidates with
 the shipped policy on held-out steps, early economy and late technology apart, and fails past
-its limits (`reason8.policy.gate`).
+its limits (`reason8.policy.gate`). `retrain` runs the samples, the training, the export, the
+vectors and the gate one after the other (`reason8.policy.pipeline`).
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from reason8.context import inputs_and_answers
 from reason8.context.policy import dataset_dir as policy_dir
 from reason8.context.table import dataset_dir
 from reason8.models.ngram import models_dir
-from reason8.policy import gate, samples
+from reason8.policy import gate, pipeline, samples
 
 NAME = "neural_policy_v2"
 INPUTS_HELP = (
@@ -253,6 +255,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     gater.add_argument("--json", type=Path, default=None, help="write every measure here")
     gater.add_argument("--out", type=Path, default=None, help="write the printed report here")
 
+    retrainer = commands.add_parser(
+        "retrain", help="samples, training, export, vectors and gate, in one run"
+    )
+    pipeline.add_arguments(retrainer)
+
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
@@ -272,6 +279,8 @@ def run(args: argparse.Namespace) -> int:
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
+    if args.action == "retrain":
+        return pipeline.run(args)
     if args.action == "gate":
         return gate.run_command(args)
     if args.action == "train":

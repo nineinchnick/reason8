@@ -230,6 +230,27 @@ order and what each one talks to.
   on 12 threads; `--device cuda` uses the GPU. `--json FILE` and `--out FILE`
   write the numbers and the tables.
 
+`policy retrain --out DIR --name NAME`
+: Go from samples to a gated candidate: prepare the samples when there are
+  none, train, export, write the test vectors of 64 decisions and run the
+  gate. The training uses the shipped policy's settings: from scratch, or
+  fine-tuning with `--init-from FILE.pt`. `--train-options='--epochs 1'` adds
+  options of `policy train`. The command exits with 0 when the candidate
+  passes the gate, a failed step's own code, or 2 when a check fails before
+  the first step.
+: *Before the first step* it checks the files every step reads, the samples
+  disk, the samples' format and tables, and that the baseline can read the
+  samples. `--dry-run` prints these checks and every command, and runs
+  nothing. `--check-s3` also tries the S3 login, for an upload afterwards.
+: *Samples:* finished ones are used as they are. When their format or tables
+  are out of date the run stops: `--rebuild-samples` builds new ones beside
+  them and then deletes the old, `--keep-samples` uses them anyway. Samples
+  made by `context rebuild` are rebuilt only there.
+: *Resuming:* `DIR/retrain.json` records each step's command, what it read and
+  how it ended, and the gate's verdict. `--resume` skips the steps that ended
+  well and whose command and files are the same. A stopped training goes on
+  from its checkpoint, with the same options only.
+
 `army prepare|train|score|rollout|export|vectors|reactions|outcomes|outcome-scores`
 : Write the samples the army model learns from (one per gesture of every
   moment of the army table's clean games, `--clean-games DIR`, and one for
