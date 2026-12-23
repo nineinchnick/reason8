@@ -156,6 +156,36 @@ def test_measures_are_those_worked_out_by_hand(directory, tmp_path):
     assert players["stay_idle"] == pytest.approx(0.5)
 
 
+def test_training_precision_does_not_reach_the_measures(directory, tmp_path, monkeypatch):
+    """A GPU trains in bfloat16 with faster, coarser products; here the CPU does the same."""
+    torch.manual_seed(3)
+    model = training.make_model({"inputs": inputs()}, training.Config(use_strategy=False))
+    save(tmp_path / "model.pt", model, "2026-12-20T00:00:00+00:00")
+    expected = gate.run([tmp_path / "model.pt"], tmp_path / "model.pt", None, directory)
+
+    used = []
+    answer_logits = gate._answer_logits
+
+    def recorded(*arguments):
+        used.append((torch.is_autocast_enabled("cpu"), torch.get_float32_matmul_precision()))
+        return answer_logits(*arguments)
+
+    monkeypatch.setattr(
+        training, "autocast", lambda _device: torch.autocast("cpu", dtype=torch.bfloat16)
+    )
+    monkeypatch.setattr(gate, "_answer_logits", recorded)
+    before = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("high")
+    try:
+        found = gate.run([tmp_path / "model.pt"], tmp_path / "model.pt", None, directory)
+        restored = torch.get_float32_matmul_precision()
+    finally:
+        torch.set_float32_matmul_precision(before)
+    assert set(used) == {(False, "highest")}
+    assert found["measures"] == expected["measures"]
+    assert restored == "high"
+
+
 def test_windows_include_their_last_frame_and_overlap_to_20_minutes(directory, tmp_path):
     folder = tmp_path / "edges"
     frames = (10 * MINUTE, 10 * MINUTE + 1, 20 * MINUTE, 20 * MINUTE + 1)
