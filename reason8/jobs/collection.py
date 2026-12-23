@@ -152,14 +152,15 @@ class Collector:
             if held or not due:
                 self.write_status(held)
             return
-        self.collect_jobs(due, time.time(), report=None, wait=False)
+        self.collect_jobs(due, overridden_pause=None, report=None, wait=False)
 
     def collect_now(self, jobs: list[Job], report: Callable[[str], None]) -> dict[str, int]:
         """Collect the given jobs now, also when the host is paused (a pause asked for after
         this started still stops it), conflicts and failures included. The dispatcher's
         collector of the host finishes the job it copies and then waits until this ends."""
+        overridden_pause = self.pause_record()
         with self.queue.lock(f"collect-{self.host.name}-now"):
-            return self.collect_jobs(jobs, time.time(), report, wait=True)
+            return self.collect_jobs(jobs, overridden_pause, report, wait=True)
 
     def pending_jobs(self) -> list[Job]:
         return [job for job in pending_collections(self.queue) if job.host == self.host.name]
@@ -179,22 +180,23 @@ class Collector:
     def collect_jobs(
         self,
         jobs: list[Job],
-        copy_started: float,
+        overridden_pause: dict | None,
         report: Callable[[str], None] | None,
         wait: bool,
     ) -> dict[str, int]:
         """Collect the jobs one by one, each under the host's copy lock: ``wait`` waits for it,
-        otherwise the pass ends when it is taken or `collect_now` runs."""
+        otherwise the pass ends when it is taken or `collect_now` runs. Any pause ends the
+        pass but ``overridden_pause``, the one in force when the collection was asked for."""
         outcomes = {"collected": 0, "not collected": 0}
         held = None
         for listed in jobs:
-            if self.stop_requested(copy_started):
+            if self.stop_requested(overridden_pause):
                 held = "stopped: host paused or dispatcher stopping"
                 break
             if not wait and self.collecting_now():
                 break
-            with self.job_lock(wait, report, copy_started) as taken:
-                if not taken or self.stop_requested(copy_started):
+            with self.job_lock(wait, report, overridden_pause) as taken:
+                if not taken or self.stop_requested(overridden_pause):
                     held = "stopped: host paused or dispatcher stopping" if taken or wait else None
                     break
                 state = "failed" if listed.can_collect_after_failure else "done"
@@ -212,7 +214,7 @@ class Collector:
                         report(f"{self.host.name}: {listed.name}: collected meanwhile")
                     continue
                 try:
-                    outcome = self.collect_one(job, copy_started)
+                    outcome = self.collect_one(job, overridden_pause)
                 except HostHeld as error:
                     held = str(error)
                     break
@@ -234,9 +236,11 @@ class Collector:
             return not free
 
     @contextmanager
-    def job_lock(self, wait: bool, report: Callable[[str], None] | None, since: float):
+    def job_lock(
+        self, wait: bool, report: Callable[[str], None] | None, overridden_pause: dict | None
+    ):
         """The host's copy lock: yields whether it was taken. Waiting ends when the host is
-        paused after ``since`` or the collector stops."""
+        paused anew or the collector stops."""
         name = f"collect-{self.host.name}"
         with self.queue.try_lock(name) as taken:
             if taken or not wait:
@@ -249,16 +253,16 @@ class Collector:
                 if taken:
                     yield True
                     return
-            if self.stop_requested(since):
+            if self.stop_requested(overridden_pause):
                 yield False
                 return
             time.sleep(0.5)
 
-    def collect_one(self, job: Job, copy_started: float) -> str:
+    def collect_one(self, job: Job, overridden_pause: dict | None) -> str:
         """Collect one job and record the outcome; raises what ends it."""
         self.write_status(None, copying=job)
         try:
-            return self.collect_job(job, copy_started)
+            return self.collect_job(job, overridden_pause)
         except HostHeld as error:
             self.queue.log("collection held", job=job.id, host=self.host.name, reason=str(error))
             if str(error).startswith("disk low"):
@@ -275,7 +279,7 @@ class Collector:
             self.record_failure(job, reason, isinstance(error, Conflict))
             raise CollectionError(reason) from error
 
-    def collect_job(self, job: Job, copy_started: float) -> str:
+    def collect_job(self, job: Job, overridden_pause: dict | None) -> str:
         declarations = [Declaration.from_dict(values) for values in job.collect]
         totals = {"files": 0, "bytes": 0, "copied_files": 0, "copied_bytes": 0, "removed": 0}
         if job.can_collect_after_failure and (
@@ -284,7 +288,7 @@ class Collector:
             raise CollectionError("collection after failure requires one list and keeps sources")
         needed = False
         for declaration in declarations:
-            counts = self.collect_declaration(job, declaration, copy_started)
+            counts = self.collect_declaration(job, declaration, overridden_pause)
             if counts is None:
                 continue
             needed = True
@@ -302,7 +306,7 @@ class Collector:
         )
 
     def collect_declaration(
-        self, job: Job, declaration: Declaration, copy_started: float
+        self, job: Job, declaration: Declaration, overridden_pause: dict | None
     ) -> dict[str, int] | None:
         """Copy one declaration's files; ``None`` when they are where they belong already."""
         source = self.source_path(declaration)
@@ -331,14 +335,14 @@ class Collector:
         files = [(relative, size, modified) for relative, size, modified in inventory["files"]]
         to_copy, to_compare = self.compare_with_fractal(files, target, declaration)
         same_content = self.same_content(
-            job, inventory["base"], target, to_compare, declaration, copy_started
+            job, inventory["base"], target, to_compare, declaration, overridden_pause
         )
         incoming = sum(size for _, size, _ in to_copy)
         self.record_size(job, incoming)
         self.check_disk(incoming)
         if to_copy:
             relatives = [relative for relative, _, _ in to_copy]
-            self.copy(job, inventory["base"], target, relatives, copy_started)
+            self.copy(job, inventory["base"], target, relatives, overridden_pause)
         self.verify(files, target, same_content, declaration)
         removed = 0
         if declaration.remove_source:
@@ -428,7 +432,7 @@ class Collector:
         target: Path,
         to_compare: list[str],
         declaration: Declaration,
-        copy_started: float,
+        overridden_pause: dict | None,
     ) -> set[str]:
         """The files of ``to_compare`` whose content equals Fractal's, by rsync's checksums;
         any other is a conflict."""
@@ -448,7 +452,7 @@ class Collector:
             transport.rsync_path(self.host, f"{base.rstrip('/')}/"),
             f"{target}/",
         ]
-        code, output = self.run_rsync(command, job, copy_started, "comparing")
+        code, output = self.run_rsync(command, job, overridden_pause, "comparing")
         if code in RSYNC_CONNECTION_CODES and not self.host.is_local:
             raise HostHeld(f"host unreachable: {output[-300:]}")
         if code != 0:
@@ -481,7 +485,7 @@ class Collector:
                 )
 
     def copy(
-        self, job: Job, base: str, target: Path, relatives: list[str], copy_started: float
+        self, job: Job, base: str, target: Path, relatives: list[str], overridden_pause: dict | None
     ) -> None:
         """rsync the files, stopped within a moment by a pause or a stopping dispatcher."""
         target.mkdir(parents=True, exist_ok=True)
@@ -504,7 +508,7 @@ class Collector:
             transport.rsync_path(self.host, f"{base.rstrip('/')}/"),
             f"{target}/",
         ]
-        code, output = self.run_rsync(command, job, copy_started, "copying")
+        code, output = self.run_rsync(command, job, overridden_pause, "copying")
         if code == 0:
             return
         if code in RSYNC_CONNECTION_CODES and not self.host.is_local:
@@ -513,9 +517,11 @@ class Collector:
             raise HostHeld(f"copy stopped from outside: {output[-500:]}")
         raise CollectionError(f"rsync exited {code}: {output[-500:]}")
 
-    def run_rsync(self, command: list[str], job: Job, since: float, what: str) -> tuple[int, str]:
+    def run_rsync(
+        self, command: list[str], job: Job, overridden_pause: dict | None, what: str
+    ) -> tuple[int, str]:
         """Run rsync in a session of its own, recorded so `jobs pause` and the next dispatcher
-        can stop it; it is stopped when the host is paused after ``since`` or the collector
+        can stop it; it is stopped when the host is paused anew or the collector
         stops. Its exit code and output, or `HostHeld` when it was stopped."""
         stop_copy(self.queue, self.host.name)  # one left by a dispatcher that died
         log_path = self.directory / f"{self.host.name}.rsync.log"
@@ -530,13 +536,13 @@ class Collector:
             process_of(process.pid)
             stopped = False
             while process.poll() is None:
-                if self.stop_requested(since):
+                if self.stop_requested(overridden_pause):
                     terminate_group(process.pid)
                     process.wait()
                     stopped = True
                     break
                 time.sleep(STOP_POLL_SECONDS)
-        if stopped or self.stop_requested(since):
+        if stopped or self.stop_requested(overridden_pause):
             self.queue.log(f"{what} stopped", job=job.id, host=self.host.name)
             raise HostHeld("stopped: host paused or dispatcher stopping")
         output = log_path.read_text(encoding="utf-8", errors="replace").strip()
@@ -581,12 +587,19 @@ class Collector:
         if differing:
             raise Conflict(conflict_message(declaration, differing))
 
-    def stop_requested(self, since: float) -> bool:
-        """The dispatcher stops, or the host was paused after ``since``."""
+    def stop_requested(self, overridden_pause: dict | None) -> bool:
+        """The dispatcher stops, or the host is paused by another pause than the overridden one.
+
+        The records are compared, not their times: a recorded time is rounded and the clock
+        can be set back, so a new pause can look older than the collection it has to stop."""
         if self.should_stop():
             return True
+        pause = self.pause_record()
+        return pause is not None and pause != overridden_pause
+
+    def pause_record(self) -> dict | None:
         record = self.queue.read_host_state().get(self.host.name) or {}
-        return bool(record.get("paused")) and record.get("since", 0.0) >= since
+        return record if record.get("paused") else None
 
     def record_size(self, job: Job, incoming: int) -> None:
         def change(collection: dict) -> None:

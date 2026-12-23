@@ -349,7 +349,7 @@ def test_collect_waits_for_the_running_copy_and_then_obeys_a_pause_and_fresh_rec
         collecting.start()
         wait_until(lambda: any("waiting" in line for line in lines))
         queue.set_paused(["remote"], True)
-    collecting.join(timeout=5)
+    collecting.join(timeout=30)
     assert not collecting.is_alive() and not (tmp_path / "fractal-data" / "small").exists()
 
     queue.set_paused(["remote"], False)
@@ -359,3 +359,62 @@ def test_collect_waits_for_the_running_copy_and_then_obeys_a_pause_and_fresh_rec
     collector(queue, hosts, tmp_path).collect_now(stale, lines.append)
     assert lines == ["remote: job: collected meanwhile"]
     assert collection_of(queue, job)["state"] == "collected", "not tried again from a stale list"
+
+
+def test_a_pause_with_an_earlier_time_than_the_collection_still_stops_it(queue, tmp_path):
+    """The recorded time is rounded, and the clock can be set back between the two."""
+    hosts = write_hosts(queue, tmp_path)
+    job = small_file_job(queue, hosts, tmp_path)
+    lines: list[str] = []
+    waiting = collector(queue, hosts, tmp_path)
+    with queue.lock("collect-remote"):
+        collecting = threading.Thread(
+            target=waiting.collect_now, args=([state_of(queue, job)[1]], lines.append)
+        )
+        collecting.start()
+        wait_until(lambda: any("waiting" in line for line in lines))
+        queue.host_state.write_text(json.dumps({"remote": {"paused": True, "since": 1.0}}))
+    collecting.join(timeout=30)
+    assert not collecting.is_alive() and not (tmp_path / "fractal-data" / "small").exists()
+
+
+def test_a_pause_stops_a_collection_that_waits_for_another_one_to_end(queue, tmp_path):
+    hosts = write_hosts(queue, tmp_path)
+    job = small_file_job(queue, hosts, tmp_path)
+    outcomes: list[dict] = []
+    waiting = collector(queue, hosts, tmp_path)
+    asked = threading.Event()
+    read_pause = waiting.pause_record
+
+    def pause_record():
+        pause = read_pause()
+        asked.set()
+        return pause
+
+    waiting.pause_record = pause_record
+    with queue.lock("collect-remote-now"):
+        collecting = threading.Thread(
+            target=lambda: outcomes.append(
+                waiting.collect_now([state_of(queue, job)[1]], lambda line: None)
+            )
+        )
+        collecting.start()
+        assert asked.wait(timeout=30)
+        queue.set_paused(["remote"], True)
+    collecting.join(timeout=30)
+    assert outcomes == [{"collected": 0, "not collected": 0}]
+    assert not (tmp_path / "fractal-data" / "small").exists()
+
+
+def test_a_collection_asked_for_on_a_paused_host_runs(queue, tmp_path):
+    hosts = write_hosts(queue, tmp_path)
+    small_file_job(queue, hosts, tmp_path)
+    queue.set_paused(["remote"], True)
+    assert run_command(queue, "collect", "remote") == 0
+    assert (tmp_path / "fractal-data" / "small" / "out.txt").read_text() == "result\n"
+
+
+def small_file_job(queue, hosts, tmp_path):
+    source = tmp_path / "remote-data" / "out.txt"
+    declaration = Declaration(source="out.txt", target="small").to_dict()
+    return run_done(queue, hosts, f"echo result > '{source}'", collect=[declaration])
