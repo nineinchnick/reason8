@@ -301,6 +301,14 @@ KINDS: dict[str, tuple[str, ...]] = {
         "retreat_cut_source",
         "log_inputs",
     ),
+    "general_explore": (
+        "mode",
+        "seed",
+        "strengths",
+        "block_frames",
+        "first_frame",
+        "end_frame",
+    ),
     "general_decision": (
         "moment",
         "tick",
@@ -308,6 +316,9 @@ KINDS: dict[str, tuple[str, ...]] = {
         "clamped",
         "army_metal",
         "army_units",
+        "explore_block",
+        "explore_control",
+        "explore_draw",
         "classes",
         "orders",
         "kept",
@@ -836,6 +847,17 @@ def state_format(events: Iterable[Any], role: str) -> int:
             if event.state_format is not None:
                 return int(event.state_format)
     return SNAPSHOT_STATE_FORMAT
+
+
+def explores(event: Event) -> bool:
+    """Whether a line tells of the general's random shifts (``general_explore=blocks``): the
+    line that starts them, or a decision with any of their fields."""
+    if event.kind != "general_decision":
+        return event.kind == "general_explore"
+    fields = (event.explore_block, event.explore_control, event.explore_draw)
+    return any(value is not None for value in fields) or any(
+        "planned" in item for item in event.classes or []
+    )
 
 
 def numbers(values: Mapping[str, Any]) -> dict[str, Any]:

@@ -171,8 +171,8 @@ The file and the AIs:
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
   `batch_cap`, `army_control`, `clamp_game_time`, `general_retreat`,
-  `general_retreat_cut`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `general_retreat_cut`, `general_explore`, `team_pings`, `share_builders`,
+  `log_inputs`, `event_file`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,
@@ -183,13 +183,13 @@ The file and the AIs:
   `log_inputs`), and the army general's `general_missing`, `general_unknown`,
   `general_unreadable`, `general_no_spots`, `general_no_start`,
   `general_no_start_spots`, `general_no_front`, `general_no_ground`,
-  `general_ground_mismatch`, `general_failed`, `general_retreat_unreadable`
-  and `general_retreat_unknown` (all but `general_no_spots`,
-  `general_no_front` and `general_no_ground` fail `reason8 bot check`). For
-  `construction_interrupted`, the text gives the builder, the source of the
-  move (`player` or `unknown`) and how many queued sites it replaced. Older
-  runs can also report `barb_recovery` when a movement failure cleared a
-  construction queue.
+  `general_ground_mismatch`, `general_failed`, `general_retreat_unreadable`,
+  `general_retreat_unknown` and `general_explore_unknown` (all but
+  `general_no_spots`, `general_no_front` and `general_no_ground` fail
+  `reason8 bot check`). For `construction_interrupted`, the text gives the
+  builder, the source of the move (`player` or `unknown`) and how many queued
+  sites it replaced. Older runs can also report `barb_recovery` when a
+  movement failure cleared a construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
@@ -579,11 +579,24 @@ The bot's own control of the whole army, with the AI option
   the effective cut at startup. `retreat_cut_source` is `option`, `manifest`
   or `off` (cut zero).
 
+`general_explore`
+: Only with `general_explore=blocks`, once at the start: the `mode`, the
+  game's `seed`, how far one unit of each shift goes (`strengths`, in the
+  order of `reason8.army.general_explore.SHIFTS`), the length of a block
+  (`block_frames`), the first block's start (`first_frame`) and the last one's
+  end (`end_frame`).
+
 `general_decision`
 : The state frame (`moment`), tick and event kinds, army totals, each present
   class's counts, metal and shares (`classes[].acted`), unit and cell pairs
   (`orders`), counts of units kept, reassigned, sent or held, and elapsed
   `ms`.
+: Within the blocks of `general_explore=blocks` also the block
+  (`explore_block`, from 0), whether it keeps the general's plan
+  (`explore_control`) and the five numbers drawn (`explore_draw`, all 0 in a
+  control block). Where the draw shifts a class's shares, `classes[].planned`
+  holds the general's own and `classes[].acted` the shifted ones the player
+  acts on.
 
 `general_gesture_resolved`
 : How many orders the governor eventually sent, replaced or lost with their

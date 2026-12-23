@@ -29,6 +29,9 @@
 --                        at or above the cut goes back to a haven until
 --                        repaired.
 --   general_retreat_cut  The learned retreat's cut; empty: the manifest's.
+--   general_explore      off (the default) or blocks: shift the general's plan
+--                        at random for four minutes at a time, to collect
+--                        games that compare plans; not for play.
 --   team_pings           Whether a ping-enabled general marks predicted team
 --                        situations on the map for its team; on unless turned
 --                        off.
@@ -243,6 +246,25 @@ local options = {
 		desc = 'With the learned retreat: the risk of dying at or above which a hit unit goes back; empty takes the general\'s manifest\'s.\nkey: general_retreat_cut',
 		type = 'string',
 		def = '0.80',
+	},
+	{
+		key = 'general_explore',
+		name = 'General\'s exploration',
+		desc = 'With army control by the general, only for collecting games that compare plans: blocks shifts the general\'s plan at random for four minutes at a time from 12:00 to 44:00, and leaves half of these blocks alone.\nkey: general_explore',
+		type = 'list',
+		def = 'off',
+		items = {
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'The general\'s plan as it is',
+			},
+			{
+				key = 'blocks',
+				name = 'Blocks',
+				desc = 'Random shifts of the plan in half of the four-minute blocks',
+			},
+		},
 	},
 	{
 		key = 'team_pings',

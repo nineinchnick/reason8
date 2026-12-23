@@ -48,6 +48,9 @@ constexpr const char* CLAMP_GAME_TIME_OPTION = "clamp_game_time";
 constexpr const char* GENERAL_RETREAT_OPTION = "general_retreat";
 /* The learned retreat's cut: empty takes the manifest's. */
 constexpr const char* GENERAL_RETREAT_CUT_OPTION = "general_retreat_cut";
+/* `blocks` shifts the plan at random for minutes at a time, to collect games that compare
+ * plans (GeneralExplore.h); off by default. */
+constexpr const char* GENERAL_EXPLORE_OPTION = "general_explore";
 
 /* Hands the army of an AI in `general` mode to the general; does nothing in
  * the other modes. */

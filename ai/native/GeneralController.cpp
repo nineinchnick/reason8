@@ -10,6 +10,7 @@
 #include "EnemySightings.h"
 #include "EnemyUnits.h"
 #include "Events.h"
+#include "GeneralExplore.h"
 #include "GeneralInputs.h"
 #include "GeneralPings.h"
 #include "Governor.h"
@@ -209,6 +210,9 @@ public:
 		learnedOn = retreatMode == nullptr || *retreatMode == '\0' || std::strcmp(retreatMode, "learned") == 0;
 		unknownRetreat = retreatMode != nullptr && *retreatMode != '\0' && !learnedOn && std::strcmp(retreatMode, "off") != 0;
 		const char* script = engine->Game_getSetupScript(Id());
+		const std::optional<explore::Mode> explored =
+			explore::ModeOf(engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_EXPLORE_OPTION));
+		exploreMode = explored.value_or(explore::Mode::OFF);
 		allyTeam = engine->Game_getMyAllyTeam(Id());
 		gaiaTeam = engine->Game_getTeams(Id()) - 1;  // BAR appends Gaia after the playing teams
 		width = static_cast<float>(engine->Map_getWidth(Id()) * 8);
@@ -225,6 +229,9 @@ public:
 		if (unknownRetreat) {
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
+		if (!explored) {
+			Notice("general_explore_unknown", "unknown value of the AI option general_explore: the general's plan is played as it is");
+		}
 		learnedOn = learnedOn && ready && LoadRetreat();
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
@@ -233,6 +240,10 @@ public:
 				pingsOn = StartLearnedPings();
 			}
 			LogModels();
+			if (exploreMode != explore::Mode::OFF) {
+				exploreSeed = explore::SeedOf(script == nullptr ? "" : script);
+				LogExploring();
+			}
 		}
 	}
 
@@ -984,6 +995,17 @@ private:
 			.Bool("log_inputs", logInputs);
 	}
 
+	void LogExploring() const
+	{
+		Event(events::Kind::general_explore)
+			.Str("mode", "blocks")
+			.Int("seed", exploreSeed)
+			.Items("strengths", explore::STRENGTHS)
+			.Int("block_frames", explore::BLOCK_FRAMES)
+			.Int("first_frame", explore::FIRST_FRAME)
+			.Int("end_frame", explore::END_FRAME);
+	}
+
 	/* The units the team had before the controller started. */
 	void SweepTeam(int frame)
 	{
@@ -1651,6 +1673,12 @@ private:
 			const float* played = shares.data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
 		}
+		const std::optional<explore::Block> block = explore::BlockAt(exploreMode, exploreSeed, Team(), stateFrame);
+		std::vector<std::array<float, CELLS>> planned;  // the general's own shares, where a draw shifts them
+		if (block && !block->control) {
+			planned = acted;
+			explore::ShiftPlan(acted, *block, every, mapPlanes);
+		}
 		std::vector<ArmyUnit> army = Army(control);
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
 		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
@@ -1664,8 +1692,13 @@ private:
 		decision.End()
 			.Bool("clamped", view.timeFrame != stateFrame)
 			.Num("army_metal", view.armyMetal)
-			.Int("army_units", view.armyUnits)
-			.Array("classes");
+			.Int("army_units", view.armyUnits);
+		if (block) {
+			decision.Int("explore_block", block->index)
+				.Bool("explore_control", block->control)
+				.Items("explore_draw", block->draw);
+		}
+		decision.Array("classes");
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			long units = 0;
 			double metal = 0.;
@@ -1678,8 +1711,11 @@ private:
 					.Str("class", PLACED_CLASS_NAMES[static_cast<std::size_t>(armyClass)])
 					.Int("units", units)
 					.Num("metal", metal)
-					.Items("acted", acted[static_cast<std::size_t>(armyClass)])
-					.End();
+					.Items("acted", acted[static_cast<std::size_t>(armyClass)]);
+				if (!planned.empty() && explore::Explores(armyClass)) {
+					decision.Items("planned", planned[static_cast<std::size_t>(armyClass)]);
+				}
+				decision.End();
 			}
 		}
 		decision.End();
@@ -2321,6 +2357,8 @@ private:
 	bool swept = false;
 	bool clampGameTime = true;
 	bool logInputs = false;
+	explore::Mode exploreMode = explore::Mode::OFF;
+	std::uint32_t exploreSeed = 0;
 	int allyTeam = -1;
 	int gaiaTeam = -1;
 	float width = 0.f, depth = 0.f;
