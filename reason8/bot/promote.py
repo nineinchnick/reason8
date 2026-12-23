@@ -10,6 +10,9 @@ Usage::
 Checks format headers, manifest SHA-256 digests, test vectors, and local filesystem path
 hygiene before atomically installing the candidate under ``$REASON8_DATA_DIR/models/``.
 Refuses to overwrite an existing released name unless ``--overwrite`` is passed.
+
+A policy brings along the ``.pt`` checkpoint it was exported from, which ``policy gate``
+compares the next candidate with: the one next to it, or the one of ``--checkpoint``.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import difflib
 import hashlib
 import json
 import os
+import pickle
 import re
 import secrets
 import shutil
@@ -45,6 +49,8 @@ POLICY_MAGIC = b"R8ONNX01"
 POLICY_FORMAT = "reason8.neural-policy-onnx/1"
 POLICY_SUBGRAPHS = frozenset({"encode", "order", "heads", "cell"})
 
+CHECKPOINT_SUFFIX = ".pt"
+
 ARMY_MODEL_MAGIC = b"R8ARMYMD"
 ARMY_MODEL_FORMAT = "reason8.army-model/2"
 
@@ -68,6 +74,7 @@ class CandidateCheck:
     source: Path
     files: dict[str, tuple[int, str]]
     vectors: Path | None
+    checkpoint: Path | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -82,6 +89,8 @@ class PromoteResult:
     action: str
     files: dict[str, tuple[int, str]]
     vectors: Path | None
+    checkpoint: Path | None
+    checkpoint_action: str | None
     shipped: bool
     toml_diff: str
     sync_mode: str | None
@@ -112,6 +121,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--allow-no-vectors",
         action="store_true",
         help="allow promoting a candidate without companion test vectors",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="trained .pt file that --policy was exported from, installed next to it for "
+        "`policy gate` (default: the .pt of the same name in the policy's folder)",
     )
     parser.add_argument(
         "--overwrite",
@@ -151,6 +167,7 @@ def run(args: argparse.Namespace) -> int:
             source=source,
             name=args.name,
             vectors=args.vectors,
+            checkpoint=args.checkpoint,
             allow_no_vectors=args.allow_no_vectors,
             overwrite=args.overwrite,
             ship=args.ship,
@@ -169,6 +186,7 @@ def promote(
     source: Path,
     name: str | None = None,
     vectors: Path | None = None,
+    checkpoint: Path | None = None,
     allow_no_vectors: bool = False,
     overwrite: bool = False,
     ship: bool = False,
@@ -182,23 +200,40 @@ def promote(
         raise ValueError(f"unsupported sync_mode {sync_mode!r}")
     resolved_source = source.resolve()
     target_name = _resolve_name(kind, resolved_source, name)
+    destination_root = (data_dir() / "models") if models_root is None else models_root
+    destination = _destination_path(destination_root, kind, target_name)
     checked = validate_candidate(
         kind=kind,
         source=resolved_source,
         vectors=vectors,
+        checkpoint=checkpoint or _find_checkpoint(kind, resolved_source, destination),
         allow_no_vectors=allow_no_vectors,
     )
 
-    destination_root = (data_dir() / "models") if models_root is None else models_root
-    destination = _destination_path(destination_root, kind, target_name)
     action = _choose_action(checked.source, destination, overwrite=overwrite)
-    if action != ALREADY_IN_PLACE:
-        _install_candidate(checked, destination, overwrite=overwrite)
     installed_files = (
         checked.files
         if kind == ARMY_GENERAL_KIND
         else {destination.name: next(iter(checked.files.values()))}
     )
+    checkpoint_action = None
+    if checked.checkpoint is not None:
+        checkpoint_destination = destination.with_suffix(CHECKPOINT_SUFFIX)
+        checkpoint_action = _choose_checkpoint_action(
+            checked.checkpoint, checkpoint_destination, overwrite=overwrite
+        )
+        checkpoint_data = checked.checkpoint.read_bytes()
+        installed_files[checkpoint_destination.name] = (
+            len(checkpoint_data),
+            _sha256(checkpoint_data),
+        )
+        # before the policy: a promotion that stops in between can then simply be repeated,
+        # since the same checkpoint may already be there and the same policy may not
+        if checkpoint_action != ALREADY_IN_PLACE:
+            checkpoint_destination.parent.mkdir(parents=True, exist_ok=True)
+            _install_file(checked.checkpoint, checkpoint_destination, overwrite=overwrite)
+    if action != ALREADY_IN_PLACE:
+        _install_candidate(checked, destination, overwrite=overwrite)
 
     toml_diff = ""
     if ship:
@@ -221,6 +256,8 @@ def promote(
         action=action,
         files=installed_files,
         vectors=checked.vectors,
+        checkpoint=checked.checkpoint,
+        checkpoint_action=checkpoint_action,
         shipped=ship,
         toml_diff=toml_diff,
         sync_mode=sync_mode,
@@ -234,11 +271,16 @@ def validate_candidate(
     kind: str,
     source: Path,
     vectors: Path | None = None,
+    checkpoint: Path | None = None,
     allow_no_vectors: bool = False,
 ) -> CandidateCheck:
     """Validate format, internal SHA-256 hashes, test vectors, and local-path hygiene."""
     if kind == POLICY_KIND:
-        return _validate_policy(source, vectors=vectors, allow_no_vectors=allow_no_vectors)
+        return _validate_policy(
+            source, vectors=vectors, checkpoint=checkpoint, allow_no_vectors=allow_no_vectors
+        )
+    if checkpoint is not None:
+        raise ValueError("--checkpoint is only used with --policy")
     if kind == ARMY_MODEL_KIND:
         return _validate_army_model(source, vectors=vectors, allow_no_vectors=allow_no_vectors)
     if kind == ARMY_GENERAL_KIND:
@@ -271,6 +313,13 @@ def format_result(result: PromoteResult) -> str:
         lines.append(f"Vectors: {result.vectors}")
     else:
         lines.append("Vectors: skipped (--allow-no-vectors)")
+    if result.checkpoint is not None:
+        lines.append(f"Checkpoint: {result.checkpoint} ({result.checkpoint_action})")
+    elif result.kind == POLICY_KIND:
+        lines.append(
+            f"Checkpoint: no {CHECKPOINT_SUFFIX} file next to {result.source}; `policy gate` "
+            "needs it to compare the next candidate with this policy (add it with --checkpoint)"
+        )
     if result.shipped:
         if result.toml_diff:
             lines.append("Updated reason8/bot/shipped_models.toml:")
@@ -317,8 +366,16 @@ def _destination_path(models_root: Path, kind: str, name: str) -> Path:
     return models_root / name
 
 
+def _find_checkpoint(kind: str, source: Path, destination: Path) -> Path | None:
+    """The checkpoint beside the candidate, else one already installed under its name."""
+    if kind != POLICY_KIND:
+        return None
+    candidates = (path.with_suffix(CHECKPOINT_SUFFIX) for path in (source, destination))
+    return next((path for path in candidates if path.is_file()), None)
+
+
 def _validate_policy(
-    source: Path, *, vectors: Path | None, allow_no_vectors: bool
+    source: Path, *, vectors: Path | None, checkpoint: Path | None, allow_no_vectors: bool
 ) -> CandidateCheck:
     if not source.is_file():
         raise FileNotFoundError(f"policy file not found: {source}")
@@ -354,13 +411,44 @@ def _validate_policy(
     vectors_path = _validate_companion_vectors(
         source, vectors=vectors, allow_no_vectors=allow_no_vectors
     )
+    checkpoint_path = None
+    if checkpoint is not None:
+        checkpoint_path = checkpoint.resolve()
+        _check_exported_from(checkpoint_path, source, header)
     return CandidateCheck(
         kind=POLICY_KIND,
         format=POLICY_FORMAT,
         source=source,
         files={source.name: (len(data), _sha256(data))},
         vectors=vectors_path,
+        checkpoint=checkpoint_path,
     )
+
+
+def _check_exported_from(checkpoint: Path, policy: Path, header: Mapping[str, Any]) -> None:
+    """Raise unless `policy`, with this `header`, was exported from `checkpoint`.
+
+    Local paths are allowed in a checkpoint: a fine-tuned one records the file it started
+    from, and a release packs only the policy.
+    """
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
+    import torch
+
+    try:
+        # the trainer saves torch.__version__, a TorchVersion
+        with torch.serialization.safe_globals([torch.torch_version.TorchVersion]):
+            document = torch.load(checkpoint, weights_only=True, map_location="meta")
+        trained = (document["name"], document["training"]["trained_at"])
+    except (EOFError, KeyError, RuntimeError, TypeError, pickle.UnpicklingError) as error:
+        raise ValueError(f"{checkpoint}: not the checkpoint of a finished training") from error
+    exported = (header.get("name"), header.get("training", {}).get("trained_at"))
+    if trained != exported:
+        raise ValueError(
+            f"{checkpoint}: {policy.name} was not exported from it "
+            f"(checkpoint: {trained[0]}, trained at {trained[1]}; "
+            f"policy: {exported[0]}, trained at {exported[1]})"
+        )
 
 
 def _validate_army_model(
@@ -604,6 +692,12 @@ def _choose_action(source: Path, destination: Path, *, overwrite: bool) -> str:
     if not source.is_dir() and destination.is_dir():
         raise ValueError(f"destination exists and is a directory: {destination}")
     return OVERWRITTEN
+
+
+def _choose_checkpoint_action(source: Path, destination: Path, *, overwrite: bool) -> str:
+    if destination.is_file() and destination.read_bytes() == source.read_bytes():
+        return ALREADY_IN_PLACE
+    return _choose_action(source, destination, overwrite=overwrite)
 
 
 def _install_candidate(checked: CandidateCheck, destination: Path, *, overwrite: bool) -> None:

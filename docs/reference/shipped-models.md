@@ -48,6 +48,17 @@ name only: overwriting a file under a released name changes the next build.
 - it contains no path of the machine that exported it;
 - the name is new (or you pass `--overwrite`).
 
-It copies only the files the bot reads. Copy a policy's `.pt` file yourself,
-because `policy gate` compares the next candidate with it.
+It copies only the files the bot reads and, with a policy, the `.pt` file of
+its training, which `policy gate` compares the next candidate with. It takes
+the `.pt` file next to the policy, or the one that `--checkpoint` names:
+
+- The policy must have been exported from it. Both files record the name and
+  the time of the training.
+- The same file may already be in `models/`. Another one of that name is
+  replaced only with `--overwrite`.
+- It may contain paths of the machine that trained it, since a release does
+  not pack it.
+- Without one, the policy is still installed and the output says what is
+  missing. To add it later, promote the installed policy with `--checkpoint`.
+
 [Promote it](workflows.md#5-promote-it) has the commands.
