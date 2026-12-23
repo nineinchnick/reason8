@@ -1193,9 +1193,127 @@ class Block(nn.Module):
         return x + self.second(torch.relu(self.first(torch.relu(x)) + context))
 
 
+class CellNorm(nn.Module):
+    """Layer norm of each cell's numbers on their own, so that how a cell reads does not
+    depend on the other cells or on the other examples of a batch."""
+
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.norm = nn.LayerNorm(width)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.norm(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
+
+
+class BottleneckBlock(nn.Module):
+    """`Block` with neighbouring cells mixed on `inner` numbers a cell instead of
+    `width`: nearly all of a `Block`'s arithmetic is in mixing them on `width`."""
+
+    def __init__(self, width: int, inner: int, dropout: float) -> None:
+        super().__init__()
+        self.norm = CellNorm(width)
+        self.narrow = nn.Conv2d(width, inner, 1)
+        self.context = nn.Linear(width, inner)
+        self.mix = nn.Conv2d(inner, inner, 3, padding=1)
+        self.widen = nn.Conv2d(inner, width, 1)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        cells = self.norm(x)
+        context = self.context(cells.mean(dim=(2, 3)))[:, :, None, None]
+        mixed = self.mix(torch.relu(self.narrow(torch.relu(cells)) + context))
+        return x + self.dropout(self.widen(torch.relu(mixed)))
+
+
+class MapAttention(nn.Module):
+    """Self-attention between the cells of the map, then a two-layer network on each cell
+    (a pre-norm transformer encoder layer). What a cell takes from another also depends
+    on a learned bias per head and offset between the two."""
+
+    def __init__(self, width: int, heads: int, dropout: float) -> None:
+        super().__init__()
+        self.heads = heads
+        self.attention_norm = nn.LayerNorm(width)
+        self.query_key_value = nn.Linear(width, 3 * width)
+        self.attended = nn.Linear(width, width)
+        self.feedforward_norm = nn.LayerNorm(width)
+        self.feedforward = nn.Sequential(
+            nn.Linear(width, 2 * width), nn.ReLU(), nn.Linear(2 * width, width)
+        )
+        self.dropout = nn.Dropout(dropout)
+        offsets = 2 * SIDE - 1
+        self.offset_bias = nn.Parameter(torch.zeros(heads, offsets * offsets))
+        rows = torch.arange(CELLS) // SIDE
+        columns = torch.arange(CELLS) % SIDE
+        self.register_buffer(
+            "offset_index",
+            (rows[:, None] - rows + SIDE - 1) * offsets + columns[:, None] - columns + SIDE - 1,
+            persistent=False,
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        batch, width = x.shape[:2]
+        cells = x.flatten(2).transpose(1, 2)
+        mixed = self.query_key_value(self.attention_norm(cells))
+        query, key, value = mixed.view(batch, CELLS, 3, self.heads, -1).permute(2, 0, 3, 1, 4)
+        # written out: the ONNX exporter fails on scaled_dot_product_attention with a bias here
+        matches = query @ key.transpose(2, 3) / math.sqrt(width // self.heads)
+        weights = torch.softmax(matches + self.offset_bias[:, self.offset_index], dim=3)
+        attended = (weights @ value).transpose(1, 2).reshape(batch, CELLS, width)
+        cells = cells + self.dropout(self.attended(attended))
+        cells = cells + self.dropout(self.feedforward(self.feedforward_norm(cells)))
+        return cells.transpose(1, 2).reshape(batch, width, SIDE, SIDE)
+
+
+def _bottleneck_layers(
+    width: int, blocks: int, *, inner: int, attention_layers: int, heads: int, dropout: float
+) -> list[nn.Module]:
+    """`blocks` bottleneck blocks with the attention layers spread evenly between them,
+    the last one after the last block, and the norm the heads read through."""
+    attention_after = {
+        blocks * layer // attention_layers for layer in range(1, attention_layers + 1)
+    }
+    layers = []
+    for block in range(1, blocks + 1):
+        layers.append(BottleneckBlock(width, inner, dropout))
+        if block in attention_after:
+            layers.append(MapAttention(width, heads, dropout))
+    return [*layers, CellNorm(width)]
+
+
+def check_layers(
+    width: int,
+    blocks: int,
+    *,
+    bottleneck: int,
+    attention_layers: int,
+    attention_heads: int,
+    dropout: float,
+) -> None:
+    """Raise ``ValueError`` for settings no `General` can be built with, which a training
+    asks before it loads its examples."""
+    if width < 1 or blocks < 1:
+        raise ValueError(f"Width and blocks must be positive, got {width} and {blocks}")
+    if not 0 <= bottleneck <= width:
+        raise ValueError(f"A bottleneck of {bottleneck} is not between 0 and the width {width}")
+    if not 0 <= attention_layers <= blocks:
+        raise ValueError(f"{attention_layers} attention layers do not fit {blocks} blocks")
+    if attention_heads < 1:
+        raise ValueError(f"Attention heads must be positive, got {attention_heads}")
+    if attention_layers and width % attention_heads:
+        raise ValueError(f"A width of {width} does not split into {attention_heads} heads")
+    if not 0 <= dropout < 1:
+        raise ValueError(f"Dropout must be at least 0 and below 1, got {dropout}")
+    if not bottleneck and (attention_layers or dropout):
+        raise ValueError("Attention and dropout need bottleneck blocks")
+
+
 class General(nn.Module):
     """Convolutions over the map, each block with the map's mean added, and for each
-    class a share per cell for each later horizon. It reads the `channels` of the
+    class a share per cell for each later horizon. The blocks are dense (`Block`) or,
+    with `bottleneck`, mix neighbours on that many numbers a cell, with
+    `attention_layers` between them (`_bottleneck_layers`); `dropout` is that share of
+    what each of those layers adds, left out in training. It reads the `channels` of the
     inputs (`CHANNELS`) it is given. With `births`, it also answers where each class's
     new units are sent at birth (`forward_births`). With `pings`, it also answers
     per-cell logits for `PING_KINDS` (`forward_all`)."""
@@ -1209,8 +1327,20 @@ class General(nn.Module):
         channels: tuple[str, ...] = CHANNELS,
         births: bool = False,
         pings: bool = False,
+        bottleneck: int = 0,
+        attention_layers: int = 0,
+        attention_heads: int = 4,
+        dropout: float = 0.0,
     ) -> None:
         super().__init__()
+        check_layers(
+            width,
+            blocks,
+            bottleneck=bottleneck,
+            attention_layers=attention_layers,
+            attention_heads=attention_heads,
+            dropout=dropout,
+        )
         if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
             raise ValueError(f"Expected {len(CLASSES)} or {len(PLACED_CLASSES)} placed classes")
         unknown = set(channels) - set(CHANNELS)
@@ -1224,7 +1354,20 @@ class General(nn.Module):
             persistent=False,
         )
         self.stem = nn.Conv2d(len(channels), width, 3, padding=1)
-        self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
+        self.blocks = nn.Sequential(
+            *(
+                _bottleneck_layers(
+                    width,
+                    blocks,
+                    inner=bottleneck,
+                    attention_layers=attention_layers,
+                    heads=attention_heads,
+                    dropout=dropout,
+                )
+                if bottleneck
+                else [Block(width) for _ in range(blocks)]
+            )
+        )
         self.head = nn.Conv2d(width, placed_classes * (len(HORIZONS) - 1), 1)
         self.births = births
         if births:
