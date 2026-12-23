@@ -304,7 +304,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
     (
         "army",
         CommandTarget("reason8.army.command"),
-        "prepare, train and score the army model (ADR 0006)",
+        "prepare, train, score and export army models and generals (ADR 0006)",
     ),
     (
         "bot",
@@ -314,6 +314,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "build",
                 CommandTarget("reason8.bot.build"),
                 "build the AI folder from BARb and ai/Reason8",
+            ),
+            (
+                "promote",
+                CommandTarget("reason8.bot.promote"),
+                "validate, install, ship and sync a candidate model",
             ),
             (
                 "export-next-order",

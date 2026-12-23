@@ -30,3 +30,32 @@ build. Each accepts a name or an explicit path. Both army flags also accept
 Check `reason8_build.json` in the installed AI folder for the names and hashes
 the build actually used. The release manifest selects names only. Overwriting
 a file under a released name changes what the next build installs.
+
+## Export and promote a candidate
+
+Export an army general under the `reason8` CLI, bundling and verifying learned
+retreat files from an existing general folder when needed:
+
+```sh
+uv run reason8 army export-general data/scratch/army_general_v5 \
+  --run data/models/army_general_v5_run \
+  --packed data/cache/army_general_packed \
+  --unit-classes data/cache/army_general_games/unit_kinds.parquet \
+  --retreat-from army_general_v4
+```
+
+Promote a validated candidate into `$REASON8_DATA_DIR/models/`, optionally
+updating `shipped_models.toml` and pushing `models` to S3:
+
+```sh
+uv run reason8 bot promote --army-general data/scratch/army_general_v5 \
+  --name army_general_v5 --ship --sync-dry-run
+```
+
+`reason8 bot promote` checks the format header, internal SHA-256 digests in
+`manifest.json`, companion test vectors (unless `--allow-no-vectors`), and
+local filesystem path hygiene before copying atomically into
+`$REASON8_DATA_DIR/models/`. It refuses to overwrite an existing released name
+unless `--overwrite` is passed. Use `--policy <file.r8onnx>` or
+`--army-model <file.r8army>` for the other model types, and `--sync` instead
+of `--sync-dry-run` to upload to S3.
