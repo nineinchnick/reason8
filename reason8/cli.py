@@ -299,7 +299,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
     (
         "policy",
         CommandTarget("reason8.policy.command"),
-        "prepare, train, score and gate the neural policy (ADR 0006)",
+        "prepare, train, score, gate and retrain the neural policy (ADR 0006)",
     ),
     (
         "army",

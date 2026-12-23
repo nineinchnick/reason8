@@ -1,0 +1,404 @@
+"""Tests for the retraining run, with a runner that writes what each step would leave."""
+
+import json
+import os
+import shlex
+import shutil
+from pathlib import Path
+
+import pytest
+
+from reason8 import cli
+from reason8.context import inputs_and_answers, rebuild
+from reason8.context import policy as policy_table
+from reason8.context import table as decision_table
+from reason8.context.rebuild_cache import MARKER, staged
+from reason8.data import storage
+from reason8.policy import gate, pipeline, samples
+from reason8.workflow import builder_products, checks
+
+BUILT_AT = "2026-12-20T00:00:00+00:00"
+STEPS = ["samples", "train", "export", "vectors", "gate"]
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    """A data directory with finished samples and all that a run reads besides them."""
+    root = tmp_path / "data"
+    monkeypatch.setenv("REASON8_DATA_DIR", str(root))
+    monkeypatch.setattr(gate, "check_models", lambda paths, directory: None)
+    for directory in (decision_table.dataset_dir(), policy_table.dataset_dir()):
+        write_json(directory / "manifest.json", {"built_at": "2026-12-01T00:00:00+00:00"})
+    write_json(inputs_and_answers.default_path(), {})
+    decision_table.state_dir().mkdir(parents=True)
+    pipeline.clean.dataset_dir().mkdir(parents=True)
+    for name in ("players", "minutes", "unit_types"):
+        touch(root / "player-objectives" / f"{name}.parquet")
+    touch(gate.shipped_policy())
+    write_samples(samples.cache_dir())
+    return root
+
+
+def touch(path, content="x"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    return path
+
+
+def write_json(path, document):
+    return touch(path, json.dumps(document))
+
+
+def write_samples(directory, **manifest):
+    for split in ("train", "validation"):
+        touch(directory / split / f"part-{split}-000000" / "strategy_known.npy")
+    described = {
+        "format": samples.FORMAT,
+        "built_at": BUILT_AT,
+        "decision_table": decision_table.dataset_dir().name,
+        "policy_table": policy_table.dataset_dir().name,
+    }
+    write_json(directory / "manifest.json", described | manifest)
+
+
+class Steps:
+    """Runs no step, but leaves its files: `codes` gives the exit codes of those that fail."""
+
+    def __init__(self, **codes):
+        self.codes = codes
+        self.commands = []
+
+    @property
+    def names(self):
+        actions = {"prepare": "samples"}
+        return [actions.get(command[1], command[1]) for command in self.commands]
+
+    def __call__(self, command):
+        self.commands.append(tuple(command))
+        args = cli.make_parser().parse_args(command)
+        code = self.codes.get(self.names[-1], 0)
+        match args.action:
+            case "prepare" if not code:
+                write_samples(args.out, built_at="2026-12-22T00:00:00+00:00")
+            case "train" if code:
+                touch(args.out / f"{args.name}.checkpoint.pt")
+            case "train":
+                (args.out / f"{args.name}.checkpoint.pt").unlink(missing_ok=True)
+                touch(args.out / f"{args.name}.pt", "trained")
+            case "export" | "vectors" if not code:
+                touch(args.out)
+            case "gate" if code in (0, 1):
+                check = {"measure": "wind", "window": "0-10m", "faction": "all"}
+                document = {"passed": not code, "checks": [check | {"passed": not code}]}
+                write_json(args.json, document)
+                touch(args.out)
+        return code
+
+
+def plan(data, *options):
+    command = ["policy", "retrain", f"--out={data / 'run'}", "--name=candidate", *options]
+    return pipeline.plan_from(cli.make_parser().parse_args(command))
+
+
+def retrain(data, *options, steps=None, **settings):
+    """The exit code, the steps that ran and what was printed."""
+    steps = steps or Steps()
+    said = []
+    code = pipeline.retrain(plan(data, *options), runner=steps, log=said.append, **settings)
+    return code, steps.names, "\n".join(said)
+
+
+def manifest(data):
+    return json.loads((data / "run" / "retrain.json").read_text())
+
+
+def tree(directory):
+    return {path: path.stat().st_mtime_ns for path in directory.rglob("*")}
+
+
+# --- the steps and their commands
+
+
+@pytest.mark.parametrize("stage", [1, 2])
+def test_trainings_use_the_settings_of_the_shipped_policy(data, stage):
+    """The workflow's trainings are the reference: only the files differ."""
+    first = touch(data / "first.pt")
+    options = [f"--init-from={first}"] if stage == 2 else []
+    train = next(step for step in pipeline.declared(plan(data, *options)) if step.name == "train")
+    products = builder_products.declared(root=data / "root", tables=rebuild.names("-trial"))
+    ((_, *shipped),) = products[stage - 1].commands
+    found, expected = (
+        vars(cli.make_parser().parse_args(command)) for command in (train.command, shipped)
+    )
+    files = {"samples", "out", "name", "init_from"}
+    assert {name for name in found if found[name] != expected[name]} <= files
+    assert found["init_from"] == (first if stage == 2 else None)
+
+
+def test_a_run_trains_exports_checks_and_gates_the_same_model(data):
+    steps = Steps()
+    code, names, _ = retrain(data, "--limit-parts=2", "--max-loss-increase=0.5", steps=steps)
+    assert (code, names) == (0, STEPS[1:])
+    parsed = {command[1]: cli.make_parser().parse_args(command) for command in steps.commands}
+    model = data / "run" / "candidate.pt"
+    assert parsed["train"].samples == samples.cache_dir()
+    assert parsed["export"].model == model
+    assert parsed["export"].out == model.with_suffix(".r8onnx")
+    assert parsed["vectors"].model == model
+    assert parsed["vectors"].decisions == 64
+    assert parsed["gate"].candidates == [model]
+    assert parsed["gate"].baseline == gate.shipped_policy()
+    assert parsed["gate"].limit_parts == 2
+    assert gate.limits_from(parsed["gate"]) == gate.Limits(max_loss_increase=0.5)
+
+
+def test_stage_2_is_held_to_the_policy_it_starts_from(data):
+    first, other = touch(data / "first.pt"), touch(data / "other.pt")
+    assert plan(data, f"--init-from={first}").anchor == first
+    assert plan(data, f"--init-from={first}", f"--anchor={other}").anchor == other
+    assert plan(data).anchor is None
+
+
+def test_more_training_options_win_over_the_shipped_ones(data):
+    steps = Steps()
+    retrain(data, "--train-options=--epochs 1 --seed 3", steps=steps)
+    args = cli.make_parser().parse_args(steps.commands[0])
+    assert (args.epochs, args.seed, args.batch) == (1, 3, 1024)
+
+
+def test_the_manifest_tells_what_ran_and_how_it_ended(data):
+    code, _, _ = retrain(data, steps=Steps(gate=1))
+    assert code == 1
+    record = manifest(data)
+    assert record["format"] == pipeline.FORMAT
+    assert list(record["steps"]) == STEPS[1:]
+    assert [entry["status"] for entry in record["steps"].values()] == ["done"] * 3 + ["failed"]
+    assert record["steps"]["gate"]["exit_code"] == 1
+    assert record["gate"] == {"passed": False, "failed": ["wind 0-10m all"]}
+
+
+def test_a_step_that_leaves_no_file_stops_the_run(data):
+    def nothing(command):
+        return 0
+
+    said = []
+    assert pipeline.retrain(plan(data), runner=nothing, log=said.append) == 1
+    assert "train failed: it left no" in said[-1]
+    assert list(manifest(data)["steps"]) == ["train"]
+
+
+# --- a dry run
+
+
+@pytest.mark.parametrize("options", [[], ["--rebuild-samples"]])
+def test_a_dry_run_prints_the_commands_and_changes_nothing(data, options):
+    before = tree(data)
+    code, names, said = retrain(data, *options, dry_run=True)
+    assert (code, names) == (0, [])
+    assert tree(data) == before
+    steps = Steps()
+    assert retrain(data, *options, steps=steps)[0] == 0
+    for command in steps.commands:
+        assert shlex.join(["reason8", *command]) in said
+
+
+def test_a_dry_run_from_the_command_line_fails_when_a_check_does(data, capsys):
+    command = ["policy", "retrain", f"--out={data / 'run'}", "--name=candidate", "--dry-run"]
+    assert cli.main(command) == 0
+    assert "ok   run folder" in capsys.readouterr().out
+    gate.shipped_policy().unlink()
+    assert cli.main(command) == 2
+    assert f"FAIL gate input: {gate.shipped_policy()} is missing" in capsys.readouterr().out
+    assert not (data / "run").exists()
+
+
+# --- the samples
+
+
+def test_missing_samples_are_built_in_place(data):
+    shutil.rmtree(samples.cache_dir())
+    steps = Steps()
+    code, names, _ = retrain(data, steps=steps)
+    assert (code, names) == (0, STEPS)
+    assert f"--out={samples.cache_dir()}" in steps.commands[0]
+
+
+def test_rebuilt_samples_replace_the_old_ones_only_when_whole(data):
+    old = touch(samples.cache_dir() / "old")
+    code, names, _ = retrain(data, "--rebuild-samples", steps=Steps(samples=3))
+    assert (code, names) == (3, ["samples"])
+    assert old.exists()
+    code, names, _ = retrain(data, "--rebuild-samples", resume=True)
+    assert (code, names) == (0, STEPS)
+    assert not old.exists()
+    assert not staged(samples.cache_dir()).exists()
+    found = json.loads((samples.cache_dir() / "manifest.json").read_text())
+    assert found["built_at"] == "2026-12-22T00:00:00+00:00"
+
+
+def test_a_resumed_run_does_not_build_finished_samples_again(data):
+    retrain(data, "--rebuild-samples", steps=Steps(train=9))
+    for options in ([], ["--rebuild-samples"]):
+        code, names, _ = retrain(data, *options, steps=Steps(train=9), resume=True)
+        assert (code, names) == (9, ["train"])
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"format": "reason8.policy-samples/1"}, "format reason8.policy-samples/1"),
+        ({"built_at": "2026-11-01T00:00:00+00:00"}, "was built again since"),
+    ],
+)
+def test_outdated_samples_are_used_only_when_asked(data, change, reason):
+    write_samples(samples.cache_dir(), **change)
+    code, names, said = retrain(data)
+    assert (code, names) == (2, [])
+    assert reason in said
+    assert retrain(data, "--keep-samples")[0] == 0
+
+
+def test_samples_of_another_table_are_refused(data):
+    other = data / "datasets" / "policy_other"
+    write_json(other / "manifest.json", {"built_at": BUILT_AT})
+    code, names, said = retrain(data, f"--policy-table={other}")
+    assert (code, names) == (2, [])
+    assert "not policy_other" in said
+
+
+# --- what stops a run before its first step
+
+
+def refused(data, *options, **settings):
+    code, names, said = retrain(data, *options, **settings)
+    assert (code, names) == (2, [])
+    return [line for line in said.splitlines() if line.startswith("  FAIL")]
+
+
+def test_an_unmounted_samples_disk_stops_the_run(data, tmp_path, monkeypatch):
+    disk = tmp_path / "disk"
+    monkeypatch.setattr(checks, "SEPARATE_DISKS", (disk,))
+    (failed,) = refused(data, f"--out={disk / 'run'}")
+    assert f"mount {disk}: not mounted" in failed
+    assert not disk.exists()
+
+
+def test_a_disk_that_comes_loose_stops_the_run_before_the_next_step(data, monkeypatch):
+    mounted = [True]
+    monkeypatch.setattr(checks, "SEPARATE_DISKS", (data / "run",))
+    monkeypatch.setattr(os.path, "ismount", lambda path: mounted[0])
+    steps = Steps()
+
+    def run(command):
+        mounted[0] = steps.names != []
+        code = steps(command)
+        mounted[0] = False
+        return code
+
+    assert pipeline.retrain(plan(data), runner=run, log=lambda _: None) == 2
+    assert steps.names == ["train"]
+
+
+@pytest.mark.parametrize(
+    ("missing", "options"),
+    [
+        ("models/whole_game/inputs_and_answers_v2.json", []),
+        ("anchor.pt", ["--anchor={data}/anchor.pt"]),
+        ("first.pt", ["--init-from={data}/first.pt"]),
+        ("player-objectives/minutes.parquet", ["--init-from={data}/start.pt"]),
+    ],
+)
+def test_a_missing_file_stops_the_run(data, missing, options):
+    touch(data / "start.pt")
+    (data / missing).unlink(missing_ok=True)
+    failed = refused(data, *(option.format(data=data) for option in options))
+    assert failed
+    assert all(f"{data / missing} is missing" in line for line in failed)
+
+
+def test_samples_without_the_gated_split_stop_the_run(data):
+    (failed,) = refused(data, "--split=test")
+    assert "no finished chunk of test" in failed
+
+
+@pytest.mark.parametrize("options", ["--epoch-count 3", "--name other", "--out elsewhere"])
+def test_training_options_the_run_cannot_follow_are_refused(data, options):
+    (failed,) = refused(data, f"--train-options={options}")
+    assert "train command" in failed
+
+
+def test_a_reference_that_cannot_read_the_samples_stops_the_run(data, monkeypatch):
+    def cannot(paths, directory):
+        raise ValueError("cannot tell the inputs")
+
+    monkeypatch.setattr(gate, "check_models", cannot)
+    (failed,) = refused(data)
+    assert "gate references: cannot tell the inputs" in failed
+
+
+def test_samples_that_context_rebuild_keeps_are_not_replaced(data):
+    write_json(samples.cache_dir() / MARKER, {})
+    (failed,) = refused(data, "--rebuild-samples")
+    assert "reason8 context rebuild" in failed
+
+
+def test_s3_is_checked_only_when_asked(data, monkeypatch, capsys):
+    monkeypatch.delenv(storage.S3_URI_VARIABLE, raising=False)
+    command = ["policy", "retrain", f"--out={data / 'run'}", "--name=candidate", "--dry-run"]
+    assert cli.main(command) == 0
+    assert "S3" not in capsys.readouterr().out
+    assert cli.main([*command, "--check-s3"]) == 2
+    assert f"FAIL S3: no location: set {storage.S3_URI_VARIABLE}" in capsys.readouterr().out
+
+
+# --- going on with a run
+
+
+def test_a_resumed_run_skips_what_is_done(data):
+    assert retrain(data, steps=Steps(vectors=1))[:2] == (1, ["train", "export", "vectors"])
+    assert retrain(data, resume=True)[:2] == (0, ["vectors", "gate"])
+    assert retrain(data, resume=True)[:2] == (0, [])
+
+
+def test_a_failed_gate_is_judged_again_with_other_limits(data):
+    retrain(data, steps=Steps(gate=1))
+    assert retrain(data, steps=Steps(gate=1), resume=True)[:2] == (1, ["gate"])
+    assert retrain(data, "--max-early-wind-drift=9", resume=True)[:2] == (0, ["gate"])
+    assert manifest(data)["gate"] == {"passed": True, "failed": []}
+
+
+def test_a_changed_model_is_exported_again(data):
+    retrain(data)
+    touch(data / "run" / "candidate.r8onnx").unlink()
+    assert retrain(data, resume=True)[1] == ["export", "vectors", "gate"]
+
+
+def test_a_stopped_training_goes_on_only_with_the_same_options(data):
+    assert retrain(data, steps=Steps(train=137))[:2] == (137, ["train"])
+    (failed,) = refused(data, "--train-options=--seed 5", resume=True)
+    assert "other options or files" in failed
+    assert retrain(data, resume=True)[:2] == (0, STEPS[1:])
+
+
+def test_a_run_is_not_overwritten_or_resumed_from_nothing(data):
+    (failed,) = refused(data, resume=True)
+    assert "no retrain.json to resume from" in failed
+    retrain(data)
+    (failed,) = refused(data)
+    assert "pass --resume, or another --out" in failed
+
+
+def test_steps_run_in_a_process_of_their_own(monkeypatch):
+    ran = []
+
+    class Finished:
+        returncode = 4
+
+    def run(command, *, check):
+        ran.append(command)
+        return Finished
+
+    monkeypatch.setattr(pipeline.subprocess, "run", run)
+    assert pipeline._run_command(("policy", "gate")) == 4
+    assert ran == [[pipeline.sys.executable, "-m", "reason8.cli", "policy", "gate"]]
+    assert Path(ran[0][0]).exists()
