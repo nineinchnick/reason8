@@ -131,11 +131,14 @@ def test_a_paused_host_is_not_woken(queue, tmp_path):
 @pytest.mark.parametrize(
     "job_settings", [{"hosts": ["elsewhere"]}, {"gpu": True}, {"engines": 4}, {"threads": 9}]
 )
-def test_a_host_is_not_woken_for_a_job_it_can_never_run(queue, tmp_path, job_settings):
+def test_a_host_is_not_woken_or_held_awake_for_a_job_it_can_never_run(
+    queue, tmp_path, job_settings
+):
     host = sleeping_host(tmp_path, max_engines=3, threads=8)
     add_job(queue, "true", **job_settings)
     HostWorker(queue, host).tick()
     assert wakes_sent(tmp_path) == 0
+    assert not keep_awake_wanted(HostWorker(queue, replace(host, keep_awake=True)))
 
 
 def test_a_host_with_an_empty_queue_is_not_woken(queue, tmp_path):

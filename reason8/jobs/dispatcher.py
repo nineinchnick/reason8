@@ -197,7 +197,7 @@ class HostWorker:
     def wake_for_queued_jobs(self) -> None:
         if not wol.can_wake(self.host):
             return
-        waiting = sum(1 for job in self.eligible_jobs() if placement.could_ever_run(job, self.host))
+        waiting = len(self.jobs_worth_waking_for())
         if not waiting:
             return
         now = time.monotonic()
@@ -210,6 +210,9 @@ class HostWorker:
             self.queue.log("wake failed", host=self.host.name, error=str(error))
             return
         self.queue.log("wake sent", host=self.host.name, queued=waiting)
+
+    def jobs_worth_waking_for(self) -> list[Job]:
+        return [job for job in self.eligible_jobs() if placement.could_ever_run(job, self.host)]
 
     def running_jobs(self) -> list[Job]:
         return [job for job in self.queue.jobs("running") if job.host == self.host.name]
@@ -225,7 +228,9 @@ class HostWorker:
             "disk_paths": self.host.disk_paths,
         }
         if self.host.keep_awake:
-            wanted = not paused and bool(running or self.eligible_jobs() or self.in_grace_period())
+            wanted = not paused and bool(
+                running or self.jobs_worth_waking_for() or self.in_grace_period()
+            )
             request["keep_awake"] = self.keep_awake_settings(wanted)
         return request
 
