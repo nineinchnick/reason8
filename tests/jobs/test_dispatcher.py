@@ -427,6 +427,15 @@ def test_a_job_with_a_commit_runs_in_that_commits_tree(queue, tmp_path):
     assert where == [f"{host.work_directory}/code/{commit}"] * 2
 
 
+def test_a_job_whose_commit_is_gone_fails_and_the_jobs_after_it_start(queue, tmp_path):
+    gone = add_job(queue, "true", name="gone", commit="0" * 40, priority="urgent")
+    after = add_job(queue, "true", name="after")
+    assert HostWorker(queue, local_host(tmp_path)).tick()
+    state, failed = state_of(queue, gone)
+    assert state == "failed" and failed.reason.startswith("no code of commit 0000000000: ")
+    assert state_of(queue, after)[0] == "running"
+
+
 def test_a_batch_is_one_job_per_line_with_the_item_and_index_filled_in(tmp_path):
     lists = tmp_path / "lists.txt"
     lists.write_text("# chunks\ns3.7.txt\ns3.8.txt\n")

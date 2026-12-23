@@ -210,7 +210,8 @@ Two options say which code it runs and what it leaves:
 
 - `--commit REF` runs the job in that commit's tree, unpacked on the host from
   a `git archive`, with the host's virtual environment. Without it, the job
-  runs in the host's checkout.
+  runs in the host's checkout. A job whose commit is no longer in Fractal's
+  repository when it is to start fails at once.
 - `--result PATH` (in the job's folder, or absolute) is copied to
   `data/jobs/results/<job id>/` on Fractal with `rsync` when the job succeeds.
 
