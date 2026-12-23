@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">Reason8</title>
+  <desc id="desc">Two rings, steel above and copper below, meet at a bright core and form an 8. Waves spread from both.</desc>
+  <rect width="256" height="256" fill="#12171A"/>
+  <path d="M77.25 123.5A60 60 0 1 1 178.75 123.5" fill="none" stroke="#8FC1D1" stroke-width="7"/>
+  <path d="M77.25 132.5A60 60 0 1 0 178.75 132.5" fill="none" stroke="#D98A57" stroke-width="7"/>
+  <path d="M55.78 123.5A79 79 0 1 1 200.22 123.5" fill="none" stroke="#8FC1D1" stroke-width="4" stroke-opacity="0.6"/>
+  <path d="M55.78 132.5A79 79 0 1 0 200.22 132.5" fill="none" stroke="#D98A57" stroke-width="4" stroke-opacity="0.6"/>
+  <path fill="#8FC1D1" fill-rule="evenodd" d="M96.84 128A48 48 0 1 1 159.16 128ZM102.97 91.49A25.03 25.03 0 1 0 153.03 91.49A25.03 25.03 0 1 0 102.97 91.49Z"/>
+  <path fill="#D98A57" fill-rule="evenodd" d="M96.84 128A48 48 0 1 0 159.16 128ZM102.97 164.51A25.03 25.03 0 1 0 153.03 164.51A25.03 25.03 0 1 0 102.97 164.51Z"/>
+  <circle cx="128" cy="128" r="14.61" fill="#E8ECEA" stroke="#12171A" stroke-width="6.13"/>
+</svg>

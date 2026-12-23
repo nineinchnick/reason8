@@ -87,6 +87,10 @@ Three folders, each answering one kind of question:
 [`results.md`](results.md) holds the shipped policy's held-out replay scores;
 earlier comparisons live with their studies.
 
+[`assets/`](assets/) holds the banner and the icons, each for dark and light
+backgrounds. At 48 pixels or less, use the `-small` icon: the rings around the
+8 blur at that size.
+
 A newcomer (especially a BAR player)
 : Read the [README](../README.md) and the sections above first. Go to
   [`architecture.md`](reference/architecture.md) for how the parts fit
