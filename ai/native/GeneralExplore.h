@@ -78,6 +78,9 @@ inline std::optional<Mode> ModeOf(const char* option)
  * keep the general's plan. */
 inline bool Explores(int placedClass)
 {
+	if (placedClass < 0 || static_cast<std::size_t>(placedClass) >= PLACED_CLASS_NAMES.size()) {
+		return false;
+	}
 	const std::string_view name = PLACED_CLASS_NAMES[static_cast<std::size_t>(placedClass)];
 	return name != "air" && name != "fighter" && name != "scout";
 }

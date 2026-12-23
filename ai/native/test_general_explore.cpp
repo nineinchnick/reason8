@@ -190,6 +190,7 @@ void TestExploredClasses()
 		}
 	}
 	EXPECT((explored == std::set<std::string>{"raider", "assault", "artillery", "antiair", "support", "naval"}));
+	EXPECT(!Explores(-1) && !Explores(static_cast<int>(PLACED_CLASS_NAMES.size())));
 }
 
 /* Generals place eight classes, or nine with scouts. */

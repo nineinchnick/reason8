@@ -24,11 +24,11 @@ TOLERANCE = 1e-4
 
 
 def compare_game(lines_by_team: Mapping[int, Sequence[Event]]) -> dict[int, dict[str, Any]]:
-    """`compare_team` for every team that explored."""
+    """`compare_team` for every team that explored or asked the general to."""
     return {
         team: compare_team(lines, team)
         for team, lines in lines_by_team.items()
-        if any(explores(line) for line in lines)
+        if any(explores(line) for line in lines) or _requested_for_general(lines)
     }
 
 
@@ -42,6 +42,15 @@ def errors(reports: Mapping[int, dict[str, Any]]) -> list[str]:
     seeds = {team: report["seed"] for team, report in reports.items() if report["seed"] is not None}
     if len(set(seeds.values())) > 1:
         found.append(f"general_explore: one game has one seed, its teams have {seeds}")
+    strengths = {
+        team: tuple(report["strengths"])
+        for team, report in reports.items()
+        if report["strengths"] is not None
+    }
+    if len(set(strengths.values())) > 1:
+        found.append(
+            f"general_explore: one game has one set of strengths, its teams have {strengths}"
+        )
     return found
 
 
@@ -50,6 +59,7 @@ def compare_team(lines: Sequence[Event], team: int) -> dict[str, Any]:
     decisions = [line for line in lines if line.kind == "general_decision"]
     report = {
         "seed": None,
+        "strengths": None,
         "decisions": len(decisions),
         "control": 0,
         "explored": 0,
@@ -68,6 +78,7 @@ def compare_team(lines: Sequence[Event], team: int) -> dict[str, Any]:
         report["problems"].append(problem)
         return report
     report["seed"] = started.seed
+    report["strengths"] = [float(value) for value in started.strengths]
     grids = {line.moment: line.grid for line in lines if line.kind == "general_inputs"}
     inputs_logged = bool(grids) or any(
         line.kind == "general_models" and line.log_inputs for line in lines
@@ -86,11 +97,30 @@ def compare_team(lines: Sequence[Event], team: int) -> dict[str, Any]:
     return report
 
 
+def _requested_for_general(lines: Sequence[Event]) -> bool:
+    started_blocks = any(
+        line.kind == "start"
+        and isinstance(line.options, Mapping)
+        and line.options.get("general_explore") == "blocks"
+        for line in lines
+    )
+    return started_blocks and any(line.kind == "general_models" for line in lines)
+
+
 def _start_problem(started: Event) -> str | None:
-    if not isinstance(started.seed, int):
+    if started.mode != "blocks":
+        return f"mode {started.mode!r} is unknown"
+    if (
+        isinstance(started.seed, bool)
+        or not isinstance(started.seed, int)
+        or not 0 <= started.seed < (1 << 32)
+    ):
         return f"the seed is {started.seed}"
-    if _finite(started.strengths, (len(reference.SHIFTS),)) is None:
+    strengths = _finite(started.strengths, (len(reference.SHIFTS),))
+    if strengths is None:
         return f"the strengths are {started.strengths}, not five numbers"
+    if bool((strengths < 0).any()) or not bool((strengths > 0).any()):
+        return f"the strengths are {started.strengths}, not positive shifts"
     blocks = (started.block_frames, started.first_frame, started.end_frame)
     if blocks != (reference.BLOCK_FRAMES, reference.FIRST_FRAME, reference.END_FRAME):
         return f"blocks of {blocks} frames (length, first, end) are unknown"
@@ -158,7 +188,7 @@ def _compare_plans(
 ) -> str | None:
     try:
         inputs = _finite(decode(grid), (len(general.CHANNELS) * general.CELLS,))
-    except ValueError:  # cut within a number or its base64
+    except TypeError, ValueError:  # non-string grid, or cut within a number or its base64
         inputs = None
     if inputs is None:
         return "the inputs are not a whole grid of numbers"

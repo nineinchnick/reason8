@@ -997,8 +997,19 @@ private:
 
 	void LogExploring() const
 	{
+		const char* mode = nullptr;
+		switch (exploreMode) {
+			case explore::Mode::OFF:
+				return;
+			case explore::Mode::BLOCKS:
+				mode = "blocks";
+				break;
+		}
+		if (mode == nullptr) {
+			return;
+		}
 		Event(events::Kind::general_explore)
-			.Str("mode", "blocks")
+			.Str("mode", mode)
 			.Int("seed", exploreSeed)
 			.Items("strengths", explore::STRENGTHS)
 			.Int("block_frames", explore::BLOCK_FRAMES)
