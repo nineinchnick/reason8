@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from reason8 import cli
-from reason8.context import inputs_and_answers, rebuild
+from reason8.context import inputs_and_answers, rebuild, rebuild_cache
 from reason8.context import policy as policy_table
 from reason8.context import table as decision_table
 from reason8.context.rebuild_cache import MARKER, staged
@@ -241,6 +241,28 @@ def test_a_resumed_run_does_not_build_finished_samples_again(data):
     for options in ([], ["--rebuild-samples"]):
         code, names, _ = retrain(data, *options, steps=Steps(train=9), resume=True)
         assert (code, names) == (9, ["train"])
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_a_run_stopped_while_it_replaced_the_samples_does_not_build_them_again(
+    data, monkeypatch, swapped
+):
+    old = touch(samples.cache_dir() / "old")
+
+    def stopped(path, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if swapped:
+            patch.setattr(rebuild_cache.shutil, "rmtree", stopped)
+        else:
+            patch.setattr(pipeline, "_publish", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            retrain(data, "--rebuild-samples")
+    assert old.exists() != swapped
+    assert retrain(data, "--rebuild-samples", resume=True)[:2] == (0, STEPS[1:])
+    assert not old.exists()
+    assert not staged(samples.cache_dir()).parent.exists()
 
 
 @pytest.mark.parametrize(
