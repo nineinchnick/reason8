@@ -533,6 +533,12 @@ class HostWorker:
         if probe is not None:
             if previous.get("hold") != hold:
                 self.queue.log("held" if hold else "hold lifted", host=self.host.name, reason=hold)
+            keep_awake_error = probe.get("keep_awake_error")
+            if (
+                keep_awake_error
+                and (previous.get("probe") or {}).get("keep_awake_error") != keep_awake_error
+            ):
+                self.queue.log("keep awake failed", host=self.host.name, error=keep_awake_error)
             status |= {
                 "hold": hold,
                 "reachable": True,

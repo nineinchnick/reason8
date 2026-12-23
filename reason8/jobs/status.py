@@ -115,7 +115,10 @@ def host_lines(
             if verbose and status.get("error"):
                 note += f": {status['error']}"
             notes.append(note)
-        outside = (status.get("probe") or {}).get("engines_outside")
+        probe = status.get("probe") or {}
+        if status.get("reachable") and probe.get("keep_awake_error"):
+            notes.append(f"  {name} may fall asleep: {probe['keep_awake_error']}")
+        outside = probe.get("engines_outside")
         if status.get("reachable") and outside:
             notes.append(f"  {name} engines outside the queue: {outside}")
     return ["", *table(rows, right={2, 3, 4, 6, 7}), *notes]
