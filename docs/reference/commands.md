@@ -204,6 +204,32 @@ order and what each one talks to.
   among early orders with `draws`
   ([workflow](workflows.md#training-the-neural-policy)).
 
+`policy gate CANDIDATE.pt...`
+: Compare trained policies with the shipped one (`--baseline FILE.pt` for
+  another) on held-out steps, before spending time on games. Print what they
+  answer to 10:00, to 20:00 and later, for all steps and for Armada's and
+  Cortex's: log-loss, top-1, and the probability of extractors, energy,
+  gantries, first-tier factories and leaving a factory idle, beside how often
+  players gave each. Exit with 0 when every candidate is within the limits, 1
+  when one is not and 2 when the comparison cannot be made.
+: *Limits:* `policy gate --help` lists the options and defaults. The log-loss
+  is held to `--anchor`, the policy a candidate was fine-tuned from (default:
+  the baseline), the rest to the baseline. `inf` turns off a `--max-` limit
+  and `0` a `--min-` one. A group no builder of the split could choose counts
+  as failed.
+: *Reading a pass:* a pass says that a model is worth playing, not that it
+  plays better. The limits come from only four trainings played in games, and
+  one of those narrowly failed on early extractors while it built much less
+  wind. A policy trained from scratch differs more from the shipped,
+  fine-tuned one than the limits allow: compare it with another trained from
+  scratch.
+: *Samples:* `--samples DIR`, `--split validation|test` and `--limit-parts N`
+  for a quick look. A policy trained on other samples is read by the names of
+  its inputs and answers, and the log-loss counts only the answers all the
+  policies have. Three policies take about 20 minutes over 1.1 million steps
+  on 12 threads; `--device cuda` uses the GPU. `--json FILE` and `--out FILE`
+  write the numbers and the tables.
+
 `army prepare|train|score|rollout|export|vectors|reactions|outcomes|outcome-scores`
 : Write the samples the army model learns from (one per gesture of every
   moment of the army table's clean games, `--clean-games DIR`, and one for
