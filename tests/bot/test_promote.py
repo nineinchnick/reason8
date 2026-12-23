@@ -272,6 +272,36 @@ def test_promote_policy_installs_the_checkpoint_next_to_it(tmp_path, monkeypatch
     assert f"policy_v6.pt: {_sha256(checkpoint.read_bytes())}" in output
 
 
+def test_promote_dry_run_reports_the_same_choices_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    manifest = _write_manifest(tmp_path / "shipped_models.toml")
+    monkeypatch.setattr(shipped_models, "MANIFEST", manifest)
+    before = manifest.read_text(encoding="utf-8")
+    models = tmp_path / "data" / "models"
+    released = _make_policy_file(models / "policy_v5.r8onnx", extra_payload=b"-released")
+    released_bytes = released.read_bytes()
+    files = sorted(models.iterdir())
+    candidate = _make_policy_file(tmp_path / "run" / "model.r8onnx")
+    _make_checkpoint(tmp_path / "run" / "model.pt")
+    command = ["bot", "promote", "--dry-run", "--ship", "--policy", str(candidate)]
+
+    assert cli.main([*command, "--name", "policy_v6"]) == 0
+    output = capsys.readouterr().out
+    assert f"Would promote policy 'policy_v6' -> {models / 'policy_v6.r8onnx'}" in output
+    assert "model.pt (would be copied)" in output
+    assert '+policy = "policy_v6"' in output
+    assert "Dry run: nothing was written" in output
+
+    with pytest.raises(SystemExit, match="released names are immutable"):
+        cli.main([*command, "--name", "policy_v5"])
+    assert cli.main([*command, "--name", "policy_v5", "--overwrite"]) == 0
+    assert "policy_v5.r8onnx (would be overwritten)" in capsys.readouterr().out
+
+    assert sorted(models.iterdir()) == files
+    assert released.read_bytes() == released_bytes
+    assert manifest.read_text(encoding="utf-8") == before
+
+
 def test_promote_policy_takes_a_checkpoint_from_another_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     candidate = _make_policy_file(tmp_path / "export" / "policy_v6.r8onnx")
