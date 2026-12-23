@@ -791,8 +791,13 @@ def read_header(path: Path) -> dict[str, Any]:
         data = file.read(len(MAGIC) + 4)
         if data[: len(MAGIC)] != MAGIC:
             raise ValueError(f"{path}: not an ONNX policy file")
+        if len(data) < len(MAGIC) + 4:
+            raise ValueError(f"{path}: the ONNX policy file is cut short")
         (length,) = struct.unpack_from("<I", data, len(MAGIC))
-        return json.loads(file.read(length))
+        text = file.read(length)
+        if len(text) < length:
+            raise ValueError(f"{path}: the ONNX policy file is cut short")
+        return json.loads(text)
 
 
 class OnnxPolicy:
