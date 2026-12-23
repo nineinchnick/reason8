@@ -9,6 +9,7 @@ Usage::
     uv run reason8 army score data/models/army_v6.pt ... --split validation
     uv run reason8 army rollout data/models/army_v6.pt --out rollout.json
     uv run reason8 army export data/models/army_v6.pt   # -> .r8army next to it
+    uv run reason8 army export-general data/models/army_general_v5 --run RUN --packed PACKED
     uv run reason8 army vectors                  # tests/models/army_vectors.json
     uv run reason8 army vectors --model data/models/army_v6.pt
     uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
@@ -43,7 +44,7 @@ import json
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from reason8.army import samples
+from reason8.army import general_export, samples
 from reason8.context import army, inputs_and_answers
 from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.models.ngram import models_dir
@@ -166,6 +167,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     exporter.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     exporter.add_argument("--out", type=Path, default=None, help="default: next to the model")
 
+    general_exporter = commands.add_parser(
+        "export-general",
+        help="export an army general bundle with optional retreat bundling and verification",
+    )
+    general_export.add_arguments(general_exporter)
+
     vectors = commands.add_parser("vectors", help="write test vectors for the library")
     vectors.add_argument("--model", type=Path, default=None, help="default: a small random network")
     vectors.add_argument("--samples", type=Path, default=samples.cache_dir())
@@ -222,6 +229,8 @@ def run(args: argparse.Namespace) -> int:
 
         print(json.dumps(orders.prepare(args.table, args.matches, args.out), indent=2))
         return 0
+    if args.action == "export-general":
+        return general_export.run(args)
     if args.action in ("export", "vectors"):
         from reason8.army import export
 
