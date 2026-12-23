@@ -399,7 +399,9 @@ The dry run reads the local files and prints the plan with the exact queue
 commands. Remove `--dry-run` to submit the current commit. The queue runs one
 game per job with two threads and 8 GB. The worker checks its files against
 the plan before play, and the dispatcher collects each result under the same
-relative path in the data directory. Choose a fresh `--out` there.
+relative path in the data directory. Choose a fresh `--out` there. A game that
+failed moves to `failed/` beside `raw/`, and the job's next attempt plays it
+again.
 
 For local games, omit `--host` and both `--host-*-dir` flags. They run one at
 a time.

@@ -9,9 +9,9 @@ import hashlib
 import json
 import math
 import shlex
+import shutil
 from functools import cache
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from reason8 import paths
 from reason8.evaluation import games
@@ -121,25 +121,37 @@ def play(args, specs, *, data, engine, options, minutes, timeout, content) -> in
     for index, spec in enumerate(specs):
         out = args.out if args.index is not None else args.out / "raw" / f"{index:02}"
         out.parent.mkdir(parents=True, exist_ok=True)
-        # A preempted attempt must not leave a half-written game at the collection path.
-        with TemporaryDirectory(dir=out.parent) as stage:
-            result = games.play_game(
-                spec,
-                out_dir=out if out.exists() else Path(stage),
-                map_name=spec.map_name,
-                game=args.game,
-                data_dir=data,
-                engine_dir=engine,
-                minutes=minutes,
-                timeout=timeout,
-                unit_defs=definitions,
-                options=options,
-                full_game=args.full_game,
-                expected_content=content[spec.map_name],
-            )
-            if not out.exists():
-                Path(stage).rename(out)
-        print(f"{out}: {spec.name} {'ok' if result['ok'] else 'failed'}", flush=True)
+        # A preempted attempt must not leave a half-written game at the collection path. It
+        # is killed without a chance to clean up, so the next attempt has to find its folder.
+        stage = out.with_name(f"{out.name}.partial")
+        shutil.rmtree(stage, ignore_errors=True)
+        played_before = out.exists()
+        if not played_before:
+            stage.mkdir()
+        result = games.play_game(
+            spec,
+            out_dir=out if played_before else stage,
+            map_name=spec.map_name,
+            game=args.game,
+            data_dir=data,
+            engine_dir=engine,
+            minutes=minutes,
+            timeout=timeout,
+            unit_defs=definitions,
+            options=options,
+            full_game=args.full_game,
+            expected_content=content[spec.map_name],
+        )
+        folder = out
+        if not played_before:
+            if not result["ok"]:
+                # The next attempt reuses a result at `out`, so a failed one there would
+                # fail every retry.
+                folder = out.parent.parent / "failed" / out.name
+                shutil.rmtree(folder, ignore_errors=True)
+                folder.parent.mkdir(exist_ok=True)
+            stage.rename(folder)
+        print(f"{folder}: {spec.name} {'ok' if result['ok'] else 'failed'}", flush=True)
         if not result["ok"]:
             return 1
     return 0

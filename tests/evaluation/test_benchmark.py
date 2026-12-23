@@ -126,6 +126,70 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
     assert (out / "raw/00/played").is_file()
 
 
+@pytest.fixture
+def local_run(tmp_path, monkeypatch):
+    """Runs a benchmark of four starts whose games end as `outcomes` say, in turn."""
+    monkeypatch.setattr(games, "installed_content", lambda *args: installed())
+    monkeypatch.setattr(games, "game_unit_defs", lambda *args: {})
+    played = []
+
+    def run(*outcomes, options=()):
+        remaining = iter(outcomes)
+
+        def play(spec, *, out_dir, **kwargs):
+            saved = out_dir / "result.json"
+            if saved.exists():
+                return json.loads(saved.read_text())
+            played.append(out_dir)
+            outcome = next(remaining)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            out_dir.mkdir(parents=True, exist_ok=True)
+            result = {"ok": outcome, "start": benchmark.start_key(spec)}
+            saved.write_text(json.dumps(result))
+            return result
+
+        monkeypatch.setattr(games, "play_game", play)
+        command = ["eval", "benchmark", "--data-dir", "bar", "--engine-dir", "engine"]
+        command += ["--game", "BAR test", "--maps", "Glitters", "--out", str(tmp_path / "run")]
+        return cli.main([*command, *options])
+
+    run.played = played
+    return run
+
+
+def folders(directory):
+    return sorted(path.name for path in directory.iterdir())
+
+
+def test_a_retried_job_plays_a_failed_game_again(local_run, tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    worker = ["--index", "0", "--expected", benchmark.fingerprint(installed())]
+    worker += ["--out", "run/raw/00"]
+    assert local_run(False, options=worker) == 1
+    assert folders(tmp_path / "run/raw") == []
+    assert (tmp_path / "run/failed/00/result.json").is_file()  # kept to find out why
+    assert local_run(True, options=worker) == 0
+    assert folders(tmp_path / "run/raw") == ["00"]
+    assert local_run(options=worker) == 0  # a finished game is not played again
+
+
+def test_a_killed_attempt_leaves_nothing_behind_once_the_game_is_played(
+    local_run, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    worker = ["--index", "0", "--expected", benchmark.fingerprint(installed())]
+    worker += ["--out", "run/raw/00"]
+    with pytest.raises(KeyboardInterrupt):
+        local_run(KeyboardInterrupt(), options=worker)
+    # a pause kills the process, which then cannot remove what it wrote
+    local_run.played[0].mkdir(parents=True, exist_ok=True)
+    (local_run.played[0] / "state.jsonl").touch()
+    assert local_run(True, options=worker) == 0
+    assert folders(tmp_path / "run/raw") == ["00"]
+    assert folders(tmp_path / "run/raw/00") == ["result.json"]
+
+
 def test_win_interval_counts_time_limits_as_nonwins():
     rows = [
         {"winner": winner, "map": "Map", "faction": "Cortex"}
