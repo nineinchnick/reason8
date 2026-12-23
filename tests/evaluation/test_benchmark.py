@@ -343,6 +343,8 @@ def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkey
         str(candidate),
         "--baseline",
         str(baseline),
+        "--jobs",
+        "1",
         "--json",
         str(output),
     ]
