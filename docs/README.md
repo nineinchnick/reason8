@@ -290,6 +290,15 @@ The models:
   answered all open threats together, with the first model as a comparison.
 - [`learned-retreat.md`](research/learned-retreat.md) covers the general that
   places each army class and when to send hit units back.
+- [The model review](research/model-architecture-review.md) ranks three
+  proposed tests for placing buildings, cutting decision time and keeping an
+  army together.
+- [Learning from the bot's own games](research/own-game-army-general.md)
+  explains how to test which changes to an army plan help win a fight before
+  training the general to use them.
+- [Gunships and builder v5](research/aircraft-retreat-and-v5-builder.md)
+  explains why gunships suit the retreat model and what pausing factories and
+  reclaiming bot labs could change for Cortex.
 - [`army-targets.md`](research/army-targets.md): the army model without the
   gestures that only pass by a threat, with a memory of its answers and with
   moves in formation, on held-out games and in the scripted scenarios.
