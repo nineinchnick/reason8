@@ -1,61 +1,53 @@
 # Which models the bot installs
 
 [`shipped_models.toml`](../../reason8/bot/shipped_models.toml) names the
-models that `reason8 bot build` installs by default. Change it only when
-choosing a release. Training and exporting a new model under a different name
-leave that choice alone. Run `uv run reason8 bot build --help` to see the
-defaults without installing the game or downloading the models.
+models of the released bot. `reason8 bot build` installs them by default, and
+the [release](workflows.md#cutting-a-release) packs them. Training or
+exporting another model does not change this choice. Only
+[`bot promote --ship`](workflows.md#5-promote-it) or an edit of the file does.
 
-The format is `reason8.shipped-models/1`. All three choices are required. Use
-names under `$REASON8_DATA_DIR/models/` (by default `data/models/`), without
-paths or file extensions.
+The file has the format `reason8.shipped-models/1`. All three choices are
+required:
 
-- `policy` names the `.r8onnx` file for builder and factory orders.
-- `army_model` names the `.r8army` file for answering threats. Use `none` to
-  leave it out.
-- `army_general` names the folder for the
-  [army general](army-general-file.md). Use `none` to leave it out.
+`policy`
+: The builders' policy, the network that gives builders and factories their
+  orders: `models/NAME.r8onnx`.
 
-## Try a candidate
+`army_model`
+: The army model, which answers threats: `models/NAME.r8army`, or `none`.
 
-Add `--policy candidate` to the
-[build command](workflows.md#exporting-for-the-bot-and-building-it) to try
-`models/candidate.r8onnx`. Give the candidate a separate `--short-name` or
-engine copy to keep the installed release intact. Each of `--policy`,
-`--army-model` and `--army-general` overrides just its own choice for that
-build. Each accepts a name or an explicit path. Both army flags also accept
-`none`. To install BARb under the same limits with no models, use
-`--limits-only`.
+`army_general`
+: The [army general](army-general-file.md), which places the whole army: the
+  folder `models/NAME/`, or `none`.
 
-Check `reason8_build.json` in the installed AI folder for the names and hashes
-the build actually used. The release manifest selects names only. Overwriting
-a file under a released name changes what the next build installs.
+`NAME` is a name in the data directory's `models/`, without a path or file
+extension. Installing an army model or general does not turn it on: BARb
+commands the army until a game sets the AI option `army_control` to `threats`
+or `general`.
 
-## Export and promote a candidate
+## Try another model
 
-Export an army general under the `reason8` CLI, bundling and verifying learned
-retreat files from an existing general folder when needed:
+`--policy`, `--army-model` and `--army-general` of
+[`bot build`](workflows.md#exporting-for-the-bot-and-building-it) each replace
+one choice for that build. They accept a name or a path, and the two army
+flags also `none`. Give the build its own `--engine-copy` or `--short-name`,
+so that the released bot stays installed.
 
-```sh
-uv run reason8 army export-general data/models/army_general_v5_run \
-  --packed data/cache/army_general_packed \
-  --out data/scratch/army_general_v5 \
-  --unit-classes data/cache/army_general_games/unit_kinds.parquet \
-  --retreat-from army_general_v4
-```
+`reason8_build.json` in the installed AI folder records the names and hashes
+of the files that were used. Check it when in doubt, since the choice is by
+name only: overwriting a file under a released name changes the next build.
 
-Promote a validated candidate into `$REASON8_DATA_DIR/models/`, optionally
-updating `shipped_models.toml` and pushing `models` to S3:
+## What `bot promote` checks
 
-```sh
-uv run reason8 bot promote --army-general data/scratch/army_general_v5 \
-  --name army_general_v5 --ship --sync-dry-run
-```
+`bot promote` copies a candidate into `models/` only when:
 
-`reason8 bot promote` checks the format header, internal SHA-256 digests in
-`manifest.json`, companion test vectors (unless `--allow-no-vectors`), and
-local filesystem path hygiene before copying atomically into
-`$REASON8_DATA_DIR/models/`. It refuses to overwrite an existing released name
-unless `--overwrite` is passed. Use `--policy <file.r8onnx>` or
-`--army-model <file.r8army>` for the other model types, and `--sync` instead
-of `--sync-dry-run` to upload to S3.
+- its format is one that this code reads;
+- the hashes in an army general's `manifest.json` match its files;
+- it has test vectors, example inputs with the right answers (or you pass
+  `--allow-no-vectors`);
+- it contains no path of the machine that exported it;
+- the name is new (or you pass `--overwrite`).
+
+It copies only the files the bot reads. Copy a policy's `.pt` file yourself,
+because `policy gate` compares the next candidate with it.
+[Promote it](workflows.md#5-promote-it) has the commands.
