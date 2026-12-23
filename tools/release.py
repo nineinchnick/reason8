@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from reason8.bot import build
+from reason8.bot import build, promote
 from reason8.bot import library as native
 from reason8.bot.shipped_models import (
     ARMY_MODEL_SUFFIX,
@@ -98,11 +98,30 @@ def shipped_model_paths(models: ShippedModels, directory: Path) -> ModelPaths:
     def named(name: str, suffix: str = "") -> str:
         return NO_MODEL if name == NO_MODEL else str(directory.resolve() / f"{name}{suffix}")
 
-    return ModelPaths(
+    paths = ModelPaths(
         policy=build.find_policy(named(models.policy, POLICY_SUFFIX)),
         army_model=build.find_army_model(named(models.army_model, ARMY_MODEL_SUFFIX)),
         army_general=build.find_army_general(named(models.army_general)),
     )
+    # The general's manifest has its files' hashes, which the build checks. Nothing else
+    # opens these two before a player's game does.
+    for kind, path in (
+        (promote.POLICY_KIND, paths.policy),
+        (promote.ARMY_MODEL_KIND, paths.army_model),
+    ):
+        if path is None:
+            continue
+        if promote.LOCAL_PATH_PATTERN.search(path.read_bytes()):
+            # without the path: the log of a release's run is public
+            raise SystemExit(
+                f"cannot release {path.name}: it holds paths of the machine that exported it. "
+                "Export the model again and push it to the bucket"
+            )
+        try:
+            promote.validate_candidate(kind=kind, source=path, allow_no_vectors=True)
+        except ValueError as error:
+            raise SystemExit(f"cannot release {error}") from error
+    return paths
 
 
 def random_model_paths(models: ShippedModels) -> ModelPaths:
