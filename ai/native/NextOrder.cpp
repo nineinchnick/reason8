@@ -7,6 +7,7 @@
 #include "Events.h"
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
+#include "FriendlyFrames.h"
 #include "Governor.h"
 #include "LiveEntities.h"
 #include "Model.h"
@@ -46,6 +47,7 @@
 #include "FeatureDef.h"
 #include "Unit.h"
 #include "WrappFeature.h"
+#include "WrappUnit.h"
 
 #include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
@@ -64,6 +66,7 @@
 #include <random>
 #include <numeric>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -100,8 +103,6 @@ constexpr int ECONOMY_FRAMES = 30;
 /* The quantile of skill in training the bot plays with when the AI option skill
  * is not set (ADR 0007: high, but inside the range seen in training). */
 const char* const DEFAULT_SKILL_QUANTILE = "0.9";
-/* Most units a team can have, for the buffer of getTeamUnits. */
-constexpr int MAX_TEAM_UNITS = 10000;
 /* When the table model decides (no neural policy), a builder helps build a
  * structure of the type it was ordered when the team is building one this
  * close to it: the distance within which BARb's builders assist a factory
@@ -494,6 +495,15 @@ public:
 	}
 
 	bool IsOn() { return on; }
+
+	/* See NextOrderFriendlyFrames. */
+	std::span<const int> ReadFramesForBarb()
+	{
+		return framesForBarb.Read(Engine(), Id(), on, circuit->GetLastFrame(), dyingUnits);
+	}
+
+	/* See NextOrderAddedFrame. */
+	bool AddedFrame(int unitId) const { return framesForBarb.Has(unitId); }
 
 	/* The army answers read the units as the state export has them: its
 	 * snapshots are kept from now on while the policy decides, and its
@@ -2158,8 +2168,8 @@ private:
 		}
 		cachedFriendlyExtractors.clear();
 		const int frame = circuit->GetLastFrame();
-		int* ids = UnitIdsBuffer();
-		const int count = std::min(engine->getFriendlyUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const std::span<int> ids = UnitIdsBuffer();
+		const int count = FriendlyUnitsAndFrames(engine, Id(), ids);
 		const int team = circuit->GetTeamId();
 		for (int index = 0; index < count; ++index) {
 			const int unitId = ids[index];
@@ -2386,6 +2396,9 @@ private:
 			factoriesWithoutNeed = 0;
 			circuit->UpdateFriendlyUnits();
 			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius);
+			if (what == "assist") {
+				AppendFramesIn(units, position, radius);
+			}
 			for (springai::Unit* candidate : units) {
 				auto [ally, isTeam] = circuit->GetTeamOrAllyUnit(candidate);
 				if (ally == nullptr || ally->GetId() == unit->GetId()) {
@@ -2447,6 +2460,19 @@ private:
 			}
 		}
 		utils::free_clear(features);
+	}
+
+	/* The frames within `radius` of `position` that the engine's friendly list
+	 * leaves out (FramesToHelpIn). */
+	void AppendFramesIn(std::vector<springai::Unit*>& units, const springai::AIFloat3& position, float radius) const
+	{
+		float center[3];
+		position.LoadInto(center);
+		const std::span<int> ids = UnitIdsBuffer();
+		const int count = FramesToHelpIn(Engine(), Id(), center, radius, circuit->GetLastFrame(), dyingUnits, ids);
+		for (const int unitId : ids.first(count)) {
+			units.push_back(springai::WrappUnit::GetInstance(Id(), unitId));
+		}
 	}
 
 	/* The order becomes ours, with the orders of its batch queued after it: its
@@ -3598,13 +3624,7 @@ private:
 		return energyResourceId;
 	}
 
-	int* UnitIdsBuffer() const
-	{
-		if (unitIdsBuffer.size() < static_cast<std::size_t>(MAX_TEAM_UNITS)) {
-			unitIdsBuffer.resize(MAX_TEAM_UNITS);
-		}
-		return unitIdsBuffer.data();
-	}
+	std::span<int> UnitIdsBuffer() const { return RoomForAllUnits(Engine(), Id(), unitIdsBuffer); }
 
 	int* FeatureIdsBuffer() const
 	{
@@ -3673,17 +3693,21 @@ private:
 	/* BAR marks units neutral during early construction, aircraft on the pad
 	 * and aircraft crashing. Recoil excludes them from both the friendly and
 	 * enemy lists. Replay map counts follow ownership until destruction.
-	 * Include the separate sensor list only here, never as order targets. */
+	 * ReadFriendly has the side's frames already: the rest of the separate
+	 * sensor list is included only here, never as order targets. */
 	void AppendNeutralMapUnits(std::vector<GlobalAwarenessUnit>& units, int stateFrame)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		int* ids = UnitIdsBuffer();
-		const int count = std::min(engine->getNeutralUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const std::span<int> ids = UnitIdsBuffer();
+		const int count = engine->getNeutralUnits(Id(), ids.data(), std::ssize(ids));
 		const int team = circuit->GetTeamId();
 		const int allyTeam = engine->Game_getMyAllyTeam(Id());
 		const int gaia = engine->Game_getTeams(Id()) - 1;  // BAR appends Gaia after the playing teams
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
+			if (IsFriendlyFrame(engine, Id(), id, allyTeam)) {
+				continue;
+			}
 			const NeutralContact contact = NeutralMapContact(engine->Unit_getTeam(Id(), id), team, gaia,
 				dyingUnits.IsDying(id, stateFrame));
 			if (contact == NeutralContact::SKIP) {
@@ -3709,8 +3733,8 @@ private:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		Inputs inputs;
-		int* units = UnitIdsBuffer();
-		const int count = std::min(engine->getTeamUnits(Id(), units, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const std::span<int> units = UnitIdsBuffer();
+		const int count = engine->getTeamUnits(Id(), units.data(), std::ssize(units));
 
 		// the order history
 		if (faction.empty()) {
@@ -3932,8 +3956,8 @@ private:
 		friendlyCache.units.clear();
 		friendlyCache.extractors.clear();
 		friendlyCache.builderIndices.clear();
-		int* ids = UnitIdsBuffer();
-		const int count = std::min(engine->getFriendlyUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const std::span<int> ids = UnitIdsBuffer();
+		const int count = FriendlyUnitsAndFrames(engine, Id(), ids);
 		const int team = circuit->GetTeamId();
 		const std::size_t enemyExtractorsBefore = enemyExtractors.Size();
 		for (int index = 0; index < count; ++index) {
@@ -4003,10 +4027,9 @@ private:
 		}
 		enemyCache.units.clear();
 		enemyCache.extractors.clear();
-		int* ids = UnitIdsBuffer();
-		const int listed = withRadar ? engine->getEnemyUnitsInRadarAndLos(Id(), ids, MAX_TEAM_UNITS)
-		                             : engine->getEnemyUnits(Id(), ids, MAX_TEAM_UNITS);
-		const int count = std::min(listed, MAX_TEAM_UNITS);
+		const std::span<int> ids = UnitIdsBuffer();
+		const int count = withRadar ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), std::ssize(ids))
+		                            : engine->getEnemyUnits(Id(), ids.data(), std::ssize(ids));
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
 			const float health = engine->Unit_getHealth(Id(), id);
@@ -4206,14 +4229,13 @@ private:
 		if (engine == nullptr) {
 			return;
 		}
-		int* ids = UnitIdsBuffer();
+		const std::span<int> ids = UnitIdsBuffer();
 		std::unordered_set<int> listed;
 		std::unordered_set<int> present;
 		std::unordered_set<int> enemiesInSight;
 		for (const bool enemy : {false, true}) {
-			const int count = std::min(enemy ? engine->getEnemyUnitsInRadarAndLos(Id(), ids, MAX_TEAM_UNITS)
-			                                 : engine->getFriendlyUnits(Id(), ids, MAX_TEAM_UNITS),
-				MAX_TEAM_UNITS);
+			const int count = enemy ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), std::ssize(ids))
+			                        : FriendlyUnitsAndFrames(engine, Id(), ids);
 			for (int index = 0; index < count; ++index) {
 				const int id = ids[index];
 				listed.insert(id);
@@ -4267,9 +4289,9 @@ private:
 			seen.Retain(present);  // a position line forgets none: the next snapshot does
 			if (hasMapAwareness && dyingUnits.Size() > 0) {
 				// Keep destruction markers while a neutral death script is still listed.
-				const int count = std::min(engine->getNeutralUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+				const int count = engine->getNeutralUnits(Id(), ids.data(), std::ssize(ids));
 				if (count > 0) {
-					listed.insert(ids, ids + count);
+					listed.insert(ids.begin(), ids.begin() + count);
 				}
 			}
 			dyingUnits.Prune(listed, frame);
@@ -4467,6 +4489,7 @@ private:
 	mutable int metalResourceId = -1;
 	mutable int energyResourceId = -1;
 	mutable std::vector<int> unitIdsBuffer;
+	FramesForBarb framesForBarb;
 	mutable std::vector<int> featureIdsBuffer;
 	FriendlyCache friendlyCache;
 	EnemyCache enemyCache;
@@ -4661,6 +4684,18 @@ void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic)
 	if (topic == COMMAND_UNIT_MOVE && found != nextOrders.end()) {
 		found->second->PlayerMove(unitId);
 	}
+}
+
+std::span<const int> NextOrderFriendlyFrames(int skirmishAIId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	return found != nextOrders.end() ? found->second->ReadFramesForBarb() : std::span<const int>();
+}
+
+bool NextOrderAddedFrame(int skirmishAIId, int unitId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	return found != nextOrders.end() && found->second->AddedFrame(unitId);
 }
 
 void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)

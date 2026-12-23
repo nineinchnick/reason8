@@ -82,6 +82,7 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_engine_test(test_governor SOURCES "${NATIVE_DIR}/Events.cpp")
 	add_engine_test(test_empty_wait SOURCES "${NATIVE_DIR}/Events.cpp")
 	add_engine_test(test_enemy_units USES_JSON)
+	add_engine_test(test_friendly_frames USES_JSON)
 endif()
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's

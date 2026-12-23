@@ -6,6 +6,8 @@
 #ifndef REASON8_NEXT_ORDER_H
 #define REASON8_NEXT_ORDER_H
 
+#include <span>
+
 class asIScriptEngine;
 namespace circuit {
 class CCircuitAI;
@@ -97,6 +99,15 @@ void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId);
  * spotted enemy extractors on metal spots even after they leave sight. */
 void NextOrderEnemyEnterLOS(int skirmishAIId, int enemyId);
 void NextOrderEnemyLeaveLOS(int skirmishAIId, int enemyId);
+
+/* The frames of the team and its allies that the engine's friendly list leaves
+ * out (FriendlyFrames.h), for BARb's own list of friendly units; valid until
+ * the next call. None while the model does not decide: BARb, and BARbLimited
+ * with it, then plays on the list it always had. */
+std::span<const int> NextOrderFriendlyFrames(int skirmishAIId);
+
+/* Whether that last list has the unit, for BARb's influence map to leave out. */
+bool NextOrderAddedFrame(int skirmishAIId, int unitId);
 
 }  // namespace reason8
 
