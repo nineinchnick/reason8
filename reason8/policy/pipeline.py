@@ -680,9 +680,9 @@ def _is_done(step: Step, entry: dict[str, Any] | None) -> bool:
         return False
     if not all(path.is_file() for path in step.writes):
         return False
-    if step.name == TRAIN and entry["status"] == "running":
-        # stopped between the end of the training and its record: the training removes its
-        # checkpoint once the model is written
+    if step.name == TRAIN and entry["status"] in ("running", "failed"):
+        # stopped, or crashed on its way out, after the end of the training: it removes its
+        # checkpoint once the model is written, and does not write over a finished model
         return not step.writes[0].with_suffix(".checkpoint.pt").exists()
     return entry["status"] == "done"
 
