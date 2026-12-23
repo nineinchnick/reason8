@@ -9,7 +9,7 @@ Usage::
     uv run reason8 army score data/models/army_v6.pt ... --split validation
     uv run reason8 army rollout data/models/army_v6.pt --out rollout.json
     uv run reason8 army export data/models/army_v6.pt   # -> .r8army next to it
-    uv run reason8 army export-general data/models/army_general_v5 --run RUN --packed PACKED
+    uv run reason8 army export-general RUN --packed PACKED --out DIR
     uv run reason8 army vectors                  # tests/models/army_vectors.json
     uv run reason8 army vectors --model data/models/army_v6.pt
     uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
@@ -29,7 +29,10 @@ and sets how often and how soon it sends and pulls back beside the players and, 
 `export` writes a model to the file the bot's library reads, `vectors` the test vectors
 the library is checked with (`reason8.army.export`), and `reactions` the players' times to
 their first answer to a threat, which the bot draws its reaction delay from
-(`reason8.army.reactions`). `outcomes` writes how the fight went after every moment of the
+(`reason8.army.reactions`). `export-general` writes the folder of files of an army general,
+the model that places the whole army, from its training run (`reason8.army.general_export`).
+`orders` writes the army orders of some matches, whether or not a threat was open
+(`reason8.army.orders`). `outcomes` writes how the fight went after every moment of the
 army table: what the player's side destroyed and lost at the open threats
 (`reason8.army.outcomes`). `outcome-scores` measures on test games how much of that can be
 told from the state at the moment and from the state with the player's answer, and sets

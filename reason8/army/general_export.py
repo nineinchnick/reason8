@@ -34,13 +34,14 @@ SHA256_LENGTH = 64
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("out", type=Path, help="output directory for the exported army general")
     parser.add_argument(
-        "--run",
-        dest="run_dir",
+        "run_dir",
+        metavar="run",
         type=Path,
-        required=True,
         help="training run directory containing model.pt and history.json",
+    )
+    parser.add_argument(
+        "--out", type=Path, required=True, help="output directory for the exported army general"
     )
     parser.add_argument(
         "--packed",
@@ -49,7 +50,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="packed examples directory whose heldout split supplies test vectors",
     )
     parser.add_argument(
-        "--policy",
+        "--policy-table",
         type=Path,
         default=None,
         help="policy table supplying metal spots (default: datasets/policy_v2)",
@@ -99,7 +100,7 @@ def run(args: argparse.Namespace) -> int:
             args.out,
             args.run_dir,
             args.packed,
-            policy=args.policy,
+            policy=args.policy_table,
             unit_classes=args.unit_classes,
             games=args.games,
             retreat_from=args.retreat_from,
