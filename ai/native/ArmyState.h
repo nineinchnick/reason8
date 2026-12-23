@@ -643,6 +643,7 @@ public:
 		int until = 0;   // the frame it left sight and radar
 		bool moves = true;
 		bool underWater = false;  // when last in sight (SeenUnderWater)
+		int from = 0;    // the frame its last unbroken stretch of sight or radar began
 	};
 
 	/* An enemy in sight or on radar at `frame`, at (x, z); `defId` the type the
@@ -653,6 +654,9 @@ public:
 			return;  // the engine still lists a destroyed unit for a frame or more
 		}
 		Entry& entry = entries[unitId];
+		if (!entry.visible) {
+			entry.from = frame;
+		}
 		entry.visible = true;
 		entry.x = x;
 		entry.z = z;
@@ -772,7 +776,7 @@ public:
 				continue;
 			}
 			if (forgotten != nullptr) {
-				forgotten->push_back({entry->first, seen.defId, seen.x, seen.z, seen.until, seen.moves, seen.underWater});
+				forgotten->push_back({entry->first, seen.defId, seen.x, seen.z, seen.until, seen.moves, seen.underWater, seen.from});
 			}
 			entry = entries.erase(entry);
 		}
@@ -789,7 +793,7 @@ public:
 		if (found == entries.end()) {
 			return false;
 		}
-		seen = {unitId, found->second.defId, found->second.x, found->second.z, found->second.until, found->second.moves, found->second.underWater};
+		seen = {unitId, found->second.defId, found->second.x, found->second.z, found->second.until, found->second.moves, found->second.underWater, found->second.from};
 		return true;
 	}
 
@@ -805,7 +809,7 @@ public:
 				continue;
 			}
 			if (!seen.visible && seen.until <= frame) {
-				found.push_back({entry->first, seen.defId, seen.x, seen.z, seen.until, seen.moves, seen.underWater});
+				found.push_back({entry->first, seen.defId, seen.x, seen.z, seen.until, seen.moves, seen.underWater, seen.from});
 			}
 			++entry;
 		}
@@ -823,6 +827,7 @@ private:
 		float x = 0.f;
 		float z = 0.f;
 		int frame = 0;
+		int from = 0;
 		int until = 0;
 		bool underWater = false;  // SeenUnderWater
 	};

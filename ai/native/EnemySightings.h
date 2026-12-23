@@ -210,12 +210,15 @@ public:
 	}
 
 	/* Where a remembered enemy stands in the general's view: one that moves
-	 * where the export last placed it while the team saw it, when no later
-	 * than it went out of sight and radar, others where the memory has it. */
+	 * where the export last placed it while the team saw it, when that was
+	 * within its last contact, others where the memory has it. On radar alone a
+	 * unit is placed every 5 s only, so a short contact can pass without a place
+	 * of its own, and the one kept is from an earlier contact, perhaps far away. */
 	control::Sample Where(const EnemyMemory::Remembered& seen) const
 	{
 		const auto placed = places.find(seen.unitId);
-		if (seen.moves && placed != places.end() && placed->second.frame <= seen.until) {
+		if (seen.moves && placed != places.end()
+			&& placed->second.frame >= seen.from && placed->second.frame <= seen.until) {
 			return placed->second;
 		}
 		return {.frame = seen.until, .x = control::ExportPlace(seen.x), .z = control::ExportPlace(seen.z)};

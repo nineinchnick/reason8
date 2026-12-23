@@ -256,6 +256,70 @@ void TestPlaceFromBeforeACaptureIsForgotten()
 	EXPECT(place.frame == 930);
 }
 
+/* Radar alone is sampled every 5 s, so a contact can come and go between two
+ * samples. The tank was sampled in an earlier contact far from there: it
+ * stands where the memory saw it in the latest one. */
+void TestAPlaceFromAnEarlierContactIsNotUsed()
+{
+	EnemyMemory memory;
+	EnemySightings sight;
+	memory.Seen(TANK, 100, 500.f, 600.f, -1, true);
+	memory.Present(std::set<int>{TANK}, 150);
+	sight.Placed(TANK, {.frame = 150, .x = 520.f, .z = 610.f});
+	memory.Present(std::set<int>{}, 200);
+	const auto first = memory.At(210);
+	EXPECT(first.size() == 1);
+	if (first.size() != 1) {
+		return;
+	}
+	EXPECT(sight.Where(first.front()).x == 520.f);  // the first contact's own sample
+
+	memory.Seen(TANK, 1010, 6800.f, 2400.f, -1, true);
+	memory.Present(std::set<int>{}, 1040);
+	const auto latest = memory.At(1050);
+	EXPECT(latest.size() == 1);
+	if (latest.size() != 1) {
+		return;
+	}
+	const control::Sample place = sight.Where(latest.front());
+	EXPECT(place.x == 6800.f && place.z == 2400.f);
+	EXPECT(place.frame == 1040);
+}
+
+/* A place sampled in the latest contact holds, from the frame the contact
+ * began on, and a tank on radar that then comes into sight is in the same
+ * contact. */
+void TestAPlaceFromTheLatestContactIsUsed()
+{
+	for (const int sampled : {1050, 1080}) {
+		EnemyMemory memory;
+		EnemySightings sight;
+		memory.Seen(TANK, 100, 500.f, 600.f, -1, true);
+		sight.Placed(TANK, {.frame = 150, .x = 520.f, .z = 610.f});
+		memory.Present(std::set<int>{}, 200);
+
+		memory.Seen(TANK, 1050, 6800.f, 2400.f, -1, true);  // on radar
+		const auto sample = [&sight, sampled] { sight.Placed(TANK, {.frame = sampled, .x = 6850.f, .z = 2450.f}); };
+		constexpr int IN_SIGHT = 1070;
+		if (sampled < IN_SIGHT) {
+			sample();
+		}
+		memory.Seen(TANK, IN_SIGHT, 6900.f, 2500.f, 7, true);
+		if (sampled > IN_SIGHT) {
+			sample();
+		}
+		memory.Present(std::set<int>{}, 1100);
+		const auto remembered = memory.At(1110);
+		EXPECT(remembered.size() == 1);
+		if (remembered.size() != 1) {
+			continue;
+		}
+		const control::Sample place = sight.Where(remembered.front());
+		EXPECT(place.x == 6850.f && place.z == 2450.f);
+		EXPECT(place.frame == sampled);
+	}
+}
+
 /* A unit that moves stands where the export last placed it, when it placed
  * it before the unit went out of sight; a structure where the memory saw it.
  * A commander in sight is where the line places it. */
@@ -287,6 +351,8 @@ int main()
 	TestADestroyedUnitsPlaceGoes();
 	TestAGainKeepsTheRecordOfDestruction();
 	TestPlaceFromBeforeACaptureIsForgotten();
+	TestAPlaceFromAnEarlierContactIsNotUsed();
+	TestAPlaceFromTheLatestContactIsUsed();
 	TestWhere();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_enemy_sightings: %d checks failed\n", failures);
