@@ -174,18 +174,7 @@ def export(
     games: Path | None = None,
     ping_thresholds: tuple[float, ...] = DEFAULT_PING_THRESHOLDS,
 ) -> None:
-    saved = torch.load(run / "model.pt", map_location="cpu")
-    settings = saved["settings"]
-    channels = tuple(settings.get("channels", general.CHANNELS))
-    model = general.General(
-        settings["width"],
-        settings["blocks"],
-        placed_classes=settings.get("placed_classes", len(general.CLASSES)),
-        channels=channels,
-        births=settings.get("births", 0) > 0,
-        pings=settings.get("pings", 0) > 0,
-    )
-    model.load_state_dict(saved["state"])
+    model, settings = army_general_train.load_model(run, torch.device("cpu"))
     heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))
     if heldout.unit_classes_sha256 != settings.get("unit_classes_sha256", ""):
         raise ValueError("Held-out unit classes differ from training")
@@ -212,7 +201,7 @@ def export(
     manifest = {
         **base_manifest(
             model.placed_classes,
-            channels,
+            model.channels,
             whole_games=trained_on_whole_games(settings),
             starts=starts,
             pings=model.pings,
