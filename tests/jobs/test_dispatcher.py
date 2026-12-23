@@ -164,6 +164,42 @@ def test_pause_stops_the_job_at_once_and_resume_starts_it_again(queue, tmp_path)
     worker.tick(force_probe=True)
 
 
+def test_a_pass_that_waited_for_a_pause_to_stop_the_jobs_starts_none(queue, tmp_path, monkeypatch):
+    host = local_host(tmp_path)
+    job = add_job(queue, "sleep 600")
+    take_lock = queue.lock
+
+    def lock_once_paused(name: str):
+        if name == host.name:
+            queue.set_paused([host.name], True)
+        return take_lock(name)
+
+    monkeypatch.setattr(queue, "lock", lock_once_paused)
+    HostWorker(queue, host).tick()
+    assert state_of(queue, job)[0] == "queued"
+    assert queue.host_status(host.name)["paused"] is True
+
+
+def test_a_pause_during_a_pass_ends_it_before_the_next_job_starts(queue, tmp_path, monkeypatch):
+    host = local_host(tmp_path)
+    first = add_job(queue, "sleep 600", name="first", priority="urgent")
+    second = add_job(queue, "sleep 600", name="second")
+    worker = HostWorker(queue, host)
+    launch = worker.launch
+
+    def launch_then_pause(job: Job):
+        launched = launch(job)
+        queue.set_paused([host.name], True)
+        return launched
+
+    monkeypatch.setattr(worker, "launch", launch_then_pause)
+    worker.tick()
+    assert state_of(queue, first)[0] == "running"
+    assert state_of(queue, second)[0] == "queued"
+    worker.tick()
+    assert state_of(queue, first)[0] == "queued"
+
+
 def test_a_new_dispatcher_adopts_running_jobs_without_starting_them_again(queue, tmp_path):
     host = local_host(tmp_path)
     starts = tmp_path / "starts"
