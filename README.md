@@ -16,28 +16,37 @@ it uses. It is to be a player of its own, not BARb with a learned start.
 It plays under human limits: only what its team can see, no more actions a
 minute than a strong player takes, and as long to notice an idle unit as
 people take ([ADR 0004](docs/decisions/0004-play-under-human-like-limits.md)).
+
 It learns in two stages
 ([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)):
-first it learns to predict players' orders from public replays. The next
-method uses the results of its own headless games to improve what it does.
-Success is judged in games against stock BARb
+first it learns to predict players' orders from public replays, then it uses
+the results of its own headless games to improve what it does. Success is
+judged in games against stock BARb
 ([ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 ## Where it stands
 
-Reason8 plays one position in an 8v8 game. The player uses a neural network,
-called the policy, to give orders to idle builders and factories. It chooses
-the unit or structure to build and where, or a job such as repair or reclaim
-and its target
-([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
-[ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
-It reads the team's economy and single units, features and metal spots. Our
-build of BARb's library evaluates it and gives the commands itself; BARb still
-controls the army.
+Reason8 plays one position in an 8v8 game. Against BARb held to the same human
+limits, and with its own army control, it
+[won 33 of 48 full games](docs/reference/evaluation.md#phase-3-against-barblimited)
+and lost none. It has not yet been shown to win against BARb at full strength.
 
-We measure what the player supplies across three maps separately from how the
-army fights. The goal is to hold expansions and win with Reason8 in control of
-both.
+Two neural networks (models trained on examples of human play) give its
+orders:
+
+- **Builders and factories, always.** A network called the policy chooses the
+  unit or structure to build and where, or a job such as repair or reclaim and
+  its target
+  ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
+  [ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
+  It reads the team's economy and single units, features and metal spots.
+- **The army, as an option.** By default BARb still commands it. With
+  `army_control=general`, a second network, the army general, places the whole
+  army on the map.
+
+Our build of BARb's library evaluates the networks in the game and gives the
+commands itself. The goal is to hold expansions and win with Reason8 in
+control of both.
 
 Start with the [player summary](docs/README.md) for what happens in a game,
 [the evaluation](docs/reference/evaluation.md) for live results and
@@ -145,10 +154,12 @@ tools/fetch-parser.sh                 # once: the pinned replay parser
 uv run reason8 parse                  # data/replays -> data/tables
 ```
 
+[`workflows.md`](docs/reference/workflows.md) shows the commands of each usual
+task in order, from getting replays to
+[shipping a new model](docs/reference/workflows.md#shipping-a-new-model), and
+[`commands.md`](docs/reference/commands.md) lists every command.
 [`AGENTS.md`](AGENTS.md) has the conventions for commits, docs and code, for
-people and coding agents alike. [`commands.md`](docs/reference/commands.md)
-lists every command, and [`workflows.md`](docs/reference/workflows.md) shows
-the commands of each usual task in order.
+people and coding agents alike.
 
 ## Roadmap
 
@@ -295,12 +306,15 @@ reason8/              # the Python package and the `reason8` command (cli.py)
   context/            #   the decision table and what the state adds
   models/             #   counting baselines and how models are scored
   policy/             #   the neural policy: its samples, network, training, scores
+  army/               #   the army's tables, samples and models
+  workflow/           #   planning and running a whole build, step by step
+  jobs/               #   the job queue across the development machines
   bot/                #   building and checking the Reason8 AI
   evaluation/         #   paired games between the AIs and their comparison
   analysis/           #   measurements behind the research docs
 ai/Reason8/           # the AI's files on top of BARb's (AngelScript, Lua, JSON)
 ai/native/            # our changes to BARb's library (C++)
-tools/                # fetch-parser.sh: the pinned sdfz-demo-parser; release.py: the release archives
+tools/                # the replay parser's download, release archives, training of the army general
 tests/                # mirrors reason8/; fixtures/ holds an anonymised replay
 notebooks/            # exploration of the match dumps
 docs/                 # decisions, reference and research; see docs/README.md
