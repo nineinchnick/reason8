@@ -1399,10 +1399,21 @@ moment as a unit position, accepted in up to 25% of the game's team-moments
 and printed. A total that changes is judged by the channel's own limit.
 
 A threat that only one side opens differs whole for as long as it lasts. So
-the threat channels are judged over the whole game too: they fail when they
-differ in more than 20% of the game's team-moments, or 65% for
-`event_ally_threat`. The notes count the moments each accepted kind of
-difference differs in.
+the threat channels are judged over the whole game too: the player's own fail
+when they differ in more than 20% of the game's team-moments, its allies' in
+more than 65%. The notes count the moments each accepted kind of difference
+differs in.
+
+The big threats (`event_big`, 2,000 metal and more) reach every teammate, and
+the library sizes one as it opens while the queries use what came later. They
+fail when they differ in more than 75% of the team-moments in which either
+side has one, so that a long game is judged like a short one. This catches a
+library that never reports a big threat or reports every threat as big. It
+does not catch a size that is only somewhat off. A game of about 10 minutes
+has few big threats and can fail by chance.
+
+An enemy decoy commander counts as a commander in the general's inputs, as the
+engine shows it to an opponent.
 
 To judge a new kind of difference, run the network on both versions of the
 logged moments and count the moments whose main target changes. Accept the

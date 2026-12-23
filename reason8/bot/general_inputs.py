@@ -179,7 +179,11 @@ ACCEPTED_KINDS = {
     ),
     # a threat one side opens and the other does not, or opens big on the other side of the
     # 2,000 metal line, differs whole for as long as it lasts
-    "own threats": ("event_threat", "event_big", "threat", "big"),
+    "own threats": ("event_threat", "threat"),
+    # the team's threats of 2,000 metal and more: each lights every teammate's input, and
+    # in a late game nearly every threat is near the line, sized by the library as it
+    # opens and by the queries with what came later
+    "big threats": ("event_big", "big"),
     "allies' threats": ("event_ally_threat",),
     "damaged": ("damaged",),
     "remembered enemies": tuple(
@@ -192,10 +196,25 @@ ACCEPTED_KINDS = {
 #: The kinds judged over all the game's team-moments, not per channel and team
 #: (`kind_errors`), and the share of them each may differ in. In seven check games the
 #: unit positions differed in up to 13.3% (most of it falling aircraft, which the library
-#: now counts as the training does), own threats in 14.0% and allies' in 51.2%; a library
-#: that dated threats late gave 24.7% and 86.2%, and one a decision late in placing units
-#: would differ in their positions in 96% to 100% of the moments.
-KIND_LIMITS = {"unit positions": 0.25, "own threats": 0.20, "allies' threats": 0.65}
+#: now counts as the training does), own threats, then with the big ones, in 14.0% and
+#: allies' in 51.2%; a library that dated threats late gave 24.7% and 86.2%, and one a
+#: decision late in placing units would differ in their positions in 96% to 100% of the
+#: moments.
+#:
+#: The big threats are judged over the team-moments in which either side lights them
+#: (`LIT_KINDS`): the share of all moments grows with a game's length, from a median of 0%
+#: at 10:00 to 26% at 45:00. In 48 games of 45 minutes they differed in 10% to 59% of the
+#: lit ones; a library that never lit them would differ in 100%, and one that took every
+#: threat for big in 87% or more.
+KIND_LIMITS = {
+    "unit positions": 0.25,
+    "own threats": 0.20,
+    "big threats": 0.75,
+    "allies' threats": 0.65,
+}
+#: The kinds whose share is of the team-moments in which either side has one of their
+#: channels lit, not of all compared.
+LIT_KINDS = frozenset({"big threats"})
 #: The channels `reason8.army.general.pack` writes as logarithms of metal and of counts.
 LOG_SCALES = {
     **dict.fromkeys(general.LOG_METAL_CHANNELS, 100),
@@ -947,6 +966,7 @@ def compare_inputs(
         kind: [names.index(name) for name in found if name in channels]
         for kind, found in ACCEPTED_KINDS.items()
     }
+    lit = dict.fromkeys(LIT_KINDS, 0)
     compared = 0
     for event in logged:
         row = index.get((team, int(event.moment)))
@@ -979,6 +999,9 @@ def compare_inputs(
         ]
         wrong[moved] = False
         kinds["unit positions"] += bool(moved)
+        for kind in LIT_KINDS:
+            rows = kind_rows[kind]
+            lit[kind] += bool(mine[rows].any() or theirs[rows].any())
         for kind, rows in kind_rows.items():
             if kind != "unit positions":
                 kinds[kind] += bool(wrong[rows].any())
@@ -1017,6 +1040,7 @@ def compare_inputs(
         "channels_differ": channels_differ,
         "beyond_tolerance": beyond_tolerance(channels_differ, compared),
         "kinds": kinds,
+        "lit": lit,
     }
 
 
@@ -1034,14 +1058,19 @@ def comparison_errors(team: int, inputs: dict) -> list[str]:
 
 def kind_errors(inputs_by_team: Mapping[int, dict]) -> list[str]:
     """The kinds of `KIND_LIMITS` that differ in more than their share of the game's
-    team-moments, summed over the teams' `compare_inputs`."""
+    team-moments, of the lit ones for `LIT_KINDS`, summed over the teams'
+    `compare_inputs`."""
     compared = sum(inputs["compared"] for inputs in inputs_by_team.values())
     errors = []
     for kind, limit in KIND_LIMITS.items():
         moments = sum(inputs["kinds"][kind] for inputs in inputs_by_team.values())
-        if compared and moments / compared > limit:
+        judged, described = compared, "team-moments"
+        if kind in LIT_KINDS:
+            judged = sum(inputs["lit"][kind] for inputs in inputs_by_team.values())
+            described = "team-moments that have one"
+        if judged and moments / judged > limit:
             errors.append(
-                f"general inputs, {kind}: differ in {moments} of {compared} team-moments, "
+                f"general inputs, {kind}: differ in {moments} of {judged} {described}, "
                 f"more than {limit:.0%}"
             )
     return errors
@@ -1062,7 +1091,11 @@ def kind_notes(inputs_by_team: Mapping[int, dict]) -> list[str]:
 def beyond_tolerance(channels_differ: Mapping[str, dict], compared: int) -> list[str]:
     """The channels of `compare_inputs` that differ beyond their group's limit, in the
     order of `channels_differ`; the threats are judged by `kind_errors`."""
-    judged_by_kind = {*ACCEPTED_KINDS["own threats"], *ACCEPTED_KINDS["allies' threats"]}
+    judged_by_kind = {
+        name
+        for kind in ("own threats", "big threats", "allies' threats")
+        for name in ACCEPTED_KINDS[kind]
+    }
     failed = []
     for name, found in channels_differ.items():
         if name in judged_by_kind:

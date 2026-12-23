@@ -376,12 +376,18 @@ def test_a_unit_in_the_next_cell_is_a_position_and_a_missing_one_fails(mine_cell
 
 
 def test_the_kinds_judged_over_the_game_and_their_limits():
-    expected = {"unit positions": 0.25, "own threats": 0.20, "allies' threats": 0.65}
+    expected = {
+        "unit positions": 0.25,
+        "own threats": 0.20,
+        "big threats": 0.75,
+        "allies' threats": 0.65,
+    }
     assert general_inputs.KIND_LIMITS == expected
 
 
 @pytest.mark.parametrize(
-    ("kind", "limit"), [("unit positions", 25), ("own threats", 20), ("allies' threats", 65)]
+    ("kind", "limit"),
+    [("unit positions", 25), ("own threats", 20), ("big threats", 75), ("allies' threats", 65)],
 )
 def test_a_kind_fails_beyond_its_share_of_the_games_moments(kind, limit):
 
@@ -390,15 +396,46 @@ def test_a_kind_fails_beyond_its_share_of_the_games_moments(kind, limit):
             team: {
                 "compared": compared,
                 "kinds": dict.fromkeys(general_inputs.ACCEPTED_KINDS, 0) | {kind: moments},
+                "lit": dict.fromkeys(general_inputs.LIT_KINDS, compared),
             }
             for team, (compared, moments) in moments_by_team.items()
         }
 
     # one team differs in all of its moments; over the game's 100 it is the limit
     assert general_inputs.kind_errors(differing({3: (10, 10), 4: (90, limit - 10)})) == []
+    judged = "team-moments that have one" if kind in general_inputs.LIT_KINDS else "team-moments"
     assert general_inputs.kind_errors(differing({3: (10, 10), 4: (90, limit - 9)})) == [
-        f"general inputs, {kind}: differ in {limit + 1} of 100 team-moments, more than {limit}%"
+        f"general inputs, {kind}: differ in {limit + 1} of 100 {judged}, more than {limit}%"
     ]
+
+
+@pytest.mark.parametrize(
+    ("live", "offline", "fails"),
+    [
+        # one side sizes a few of the moments' threats below the line
+        pytest.param([1] * 6 + [0] * 14, [1] * 10 + [0] * 10, False, id="sized near the line"),
+        pytest.param([0] * 20, [1] * 4 + [0] * 16, True, id="library never lights it"),
+        pytest.param([1] * 20, [1] * 4 + [0] * 16, True, id="library lights every threat"),
+    ],
+)
+def test_big_threats_are_judged_over_the_moments_that_have_one(live, offline, fails):
+    channel = general.CHANNELS.index("event_big") * general.CELLS
+    frames = pl.DataFrame({"team": [3] * 20, "frame": list(range(0, 600, 30))})
+
+    def grid(lit: int) -> np.ndarray:
+        values = np.zeros(len(general.CHANNELS) * general.CELLS, np.float32)
+        values[channel] = lit
+        return values
+
+    found = general_inputs.compare_inputs(
+        [logged_grid(frame, grid(lit)) for frame, lit in zip(frames["frame"], live, strict=True)],
+        np.stack([grid(lit) for lit in offline]),
+        frames,
+        3,
+    )
+
+    assert found["beyond_tolerance"] == []
+    assert bool(general_inputs.kind_errors({3: found})) is fails
 
 
 def test_the_notes_count_each_moment_once_per_kind_and_only_read_channels():
@@ -419,6 +456,7 @@ def test_the_notes_count_each_moment_once_per_kind_and_only_read_channels():
     )
     assert found["kinds"]["unit positions"] == 1
     assert found["kinds"]["own threats"] == 1
+    assert found["kinds"]["big threats"] == 1
     assert found["kinds"]["allies' threats"] == 1
     assert found["kinds"]["damaged"] == 0
     assert found["beyond_tolerance"] == []

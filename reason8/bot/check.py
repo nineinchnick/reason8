@@ -59,8 +59,9 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   beyond its group's limit (`general_inputs.beyond_tolerance`), in metal or counts: 10%
   of its values for own and allied units and buildings, 80% for what the export samples,
   in more than 5% of the moments, and 15% of the moments for the flags of one moment.
-  Unit positions and threats are judged over the game's team-moments instead
-  (`general_inputs.kind_errors`), and the notes count the moments each accepted kind of
+  Unit positions and threats are judged over the game's team-moments instead, big
+  threats over those in which either side has one (`general_inputs.kind_errors`), and
+  the notes count the moments each accepted kind of
   difference differs in (`general_inputs.kind_notes`). Non-finite inputs, a team
   without a matching grid and differences on other channels the queries leave empty
   always fail.
