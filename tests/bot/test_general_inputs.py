@@ -1,4 +1,5 @@
 import base64
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -172,9 +173,8 @@ def test_only_the_channels_the_network_reads_are_compared():
     assert found["non_finite"] == {}
 
 
-def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
+@pytest.fixture
+def flat_ground(monkeypatch):
     # level, dry, passable ground, for a test without the map's archive
     monkeypatch.setattr(
         general.terrain,
@@ -182,38 +182,35 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
         lambda name, cell: np.array([[[0.0, 0.0, 1.0]] * 2] * 2, np.float32),
     )
 
-    span = 21 * 60 * general.SECOND
-    units = pl.DataFrame(
-        {
-            "unit_id": [1, 2],
-            "team": [3, 4],
-            "unit_def": ["tank", "tank"],
-            "moves": [True, True],
-        }
-    ).with_columns(match_id=0, from_frame=0, finished_frame=0, until_frame=span + 1, x=10, z=10)
-    positions = pl.DataFrame(
-        {
-            "frame": [35970, span - 30] * 2,
-            "unit_id": [1, 1, 2, 2],
-            "x": [10, 1200] * 2,
-        }
-    ).with_columns(match_id=0, z=10, health_pct=pl.lit(None, pl.Int16))
-    game = SimpleNamespace(
+
+def small_game(
+    span: int,
+    units: pl.DataFrame,
+    positions: pl.DataFrame,
+    kinds: pl.DataFrame,
+    *,
+    ally_teams: dict[int, int],
+    sight: pl.DataFrame | None = None,
+    reaches: dict[str, float] | None = None,
+) -> SimpleNamespace:
+    """What `GameTables.run` reads of a game on a map of 2 by 2 cells."""
+    sight_schema = {
+        "match_id": pl.Int64,
+        "unit_id": pl.Int32,
+        "ally_team": pl.Int32,
+        "sense": pl.String,
+        "from_frame": pl.Int32,
+        "until_frame": pl.Int32,
+    }
+    return SimpleNamespace(
         span=span,
         map_name="Map",
         timelines={
             "units": units,
             "positions": positions,
-            "sight": pl.DataFrame(
-                schema={
-                    "match_id": pl.Int64,
-                    "unit_id": pl.Int32,
-                    "ally_team": pl.Int32,
-                    "sense": pl.String,
-                    "from_frame": pl.Int32,
-                    "until_frame": pl.Int32,
-                }
-            ),
+            "sight": pl.DataFrame(schema=sight_schema)
+            if sight is None
+            else sight.select(*sight_schema).cast(sight_schema),
             "places": pl.DataFrame(schema=entities.PLACE_SCHEMA),
             "coverage": pl.DataFrame(schema=entities.COVERAGE_SCHEMA),
             "features": pl.DataFrame(schema=entities.FEATURE_SCHEMA),
@@ -222,9 +219,9 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
         army_queues=pl.DataFrame(schema=tables.TABLE_SCHEMAS["army_queues"]),
         visibility=pl.DataFrame(schema=tables.TABLE_SCHEMAS["visibility"]),
         resources=pl.DataFrame(schema=tables.TABLE_SCHEMAS["resources"]),
-        teams=pl.DataFrame({"team": [3, 4], "ally_team": [0, 1]}).with_columns(
-            match_id=0, map_x=2048, map_z=2048
-        ),
+        teams=pl.DataFrame(
+            {"team": list(ally_teams), "ally_team": list(ally_teams.values())}
+        ).with_columns(match_id=0, map_x=2048, map_z=2048),
         submerged=pl.DataFrame(
             schema={"match_id": pl.Int64, "unit_id": pl.Int32, "from_frame": pl.Int32}
         ),
@@ -232,18 +229,9 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
             {"match_id": [0, 0], "side": [0, 1], "spot": [0, 1], "x": [100.0, 1900.0]},
             schema_overrides={"match_id": pl.Int64, "side": pl.Int16, "spot": pl.Int16},
         ).with_columns(z=pl.col("x"), x=pl.col("x").cast(pl.Float32)),
-        kinds=pl.DataFrame(
-            {
-                "unit_def": ["tank"],
-                "class": ["assault"],
-                "metal": [100.0],
-                "extractor": [False],
-                "building": [None],
-                "tech": [1],
-                "range": [300.0],
-                "map_weapon": [False],
-            },
-            schema_overrides={"building": pl.String, "tech": pl.Int8},
+        kinds=kinds,
+        middle_reaches=pl.DataFrame(
+            list((reaches or {}).items()), schema=general_inputs.REACH_SCHEMA, orient="row"
         ),
         spots=pl.DataFrame(schema={"map": pl.String, "x": pl.Int32, "z": pl.Int32}),
         threats=pl.DataFrame(
@@ -261,6 +249,47 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
         .with_columns(pl.lit("assault").alias("class"))
         .clear(),
     )
+
+
+def kinds_of(rows: list[tuple]) -> pl.DataFrame:
+    """The unit kinds of a game, from name, class, metal and kind of building."""
+    return pl.DataFrame(
+        [
+            {
+                "unit_def": name,
+                "class": unit_class,
+                "metal": metal,
+                "extractor": building == "extractors",
+                "building": building,
+                "tech": 1,
+                "range": 300.0,
+                "map_weapon": False,
+            }
+            for name, unit_class, metal, building in rows
+        ],
+        schema_overrides={"building": pl.String, "tech": pl.Int8},
+    )
+
+
+def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path, flat_ground):
+    span = 21 * 60 * general.SECOND
+    units = pl.DataFrame(
+        {
+            "unit_id": [1, 2],
+            "team": [3, 4],
+            "unit_def": ["tank", "tank"],
+            "moves": [True, True],
+        }
+    ).with_columns(match_id=0, from_frame=0, finished_frame=0, until_frame=span + 1, x=10, z=10)
+    positions = pl.DataFrame(
+        {
+            "frame": [35970, span - 30] * 2,
+            "unit_id": [1, 1, 2, 2],
+            "x": [10, 1200] * 2,
+        }
+    ).with_columns(match_id=0, z=10, health_pct=pl.lit(None, pl.Int16))
+    kinds = kinds_of([("tank", "assault", 100.0, None)])
+    game = small_game(span, units, positions, kinds, ally_teams={3: 0, 4: 1})
     decisions = {team: [decision(span, True, [])] for team in (3, 4)}
     result = general_inputs.GameTables.run(game, tmp_path, decisions, [], {4})
     assert result["queried"]["frame"].max() == span
@@ -282,6 +311,142 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     )
     assert rebuilt["frames"].is_empty()
     assert len(rebuilt["inputs"]) == 0
+
+
+#: One of each of what the general counts of a side's units and buildings.
+COUNTED_KINDS = kinds_of(
+    [
+        ("commander", "commander", 2700.0, None),
+        ("tank", "assault", 200.0, None),
+        ("scout", "scout", 30.0, None),
+        ("engineer", "builder", 110.0, None),
+        ("extractor", "structure", 50.0, "extractors"),
+        ("lab", "factory", 470.0, "production"),
+        ("tower", "defence", 90.0, "towers"),
+    ]
+)
+
+
+def counted_game(
+    span: int, places: list[tuple[int, int, str, int, int]], reaches: dict[str, float]
+) -> SimpleNamespace:
+    """A game of units that stand still: id, team, type and place of each. Teams 3 and 5
+    are allies and always see team 4's units but for those numbered from 100, which they
+    lose from sight halfway."""
+    moving = {"commander", "tank", "scout", "engineer"}
+    units = pl.DataFrame(
+        [
+            {"unit_id": unit, "team": team, "unit_def": name, "moves": name in moving}
+            | {"x": x, "z": z}
+            for unit, team, name, x, z in places
+        ]
+    ).with_columns(match_id=0, from_frame=0, finished_frame=0, until_frame=span + 1)
+    positions = pl.DataFrame(
+        schema={
+            "match_id": pl.Int64,
+            "unit_id": pl.Int32,
+            "frame": pl.Int32,
+            "x": pl.Int32,
+            "z": pl.Int32,
+            "health_pct": pl.Int16,
+        }
+    )
+    sight = units.filter(pl.col("team") == 4).select(
+        "match_id",
+        "unit_id",
+        pl.lit(0).alias("ally_team"),
+        pl.lit("los").alias("sense"),
+        "from_frame",
+        pl.when(pl.col("unit_id") >= 100)
+        .then(span // 2)
+        .otherwise("until_frame")
+        .alias("until_frame"),
+    )
+    return small_game(
+        span,
+        units,
+        positions,
+        COUNTED_KINDS,
+        ally_teams={3: 0, 5: 0, 4: 1},
+        sight=sight,
+        reaches=reaches,
+    )
+
+
+def test_every_quantity_of_the_queries_is_known_at_a_cells_edge(tmp_path, monkeypatch, flat_ground):
+    # units whose middle can fall anywhere on the map: all that the queries count can
+    # leave its cell, and so has to equal what they count, channel by channel
+    monkeypatch.setattr(general, "mirrored", lambda name, x, z, size: (x, z))
+    names = COUNTED_KINDS["unit_def"].to_list()
+    places = [
+        (10 * team + index, team, name, 300 + 1100 * (index % 2), 1500)
+        for team in (3, 5)
+        for index, name in enumerate(names)
+    ]
+    places += [(40, 4, "commander", 200, 200), (41, 4, "tower", 200, 200)]
+    places += [(100, 4, "lab", 1500, 200), (101, 4, "extractor", 200, 1500)]
+    span = 60 * general.SECOND
+    game = counted_game(span, places, dict.fromkeys(names, 5000.0))
+
+    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [], {3})
+
+    queried = general_inputs.in_units(
+        built["inputs"][0].reshape(len(general.CHANNELS), general.CELLS)
+    )
+    lowest, _ = general_inputs.edge_bounds(queried, built["edges"])
+    channels = [general.CHANNELS.index(name) for name in general_inputs.EDGE_CHANNELS]
+    np.testing.assert_allclose(lowest[channels], 0, atol=1.5)
+    counted = {
+        name for name in general_inputs.EDGE_CHANNELS if queried[general.CHANNELS.index(name)].any()
+    }
+    assert counted == {
+        *("own_army", "own_scouts", "own_builders", "own_commander", "own_extractors"),
+        *("own_structures", "own_assault", "own_buildings_extractors"),
+        *("own_buildings_production", "own_buildings_towers"),
+        *("ally_army", "ally_extractors", "ally_structures", "ally_assault"),
+        *("ally_buildings_extractors", "ally_buildings_production", "ally_buildings_towers"),
+        "enemy_seen_buildings_towers",
+        *("enemy_remembered_buildings_production", "enemy_remembered_buildings_extractors"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("x", "reach", "cells"),
+    [
+        pytest.param(1024, 0.0, {0, 1}, id="base and middle on the edge"),
+        pytest.param(1024, 3.0, {0, 1}, id="base on the edge"),
+        pytest.param(1021, 3.0, {0, 1}, id="middle reaches the edge"),
+        pytest.param(1016, 3.0, set(), id="middle stays short of the edge"),
+        pytest.param(1032, 3.0, set(), id="middle stays past the edge"),
+    ],
+)
+def test_a_building_can_count_in_the_cells_its_middle_can_fall_in(
+    tmp_path, flat_ground, x, reach, cells
+):
+    span = 60 * general.SECOND
+    places = [(1, 3, "tank", 200, 200), (2, 3, "lab", x, 200)]
+    game = counted_game(span, places, {"lab": reach})
+    game.start_spots = game.start_spots.clear()
+
+    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [], {3})
+
+    channel = general.CHANNELS.index("own_buildings_production")
+    edges = built["edges"].filter(pl.col("channel") == channel)
+    assert set(edges["cell"]) == cells
+    if cells:
+        base = x // 1024
+        assert edges.filter(pl.col("cell") == base)["leaving"].to_list() == [470.0]
+        assert edges.filter(pl.col("cell") != base)["entering"].to_list() == [470.0]
+
+
+def test_how_far_a_middle_lies_from_its_base_counts_height_only_for_units_that_tilt(monkeypatch):
+    units = {"lab": SimpleNamespace(is_static=True), "tank": SimpleNamespace(is_static=False)}
+    monkeypatch.setattr(general_inputs.unitdefs, "game_unit_defs", lambda *_: units)
+    monkeypatch.setattr(
+        general_inputs.models, "unit_middles", lambda *_: dict.fromkeys(units, (3.0, 12.0, 4.0))
+    )
+    found = general_inputs.middle_reaches(None, "game")
+    assert dict(found.iter_rows()) == {"lab": 5.0, "tank": 13.0}
 
 
 def test_a_channel_fails_only_beyond_its_groups_limit():
@@ -375,9 +540,50 @@ def test_a_unit_in_the_next_cell_is_a_position_and_a_missing_one_fails(mine_cell
     assert found["beyond_tolerance"] == ([] if accepted else ["own_army"])
 
 
+def edge_of(metal: float, moments: list[int]) -> pl.DataFrame:
+    """A unit of the player's army of `metal` that can count in cell 0 or 1."""
+    return pl.DataFrame(
+        [
+            {"team": 3, "frame": moment, "channel": general.CHANNELS.index("own_army")}
+            | {"cell": cell, "leaving": leaving, "entering": entering}
+            for moment in moments
+            for cell, leaving, entering in ((0, metal, 0.0), (1, 0.0, metal))
+        ],
+        schema=general_inputs.EDGE_SCHEMA,
+    )
+
+
+@pytest.mark.parametrize(
+    ("mine_cell", "edge_metal", "edges", "positions", "failed"),
+    [
+        pytest.param(1, 200.0, 20, 0, [], id="a unit on the edge"),
+        pytest.param(2, 200.0, 0, 20, [], id="a unit on the edge in a cell it cannot reach"),
+        pytest.param(1, 50.0, 0, 20, [], id="more metal than stands on the edge"),
+        pytest.param(None, 200.0, 0, 0, ["own_army"], id="a unit on the edge is missing"),
+    ],
+)
+def test_only_a_unit_that_can_stand_over_the_edge_is_no_difference(
+    mine_cell, edge_metal, edges, positions, failed
+):
+    # a building counts there at every moment of the game
+    moments = list(range(900, 900 + 20 * 30, 30))
+    frames = pl.DataFrame({"team": [3] * 20, "frame": moments})
+    found = general_inputs.compare_inputs(
+        [logged_grid(moment, one_unit(mine_cell)) for moment in moments],
+        np.stack([one_unit(0)] * 20),
+        frames,
+        3,
+        edges=edge_of(edge_metal, moments),
+    )
+    assert found["kinds"][general_inputs.EDGE_KIND] == edges
+    assert found["kinds"]["unit positions"] == positions
+    assert found["beyond_tolerance"] == failed
+    assert bool(general_inputs.kind_errors({3: found})) is bool(positions)
+
+
 def test_the_kinds_judged_over_the_game_and_their_limits():
     expected = {
-        "unit positions": 0.25,
+        "unit positions": 0.05,
         "own threats": 0.20,
         "big threats": 0.75,
         "allies' threats": 0.65,
@@ -387,7 +593,7 @@ def test_the_kinds_judged_over_the_game_and_their_limits():
 
 @pytest.mark.parametrize(
     ("kind", "limit"),
-    [("unit positions", 25), ("own threats", 20), ("big threats", 75), ("allies' threats", 65)],
+    [("unit positions", 5), ("own threats", 20), ("big threats", 75), ("allies' threats", 65)],
 )
 def test_a_kind_fails_beyond_its_share_of_the_games_moments(kind, limit):
 
@@ -402,9 +608,9 @@ def test_a_kind_fails_beyond_its_share_of_the_games_moments(kind, limit):
         }
 
     # one team differs in all of its moments; over the game's 100 it is the limit
-    assert general_inputs.kind_errors(differing({3: (10, 10), 4: (90, limit - 10)})) == []
+    assert general_inputs.kind_errors(differing({3: (5, 5), 4: (95, limit - 5)})) == []
     judged = "team-moments that have one" if kind in general_inputs.LIT_KINDS else "team-moments"
-    assert general_inputs.kind_errors(differing({3: (10, 10), 4: (90, limit - 9)})) == [
+    assert general_inputs.kind_errors(differing({3: (5, 5), 4: (95, limit - 4)})) == [
         f"general inputs, {kind}: differ in {limit + 1} of 100 {judged}, more than {limit}%"
     ]
 
