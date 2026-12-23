@@ -165,11 +165,12 @@ class HostWorker:
 
     def tick(self, force_probe: bool = False, collect: bool = True) -> bool:
         """One pass; ``False`` when the host did not answer."""
-        paused = self.host.name in self.queue.paused_hosts([self.host])
-        if paused and not force_probe and not self.running_jobs():
+        if self.is_paused() and not force_probe and not self.running_jobs():
             if time.time() - self.last_probe < IDLE_PROBE_SECONDS:
                 return True
         with self.queue.lock(self.host.name):
+            # read under the lock: `jobs pause` may have stopped the jobs while this waited
+            paused = self.is_paused()
             running = self.running_jobs()
             try:
                 probe = transport.call_helper(self.host, self.probe_request(running, paused))
@@ -189,6 +190,9 @@ class HostWorker:
         if collect:
             self.collect_results()
         return True
+
+    def is_paused(self) -> bool:
+        return self.host.name in self.queue.paused_hosts([self.host])
 
     def wake_for_queued_jobs(self) -> None:
         if not wol.can_wake(self.host):
@@ -350,10 +354,15 @@ class HostWorker:
 
     def start_jobs(self, probe: dict) -> None:
         """Start what fits, highest priority first. A job above ``filler`` that has waited a
-        while and fits once some running filler jobs stop has them stopped and queued again."""
+        while and fits once some running filler jobs stop has them stopped and queued again.
+
+        A pause ends the pass: `jobs pause` waits for the host's lock, and shipping code can
+        take minutes."""
         running = self.running_jobs()
         present = set(probe["code_present"])
         for job in self.eligible_jobs():
+            if self.is_paused():
+                return
             if placement.refusal(job, self.host, probe, running) is not None:
                 if time.time() - queued_since(job) < PREEMPT_AFTER_SECONDS:
                     continue
@@ -370,6 +379,8 @@ class HostWorker:
                     self.queue.log("code not shipped", host=self.host.name, error=str(error))
                     return
                 present.add(self.code_directory(job.commit))
+                if self.is_paused():
+                    return
             result = self.launch(job)
             if result is LaunchOutcome.UNANSWERED:
                 return  # the host stopped answering; the next pass sorts it out
