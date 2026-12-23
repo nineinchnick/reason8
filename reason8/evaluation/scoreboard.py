@@ -40,9 +40,19 @@ CONTENT = ("engine_sha256", "game_package_sha256", "widget_sha256", "map_sha256"
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("directory", type=Path, help="one run or an archived arm's raw directory")
     parser.add_argument("--baseline", type=Path, help="select the same starts from this run")
-    parser.add_argument("--data-dir", type=Path, default=paths.data_dir() / "bar")
-    parser.add_argument("--workers", type=int, default=2, help="concurrent replay checks")
-    parser.add_argument("--cache", type=Path, default=paths.data_dir() / "scoreboard-checks")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=paths.data_dir() / "bar",
+        help="installed game (default: <data dir>/bar)",
+    )
+    parser.add_argument("--jobs", type=int, default=2, help="replay checks at a time")
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        default=paths.data_dir() / "scoreboard-checks",
+        help="keeps each replay's check (default: <data dir>/scoreboard-checks)",
+    )
     parser.add_argument(
         "--json",
         type=Path,
@@ -180,7 +190,7 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
     gantries = Counter(gantry_chosen=0, gantry_placed=0)
     failed = []
     governors = 0
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         checks = [pool.submit(check_game, folder, args.cache) for folder, _ in arm.values()]
         for (folder, result), future in zip(arm.values(), checks, strict=True):
             identity = result["identity"]

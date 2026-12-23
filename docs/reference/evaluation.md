@@ -272,7 +272,7 @@ to override them. For a fixed duration, omit `--full-game` and set
 
 ```sh
 uv run reason8 eval scoreboard data/eval/candidate \
-    --baseline data/eval/base --workers 2 --json scores.json
+    --baseline data/eval/base --jobs 2 --json scores.json
 ```
 
 Scoring needs the replay parser (`tools/fetch-parser.sh`) and the matching
@@ -289,8 +289,8 @@ maps, opponent and game settings must match across arms.
 
 The scorer checks the policy and general hashes in every Reason8 team's log
 against the installed files recorded for its game. It runs `bot check` with a
-50 ms limit and returns a failure status if any check fails. Two workers check
-replays concurrently by default. The scorer caches check JSON by replay, logs,
+50 ms limit and returns a failure status if any check fails. By default it
+checks two replays at a time. The scorer caches check JSON by replay, logs,
 checker code, parser version and time limit under `scoreboard-checks/` in the
 data directory. Use `--cache DIR` to keep the archive read-only elsewhere.
 
