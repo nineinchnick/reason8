@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -648,9 +649,6 @@ void SiteSearchIsBudgetedInPlacesExamined()
 	EXPECT(reason8::PositionsWithin(1600.f) == 40000);
 	EXPECT(reason8::PositionsWithin(400.f) == 2500);
 	EXPECT(reason8::PositionsWithin(16.f) == 4);
-	EXPECT(reason8::SearchRings(1600.f, 400.f) == std::vector<float>({400.f, 800.f, 1600.f}));
-	EXPECT(reason8::SearchRings(1200.f, 400.f) == std::vector<float>({400.f, 800.f, 1200.f}));
-	EXPECT(reason8::SearchRings(16.f, 400.f) == std::vector<float>({16.f}));
 
 	reason8::SiteSearchBudget budget(50000, 60000);
 	budget.NewDecision(10);
@@ -695,148 +693,218 @@ void SiteSearchIsBudgetedInPlacesExamined()
 	EXPECT(unplaceable.Size() == 0);
 }
 
-void ASiteSearchRunsInBudgetedRings()
+constexpr reason8::SiteMap TEST_MAP{.width = 8192, .height = 8192};
+
+void RankedCellsGetFullResolutionEvenAfterAWideMiss()
+{
+	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+	unplaceable.Remember(1, 1, 0.f, 0.f, 10, 3200.f);
+	reason8::SiteSearchBudget budget(4, 80000);
+	budget.NewDecision(11);
+	const auto fits = [](reason8::SiteProbe probe) {
+		return probe.dx == 0.f && probe.dz == 0.f && probe.radius == 16.f && probe.HighResolution();
+	};
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, TEST_MAP, 0.f, 0.f, 16.f, 0.f, false, 11, fits)
+		== reason8::SearchEnd::FOUND);
+	EXPECT(budget.Charged() == 4);
+}
+
+void OnlyInBoundsProbesSpendTheBudget()
 {
 	using reason8::SearchEnd;
-	std::vector<float> rings;
-	const auto finds = [&](float atRing) {
-		return [&rings, atRing](float ring) {
-			rings.push_back(ring);
-			return ring >= atRing;
-		};
+	constexpr reason8::SiteMap corner{.width = 400, .height = 100};
+	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+	reason8::SiteSearchBudget budget(4, 80000);
+	budget.NewDecision(10);
+	int calls = 0;
+	const auto miss = [&](reason8::SiteProbe probe) {
+		++calls;
+		EXPECT(probe.dx == 400.f && probe.dz == 100.f);
+		return false;
 	};
-	// a search that uses up the budget exactly is allowed, and remembered when it finds nothing
-	{
-		constexpr int landMobility = 1;
-		constexpr int amphibiousMobility = 2;
-		reason8::SiteSearchBudget budget(52500, 52500);
+	const float invalid = std::numeric_limits<float>::quiet_NaN();
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, corner, invalid, 0.f, 400.f, 0.f, true, 10, miss)
+		== SearchEnd::NONE);
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, corner, 0.f, invalid, 16.f, 0.f, false, 10, miss)
+		== SearchEnd::NONE);
+	EXPECT(calls == 0 && budget.Charged() == 0 && unplaceable.Size() == 0);
+	// The only in-bounds point outside the inner disk is the opposite corner.
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, corner, 0.f, 0.f, 1600.f, 400.f, true, 10, miss)
+		== SearchEnd::NONE);
+	EXPECT(calls == 1 && budget.Charged() == 4 && budget.Refused() == 0);
+}
+
+void SectorSearchChecksTheShoreBeforeWidening()
+{
+	using reason8::SiteProbe;
+	EXPECT((SiteProbe{.dx = 0.f, .dz = 0.f, .radius = 127.f}.HighResolution()));
+	EXPECT((!SiteProbe{.dx = 0.f, .dz = 0.f, .radius = 128.f}.HighResolution()));
+	EXPECT(reason8::SiteSearchRadius(12, 12, 1200.f) == 3200.f);
+	EXPECT(reason8::SiteSearchRadius(12, 12, 1201.f) == 400.f);
+	const float reach = reason8::SiteSearchRadius(10, 10, 200.f);
+	EXPECT(reach == 1600.f);
+	reason8::SiteSearchBudget budget(6000, 80000);
+	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+	budget.NewDecision(10);
+	int calls = 0;
+	const auto shore = [&](SiteProbe probe) {
+		if (++calls == 1) {
+			EXPECT(probe.dx == 0.f && probe.dz == 0.f);
+			EXPECT(probe.radius == 400.f && !probe.HighResolution());
+			return false;
+		}
+		EXPECT(probe.radius == 16.f && probe.HighResolution());
+		return probe.dx == 1300.f && probe.dz == 0.f;
+	};
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, TEST_MAP, 4096.f, 4096.f, reach, 0.f, true, 10, shore)
+		== reason8::SearchEnd::FOUND);
+	EXPECT(budget.Charged() == 2500 + (calls - 1) * 4);
+}
+
+void SiteSearchStopsAtTheRequestedRadiusAndBreaksTiesByRowThenColumn()
+{
+	using reason8::SearchEnd;
+	using reason8::SiteProbe;
+	reason8::SiteSearchBudget budget(60000, 80000);
+	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+	budget.NewDecision(10);
+	std::vector<std::pair<float, float>> boundary;
+	const auto miss = [&](SiteProbe probe) {
+		const float squared = probe.dx * probe.dx + probe.dz * probe.dz;
+		EXPECT(squared <= 1200.f * 1200.f);
+		if (squared == 1200.f * 1200.f) {
+			boundary.emplace_back(probe.dx, probe.dz);
+		}
+		return false;
+	};
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, TEST_MAP, 4096.f, 4096.f, 1200.f, 0.f, false, 10, miss)
+		== SearchEnd::NONE);
+	const std::vector<std::pair<float, float>> expected{{0, -1200}, {-1200, 0}, {1200, 0}, {0, 1200}};
+	EXPECT(boundary == expected);
+	const auto charged = budget.Charged();
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, TEST_MAP, 4096.f, 4096.f, 1200.f, 1200.f, true, 10, miss)
+		== SearchEnd::NONE);
+	EXPECT(budget.Charged() == charged && unplaceable.Size() == 0);
+
+	const auto distant = [](SiteProbe probe) { return probe.dz == 4000.f; };
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, TEST_MAP, 4096.f, 4096.f, 4000.f, 0.f, true, 10, distant)
+		== SearchEnd::FOUND);
+	EXPECT(unplaceable.Size() == 0);
+}
+
+void SiteSearchRespectsEarlierSearchesAndMobility()
+{
+	using reason8::SearchEnd;
+	using reason8::SiteProbe;
+	constexpr int land = 1;
+	constexpr int amphibious = 2;
+	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+	reason8::SiteSearchBudget budget(2504, 80000);
+	int calls = 0;
+	const auto miss = [&](SiteProbe) {
+		++calls;
+		return false;
+	};
+
+	// A refused search is not remembered, even after the dense search and one outer probe.
+	budget.NewDecision(10);
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, land, TEST_MAP, 0.f, 0.f, 1600.f, 0.f, true, 10, miss)
+		== SearchEnd::REFUSED);
+	EXPECT(calls == 2 && budget.Charged() == 2504);
+	EXPECT(unplaceable.SearchedWithout(1, land, 0.f, 0.f, 11) == 0.f);
+
+	// A search of one order's own (not shared) is not remembered.
+	budget.NewDecision(11);
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, land, TEST_MAP, 0.f, 0.f, 400.f, 0.f, false, 11, miss)
+		== SearchEnd::NONE);
+	EXPECT(unplaceable.SearchedWithout(1, land, 0.f, 0.f, 11) == 0.f);
+
+	unplaceable.Remember(1, land, 0.f, 0.f, 11, 800.f);
+	budget.NewDecision(12);
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, land, TEST_MAP, 10.f, 0.f, 400.f, 0.f, true, 12, miss)
+		== SearchEnd::REMEMBERED);
+	EXPECT(calls == 3);
+	// Another mobility class at the same place is not blocked by the land failure.
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, amphibious, TEST_MAP, 0.f, 0.f, 400.f, 0.f, true, 12, miss)
+		== SearchEnd::NONE);
+	// One probe still fits exactly. Skip the remembered area and stop at the first hit.
+	const auto hit = [](SiteProbe probe) {
+		EXPECT(probe.dx * probe.dx + probe.dz * probe.dz > 800.f * 800.f);
+		return true;
+	};
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, land, TEST_MAP, 0.f, 0.f, 1600.f, 400.f, true, 12, hit)
+		== SearchEnd::FOUND);
+	EXPECT(unplaceable.SearchedWithout(1, land, 0.f, 0.f, 12) == 800.f);
+}
+
+void LargeFootprintsReachOpenGroundWithTheSameProbeLimit()
+{
+	using reason8::SiteProbe;
+	EXPECT(reason8::SiteSearchRadius(12, 10) == 1600.f);
+	EXPECT(reason8::SiteSearchRadius(10, 12) == 1600.f);
+	for (int size : {8, 12, 24}) {
+		const float reach = reason8::SiteSearchRadius(size, size);
+		const bool large = size >= 12;
+		EXPECT(reach == (large ? 3200.f : 1600.f));
+		reason8::SiteSearchBudget budget(6000, 80000);
 		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
 		budget.NewDecision(10);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, landMobility, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10,
-			finds(1e9f)) == SearchEnd::NONE);
-		EXPECT(rings == std::vector<float>({400.f, 800.f, 1600.f}));
-		EXPECT(unplaceable.SearchedWithout(1, landMobility, 0.f, 0.f, 11) == 1600.f);
-		// from about the same place soon after for the same mobility class: no ring runs
-		rings.clear();
-		budget.NewDecision(11);
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, landMobility, 10.f, 0.f, 1600.f, 400.f, 400.f, true, 11,
-			finds(1e9f)) == SearchEnd::REMEMBERED);
-		EXPECT(rings.empty());
-		// another mobility class at the exact same place is not blocked by the land failure
-		rings.clear();
-		budget.NewDecision(12);
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, amphibiousMobility, 0.f, 0.f, 1600.f, 400.f, 400.f, true,
-			12, finds(400.f)) == SearchEnd::FOUND);
-		EXPECT(rings == std::vector<float>({400.f}));
-	}
-	// a refused search is not remembered
-	{
-		reason8::SiteSearchBudget budget(10000, 80000);
-		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-		budget.NewDecision(10);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1e9f))
-			== SearchEnd::REFUSED);
-		EXPECT(rings == std::vector<float>({400.f}));  // the 800 ring did not fit
-		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 11) == 0.f);
-	}
-	// rings within the remembered distance are skipped; a site found is not remembered
-	{
-		reason8::SiteSearchBudget budget(60000, 80000);
-		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-		unplaceable.Remember(1, 1, 0.f, 0.f, 10, 800.f);
-		budget.NewDecision(10);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1600.f))
-			== SearchEnd::FOUND);
-		EXPECT(rings == std::vector<float>({1600.f}));
-	}
-	// a search of one order's own (not shared) is not remembered
-	{
-		reason8::SiteSearchBudget budget(60000, 80000);
-		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-		budget.NewDecision(10);
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, false, 10, finds(1e9f))
-			== SearchEnd::NONE);
-		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 11) == 0.f);
+		std::set<std::pair<int, int>> seen;
+		float previous = 400.f * 400.f;
+		const int stride = large ? 200 : 100;
+		const auto openGround = [&](SiteProbe probe) {
+			EXPECT(probe.radius == 16.f && probe.HighResolution());
+			EXPECT(std::fmod(probe.dx, stride) == 0 && std::fmod(probe.dz, stride) == 0);
+			EXPECT(seen.emplace(static_cast<int>(probe.dx), static_cast<int>(probe.dz)).second);
+			const float squared = probe.dx * probe.dx + probe.dz * probe.dz;
+			EXPECT(squared > 400.f * 400.f && squared >= previous && squared <= reach * reach);
+			previous = squared;
+			return probe.dx == 3200.f && probe.dz == 0.f;
+		};
+		// Unshared widening (refused places or batch sites) still skips the 400 search.
+		const auto end = reason8::RunSiteSearch(budget, unplaceable, 1, 1, TEST_MAP,
+			4096.f, 4096.f, reach, 400.f, false, 10, openGround);
+		EXPECT(end == (large ? reason8::SearchEnd::FOUND : reason8::SearchEnd::NONE));
+		EXPECT(seen.contains({0, -600}) && seen.contains({-600, 0}));
+		EXPECT(budget.Charged() == 4 * static_cast<int>(seen.size()));
+		EXPECT(budget.Charged() <= 6000 - 2500 - 64 * 4);
 	}
 }
 
-void AWidenedPolicySiteSearchSkipsTheInnerRing()
+void FailedSearchesLeaveRoomForEveryRedraw()
 {
 	using reason8::SearchEnd;
-	std::vector<float> rings;
-	const auto finds = [&](float atRing) {
-		return [&rings, atRing](float ring) {
-			rings.push_back(ring);
-			return ring >= atRing;
+	using reason8::SiteProbe;
+	reason8::SiteSearchBudget budget(60000, 80000);
+	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+	budget.NewDecision(10);
+	for (int draw = 1; draw <= 10; ++draw) {
+		const auto before = budget.Charged();
+		const auto find = [draw](SiteProbe probe) {
+			return draw == 10 && probe.dz == 3200.f;
 		};
-	};
-	// 64 policy cells + 400 ring + widened {800, 1600} rings stay within the 60,000 decision budget,
-	// remember 1600 on failure, and subsequent 400 + 1600 searches hit REMEMBERED with zero cost
-	{
-		reason8::SiteSearchBudget budget(60000, 80000);
-		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-		budget.NewDecision(10);
 		for (int cell = 0; cell < 64; ++cell) {
-			EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 16.f, 400.f, 400.f, false, 10, finds(1e9f))
+			EXPECT(reason8::RunSiteSearch(budget, unplaceable, draw, 1, TEST_MAP, 4096.f, 4096.f, 16.f, 0.f, false, 10, find)
 				== SearchEnd::NONE);
 		}
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, true, 10, finds(1e9f))
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, draw, 1, TEST_MAP, 4096.f, 4096.f, 400.f, 0.f, true, 10, find)
 			== SearchEnd::NONE);
-		EXPECT(rings == std::vector<float>({400.f}));
-		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 400.f);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, true, 10, finds(1e9f))
-			== SearchEnd::NONE);
-		EXPECT(rings == std::vector<float>({800.f, 1600.f}));
-		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 1600.f);
-		const std::int64_t charged = budget.Charged();
-		EXPECT(charged == 64 * 4 + 2500 + 10000 + 40000);
-		EXPECT(charged <= 60000 && budget.Refused() == 0);
-		// next decision at the same place: both 400 and widened 1600 hit REMEMBERED with zero calls or budget
-		budget.NewDecision(11);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, true, 11, finds(1e9f))
-			== SearchEnd::REMEMBERED);
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, true, 11, finds(1e9f))
-			== SearchEnd::REMEMBERED);
-		EXPECT(rings.empty());
-		EXPECT(budget.Charged() == charged);
+		EXPECT(budget.Charged() - before == 64 * 4 + 2500);
+		const float reach = draw == 1 ? 1600.f : 3200.f;
+		const auto end = reason8::RunSiteSearch(budget, unplaceable, draw, 1, TEST_MAP,
+			4096.f, 4096.f, reach, 400.f, true, 10, find);
+		EXPECT(end == (draw == 10 ? SearchEnd::FOUND : SearchEnd::NONE));
+		EXPECT(unplaceable.SearchedWithout(draw, 1, 4096.f, 4096.f, 10) == (draw == 10 ? 400.f : reach));
+		EXPECT(budget.Charged() - before <= 6000);
 	}
-	// unshared widening (refused places or batch sites) still skips the 400 ring via firstRing = 800
-	{
-		reason8::SiteSearchBudget budget(60000, 80000);
-		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-		budget.NewDecision(10);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, false, 10, finds(1e9f))
-			== SearchEnd::NONE);
-		EXPECT(rings == std::vector<float>({400.f}));
-		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 0.f);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, false, 10, finds(1600.f))
-			== SearchEnd::FOUND);
-		EXPECT(rings == std::vector<float>({800.f, 1600.f}));
-		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 0.f);
-	}
-	// shared widening finding a site at 800 stops without running 1600 and keeps the 400 entry
-	{
-		reason8::SiteSearchBudget budget(60000, 80000);
-		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-		budget.NewDecision(10);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, true, 10, finds(1e9f))
-			== SearchEnd::NONE);
-		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, true, 10, finds(800.f))
-			== SearchEnd::FOUND);
-		EXPECT(rings == std::vector<float>({800.f}));
-		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 400.f);
-		EXPECT(budget.Charged() == 2500 + 10000);
-	}
+	EXPECT(budget.Refused() == 0);
+	EXPECT(!budget.Take(10, 6000));  // the decision allowance was never reset
+	budget.NewDecision(11);
+	const auto charged = budget.Charged();
+	const auto miss = [](SiteProbe) { return false; };
+	EXPECT(reason8::RunSiteSearch(budget, unplaceable, 2, 1, TEST_MAP, 4096.f, 4096.f, 3200.f, 0.f, true, 11, miss)
+		== SearchEnd::REMEMBERED);
+	EXPECT(budget.Charged() == charged);
 }
 
 void ReportsIncludeTheLastDecisionFrameOnce()
@@ -1132,8 +1200,13 @@ int main()
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();
 	SiteSearchIsBudgetedInPlacesExamined();
-	ASiteSearchRunsInBudgetedRings();
-	AWidenedPolicySiteSearchSkipsTheInnerRing();
+	RankedCellsGetFullResolutionEvenAfterAWideMiss();
+	OnlyInBoundsProbesSpendTheBudget();
+	SectorSearchChecksTheShoreBeforeWidening();
+	SiteSearchStopsAtTheRequestedRadiusAndBreaksTiesByRowThenColumn();
+	SiteSearchRespectsEarlierSearchesAndMobility();
+	LargeFootprintsReachOpenGroundWithTheSameProbeLimit();
+	FailedSearchesLeaveRoomForEveryRedraw();
 	ReportsIncludeTheLastDecisionFrameOnce();
 	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();

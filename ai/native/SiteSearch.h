@@ -50,22 +50,74 @@ inline std::int64_t PositionsWithin(float radius)
 	return std::max<std::int64_t>(1, side * side);
 }
 
-/* The radii a search out to `radius` runs at: from `first`, doubling, then
- * `radius` itself. Each is a search from the centre, so a site near the
- * centre is found by a small one at a small cost. BARb's site finder walks a
- * table of offsets sorted by distance, built once for the widest radius asked
- * so far; a ring walks the start of that table, so its site is the nearest
- * the whole search would find once the table has been built that wide (a
- * smaller table, before then, can order places at the same distance
- * differently). */
-inline std::vector<float> SearchRings(float radius, float first)
+/* A cell the policy scores is built on where BARb's site finder finds a site
+ * within this of its centre: one square of BARb's blocking map, whose masks
+ * keep a gap around structures that blow up and none between walls. */
+constexpr float CELL_SITE_RADIUS = 16.f;
+/* When no cell the policy scores can be built on, BARb's site finder searches
+ * this far around its most likely place before widening. */
+constexpr float POLICY_SITE_RADIUS = 400.f;
+constexpr float SITE_SEARCH_RADIUS = 1600.f;
+/* BARb's low-resolution loop for large masks needs at least one group of
+ * eight blocking squares (GRID_RATIO_LOW * 2 * SQUARE_SIZE). */
+constexpr float LOW_RES_MIN_RADIUS = 128.f;
+
+/* Recoil reports two squares per BAR footprint cell. For footprints at
+ * least six cells wide and deep, including advanced fusion plants and
+ * experimental gantries, double reach and spacing together. */
+inline float SiteSearchRadius(int xSize, int zSize, float sectorDistance = 0.f)
 {
-	std::vector<float> rings;
-	for (float ring = first; ring < radius; ring *= 2.f) {
-		rings.push_back(ring);
+	if (sectorDistance + POLICY_SITE_RADIUS > SITE_SEARCH_RADIUS) {
+		return POLICY_SITE_RADIUS;
 	}
-	rings.push_back(radius);
-	return rings;
+	return std::min(xSize, zSize) >= 2 * 6 ? 2 * SITE_SEARCH_RADIUS : SITE_SEARCH_RADIUS;
+}
+
+struct SiteMap {
+	int width;
+	int height;
+
+	bool Contains(float x, float z) const
+	{
+		return x >= 0.f && z >= 0.f && x <= width && z <= height;
+	}
+};
+
+struct SiteProbe {
+	float dx;
+	float dz;
+	float radius;
+
+	bool HighResolution() const { return radius < LOW_RES_MIN_RADIUS; }
+};
+
+/* A disk sixteen steps across its radius has 797 points. Even before
+ * skipping its centre, 797 four-place probes plus the dense 400 search
+ * and 64 ranked cells fit one tenth of a decision. Break ties by z then x. */
+constexpr int SITE_STEPS = 16;
+
+struct SiteOffset {
+	int squared;
+	int z;
+	int x;
+};
+
+inline const std::vector<SiteOffset>& SiteOffsets()
+{
+	static const auto offsets = [] {
+		std::vector<SiteOffset> result;
+		for (int z = -SITE_STEPS; z <= SITE_STEPS; ++z) {
+			for (int x = -SITE_STEPS; x <= SITE_STEPS; ++x) {
+				const int squared = x * x + z * z;
+				if (squared <= SITE_STEPS * SITE_STEPS) {
+					result.push_back({squared, z, x});
+				}
+			}
+		}
+		std::ranges::stable_sort(result, {}, &SiteOffset::squared);
+		return result;
+	}();
+	return offsets;
 }
 
 /* How much site search the library does, in places examined
@@ -209,38 +261,62 @@ private:
 
 /* How a site search (RunSiteSearch) ended. */
 enum class SearchEnd {
-	FOUND,       // a ring found a site
-	NONE,        // every ring ran and found none
-	REFUSED,     // the budget refused a ring
+	FOUND,       // a probe found a site
+	NONE,        // every probe ran and found none
+	REFUSED,     // the budget refused a probe
 	REMEMBERED,  // a search from about here found none within this lately: none ran
 };
 
 /* A site search for a structure of `type` by a builder of `mobileId` from
- * (x, z) out to `radius`: in rings (SearchRings from `firstRing`), each
- * charged to `budget` before it runs and run by `find(ring)`, which tells
- * whether it found a site. A search of `rememberFrom` or wider skips the rings
- * within the distance `unplaceable` remembers having searched for this
- * mobility class from about here, and is remembered when it finds nothing and
- * is `shared` (its result does not depend on one order). A search the budget
- * refused is never remembered. */
+ * (x, z) out to `radius`. Keep BARb's dense search near the centre, then
+ * visit small patches in distance order without rescanning the inner area.
+ * A refused search is never remembered. */
 template <typename Find>
-SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int type, int mobileId, float x, float z,
-	float radius, float firstRing, float rememberFrom, bool shared, int frame, Find&& find)
+SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int type, int mobileId, SiteMap map,
+	float x, float z, float radius, float searchedRadius, bool shared, int frame, Find&& find)
 {
-	const bool wide = radius >= rememberFrom;
-	const float searched = wide ? unplaceable.SearchedWithout(type, mobileId, x, z, frame) : 0.f;
-	if (searched >= radius) {
-		return SearchEnd::REMEMBERED;
+	if (!map.Contains(x, z)) {
+		return SearchEnd::NONE;
 	}
-	for (float ring : SearchRings(radius, firstRing)) {
-		if (ring <= searched) {
-			continue;
-		}
-		if (!budget.Take(frame, PositionsWithin(ring))) {
+	const bool wide = radius >= POLICY_SITE_RADIUS;
+	const float remembered = wide ? unplaceable.SearchedWithout(type, mobileId, x, z, frame) : 0.f;
+	const float searched = std::max(searchedRadius, remembered);
+	if (searched >= radius) {
+		return remembered >= radius ? SearchEnd::REMEMBERED : SearchEnd::NONE;
+	}
+	const float inner = std::min(radius, POLICY_SITE_RADIUS);
+	if (searched < inner) {
+		if (!budget.Take(frame, PositionsWithin(inner))) {
 			return SearchEnd::REFUSED;
 		}
-		if (find(ring)) {
+		if (find(SiteProbe{.dx = 0.f, .dz = 0.f, .radius = inner})) {
 			return SearchEnd::FOUND;
+		}
+	}
+	if (radius > inner) {
+		const float span = radius > SITE_SEARCH_RADIUS
+			? std::max(radius, 2 * SITE_SEARCH_RADIUS)
+			: SITE_SEARCH_RADIUS;
+		const float stride = span / SITE_STEPS;
+		const float skip = std::max(inner, searched);
+		for (const auto& [squared, stepZ, stepX] : SiteOffsets()) {
+			const float distanceSquared = squared * stride * stride;
+			if (distanceSquared > radius * radius) {
+				break;
+			}
+			if (distanceSquared <= skip * skip) {
+				continue;
+			}
+			const SiteProbe probe{.dx = stepX * stride, .dz = stepZ * stride, .radius = CELL_SITE_RADIUS};
+			if (!map.Contains(x + probe.dx, z + probe.dz)) {
+				continue;
+			}
+			if (!budget.Take(frame, PositionsWithin(probe.radius))) {
+				return SearchEnd::REFUSED;
+			}
+			if (find(probe)) {
+				return SearchEnd::FOUND;
+			}
 		}
 	}
 	if (wide && shared) {
