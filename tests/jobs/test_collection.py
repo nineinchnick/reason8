@@ -15,10 +15,10 @@ import pytest
 
 from reason8 import cli
 from reason8.jobs import collect, collection, pause, status
-from reason8.jobs.collection import Collector, Declaration, needs_collection
+from reason8.jobs.collection import Collector, Declaration, HostHeld, needs_collection
 from reason8.jobs.dispatcher import HostWorker
 from reason8.jobs.hosts import load_hosts
-from reason8.jobs.queue import JobQueue
+from reason8.jobs.queue import Job, JobQueue
 from tests.jobs.test_dispatcher import add_job, state_of, tick_until, wait_until
 
 BIG_FILE_MB = 24
@@ -155,8 +155,7 @@ def test_a_pause_stops_the_copy_at_once_and_resume_continues_it(queue, tmp_path)
     run_command(queue, "pause", "remote")
     copying.join(timeout=10)
     assert not copying.is_alive()
-    # The rsync receiver can save the partial file after the collector exits.
-    wait_until(partial.exists, timeout=3)
+    assert partial.exists()
     assert time.monotonic() - paused < 3
     target = tmp_path / "fractal-data" / "state" / "date=1" / "game one.bin"
     assert not target.exists(), "only a complete file takes its name"
@@ -359,6 +358,39 @@ def test_collect_waits_for_the_running_copy_and_then_obeys_a_pause_and_fresh_rec
     collector(queue, hosts, tmp_path).collect_now(stale, lines.append)
     assert lines == ["remote: job: collected meanwhile"]
     assert collection_of(queue, job)["state"] == "collected", "not tried again from a stale list"
+
+
+def test_a_stopped_copy_has_ended_when_its_collector_goes_on(queue, tmp_path):
+    """rsync's receiver saves the partial file after the process that started it is gone."""
+    ready, saved = tmp_path / "ready", tmp_path / "saved"
+    receiver = (
+        f"trap 'sleep 0.5; echo > {saved}; exit' TERM; echo > {ready}; while :; do sleep 0.05; done"
+    )
+    command = ["sh", "-c", 'trap "exit 20" TERM; (sh -c "$0") & wait', receiver]
+    hosts = write_hosts(queue, tmp_path)
+    stopping = Collector(queue, hosts["remote"], hosts, should_stop=ready.exists)
+    with pytest.raises(HostHeld):
+        stopping.run_rsync(command, Job(id="job", name="job", command=""), None, "copying")
+    assert saved.exists()
+
+
+def test_a_copy_that_cannot_be_recorded_is_not_left_running(queue, tmp_path, monkeypatch):
+    def disk_full(path, value):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(collection, "write_json", disk_full)
+    started = []
+
+    class RecordedPopen(subprocess.Popen):
+        def __init__(self, *arguments, **options):
+            super().__init__(*arguments, **options)
+            started.append(self)
+
+    monkeypatch.setattr(collection.subprocess, "Popen", RecordedPopen)
+    copying = collector(queue, write_hosts(queue, tmp_path), tmp_path)
+    with pytest.raises(OSError, match="no space left"):
+        copying.run_rsync(["sleep", "600"], Job(id="job", name="job", command=""), None, "copying")
+    assert started[0].poll() is not None
 
 
 def test_two_writers_of_a_hosts_status_do_not_take_each_others_file(queue, tmp_path, monkeypatch):
