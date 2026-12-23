@@ -185,6 +185,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "declare what to collect for existing jobs by name",
             ),
             ("logs", CommandTarget("reason8.jobs.logs"), "the end of a job's output"),
+            ("wake", CommandTarget("reason8.jobs.wake"), "wake a sleeping host"),
             (
                 "dispatch",
                 CommandTarget("reason8.jobs.dispatcher"),

@@ -33,6 +33,21 @@ gpu = true
 nvidia_smi = "/usr/lib/wsl/lib/nvidia-smi"
 # keeps Windows from sleeping while the host is resumed and runs a job
 keep_awake = true
+# how long it is still held awake after a job ends there, so back-to-back jobs find it up
+keep_awake_grace_seconds = 600
+# Wake-on-LAN: a resumed host that does not answer while jobs wait for it is woken. Put the
+# MAC address of its wired network card here; without it or `wol_command` it is never woken.
+wol_mac = "aa:bb:cc:dd:ee:ff"
+# the LAN's broadcast address; the default, 255.255.255.255, leaves by one network card only
+wol_broadcast = "192.0.2.255"
+wol_port = 9
+# the dispatcher sends at most one packet in this time
+wol_cooldown_seconds = 120
+# how long `reason8 jobs wake --wait` waits for an answer
+wol_wait_seconds = 120
+# Under WSL the packet is sent by Windows PowerShell and elsewhere by Python. A command here
+# (a list, or a string for `sh -c`) sends the wake request instead:
+# wol_command = ["wakeonlan", "-i", "192.0.2.255", "aa:bb:cc:dd:ee:ff"]
 work_directory = "~/reason8-jobs"
 repository = "~/src/reason8"
 path = ["~/src/reason8/.venv/bin"]

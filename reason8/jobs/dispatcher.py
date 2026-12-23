@@ -18,6 +18,11 @@ One thread per host, so a host that does not answer holds up no other. Each pass
   in the queue, has running filler jobs stopped and queued again when that makes room for
   it, as few as needed; jobs of other priorities are never stopped.
 
+A resumed host that does not answer while queued jobs could run there is sent a Wake-on-LAN
+packet, when its settings say how (`reason8.jobs.wol`), at most once per cooldown. A host
+with ``keep_awake`` is held awake while it has work and for a grace period after a job ends
+there, so the next job of a series does not find it asleep; a pause ends the hold at once.
+
 A host that does not answer keeps its jobs as they were: they may still run, or be frozen in
 a sleeping laptop. When it answers again, the pass above runs first, so a pause asked for
 while it was away is carried out before anything new starts. A job is never in the queue
@@ -41,7 +46,7 @@ import time
 from enum import Enum, auto
 from pathlib import Path
 
-from reason8.jobs import placement, transport
+from reason8.jobs import placement, transport, wol
 from reason8.jobs.collection import Collector
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root, start_order
@@ -154,6 +159,7 @@ class HostWorker:
         self.queue = queue
         self.host = host
         self.last_probe = 0.0
+        self.last_wake: float | None = None
         # attempts this worker started or adopted
         self.followed: set[str] = set()
 
@@ -169,6 +175,8 @@ class HostWorker:
                 probe = transport.call_helper(self.host, self.probe_request(running, paused))
             except (Unreachable, HelperError) as error:
                 self.record_status(paused, error=error)
+                if isinstance(error, Unreachable) and not paused:
+                    self.wake_for_queued_jobs()
                 return False
             self.last_probe = time.time()
             hold = placement.disk_hold(self.host, probe)
@@ -181,6 +189,23 @@ class HostWorker:
         if collect:
             self.collect_results()
         return True
+
+    def wake_for_queued_jobs(self) -> None:
+        if not wol.can_wake(self.host):
+            return
+        waiting = sum(1 for job in self.eligible_jobs() if placement.could_ever_run(job, self.host))
+        if not waiting:
+            return
+        now = time.monotonic()
+        if self.last_wake is not None and now - self.last_wake < self.host.wol_cooldown_seconds:
+            return
+        self.last_wake = now
+        try:
+            wol.wake(self.host)
+        except wol.WakeError as error:
+            self.queue.log("wake failed", host=self.host.name, error=str(error))
+            return
+        self.queue.log("wake sent", host=self.host.name, queued=waiting)
 
     def running_jobs(self) -> list[Job]:
         return [job for job in self.queue.jobs("running") if job.host == self.host.name]
@@ -196,7 +221,7 @@ class HostWorker:
             "disk_paths": self.host.disk_paths,
         }
         if self.host.keep_awake:
-            wanted = not paused and bool(running or self.eligible_jobs())
+            wanted = not paused and bool(running or self.eligible_jobs() or self.in_grace_period())
             request["keep_awake"] = self.keep_awake_settings(wanted)
         return request
 
@@ -285,6 +310,7 @@ class HostWorker:
         elif job.failures >= job.max_attempts:
             self.finish(job, "failed", f"{reason}, {job.failures} of {job.max_attempts} failures")
         else:
+            self.note_job_end()
             self.requeue(job, "retry", reason)
 
     def requeue(self, job: Job, event: str, reason: str) -> None:
@@ -308,7 +334,19 @@ class HostWorker:
     def finish(self, job: Job, state: str, reason: str | None) -> None:
         job.finished = round(time.time(), 3)
         job.reason = reason
+        self.note_job_end()
         self.queue.move(job, "running", state, state, reason=reason)
+
+    def note_job_end(self) -> None:
+        """Start the keep-awake grace period. Kept with the host's status, so a restarted
+        dispatcher holds the host for the rest of it."""
+        status = self.queue.host_status(self.host.name) or {"host": self.host.name}
+        status["job_ended"] = round(time.time(), 3)
+        self.queue.write_host_status(self.host.name, status)
+
+    def in_grace_period(self) -> bool:
+        ended = (self.queue.host_status(self.host.name) or {}).get("job_ended")
+        return ended is not None and time.time() - ended < self.host.keep_awake_grace_seconds
 
     def start_jobs(self, probe: dict) -> None:
         """Start what fits, highest priority first. A job above ``filler`` that has waited a
@@ -443,7 +481,12 @@ class HostWorker:
         """Write the host's state for `jobs status`; ``hold`` says why nothing starts there."""
         previous = self.queue.host_status(self.host.name) or {}
         now = round(time.time(), 3)
-        status = {"host": self.host.name, "paused": paused, "checked": now}
+        status = {
+            "host": self.host.name,
+            "paused": paused,
+            "checked": now,
+            "job_ended": previous.get("job_ended"),
+        }
         if probe is not None:
             if previous.get("hold") != hold:
                 self.queue.log("held" if hold else "hold lifted", host=self.host.name, reason=hold)
