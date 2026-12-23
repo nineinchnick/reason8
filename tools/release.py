@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 
 from reason8.bot import build, promote
 from reason8.bot import library as native
+from reason8.bot.local_paths import LOCAL_PATH_PATTERN
 from reason8.bot.shipped_models import (
     ARMY_MODEL_SUFFIX,
     NO_MODEL,
@@ -111,7 +112,7 @@ def shipped_model_paths(models: ShippedModels, directory: Path) -> ModelPaths:
     ):
         if path is None:
             continue
-        if promote.LOCAL_PATH_PATTERN.search(path.read_bytes()):
+        if LOCAL_PATH_PATTERN.search(path.read_bytes()):
             # without the path: the log of a release's run is public
             raise SystemExit(
                 f"cannot release {path.name}: it holds paths of the machine that exported it. "
