@@ -90,6 +90,12 @@ def main(argv=None):
         help="keep training split sparse cell inputs in CPU RAM instead of GPU VRAM",
     )
     fitting.add_argument(
+        "--inputs-folder",
+        type=Path,
+        help="with --cpu-inputs, keep them on this folder's disk so that the system can drop "
+        "them from RAM",
+    )
+    fitting.add_argument(
         "--late-share",
         type=float,
         help="also train on the winning side's moments after --last-minute, as this share "
@@ -251,11 +257,11 @@ def start_rule(folders) -> str:
 
 def training_arguments(arguments) -> dict:
     """The arguments of `fit` that decide what it trains: all but where it keeps its
-    checkpoint or host-memory placement, which a resumed job can change."""
+    checkpoint and its inputs in the host's memory, which a resumed job can change."""
     return {
         name: str(value) if isinstance(value, Path) else value
         for name, value in sorted(vars(arguments).items())
-        if name not in ("checkpoint", "command", "cpu_inputs")
+        if name not in ("checkpoint", "command", "cpu_inputs", "inputs_folder")
     }
 
 
@@ -268,6 +274,8 @@ def fit(arguments) -> None:
         raise ValueError(
             "--pings > 0 requires --hide < 1 and --home < 1 so unmasked examples exist"
         )
+    if arguments.inputs_folder and not arguments.cpu_inputs:
+        raise ValueError("--inputs-folder needs --cpu-inputs")
     manifest = arguments.packed / "pack.json"
     if (
         not manifest.is_file()
@@ -280,7 +288,10 @@ def fit(arguments) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     sparse_device = torch.device("cpu") if arguments.cpu_inputs else None
     train = general.OnDevice(
-        general.Packed.load(arguments.packed / "train"), device, sparse_device=sparse_device
+        general.Packed.load(arguments.packed / "train"),
+        device,
+        sparse_device=sparse_device,
+        sparse_folder=arguments.inputs_folder,
     )
     heldout = general.OnDevice(general.Packed.load(arguments.packed / "heldout"), device)
     placed_classes = train.class_metal.shape[1]
