@@ -402,6 +402,16 @@ def test_a_stopped_training_goes_on_only_with_the_same_options(data):
     assert retrain(data, resume=True)[:2] == (0, STEPS[1:])
 
 
+def test_a_training_that_crashed_after_writing_its_model_is_not_done_again(data):
+    trained = Steps()
+
+    def crash(command):
+        return trained(command) or 134
+
+    assert pipeline.retrain(plan(data), runner=crash, log=lambda _: None) == 134
+    assert retrain(data, resume=True)[:2] == (0, ["export", "vectors", "gate"])
+
+
 def test_a_run_is_not_overwritten_or_resumed_from_nothing(data):
     (failed,) = refused(data, resume=True)
     assert "no retrain.json to resume from" in failed
