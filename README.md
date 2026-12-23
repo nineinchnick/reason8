@@ -1,3 +1,12 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)"
+            srcset="docs/assets/reason8-banner-dark.svg">
+    <img alt="Reason8: Beyond All Reason, within reason."
+         src="docs/assets/reason8-banner-light.svg" width="860">
+  </picture>
+</p>
+
 # Reason8
 
 An AI for
