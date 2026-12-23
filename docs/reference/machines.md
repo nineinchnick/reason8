@@ -106,6 +106,7 @@ again:
 uv run reason8 jobs resume   # after getting home: Ryzen and the VM take work
 uv run reason8 jobs pause    # before leaving: their jobs stop and go back to the queue
 uv run reason8 jobs pause fractal   # before playing on Fractal; resume it after
+uv run reason8 jobs wake ryzen --wait   # wake a sleeping host now
 uv run reason8 jobs status      # host health and progress by batch
 uv run reason8 jobs status -v   # individual jobs, attempts, PIDs and full failure IDs
 uv run reason8 jobs collect orb   # before the MacBook leaves: its finished outputs come now
@@ -418,10 +419,30 @@ the command starts. Then:
   headless engines start in sessions of their own, so a job is stopped by its
   environment variable, by PID, never by a pattern on the command line.
 
-Ryzen goes to sleep unless kept awake. While it is resumed and has work, the
+Ryzen goes to sleep unless kept awake. While it is resumed and has work, and
+for `keep_awake_grace_seconds` (10 minutes) after a job ends there, the
 dispatcher runs its own copy of a PowerShell loop that holds Windows awake,
 next to anyone else's; the loop ends within a minute of a pause, or ten
 minutes after the dispatcher stopped.
+
+### Waking a sleeping host
+
+When a resumed host does not answer and a queued job could run there, the
+dispatcher sends it a Wake-on-LAN packet, at most once every
+`wol_cooldown_seconds`. A paused host is never woken by the dispatcher. To be
+woken, a host needs `wol_mac` (or `wol_command`) in `hosts.toml`, and
+Wake-on-LAN turned on in its firmware and its network card's settings.
+`events.jsonl` logs every packet as `wake sent`, or `wake failed` with the
+reason. A packet sent does not mean the host received it.
+
+Fractal is a WSL machine, whose own broadcasts stay in WSL's virtual network,
+so the packet is sent by Windows PowerShell. Set `wol_broadcast` to the LAN's
+broadcast address if the host does not wake: the default can leave by another
+network card. `wol_command` replaces the sender altogether.
+
+`reason8 jobs wake HOST` sends a packet on demand, also to a paused host,
+which stays paused. With `--wait` it repeats the packet until the host answers
+or `wol_wait_seconds` pass (exit 1).
 
 ### Setting it up
 

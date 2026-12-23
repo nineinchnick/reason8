@@ -40,6 +40,17 @@ def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None
     return None
 
 
+def could_ever_run(job: Job, host: Host) -> bool:
+    """Whether the job can fit on the host at all, as far as its settings alone tell."""
+    if job.hosts and host.name not in job.hosts:
+        return False
+    if job.gpu and not host.gpu:
+        return False
+    if host.max_engines is not None and job.engines > host.max_engines:
+        return False
+    return host.threads is None or job.threads <= host.threads
+
+
 def memory_reached_gb(attempt: dict) -> float:
     """The most memory the attempt's processes have held; a helper older than the peak reading
     reports only their memory now."""

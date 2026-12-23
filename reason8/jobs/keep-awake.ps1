@@ -1,5 +1,5 @@
-# Keeps Windows from idle sleep while the queue runs a job on this PC: started by the job
-# queue's helper in WSL, one copy per marker, next to any other agent's copy (each holds its
+# Keeps Windows from idle sleep while the queue has work for this PC, and for a while after
+# a job ends: started by the job queue's helper in WSL, one copy per marker, next to any other agent's copy (each holds its
 # own request). Ends when the marker is gone or ten minutes old: the dispatcher touches it on
 # every pass, so a dispatcher that stopped does not keep the PC awake.
 param([Parameter(Mandatory = $true)][string]$Marker)

@@ -6,9 +6,12 @@ this module shows every setting; copy it to ``<data>/jobs/hosts.toml`` and fill 
 
 from __future__ import annotations
 
+import ipaddress
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from reason8.jobs.wol import parse_mac
 
 DEFAULT_SSH = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5")
 EXAMPLE = Path(__file__).with_name("hosts.example.toml")
@@ -53,6 +56,27 @@ class Host:
     data_directory: str | None = None
     # rsync's limit for collecting the host's results, in MB/s; none when not set
     collect_mb_per_second: float | None = None
+    # the network card a Wake-on-LAN packet is addressed to; without it or `wol_command`
+    # the host is never woken
+    wol_mac: str | None = None
+    wol_broadcast: str = "255.255.255.255"
+    wol_port: int = 9
+    # sends the wake request in place of our own packet
+    wol_command: tuple[str, ...] | None = None
+    # the dispatcher wakes the host at most this often
+    wol_cooldown_seconds: float = 120.0
+    # how long `jobs wake --wait` waits for the host to answer
+    wol_wait_seconds: float = 120.0
+    # how long a `keep_awake` host is still held awake after a job of ours ends there
+    keep_awake_grace_seconds: float = 600.0
+
+    def __post_init__(self) -> None:
+        if self.wol_mac is not None:
+            parse_mac(self.wol_mac)
+        # it goes into a PowerShell script, so nothing but an address is taken
+        ipaddress.IPv4Address(self.wol_broadcast)
+        if not (isinstance(self.wol_port, int) and 0 < self.wol_port < 65536):
+            raise ValueError(f"wol_port is not a port number: {self.wol_port!r}")
 
     @property
     def is_local(self) -> bool:
@@ -78,7 +102,15 @@ def load_hosts(path: Path) -> dict[str, Host]:
         for name_of_list in ("ssh", "path"):
             if name_of_list in values:
                 values[name_of_list] = tuple(values[name_of_list])
-        hosts[name] = Host(name=name, **values)
+        command = values.get("wol_command")
+        if command is not None:
+            values["wol_command"] = (
+                ("sh", "-c", command) if isinstance(command, str) else tuple(command)
+            )
+        try:
+            hosts[name] = Host(name=name, **values)
+        except ValueError as error:
+            raise SystemExit(f"{path}: [hosts.{name}]: {error}") from error
     if not hosts:
         raise SystemExit(f"{path} names no [hosts.<name>] table")
     return hosts
