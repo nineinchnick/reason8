@@ -2,7 +2,8 @@
 
 Delegates ONNX export and vector checks to ``tools.export_army_general`` so format and
 exporter fixes stay in one place, while adding atomic staging, ``--retreat-from`` validation,
-and full manifest SHA-256 verification.
+and full manifest SHA-256 verification. ``provenance.json`` records the training run and the
+export for the release's notes. The manifest does not list it, so the bot never gets it.
 """
 
 from __future__ import annotations
@@ -15,10 +16,11 @@ import secrets
 import shutil
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from reason8.bot import provenance
 from reason8.paths import data_dir
 
 ARMY_GENERAL_FORMAT = "reason8.army-general/3"
@@ -107,6 +109,7 @@ def run(args: argparse.Namespace) -> int:
             ping_thresholds=tuple(args.ping_thresholds),
             overwrite=args.overwrite,
             threads=args.threads,
+            command=args.argv,
         )
     except (FileExistsError, FileNotFoundError, ValueError) as error:
         raise SystemExit(str(error)) from error
@@ -126,6 +129,7 @@ def export_general(
     ping_thresholds: tuple[float, ...] = DEFAULT_PING_THRESHOLDS,
     overwrite: bool = False,
     threads: int = DEFAULT_THREADS,
+    command: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Export an army general to ``out``, optionally bundle retreat trees, and verify it."""
     if out.exists() and not overwrite:
@@ -161,6 +165,11 @@ def export_general(
         if retreat_source is not None:
             bundle_retreat(staging, retreat_source)
         summary = verify_export(staging)
+        record = _provenance(
+            staging, run, packed, retreat_source=retreat_source, command=command
+        ).to_bytes()
+        (staging / provenance.FILE_NAME).write_bytes(record)
+        summary["provenance"] = _sha256(record)
         _install_directory(staging, out, overwrite=overwrite)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -247,6 +256,62 @@ def verify_export(directory: Path) -> dict[str, Any]:
         "has_pings": "pings" in manifest,
         "files": {ARMY_GENERAL_MANIFEST: _sha256(manifest_bytes), **file_hashes},
     }
+
+
+def _provenance(
+    exported: Path,
+    run: Path,
+    packed: Path,
+    *,
+    retreat_source: Path | None,
+    command: Sequence[str] | None,
+) -> provenance.Provenance:
+    """The training as far as its run folder tells, and the export."""
+    from reason8.bot.build import model_files
+
+    model = provenance.describe_file(run / "model.pt")
+    history = run / "history.json"
+    settings = json.loads(history.read_bytes())["settings"] if history.is_file() else {}
+    pack_sha256 = settings.get("pack_sha256")
+    training = provenance.Stage(
+        stage="train",
+        inputs=(provenance.Artifact(name="pack.json", sha256=pack_sha256),) if pack_sha256 else (),
+        outputs=(model,),
+        summary=_training_summary(settings),
+    )
+
+    manifest = _load_manifest(exported)
+    inputs = [model, provenance.describe_file(packed / "pack.json")]
+    notes = []
+    if retreat_source is not None:
+        inputs.append(provenance.describe_file(retreat_source / ARMY_GENERAL_MANIFEST))
+        notes.append(f"learned retreat of {retreat_source.name}")
+    if "pings" in manifest:
+        pings = manifest["pings"]
+        thresholds = zip(pings["kinds"], pings["thresholds"], strict=True)
+        notes.append("ping thresholds " + ", ".join(f"{kind} {at:g}" for kind, at in thresholds))
+    files = [ARMY_GENERAL_MANIFEST, *(entry["file"] for entry in model_files(manifest))]
+    export = provenance.Stage(
+        stage="export",
+        command=provenance.sanitize_command(command) if command else None,
+        **provenance.code_version(),
+        inputs=tuple(inputs),
+        outputs=tuple(
+            provenance.Artifact(name=name, sha256=_sha256((exported / name).read_bytes()))
+            for name in files
+        ),
+        summary="; ".join(notes) or None,
+    )
+    return provenance.Provenance(stages=(training, export))
+
+
+def _training_summary(settings: Mapping[str, Any]) -> str | None:
+    """The settings in place of the command, which the trainer does not record."""
+    # the channels are in the general's manifest, a hundred names
+    shown = {
+        name: value for name, value in settings.items() if name != "channels" and value is not None
+    }
+    return ", ".join(f"{name} {json.dumps(value)}" for name, value in shown.items()) or None
 
 
 def _verify_all_manifest_files(directory: Path, manifest: Mapping[str, Any]) -> dict[str, str]:

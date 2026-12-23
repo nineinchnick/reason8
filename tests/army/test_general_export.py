@@ -12,6 +12,7 @@ import pytest
 
 from reason8 import cli
 from reason8.army import general, general_export
+from reason8.bot import provenance
 from tools import export_army_general
 
 
@@ -150,6 +151,55 @@ def test_export_general_delegates_bundles_retreat_and_verifies(tmp_path, monkeyp
     assert (out / "retreat_units.json").read_bytes() == (
         retreat_dir / "retreat_units.json"
     ).read_bytes()
+
+
+def test_export_general_records_the_training_and_the_export(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(export_army_general, "export", _fake_export)
+    retreat_dir = tmp_path / "data" / "models" / "army_general_v4"
+    _make_retreat_source(retreat_dir)
+    run = tmp_path / "data" / "runs" / "v5"
+    run.mkdir(parents=True)
+    (run / "model.pt").write_bytes(b"weights")
+    settings = {"seed": 3, "without": ["heading"], "channels": ["own_army"], "train_games": None}
+    settings["pack_sha256"] = "1" * 64
+    (run / "history.json").write_text(json.dumps({"settings": settings, "history": []}))
+    packed = tmp_path / "packed"
+    packed.mkdir()
+    (packed / "pack.json").write_text("{}")
+    out = tmp_path / "army_general_v5"
+    command = ["army", "export-general", str(run), f"--packed={packed}", f"--out={out}"]
+    assert cli.main([*command, "--retreat-from=army_general_v4"]) == 0
+
+    content = (out / "provenance.json").read_bytes()
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["provenance"] == hashlib.sha256(content).hexdigest()
+    assert str(tmp_path) not in content.decode()
+    training, export = provenance.load(out / "provenance.json").stages
+    model = provenance.describe_file(run / "model.pt")
+    assert model.name == "$DATA_DIR/runs/v5/model.pt"
+    assert (training.stage, training.command, training.outputs) == ("train", None, (model,))
+    assert training.summary == f'seed 3, without ["heading"], pack_sha256 "{"1" * 64}"'
+    assert training.inputs[0].sha256 == "1" * 64
+
+    assert export.command == (
+        "reason8 army export-general $DATA_DIR/runs/v5 --packed=<packed> "
+        "--out=<army_general_v5> --retreat-from=army_general_v4"
+    )
+    assert export.commit == provenance.code_version()["commit"]
+    assert export.inputs == (
+        model,
+        provenance.describe_file(packed / "pack.json"),
+        provenance.describe_file(retreat_dir / "manifest.json"),
+    )
+    hashes = {file.name: file.sha256 for file in export.outputs}
+    hashes["vectors.json"] = summary["files"]["vectors.json"]
+    assert hashes == summary["files"]
+    assert export.summary == (
+        "learned retreat of army_general_v4; "
+        "ping thresholds need_help 0.5, enemy_weak 0.65, enemy_coming 0.9"
+    )
+    assert "provenance" not in (out / "manifest.json").read_text()
 
 
 def test_export_general_fails_fast_on_invalid_retreat_without_running_export(tmp_path, monkeypatch):

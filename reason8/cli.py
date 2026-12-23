@@ -552,6 +552,8 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = make_parser().parse_args(argv)
+    # for the commands that record how their output was made
+    args.argv = ["reason8", *(sys.argv[1:] if argv is None else argv)]
     try:
         return args.run(args)
     except LayoutError as error:
