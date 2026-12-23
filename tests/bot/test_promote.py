@@ -15,8 +15,9 @@ import torch
 from moto import mock_aws
 
 from reason8 import cli
-from reason8.bot import promote, shipped_models
+from reason8.bot import promote, provenance, shipped_models
 from reason8.bot.build import ARMY_GENERAL_FORMAT, army_general_files
+from reason8.bot.provenance import Artifact, Provenance, Stage
 
 BUCKET_NAME = "reason8-promote-test"
 REGION = "eu-central-1"
@@ -169,6 +170,33 @@ def _make_army_general_dir(
         json.dumps(manifest, indent=1) + "\n", encoding="utf-8"
     )
     return directory
+
+
+def _write_provenance(model: Path, *, command: str = "reason8 policy export v5.pt") -> Provenance:
+    """The record that an export leaves next to `model`."""
+    described = model / "manifest.json" if model.is_dir() else model
+    export = Stage(stage="export", command=command, outputs=(provenance.describe_file(described),))
+    record = Provenance(stages=(export,))
+    provenance.companion(model).write_bytes(record.to_bytes())
+    return record
+
+
+def _write_benchmark(path: Path, **sha256: str) -> Path:
+    """A report of `eval scoreboard --json`, as far as promotion reads it."""
+    candidate = {
+        "sha256": {"engine": "e" * 64, **sha256},
+        "opponent": "BARbLimited",
+        "seeds": [105, 106],
+        "checks": {"games": 48, "passed": 47, "failed": ["/home/alice/eval/raw/03"]},
+        "results": {"Overall": {"wins": 33, "losses": 0, "draws": 15, "wilson95": [0.547, 0.801]}},
+    }
+    report = {
+        "command": "reason8 eval scoreboard $DATA_DIR/eval/v5 --json",
+        "code": {"commit": "c" * 40, "dirty": False},
+        "candidate": candidate,
+    }
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
 
 
 def test_shipped_models_write_and_round_trip(tmp_path):
@@ -398,6 +426,151 @@ def test_promote_uses_a_checkpoint_only_for_a_policy(tmp_path, monkeypatch):
     assert [path.name for path in installed.iterdir()] == ["army_v7.r8army"]
 
 
+def test_promote_installs_the_record_with_the_benchmark_at_its_end(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "runs" / "candidate.r8onnx")
+    exported = _write_provenance(policy)
+    report = _write_benchmark(tmp_path / "scores.json", policy=_sha256(policy.read_bytes()))
+    command = ["bot", "promote", "--policy", str(policy), "--name=v5", f"--benchmark={report}"]
+
+    assert cli.main([*command, "--dry-run"]) == 0
+    planned = capsys.readouterr().out
+    assert "Provenance: 2 stages (would be copied)" in planned
+    assert "  export: reason8 policy export v5.pt" in planned
+    assert "  benchmark: reason8 eval scoreboard $DATA_DIR/eval/v5 --json" in planned
+    assert not (tmp_path / "data").exists()
+
+    assert cli.main(command) == 0
+    installed = tmp_path / "data" / "models" / "v5.provenance.json"
+    assert f"v5.provenance.json: {_sha256(installed.read_bytes())}" in capsys.readouterr().out
+    export, benchmark = provenance.load(installed).stages
+    assert (export,) == exported.stages
+    assert benchmark.commit == "c" * 40
+    assert benchmark.summary == (
+        "33-0-15 (W-L-D) in 48 games against BARbLimited, seeds 105, 106; "
+        "wins 68.8% (95% interval 54.7% to 80.1%); replay checks passed: 47 of 48"
+    )
+    assert benchmark.outputs == (
+        Artifact(name="<scores.json>", sha256=_sha256(report.read_bytes())),
+    )
+
+    # again, as after a failed upload
+    assert (
+        cli.main(
+            [
+                "bot",
+                "promote",
+                "--policy",
+                str(installed.with_name("v5.r8onnx")),
+                "--allow-no-vectors",
+                f"--benchmark={report}",
+            ]
+        )
+        == 0
+    )
+    assert "Provenance: 2 stages (already in place)" in capsys.readouterr().out
+
+
+def test_promote_adds_a_benchmark_to_an_installed_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    general = _make_army_general_dir(tmp_path / "data" / "models" / "v5")
+    network = _sha256((general / "general.onnx").read_bytes())
+    report = _write_benchmark(tmp_path / "scores.json", general=network)
+    result = promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=report)
+    assert (result.action, result.provenance_action) == ("already in place", "copied")
+    installed = provenance.load(general / "provenance.json")
+    assert [stage.stage for stage in installed.stages] == ["benchmark"]
+    assert installed.names(_sha256((general / "manifest.json").read_bytes()))
+
+
+def test_promote_army_general_carries_its_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    general = _make_army_general_dir(tmp_path / "army_general_v5")
+    record = _write_provenance(general, command="reason8 army export-general run")
+    result = promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general)
+    assert provenance.load(result.destination / "provenance.json") == record
+    assert "provenance.json" in result.files
+    # the bot reads only what the manifest lists
+    assert not any("provenance" in name for name in army_general_files(result.destination)[0])
+
+
+def test_promote_takes_a_record_from_another_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "v5.r8onnx")
+    _write_provenance(policy)
+    given = provenance.companion(policy).rename(tmp_path / "made.json")
+    result = promote.promote(kind=promote.POLICY_KIND, source=policy, provenance_file=given)
+    assert provenance.load(result.destination.with_name("v5.provenance.json")).stages
+    with pytest.raises(FileNotFoundError, match="provenance not found"):
+        promote.promote(
+            kind=promote.POLICY_KIND, source=policy, provenance_file=tmp_path / "missing.json"
+        )
+
+
+def test_promote_without_a_record_says_so(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "v5.r8onnx")
+    assert cli.main(["bot", "promote", "--policy", str(policy)]) == 0
+    assert "Provenance: not recorded" in capsys.readouterr().out
+    assert [path.name for path in (tmp_path / "data" / "models").iterdir()] == ["v5.r8onnx"]
+
+
+@pytest.mark.parametrize("leak", ["/home/alice/v5.pt", r"C:\Users\alice\v5.pt", "/srv/alice/v5.pt"])
+def test_promote_refuses_a_record_with_local_paths(tmp_path, monkeypatch, leak):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "v5.r8onnx")
+    _write_provenance(policy)
+    path = provenance.companion(policy)
+    document = json.loads(path.read_text())
+    document["stages"][0]["command"] = f"reason8 policy export {leak}"
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="local filesystem path"):
+        promote.promote(kind=promote.POLICY_KIND, source=policy)
+    path.unlink()
+    report = _write_benchmark(tmp_path / "scores.json", policy=_sha256(policy.read_bytes()))
+    scores = json.loads(report.read_text()) | {"command": f"reason8 eval scoreboard {leak}"}
+    report.write_text(json.dumps(scores))
+    with pytest.raises(ValueError, match="local filesystem path"):
+        promote.promote(kind=promote.POLICY_KIND, source=policy, benchmark=report)
+    assert not (tmp_path / "data").exists()
+
+
+def test_promote_refuses_a_record_or_a_benchmark_of_another_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "v5.r8onnx")
+    report = _write_benchmark(tmp_path / "scores.json", policy="0" * 64)
+    with pytest.raises(ValueError, match="games were played with another policy"):
+        promote.promote(kind=promote.POLICY_KIND, source=policy, benchmark=report)
+    report.write_text('{"baseline": {}}')
+    with pytest.raises(ValueError, match="not a report of `eval scoreboard --json`"):
+        promote.promote(kind=promote.POLICY_KIND, source=policy, benchmark=report)
+    _write_provenance(policy)
+    _make_policy_file(policy, extra_payload=b"exported again")
+    with pytest.raises(ValueError, match="is not of v5.r8onnx"):
+        promote.promote(kind=promote.POLICY_KIND, source=policy)
+    assert not (tmp_path / "data").exists()
+
+
+def test_promote_replaces_another_record_only_with_overwrite(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "v5.r8onnx")
+    _write_provenance(policy)
+    installed = promote.promote(kind=promote.POLICY_KIND, source=policy).destination
+    other = _write_provenance(policy, command="reason8 policy export other.pt")
+    given = provenance.companion(policy)
+    options = {"kind": promote.POLICY_KIND, "source": installed, "allow_no_vectors": True}
+    with pytest.raises(FileExistsError, match="another provenance"):
+        promote.promote(**options, provenance_file=given)
+    promote.promote(**options, provenance_file=given, overwrite=True)
+    assert provenance.load(provenance.companion(installed)) == other
+
+    # the record of a replaced model does not stay with the new one
+    given.unlink()
+    _make_policy_file(policy, extra_payload=b"trained again")
+    promote.promote(kind=promote.POLICY_KIND, source=policy, overwrite=True)
+    assert not provenance.companion(installed).exists()
+
+
 def test_promote_army_model_valid_installs_and_ships(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     manifest = _write_manifest(tmp_path / "shipped_models.toml")
@@ -605,6 +778,7 @@ def test_promote_sync_dry_run_and_sync_models(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("REASON8_S3_URI", raising=False)
 
     candidate = _make_army_general_dir(tmp_path / "scratch" / "army_general_v5")
+    _write_provenance(candidate)
 
     with mock_aws():
         client = boto3.client("s3", region_name=REGION)
@@ -654,6 +828,7 @@ def test_promote_sync_dry_run_and_sync_models(tmp_path, monkeypatch, capsys):
             "shared/models/army_general_v5/general.onnx",
             "shared/models/army_general_v5/manifest.json",
             "shared/models/army_general_v5/maps.json",
+            "shared/models/army_general_v5/provenance.json",
             "shared/models/army_general_v5/retreat_trees.json",
             "shared/models/army_general_v5/retreat_units.json",
             "shared/models/army_general_v5/unit_classes.json",

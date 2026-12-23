@@ -5,6 +5,7 @@ Usage::
     uv run reason8 bot promote --policy candidate.r8onnx --name neural_policy_v5 --ship
     uv run reason8 bot promote --army-general ./exported_general --name army_general_v5 \\
         --ship --sync-dry-run
+    uv run reason8 bot promote --policy candidate.r8onnx --benchmark scoreboard.json
     uv run reason8 bot promote --army-model ./army_v7.r8army --allow-no-vectors
 
 Checks format headers, manifest SHA-256 digests, test vectors, and local filesystem path
@@ -13,6 +14,9 @@ Refuses to overwrite an existing released name unless ``--overwrite`` is passed.
 
 A policy brings along the ``.pt`` checkpoint it was exported from, which ``policy gate``
 compares the next candidate with: the one next to it, or the one of ``--checkpoint``.
+
+The record of how the candidate was made (`reason8.bot.provenance`) goes along too, with the
+result of ``--benchmark`` at its end. A release publishes it.
 """
 
 from __future__ import annotations
@@ -33,8 +37,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from reason8.bot import shipped_models
+from reason8.bot import provenance, shipped_models
 from reason8.bot.local_paths import check_no_local_paths
+from reason8.bot.provenance import Artifact, Provenance, Stage
 from reason8.paths import data_dir
 
 ARMY_GENERAL_FORMAT = "reason8.army-general/3"
@@ -77,6 +82,13 @@ class CandidateCheck:
     vectors: Path | None
     checkpoint: Path | None = None
 
+    @property
+    def identity(self) -> Artifact:
+        """The file whose hash tells this model from any other: an army general's manifest
+        lists the hashes of its files."""
+        name = ARMY_GENERAL_MANIFEST if self.kind == ARMY_GENERAL_KIND else self.source.name
+        return Artifact(name=name, sha256=self.files[name][1])
+
 
 @dataclass(frozen=True, kw_only=True)
 class PromoteResult:
@@ -92,6 +104,8 @@ class PromoteResult:
     vectors: Path | None
     checkpoint: Path | None
     checkpoint_action: str | None
+    provenance: Provenance | None
+    provenance_action: str | None
     dry_run: bool
     shipped: bool
     toml_diff: str
@@ -130,6 +144,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="trained .pt file that --policy was exported from, installed next to it for "
         "`policy gate` (default: the .pt of the same name in the policy's folder)",
+    )
+    parser.add_argument(
+        "--provenance",
+        type=Path,
+        default=None,
+        help="record of the commands that made the candidate, for a release's notes (default: "
+        f"<stem>{provenance.SUFFIX} next to a file, {provenance.FILE_NAME} in an army general)",
+    )
+    parser.add_argument(
+        "--benchmark",
+        type=Path,
+        default=None,
+        help="saved report of `eval scoreboard --json` on the candidate's games, added to its "
+        "provenance",
     )
     parser.add_argument(
         "--overwrite",
@@ -175,6 +203,8 @@ def run(args: argparse.Namespace) -> int:
             name=args.name,
             vectors=args.vectors,
             checkpoint=args.checkpoint,
+            provenance_file=args.provenance,
+            benchmark=args.benchmark,
             allow_no_vectors=args.allow_no_vectors,
             overwrite=args.overwrite,
             ship=args.ship,
@@ -195,6 +225,8 @@ def promote(
     name: str | None = None,
     vectors: Path | None = None,
     checkpoint: Path | None = None,
+    provenance_file: Path | None = None,
+    benchmark: Path | None = None,
     allow_no_vectors: bool = False,
     overwrite: bool = False,
     ship: bool = False,
@@ -221,12 +253,24 @@ def promote(
         allow_no_vectors=allow_no_vectors,
     )
 
+    record = _find_provenance(checked, destination, given=provenance_file)
+    if benchmark is not None:
+        record = (record or Provenance()).with_stage(_benchmark_stage(benchmark, checked))
+    # before anything is written: a record with a local path stops the promotion
+    record_data = record.to_bytes() if record is not None else None
+
     action = _choose_action(checked.source, destination, overwrite=overwrite)
     installed_files = (
         checked.files
         if kind == ARMY_GENERAL_KIND
         else {destination.name: next(iter(checked.files.values()))}
     )
+    record_destination = provenance.companion(destination)
+    record_action = None
+    if record is not None:
+        record_action = _choose_provenance_action(record, record_destination, overwrite=overwrite)
+        installed_files[record_destination.name] = (len(record_data), _sha256(record_data))
+
     checkpoint_action = None
     if checked.checkpoint is not None:
         checkpoint_destination = destination.with_suffix(CHECKPOINT_SUFFIX)
@@ -243,8 +287,13 @@ def promote(
         if checkpoint_action != ALREADY_IN_PLACE and not dry_run:
             checkpoint_destination.parent.mkdir(parents=True, exist_ok=True)
             _install_file(checked.checkpoint, checkpoint_destination, overwrite=overwrite)
-    if action != ALREADY_IN_PLACE and not dry_run:
-        _install_candidate(checked, destination, overwrite=overwrite)
+    if not dry_run:
+        if kind != ARMY_GENERAL_KIND:
+            _install_provenance(record_data, record_destination)
+        if action != ALREADY_IN_PLACE:
+            _install_candidate(checked, destination, record_data, overwrite=overwrite)
+        elif kind == ARMY_GENERAL_KIND:
+            _install_provenance(record_data, record_destination)
 
     toml_diff = ""
     if ship:
@@ -271,6 +320,8 @@ def promote(
         vectors=checked.vectors,
         checkpoint=checked.checkpoint,
         checkpoint_action=checkpoint_action,
+        provenance=record,
+        provenance_action=record_action,
         dry_run=dry_run,
         shipped=ship,
         toml_diff=toml_diff,
@@ -328,6 +379,15 @@ def format_result(result: PromoteResult) -> str:
             f"Checkpoint: no {CHECKPOINT_SUFFIX} file next to {result.source}; `policy gate` "
             "needs it to compare the next candidate with this policy (add it with --checkpoint)"
         )
+    if result.provenance is not None:
+        action = actions.get(result.provenance_action, result.provenance_action)
+        lines.append(f"Provenance: {len(result.provenance.stages)} stages ({action})")
+        lines += [
+            f"  {stage.stage}: {stage.command or 'command not recorded'}"
+            for stage in result.provenance.stages
+        ]
+    else:
+        lines.append("Provenance: not recorded")
     if result.shipped:
         if result.toml_diff:
             verb = "Would update" if result.dry_run else "Updated"
@@ -383,6 +443,67 @@ def _find_checkpoint(kind: str, source: Path, destination: Path) -> Path | None:
         return None
     candidates = (path.with_suffix(CHECKPOINT_SUFFIX) for path in (source, destination))
     return next((path for path in candidates if path.is_file()), None)
+
+
+def _find_provenance(
+    checked: CandidateCheck, destination: Path, *, given: Path | None
+) -> Provenance | None:
+    """The record given or beside the candidate, else one already installed for this model."""
+    if given is not None and not given.is_file():
+        raise FileNotFoundError(f"provenance not found: {given}")
+    path = given or provenance.companion(checked.source)
+    if path.is_file():
+        record = provenance.load(path)
+        if not record.names(checked.identity.sha256):
+            raise ValueError(
+                f"{path}: is not of {checked.source.name}, whose {checked.identity.name} has "
+                f"SHA-256 {checked.identity.sha256}"
+            )
+        return record
+    installed = provenance.companion(destination)
+    if installed.is_file():
+        record = provenance.load(installed)
+        if record.names(checked.identity.sha256):
+            return record
+    return None
+
+
+def _benchmark_stage(report: Path, checked: CandidateCheck) -> Stage:
+    """What `eval scoreboard --json` says about the games of this very model."""
+    try:
+        document = json.loads(report.read_bytes())
+        scores = document["candidate"]
+        hashes = scores["sha256"]
+        overall = scores["results"]["Overall"]
+        low, high = overall["wilson95"]
+        checks = scores["checks"]
+        seeds = ", ".join(map(str, scores["seeds"]))
+        opponent = scores["opponent"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{report}: not a report of `eval scoreboard --json`") from error
+    if not {digest for _, digest in checked.files.values()} & set(hashes.values()):
+        raise ValueError(f"{report}: its games were played with another {checked.kind}")
+    # by role, not by file name: the same games can be added again to the renamed policy
+    played = [Artifact(name=role, sha256=digest) for role, digest in hashes.items()]
+    if checked.identity.sha256 not in hashes.values():
+        played.append(checked.identity)
+    games = checks["games"]
+    code = document.get("code") or {}
+    return Stage(
+        stage="benchmark",
+        # a report saved by an earlier version has neither
+        command=document.get("command"),
+        commit=code.get("commit"),
+        dirty=bool(code.get("dirty")),
+        inputs=tuple(played),
+        outputs=(provenance.describe_file(report),),
+        summary=(
+            f"{overall['wins']}-{overall['losses']}-{overall['draws']} (W-L-D) in {games} games "
+            f"against {opponent}, seeds {seeds}; wins {overall['wins'] / games:.1%} "
+            f"(95% interval {low:.1%} to {high:.1%}); "
+            f"replay checks passed: {checks['passed']} of {games}"
+        ),
+    )
 
 
 def _validate_policy(
@@ -711,10 +832,40 @@ def _choose_checkpoint_action(source: Path, destination: Path, *, overwrite: boo
     return _choose_action(source, destination, overwrite=overwrite)
 
 
-def _install_candidate(checked: CandidateCheck, destination: Path, *, overwrite: bool) -> None:
+def _choose_provenance_action(record: Provenance, destination: Path, *, overwrite: bool) -> str:
+    if not destination.is_file():
+        return COPIED
+    if destination.read_bytes() == record.to_bytes():
+        return ALREADY_IN_PLACE
+    if not overwrite and not record.continues(provenance.load(destination)):
+        raise FileExistsError(
+            f"another provenance exists at {destination} (pass --overwrite to replace it)"
+        )
+    return OVERWRITTEN
+
+
+def _install_provenance(content: bytes | None, destination: Path) -> None:
+    """Put the record next to the model, or remove the one of the model replaced."""
+    if content is None:
+        destination.unlink(missing_ok=True)
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=f".{destination.name}.tmp-", dir=destination.parent
+    ) as staging:
+        written = Path(staging) / destination.name
+        written.write_bytes(content)
+        os.replace(written, destination)
+
+
+def _install_candidate(
+    checked: CandidateCheck, destination: Path, record: bytes | None, *, overwrite: bool
+) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if checked.kind == ARMY_GENERAL_KIND:
-        _install_directory(checked.source, destination, list(checked.files), overwrite=overwrite)
+        _install_directory(
+            checked.source, destination, list(checked.files), record, overwrite=overwrite
+        )
     else:
         _install_file(checked.source, destination, overwrite=overwrite)
 
@@ -746,12 +897,19 @@ def _install_file(source: Path, destination: Path, *, overwrite: bool) -> None:
 
 
 def _install_directory(
-    source: Path, destination: Path, filenames: list[str], *, overwrite: bool
+    source: Path,
+    destination: Path,
+    filenames: list[str],
+    record: bytes | None,
+    *,
+    overwrite: bool,
 ) -> None:
     staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}.tmp-", dir=destination.parent))
     try:
         for name in filenames:
             shutil.copyfile(source / name, staging / name)
+        if record is not None:
+            (staging / provenance.FILE_NAME).write_bytes(record)
         if not destination.exists():
             staging.rename(destination)
             return
