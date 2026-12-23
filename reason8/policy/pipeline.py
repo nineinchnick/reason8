@@ -10,6 +10,9 @@ hours, and a missing baseline or policy table would otherwise show only after it
 folder keeps ``retrain.json``: the commands, what they read and how they ended. A resumed run
 skips the steps that ended well with the same command and the same files to read. A training
 that stopped goes on from its checkpoint.
+
+The exported file gets a record of these steps without this machine's paths next to it
+(`reason8.bot.provenance`), which a release that ships the policy publishes.
 """
 
 from __future__ import annotations
@@ -24,19 +27,19 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 lazy import torch
 
+from reason8.bot import provenance
 from reason8.context import inputs_and_answers, sample_lock
 from reason8.context import policy as policy_table
 from reason8.context import table as decision_table
 from reason8.context.rebuild_cache import MARKER, fingerprint, staged, write_record
 from reason8.openings import clean
-from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
 from reason8.policy import gate, outcomes, samples
 from reason8.workflow import readers
@@ -47,6 +50,7 @@ FORMAT = "reason8.policy-retrain/1"
 MANIFEST = "retrain.json"
 DECISIONS = 64
 SAMPLES, TRAIN, EXPORT, VECTORS, GATE = "samples", "train", "export", "vectors", "gate"
+ORDER = (SAMPLES, TRAIN, EXPORT, VECTORS, GATE)
 
 #: The shipped policy's network and trainings, those of `reason8.workflow.builder_products`.
 NETWORK = (
@@ -401,6 +405,7 @@ def prechecks(
         checks.append(Check("training", None, gpu))
         if plan.init_from is not None:
             checks += files_present(TRAIN, [plan.init_from, *_objective_files(plan)])
+            checks += _unreadable_record(plan.init_from)
     if names & {EXPORT, VECTORS}:
         # the exported file names the state format, which only the policy table tells
         needed = [plan.inputs or inputs_and_answers.default_path()]
@@ -536,6 +541,16 @@ def _table_of_samples(plan: Plan, *, building: bool) -> str | None:
     return json.loads((plan.samples / "manifest.json").read_text()).get("policy_table")
 
 
+def _unreadable_record(checkpoint: Path) -> list[Check]:
+    path = checkpoint.with_suffix(provenance.SUFFIX)
+    if path.is_file():
+        try:
+            provenance.load(path)
+        except ValueError as error:
+            return [Check("provenance", f"{error}. Correct or remove it")]
+    return []
+
+
 def _references(plan: Plan, *, building: bool) -> list[Check]:
     paths = [path for path in (plan.baseline, plan.anchor) if path is not None]
     if missing := files_present(GATE, paths):
@@ -560,7 +575,7 @@ def s3_access() -> Check:
     return Check("S3", None, "the login works")
 
 
-# --- running, and what a resumed run finds
+# --- running
 
 
 def _execute(
@@ -585,9 +600,12 @@ def _execute(
             "command": list(step.command),
             "reads": fingerprint(step.reads, contents=True),
             "writes": [str(path) for path in step.writes],
-            "code": _code_version(),
+            "code": provenance.code_version(),
+            "inputs": _described(step.reads),
             "started_at": _now(),
         }
+        if step.name == TRAIN:
+            entry["samples"] = _samples_facts(plan.samples)
         manifest["steps"][step.name] = entry
         manifest.pop("gate", None)
         _write_manifest(plan, manifest)
@@ -613,7 +631,10 @@ def _execute(
         entry |= {"exit_code": code, "seconds": round(time.monotonic() - started, 1)}
         if step.name == GATE and step.writes[0].is_file():
             manifest["gate"] = _verdict(step.writes[0])
+        if entry["status"] == "done":
+            entry["outputs"] = _described(_outputs(plan, step))
         _write_manifest(plan, manifest)
+        _write_provenance(plan, manifest, last=step.name)
         if code or problem:
             log(f"{step.name} failed: {problem or f'exit code {code}'}. See {plan.out / MANIFEST}")
             return code or 1
@@ -666,6 +687,108 @@ def _verdict(path: Path) -> dict[str, Any]:
         "passed": document["passed"],
         "failed": [f"{check['measure']} {check['window']} {check['faction']}" for check in failed],
     }
+
+
+# --- the record for a release
+
+
+def _write_provenance(plan: Plan, manifest: dict[str, Any], *, last: str) -> None:
+    """Record next to the exported policy how it was made, up to the step `last`: an entry of a
+    later step is of an earlier export."""
+    entries = {
+        name: entry
+        for name in ORDER[: ORDER.index(last) + 1]
+        if (entry := _entry(manifest, name)) is not None
+    }
+    if EXPORT not in entries or entries[EXPORT]["status"] != "done":
+        return
+    stages = [*_parent_stages(plan, entries[TRAIN]), _samples_stage(plan, entries)]
+    for name in (TRAIN, EXPORT, VECTORS):
+        if name in entries and entries[name]["status"] == "done":
+            stages.append(_stage(name, entries[name]))
+    if GATE in entries and "gate" in manifest:
+        verdict = manifest["gate"]
+        summary = "passed" if verdict["passed"] else f"failed: {', '.join(verdict['failed'])}"
+        stages.append(_stage(GATE, entries[GATE], summary=summary))
+    record = provenance.Provenance(stages=tuple(stages)).to_bytes()
+    path = provenance.companion(plan.model.with_suffix(".r8onnx"))
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(record)
+    temporary.replace(path)
+
+
+def _stage(name: str, entry: dict[str, Any], *, summary: str | None = None) -> provenance.Stage:
+    # a run begun before the files were recorded has none
+    inputs, outputs = (
+        tuple(provenance.Artifact(**file) for file in entry.get(side, ()))
+        for side in ("inputs", "outputs")
+    )
+    return provenance.Stage(
+        stage=name,
+        command=provenance.sanitize_command(["reason8", *entry["command"]]),
+        commit=entry["code"]["commit"],
+        # unknown in the record of a run begun by earlier code
+        dirty=bool(entry["code"]["dirty"]),
+        inputs=inputs,
+        outputs=outputs,
+        summary=summary,
+    )
+
+
+def _samples_stage(plan: Plan, entries: dict[str, Any]) -> provenance.Stage:
+    """The samples trained on, built by this run or before it. The commit of samples built
+    before is left out: in a queued job their manifest names another one."""
+    facts = entries[TRAIN].get("samples") or _samples_facts(plan.samples)
+    summary = f"{facts['name']}: format {facts['format']}, built at {facts['built_at']}"
+    if SAMPLES in entries:
+        return _stage(SAMPLES, entries[SAMPLES], summary=summary)
+    manifest = provenance.Artifact(name=facts["manifest"], sha256=facts["sha256"])
+    return provenance.Stage(stage=SAMPLES, outputs=(manifest,), summary=summary)
+
+
+def _parent_stages(plan: Plan, training: dict[str, Any]) -> list[provenance.Stage]:
+    """How the checkpoint that a fine-tuning started from was trained, when the record next to
+    it is of that very file."""
+    if plan.init_from is None:
+        return []
+    path = plan.init_from.with_suffix(provenance.SUFFIX)
+    parent = provenance.public_path(str(plan.init_from))
+    known = {file["name"]: file["sha256"] for file in training.get("inputs", ())}
+    if not path.is_file() or parent not in known:
+        return []
+    stages = provenance.load(path).stages
+    trained = [
+        index
+        for index, stage in enumerate(stages)
+        if stage.stage == TRAIN and any(file.sha256 == known[parent] for file in stage.outputs)
+    ]
+    return list(stages[: trained[0] + 1]) if trained else []
+
+
+def _outputs(plan: Plan, step: Step) -> tuple[Path, ...]:
+    # `policy vectors` exports the policy again
+    exported = (plan.model.with_suffix(".r8onnx"),) if step.name == VECTORS else ()
+    return (*exported, *step.writes)
+
+
+def _described(paths: Sequence[Path]) -> list[dict[str, Any]]:
+    return [asdict(provenance.describe_file(path)) for path in paths]
+
+
+def _samples_facts(directory: Path) -> dict[str, Any]:
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    described = provenance.describe_file(path)
+    return {
+        "name": directory.name,
+        "manifest": described.name,
+        "sha256": described.sha256,
+        "format": manifest.get("format"),
+        "built_at": manifest.get("built_at"),
+    }
+
+
+# --- what a resumed run finds
 
 
 def _waiting(steps: Sequence[Step], record: dict[str, Any] | None) -> list[Step]:

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from reason8 import cli
+from reason8.bot import provenance
 from reason8.context import inputs_and_answers, rebuild, rebuild_cache
 from reason8.context import policy as policy_table
 from reason8.context import table as decision_table
@@ -23,8 +24,11 @@ STEPS = ["samples", "train", "export", "vectors", "gate"]
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
+    return write_data(tmp_path / "data", monkeypatch)
+
+
+def write_data(root, monkeypatch):
     """A data directory with finished samples and all that a run reads besides them."""
-    root = tmp_path / "data"
     monkeypatch.setenv("REASON8_DATA_DIR", str(root))
     monkeypatch.setattr(gate, "check_models", lambda paths, directory: None)
     for directory in (decision_table.dataset_dir(), policy_table.dataset_dir()):
@@ -185,6 +189,92 @@ def test_a_step_that_leaves_no_file_stops_the_run(data):
     assert pipeline.retrain(plan(data), runner=nothing, log=said.append) == 1
     assert "train failed: it left no" in said[-1]
     assert list(manifest(data)["steps"]) == ["train"]
+
+
+# --- the record for a release
+
+
+def record(data, name="candidate", folder="run"):
+    return provenance.load(data / folder / f"{name}.provenance.json")
+
+
+def names(record):
+    return [stage.stage for stage in record.stages]
+
+
+def test_the_record_has_every_step_without_this_machines_paths(data):
+    outside = touch(data.parent / "elsewhere" / "samples-link").parent
+    assert retrain(data, "--rebuild-samples", f"--anchor={outside / 'samples-link'}")[0] == 0
+    found = record(data)
+    assert names(found) == STEPS
+    prepare, train, export, vectors, gated = found.stages
+    assert prepare.command.startswith("reason8 policy prepare --table=$DATA_DIR/datasets/")
+    assert "--out=$DATA_DIR/run --name=candidate" in train.command
+    assert export.command.startswith("reason8 policy export $DATA_DIR/run/candidate.pt")
+    assert "--anchor=<samples-link>" in gated.command
+    assert gated.summary == "passed"
+    assert str(data.parent) not in (data / "run" / "candidate.provenance.json").read_text()
+    bundle = provenance.describe_file(data / "run" / "candidate.r8onnx")
+    assert bundle.name == "$DATA_DIR/run/candidate.r8onnx"
+    assert bundle in export.outputs
+    assert bundle in vectors.outputs
+    commit = provenance.code_version()["commit"]
+    assert {stage.commit for stage in found.stages} == {commit}
+
+
+def test_the_record_tells_which_samples_were_reused(data):
+    retrain(data)
+    prepare = record(data).stages[0]
+    assert (prepare.stage, prepare.command, prepare.commit) == ("samples", None, None)
+    assert prepare.summary == (
+        f"{samples.cache_dir().name}: format {samples.FORMAT}, built at {BUILT_AT}"
+    )
+    manifest = provenance.describe_file(samples.cache_dir() / "manifest.json")
+    assert prepare.outputs == (manifest,)
+    assert manifest in record(data).stages[1].inputs
+
+
+def test_the_record_grows_with_the_steps_and_keeps_a_failed_verdict(data):
+    retrain(data, steps=Steps(export=3))
+    assert not (data / "run" / "candidate.provenance.json").exists()
+    retrain(data, steps=Steps(vectors=3), resume=True)
+    assert names(record(data)) == ["samples", "train", "export"]
+    retrain(data, steps=Steps(gate=1), resume=True)
+    assert names(record(data)) == STEPS
+    assert record(data).stages[-1].summary == "failed: wind 0-10m all"
+
+
+def test_a_new_export_drops_the_steps_done_with_the_earlier_one(data):
+    retrain(data)
+    touch(data / "run" / "candidate.pt", "trained further")
+    retrain(data, steps=Steps(vectors=3), resume=True)
+    assert names(record(data)) == ["samples", "train", "export"]
+
+
+def test_the_record_of_a_fine_tuning_begins_with_its_parents_training(data):
+    retrain(data)
+    parent = data / "run" / "candidate.pt"
+    options = [f"--out={data / 'tuned'}", f"--init-from={parent}"]
+    assert retrain(data, *options)[0] == 0
+    tuned = record(data, folder="tuned")
+    assert names(tuned) == ["samples", "train", *STEPS]
+    assert tuned.stages[:2] == record(data).stages[:2]
+    assert provenance.describe_file(parent) in tuned.stages[3].inputs
+    assert "--init-from=$DATA_DIR/run/candidate.pt" in tuned.stages[3].command
+
+    # the record next to the parent is of another file
+    touch(parent, "another training")
+    options[0] = f"--out={data / 'other'}"
+    assert retrain(data, *options)[0] == 0
+    assert names(record(data, folder="other")) == STEPS
+
+
+def test_a_parents_unreadable_record_stops_the_run_before_the_training(data):
+    parent = touch(data / "first.pt")
+    write_json(data / "first.provenance.json", {"format": "another"})
+    code, ran, said = retrain(data, f"--init-from={parent}")
+    assert (code, ran) == (2, [])
+    assert "FAIL provenance" in said
 
 
 # --- a dry run
