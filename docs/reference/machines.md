@@ -1,10 +1,20 @@
 # Using the two hosts and compute well
 
-Reason8 is developed on two local machines with high-core CPUs and modern
-GPUs: the main host (56 GB RAM available in WSL, RTX 4090 with 24 GB VRAM) and
-the second host (32 GB RAM, RTX 5080 with 16 GB VRAM). Used well, those two
-machines replace most cloud spot runs and cut experiment turnaround from hours
-to minutes.
+Where a job runs, what it may use and how to find out cheaply that an idea
+does not work. Two local machines do nearly all the work. A MacBook helps when
+it is at home, and cloud instances are for bulk work only.
+
+| host    | in the queue | memory        | GPU             | used for                     |
+| ------- | ------------ | ------------- | --------------- | ---------------------------- |
+| Fractal | `fractal`    | 56 GB in WSL  | RTX 4090, 24 GB | everything; the main host    |
+| Ryzen   | `ryzen`      | 32 GB         | RTX 5080, 16 GB | second trainings, some games |
+| MacBook | `orb`        | 94 GB in a VM | none            | games and re-simulations     |
+
+- Before starting something heavy, check the
+  [budgets](#resource-budgets-per-workload).
+- To run something for hours, use [the job queue](#the-job-queue).
+- To test a change to the bot, start with
+  [the cheapest check](#the-four-tier-fast-fail-evaluation-funnel).
 
 ## Resource budgets per workload
 
@@ -175,26 +185,34 @@ beginning, possibly on another host. So every job must:
 
 When a job reads training samples, pass `--reads DIR` with the absolute path
 of every sample folder it can read, including defaults. If the paths differ
-across eligible hosts, list them all. For example, a job that reads the same
-samples under different paths on two hosts declares
-`--reads /srv/data/cache/custom --reads /mnt/data/cache/custom`. For jobs that
-read no samples, pass `--no-samples`. The workflow supplies these declarations
-for its own jobs.
+across eligible hosts, list them all. For a job that reads no samples, pass
+`--no-samples`. The workflow supplies these declarations for its own jobs. For
+example, a job that reads the same samples under different paths on two hosts
+declares:
+
+```sh
+--reads /srv/data/cache/custom --reads /mnt/data/cache/custom
+```
 
 Before submitting jobs with these declarations, restart a dispatcher running
 an older version. Older dispatchers discard the new fields. If a local job has
 no declaration or lists a relative path, the workflow cannot safely replace
 samples until the job ends or you cancel and resubmit it.
 
-A job gets `REASON8_JOB_DIR`, a folder of its own on its host that is kept
-between attempts on that host (for checkpoints), and `REASON8_JOB_ID` and
-`REASON8_JOB_ATTEMPT`. `--result PATH` (in that folder, or absolute) is copied
-to `data/jobs/results/<job id>/` on Fractal with `rsync` when it succeeds.
-With `--commit REF` the job runs in that commit's tree, unpacked on the host
-from a `git archive`, with the host's virtual environment; without it, in the
-host's checkout. A training that resumes from a checkpoint in
-`REASON8_JOB_DIR` names its host (`--host`), since another host does not have
-the checkpoint.
+A job finds these variables in its environment:
+
+- `REASON8_JOB_DIR`: a folder of its own on its host, kept between attempts on
+  that host, for checkpoints. Another host does not have them, so a training
+  that resumes from a checkpoint names its host with `--host`.
+- `REASON8_JOB_ID` and `REASON8_JOB_ATTEMPT`.
+
+Two options say which code it runs and what it leaves:
+
+- `--commit REF` runs the job in that commit's tree, unpacked on the host from
+  a `git archive`, with the host's virtual environment. Without it, the job
+  runs in the host's checkout.
+- `--result PATH` (in the job's folder, or absolute) is copied to
+  `data/jobs/results/<job id>/` on Fractal with `rsync` when the job succeeds.
 
 ### Bringing outputs back to Fractal
 
@@ -207,17 +225,22 @@ uv run reason8 jobs add --no-samples ... --result out \
     --collect state-v8 state-v8 --collect-files out/collect.txt '...'
 ```
 
-`--collect SOURCE TARGET` (repeat for more) names a file or folder on the
-host, relative to its data folder (`data_directory` in `hosts.toml`, or its
-`REASON8_DATA_DIR`) or absolute, and a folder under Fractal's data folder; a
-folder's files keep their paths below it. `--collect-files LIST` brings only
-the paths LIST names, relative to SOURCE, one a line: the job writes LIST into
-a `--result` folder, so only its own games come back from a host folder that
-holds others too. Without a list the whole folder comes, so give one whenever
-other jobs still write into that folder: a file still being written would be
-copied as it is then, and found to differ afterwards. `--collect-remove`
-removes the host's copies once Fractal's are verified; by default they stay. A
-job that ran on Fractal with its outputs already in place needs no copy; one
+`--collect SOURCE TARGET` (repeat for more)
+: SOURCE is a file or folder on the host, absolute or relative to its data
+  folder (`data_directory` in `hosts.toml`, or its `REASON8_DATA_DIR`). TARGET
+  is a folder under Fractal's data folder. A folder's files keep their paths
+  below it.
+
+`--collect-files LIST`
+: Bring only the paths LIST names, relative to SOURCE, one a line. The job
+  writes LIST into a `--result` folder. Give a list whenever other jobs still
+  write into SOURCE. Without one the whole folder comes, and a file still
+  being written would be copied as it is then and found to differ afterwards.
+
+`--collect-remove`
+: Remove the host's copies once Fractal's are verified. By default they stay.
+
+A job that ran on Fractal with its outputs already in place needs no copy. One
 that wrote them elsewhere on Fractal is copied the same way.
 
 The job is `done` as soon as it ends well, so its slot is free while its
@@ -242,16 +265,17 @@ dispatcher, with `rsync` over the host's SSH command:
 - `collect_mb_per_second` in a host's settings limits the copy's bandwidth;
   none is set on the LAN.
 
-A **pause** frees the host at once, copies included: the running copy stops
+A **pause** frees the host at once, copies included. The running copy stops
 within a second, the part of the file copied so far is kept in
-`data/jobs/collect/`, and the copy continues from there after `resume`. A
-dispatcher that stops or dies mid-copy leaves the same, and the next one goes
-on. A host that does not answer (the MacBook left) keeps its jobs' collections
-waiting until it answers; a copy that fails otherwise is tried again ten
-minutes later. Neither marks the job failed. `jobs status` lists, per host,
-the jobs whose outputs wait, their size once the host has listed them, the
-copy that runs, and why nothing is copied (paused, unreachable, disk low),
-with the failures and conflicts.
+`data/jobs/collect/`, and the copy continues from there after `resume`. The
+same holds when the dispatcher stops or dies during a copy.
+
+When a host does not answer (the MacBook left), its jobs' collections wait
+until it does. A copy that fails otherwise is tried again ten minutes later.
+Neither marks the job failed. Per host, `jobs status` lists the jobs whose
+outputs wait, their size once the host has listed them, the copy that runs,
+the failures and conflicts, and why nothing is copied (paused, unreachable,
+disk low).
 
 ```sh
 uv run reason8 jobs collect           # everything that waits, now, in the foreground
@@ -313,14 +337,16 @@ repeated; any host when left out). The dispatcher starts the first queued job
 Work started outside the queue counts through the free memory and the engines,
 so agents can keep starting jobs by hand while the queue takes over.
 
-A host's disks have floors too, in `hosts.toml`: `disk_floor_gb` maps a path
-to the free GB under which no job starts on the host, and `disk_stop_gb` to a
-lower floor under which its running jobs are stopped and queued again. Above
-the stop floor running jobs are left alone. On Fractal both `/` and `/mnt/c`
-are watched: WSL crashes when the Windows drive that holds its disk file fills
-up, since the file cannot grow. A path that cannot be checked holds the host
-as well. `jobs status` shows each host's free disk space and, under the hosts,
-why a resumed host starts nothing:
+A host's disks have floors too, in `hosts.toml`. Under a path's
+`disk_floor_gb` of free space no job starts on the host. Under its lower
+`disk_stop_gb` the running jobs are stopped and queued again. Between the two,
+running jobs are left alone. A path that cannot be checked holds the host as
+well.
+
+On Fractal both `/` and `/mnt/c` are watched: WSL crashes when the Windows
+drive that holds its disk file fills up, since the file cannot grow.
+`jobs status` shows each host's free disk space and, under the hosts, why a
+resumed host starts nothing:
 `fractal starts nothing: disk low: /mnt/c 23 GB < 25 GB`.
 
 ### Moving queued jobs
@@ -379,13 +405,14 @@ A host starts the highest priority that fits first, and the oldest first
 within a priority. Bulk re-simulation is `filler`: work that soaks up idle
 hosts and gives way to anything else.
 
-A full host would still make a higher job wait for hours behind running filler
-jobs, so a job above `filler` that does not fit after a minute in the queue
-(time for a host with room to take it) has running `filler` jobs on a host
-stopped and queued again when that makes room for it. The newest go first, as
-few as are needed, and none when stopping all of them would not make room.
-They start again later from the beginning, as after a pause, which the
-contract below already asks every job to survive. Jobs of the other priorities
+On a full host a higher job would wait for hours behind running filler jobs.
+So when a job above `filler` still does not fit after a minute in the queue,
+the dispatcher stops running `filler` jobs on a host and queues them again, if
+that makes room. The newest go first, as few as are needed, and none when
+stopping all of them would not make room.
+
+The stopped jobs start again later from the beginning, as after a pause, which
+[every job has to survive](#what-a-job-must-be). Jobs of the other priorities
 are never stopped for another job. Stopping a filler job never makes room on
 the GPU, since what GPU memory it frees is not known.
 
@@ -498,30 +525,33 @@ attempt's saved reports before using `jobs set-collect`. Declare
 Before training, refresh the state checks on Fractal with
 `uv run reason8 clean-games --state-only`.
 
-Evaluation games go in as one job per seed, each writing to a fresh folder in
-its job folder: a game killed halfway leaves a folder `eval games` refuses to
-resume, so the job clears it first, and the result comes back to Fractal:
+Full games go in with
+[`eval benchmark --host`](evaluation.md#matched-benchmarks). It queues one job
+per game, and the dispatcher brings each result back to one folder for
+`eval scoreboard`.
+
+An `eval compare` is one job on one host, because it plays the baseline and
+the candidate in the same batch. A stopped job starts again, and
+`eval compare` refuses the folder of a game killed halfway. So the job clears
+its output folders first:
 
 ```sh
-uv run reason8 jobs add --no-samples --name eval-candidate --host fractal --engines 2 \
-    --threads 3 --memory-gb 13 --result eval --each 1 2 3 4 5 6 7 8 9 10 \
-    'rm -rf "$REASON8_JOB_DIR/eval" && reason8 eval games --data-dir data/bar \
-       --game "Beyond All Reason test-32018-ad135b9" \
-       --engine-dir data/bar/engine-variants/reason8 --seeds {item}-{item} \
-       --jobs 2 --out "$REASON8_JOB_DIR/eval"'
+uv run reason8 jobs add --no-samples --name compare-candidate --host fractal \
+    --engines 6 --threads 8 --memory-gb 40 --result without --result with \
+    'cd "$REASON8_JOB_DIR" && rm -rf without with && reason8 eval compare \
+       --data-dir "$REASON8_DATA_DIR/bar" --game "Beyond All Reason test-32018-ad135b9" \
+       --engine-dir-a "$REASON8_DATA_DIR/bar/engine-variants/reason8" \
+       --engine-dir-b "$REASON8_DATA_DIR/bar/engine-variants/candidate" \
+       --jobs 6 --out-a without --out-b with'
 ```
-
-`eval report` reads one folder, so the seeds' folders cannot yet be reported
-together; and `eval compare` must play baseline and candidate in one pool, so
-a comparison stays one job on one host until it can be split.
 
 ## The four-tier fast-fail evaluation funnel
 
-A full 20-game paired comparison (or a multi-map full-game run) takes 1–4
-hours of headless CPU time, and built metal at 20:00 has a minimum detectable
-effect of ×1.38 in 20 games
-([`evaluation.md`](evaluation.md#telling-runs-apart)). Do not pay that cost on
-unscreened ideas. Move every change through cheaper gates first:
+Move every change through the cheap checks first, and stop at the first one it
+fails. A full 20-game paired comparison (or a multi-map full-game run) takes
+1–4 hours of headless CPU time. Even then, 20 games show a difference in built
+metal at 20:00 only when it is as large as ×1.38
+([`evaluation.md`](evaluation.md#telling-runs-apart)).
 
 | tier | check                                                               | wall time | purpose and stop rule                                        |
 | ---- | ------------------------------------------------------------------- | --------- | ------------------------------------------------------------ |
@@ -529,18 +559,19 @@ unscreened ideas. Move every change through cheaper gates first:
 | 1    | `eval scenario all --jobs 6` (30 games) or 8v8 `--minutes 5`        | 4–6 min   | scenarios for army/commander/C++; 5m 8v8 for opening/sea     |
 | 2    | 12-game 10-minute 8v8 screen (`--minutes 10.5`)                     | ~10 min   | kill macro regressions early (>8% behind or >2× overflow)    |
 | 3    | interleaved 20+20 games to 20:30 (`eval compare`)                   | 45–90 min | confirm economy/fight winners with Student's *t*             |
-| 4    | multi-map full-game (`--maps all --full-game --minutes 45`)         | 2–4 hr    | confirm `## By map` economy and `## Win rate` across maps    |
+| 4    | full games on all maps (`eval benchmark`, `eval scoreboard`)        | 2–4 hr    | confirm the win rate and the economy on each map             |
 
 Rules for applying the funnel:
 
 - **Screen training changes on a fast dev slice first** (for example, 600
   training games for 3 epochs) before launching a full-dataset multi-seed
   training.
-- **Match the Tier 1 screen to what changed.** Synthetic mid-game scenarios
-  (`Scenario Loadout`) reset `time_s = 0` and builder order history, so they
-  are best for army, commander, and C++ execution checks; use real short 8v8
-  games (`--minutes 5` for ~4–6 min opening/sea checks, `--minutes 10.5` for
-  \~10 min Tier 2 macro checks) for builder policy macro screening.
+- **Match the Tier 1 screen to what changed.** For the army, the commander and
+  C++ execution, use the scripted scenarios. For what builders build, use
+  short real 8v8 games: `--minutes 5` (4–6 min) for openings and the sea,
+  `--minutes 10.5` (about 10 min) for the Tier 2 check of the economy. A
+  scenario starts its clock at zero and without earlier orders, which misleads
+  the policy.
 - **Play baseline and candidate in the same batch** with `eval compare`
   (interleaved across the same time window and host load), because between-run
   variance across nights is 2–4× larger than within-run variance.
