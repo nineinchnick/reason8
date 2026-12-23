@@ -422,6 +422,16 @@ def test_incomplete_plan_and_mixed_installations_fail_before_scoring(tmp_path):
         score.load_arm(tmp_path)
 
 
+def test_a_damaged_state_file_is_named(tmp_path, capsys):
+    saved_game(tmp_path, 1)
+    state = tmp_path / "1/state.game.parquet"
+    state.write_bytes(state.read_bytes()[:-20])
+    assert cli.main(["eval", "scoreboard", str(tmp_path)]) == 1
+    message = capsys.readouterr().err
+    assert str(tmp_path / "1") in message
+    assert "incomplete state" in message
+
+
 def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkeypatch, capsys):
     candidate = tmp_path / "candidate"
     baseline = tmp_path / "baseline"
