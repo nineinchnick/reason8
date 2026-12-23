@@ -217,7 +217,7 @@ The tests
   under WSL.
 
   The default suite needs no engine headers. To include the governor,
-  empty-wait and enemy-unit tests, run
+  empty-wait, enemy-unit and friendly-frame tests, run
   `TEST_RECOIL_DIR=~/native/recoil ai/native/build.sh ~/native` on Linux. The
   build stages the engine headers and generates the build tag before these
   tests run. They do not start a game.
@@ -398,6 +398,9 @@ Our changes to BARb's own files
   - `InitScript.cpp`: register the live state and the next order;
   - `OrderEvents.patch`: pass structure finishes and player commands from
     `CircuitAI.cpp`, and intercept movement recovery in `UnitTask.cpp`;
+  - `FriendlyFrames.patch`: add the side's new construction frames to the list
+    of friendly units in `AllyTeam.cpp` while the policy decides, and leave
+    them out of the ally strength that `InfluenceMap.cpp` adds up;
   - `Cheating.patch`: honour BARb's AI option `cheating`, which shows the AI
     every unit of the map, only in a folder with the marker
     `reason8/honours_cheating`.
@@ -616,8 +619,8 @@ A job
 : On the nearest target within 1,500 that the builder can reach:
 
   - `repair`: a damaged finished unit of the team or an ally;
-  - `assist`: a unit under construction, or a factory of the team that is the
-    bottleneck (below);
+  - `assist`: a unit under construction, from the moment it is started, or a
+    factory of the team that is the bottleneck (below);
   - `reclaim`: a feature with metal or energy in it (a rock, a wreck or a
     tree);
   - `reclaim_unit`: an own reclaimable structure that the policy sees, never a
@@ -1045,7 +1048,11 @@ around the builder:
 Units
 : The 128 nearest to the builder: the team's own, its allies'
   (`getFriendlyUnits`), and the enemy units in its sight or on its radar
-  (`getEnemyUnits`). An enemy is in sight when the engine tells its health.
+  (`getEnemyUnits`). BAR keeps a new construction frame neutral until shortly
+  after it reaches 5%, and an aircraft until its plant has finished it.
+  `getFriendlyUnits` leaves out neutral units. The library adds the side's
+  frames from `getNeutralUnits`, as the samples have them. An enemy is in
+  sight when the engine tells its health.
 : Each comes with its type (the radar blip's for an enemy on radar only),
   side, place, health, build progress, how long ago its place was seen, and
   whether it is finished, in sight and of a type that moves. A builder of the

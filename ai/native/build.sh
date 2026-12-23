@@ -173,6 +173,8 @@ ort_dir=$work_dir/onnxruntime
 rsync --checksum "$ort_dir/$runtime_library_name" "$work_dir/$runtime_library_name"
 
 barb=recoil/AI/Skirmish/BARb
+barb_commit=$(git -C recoil rev-parse "$commit:AI/Skirmish/BARb")
+verify_commit "$barb" "$barb_commit"
 added_source_file=0
 native_sources=(
 	"$here/Budget.h"
@@ -196,6 +198,7 @@ native_sources=(
 	"$here/PlacesAndTargets.h"
 	"$here/FactoryCounts.h"
 	"$here/FactoryHelp.h"
+	"$here/FriendlyFrames.h"
 	"$here/SiteSearch.h"
 	"$here/Timing.h"
 	"$here/NextOrder.h"
@@ -261,6 +264,7 @@ if ! grep -q 'reason8::NextOrderRecoverBuild' "$barb/src/circuit/task/UnitTask.c
 	patch -s -d "$barb" -p1 <"$here/OrderEvents.patch"
 	patch -s -d "$barb" -p1 <"$here/Cheating.patch"
 fi
+"$here/patch_barb.sh" "$barb" "$barb_commit" "$here/FriendlyFrames.patch"
 
 # 4. the tests of the parts that need no engine (test.sh), with the same
 #    compiler and BARb's jsoncpp; then the engine tree configured for the AI

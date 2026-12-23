@@ -1,0 +1,42 @@
+diff --git a/src/circuit/map/InfluenceMap.cpp b/src/circuit/map/InfluenceMap.cpp
+--- a/src/circuit/map/InfluenceMap.cpp
++++ b/src/circuit/map/InfluenceMap.cpp
+@@ -7,4 +7,5 @@
+ 
+ #include "map/InfluenceMap.h"
++#include "../../NextOrder.h"  // Reason8
+ #include "map/MapManager.h"
+ #include "module/EconomyManager.h"
+@@ -139,4 +140,7 @@ void CInfluenceMap::Apply()
+ 	for (auto& kv : units) {
+ 		CAllyUnit* u = kv.second;
++		if (reason8::NextOrderAddedFrame(circuit->GetSkirmishAIId(), u->GetId())) {  // Reason8
++			continue;
++		}
+ 		if (u->GetCircuitDef()->IsAttacker()) {
+ 			if (u->GetCircuitDef()->IsMobile()) {
+diff --git a/src/circuit/unit/ally/AllyTeam.cpp b/src/circuit/unit/ally/AllyTeam.cpp
+--- a/src/circuit/unit/ally/AllyTeam.cpp
++++ b/src/circuit/unit/ally/AllyTeam.cpp
+@@ -7,4 +7,5 @@
+ 
+ #include "unit/ally/AllyTeam.h"
++#include "../../../NextOrder.h"  // Reason8
+ #include "unit/FactoryData.h"
+ #include "map/MapManager.h"
+@@ -29,4 +30,5 @@
+ #include "AIFloat3.h"
+ #include "Team.h"
++#include "WrappUnit.h"  // Reason8
+ 
+ namespace circuit {
+@@ -170,4 +172,9 @@ void CAllyTeam::UpdateFriendlyUnits()
+ 		friendlyUnits[unitId] = unit;
+ 	}
++	const int skirmishAIId = circuit->GetSkirmishAIId();  // Reason8
++	for (const int unitId : reason8::NextOrderFriendlyFrames(skirmishAIId)) {
++		friendlyUnits[unitId] = new CAllyUnit(unitId, WrappUnit::GetInstance(skirmishAIId, unitId),
++				circuit->GetCircuitDef(clb->Unit_GetDefId(unitId)));
++	}
+ 	lastUpdate = circuit->GetLastFrame();
+ }

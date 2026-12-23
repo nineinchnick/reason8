@@ -3,8 +3,11 @@
 import gzip
 import hashlib
 import json
+import os
 import re
+import shutil
 import struct
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -198,6 +201,75 @@ def test_barb_takes_cheating_from_the_library_alone():
     assert (
         'patch -s -d "$barb" -p1 <"$here/Cheating.patch"' in (native_dir / "build.sh").read_text()
     )
+
+
+def test_barb_lists_the_sides_new_frames_but_gives_them_no_influence():
+    """BARb keeps the ground around allied structures free from its list of friendly units, and
+    its influence map counts each unit of the list at full power. The native test covers which
+    frames the library gives and names, not that BARb asks for them."""
+    native_dir = Path(__file__).parents[2] / "ai" / "native"
+    patch = (native_dir / "FriendlyFrames.patch").read_text()
+    influence = patch.index("+++ b/src/circuit/map/InfluenceMap.cpp")
+    allies = patch.index("+++ b/src/circuit/unit/ally/AllyTeam.cpp")
+    assert influence < allies
+    skip = (
+        "+\t\tif (reason8::NextOrderAddedFrame(circuit->GetSkirmishAIId(), u->GetId())) {"
+        "  // Reason8\n+\t\t\tcontinue;\n+\t\t}\n \t\tif (u->GetCircuitDef()->IsAttacker()) {\n"
+    )
+    assert skip in patch[influence:allies]
+    added = "+\tfor (const int unitId : reason8::NextOrderFriendlyFrames(skirmishAIId)) {"
+    assert added in patch[allies:]
+    build_script = (native_dir / "build.sh").read_text()
+    command = '"$here/patch_barb.sh" "$barb" "$barb_commit" "$here/FriendlyFrames.patch"'
+    assert command in build_script
+    assert 'barb_commit=$(git -C recoil rev-parse "$commit:AI/Skirmish/BARb")' in build_script
+
+
+@pytest.mark.skipif(
+    any(shutil.which(tool) is None for tool in ("git", "patch", "rsync")),
+    reason="needs git, patch and rsync",
+)
+def test_a_patch_goes_on_the_pinned_source_whatever_the_checkout_holds(tmp_path):
+    barb = tmp_path / "barb"
+    source = barb / "src" / "Unit.cpp"
+    source.parent.mkdir(parents=True)
+    source.write_text("one\ntwo\nthree\n")
+
+    def git(*arguments: str) -> str:
+        identity = ["-c", "user.name=test", "-c", "user.email=test@example.org"]
+        command = ["git", "-C", str(barb), *identity, *arguments]
+        return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("add", "src/Unit.cpp")
+    git("commit", "-q", "-m", "pinned")
+    pinned = git("rev-parse", "HEAD")
+    patch = tmp_path / "Ours.patch"
+    script = Path(__file__).parents[2] / "ai" / "native" / "patch_barb.sh"
+
+    def build_with(lines: str, count: int) -> str:
+        patch.write_text(
+            "--- a/src/Unit.cpp\n+++ b/src/Unit.cpp\n"
+            f"@@ -1,3 +1,{3 + count} @@\n one\n{lines} two\n three\n"
+        )
+        subprocess.run([str(script), str(barb), pinned, str(patch)], check=True)
+        return source.read_text()
+
+    both = "one\nours();\nold();\ntwo\nthree\n"
+    assert build_with("+ours();\n+old();\n", 2) == both
+    os.utime(source, (1000, 1000))
+    assert build_with("+ours();\n+old();\n", 2) == both
+    assert source.stat().st_mtime == 1000  # Ninja has nothing to compile
+    # what stays of the old patch would pass for the new one
+    ours = "one\nours();\ntwo\nthree\n"
+    assert build_with("+ours();\n", 1) == ours
+    assert source.stat().st_mtime > 1000
+
+    source.write_text("one\ntwo\nthree\nstaged();\n")
+    git("add", "src/Unit.cpp")
+    assert build_with("+ours();\n", 1) == ours
+    git("commit", "-q", "-m", "another version of BARb")
+    assert build_with("+ours();\n", 1) == ours
 
 
 def test_ai_options_need_the_limits_only_markers():
