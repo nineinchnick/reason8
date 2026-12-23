@@ -579,13 +579,7 @@ def _execute(
             log(f"{step.name}: {'; '.join(map(str, loose))}")
             return 2
         before = _entry(manifest, step.name)
-        already_built = (
-            step.built is not None
-            and before is not None
-            and before["status"] == "built"
-            and _same(step, before)
-            and _has_samples(step.built)
-        )
+        built = _built_before(plan, step, before)
         entry = {
             "status": "running",
             "command": list(step.command),
@@ -602,12 +596,13 @@ def _execute(
             step.writes[0].unlink(missing_ok=True)
         log(f"{step.name}: {_shown(step)}")
         started = time.monotonic()
-        code = 0 if already_built else runner(step.command)
+        code = 0 if built is not None else runner(step.command)
         problem = None
         if code == 0 and step.built is not None:
-            entry["status"] = "built"
+            built = built or step.built
+            entry |= {"status": "built", "built_at": _built_at(built)}
             _write_manifest(plan, manifest)
-            problem = _publish(step.built, plan.samples)
+            problem = _publish(built, plan.samples)
         if problem is None:
             entry["status"] = "done" if code == 0 else "failed"
         missing = [str(path) for path in step.writes if not path.is_file()]
@@ -632,6 +627,24 @@ def _print(line: str) -> None:
 
 def _run_command(command: Sequence[str]) -> int:
     return subprocess.run([sys.executable, "-m", "reason8.cli", *command], check=False).returncode
+
+
+def _built_before(plan: Plan, step: Step, before: dict[str, Any] | None) -> Path | None:
+    """Where the samples are that a stopped run had built whole: still beside the old ones,
+    or in their place already when it was stopped while it deleted those."""
+    if step.built is None or before is None or before["status"] != "built":
+        return None
+    if not _same(step, before):
+        return None
+    if _has_samples(step.built):
+        return step.built
+    published = _has_samples(plan.samples) and _built_at(plan.samples) == before.get("built_at")
+    return plan.samples if published else None
+
+
+def _built_at(directory: Path) -> str | None:
+    path = directory / "manifest.json"
+    return json.loads(path.read_text()).get("built_at") if path.is_file() else None
 
 
 def _publish(built: Path, directory: Path) -> str | None:
