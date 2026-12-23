@@ -1,10 +1,160 @@
 # Evaluating the bot in the game
 
-The game harness compares Reason8 with stock BARb. It reports the economy at
-fixed game times and what happens around threats. Scripted scenarios provide
-shorter checks of particular situations. Code: `reason8/evaluation/`.
-[Evaluation decision](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
-and [machine-learning terms](architecture.md#the-terms).
+How strong the bot is, and how that is measured. Every version plays complete
+games without graphics against BARb, the AI that ships with the game
+([decision](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
+
+| question                                   | answer                                                                                          |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| does it win when BARb has the same limits? | 33 of 48 full games won, none lost, with [its own army control](#phase-3-against-barblimited)   |
+| does it win against stock BARb?            | not shown yet: the next [milestone](../../README.md#roadmap)                                    |
+| does it build as much as BARb?             | yes until 10:00, [92% at 20:00](#phase-2-production) over three maps                            |
+| does it make enough army?                  | yes by 20:00 (99%), [late at 10:00](#phase-2-production) (74%)                                  |
+| does it open like a person?                | a program tells it apart in [59% to 63%](#three-map-opening-check) of openings; 50% is guessing |
+
+The first half of this page has the results, the second half the method. The
+commands are in [`workflows.md`](workflows.md#paired-evaluation-games) and the
+code in `reason8/evaluation/`.
+[Machine-learning terms](architecture.md#the-terms).
+
+## Phase 3 army control
+
+BARb commands the army in default games. There are 2 ways to replace it, set
+with the AI option `army_control`:
+
+- `general`: Reason8 commands the whole army with a network that places it on
+  the map. It passed the [first milestone](#phase-3-against-barblimited).
+- `threats`: the experimental `army_v6` answers threats, and BARb commands the
+  rest. It [lost more fighters](#front-push-with-the-usual-player-limits), so
+  keep it off.
+
+Full games end when a commander dies. Report wins over all starts alongside
+wins among decisive games. A game that reaches the time limit counts in the
+first number only.
+
+### Phase 3 against BARbLimited
+
+**The general `army_general_v4` passed the first milestone at the second
+attempt.** It won 33 of 48 starts, 68.8%. The 95% Wilson interval, the range
+the true win rate likely lies in, is 54.7% to 80.1%. The
+[roadmap](../../README.md#roadmap) requires at least 50% with the lower end
+above 40%.
+
+In the same batch, the general before it (`army_general_v3_scouts`) won 24 of
+48, 50.0% (36.4%-63.6%), as it had in the first attempt, which failed.
+`army_general_v4` was the best of three generals in a screen of 24 starts on
+seeds 101-102. The confirmation used fresh seeds 105-108.
+
+These results belong to the controller and weights that played those games.
+The controller now discards stale enemy readings when sight breaks and waits
+for the frame of a teammate's ping. The frozen weights still reflect the
+[original training examples](../research/learned-retreat.md#train-with-the-same-games-and-settings).
+
+| Map               | `v4` W-L-D | `v4` wins | `v3_scouts` wins |
+| ----------------- | ---------- | --------: | ---------------: |
+| All maps          | 33-0-15    |     68.8% |            50.0% |
+| All That Glitters | 16-0-0     |     16/16 |            15/16 |
+| Rosetta           | 13-0-3     |     13/16 |             9/16 |
+| Supreme Isthmus   | 4-0-12     |      4/16 |             0/16 |
+
+What the wins hide: of the 8 enemy commanders in each start, `v4` killed 315
+of 384 against 293 for the earlier general. The difference per start, +0.46,
+has a 95% interval from -0.31 to +1.21 that resamples whole starts, so more
+commanders killed is not shown. Supreme Isthmus still ends mostly in draws. In
+a screen of 8 starts there, `v4` killed fewer commanders than main's general;
+on the fresh seeds it killed 74 of 128 against 69.
+
+Each seed covered both slots and both faction orders on all three maps. Both
+sides played under default human limits with commander victory. Every draw at
+45:00 counts as a non-win. Reason8 used `army_control=general`, learned
+retreat at 0.80, zero tilt and the `neural_policy_v4_attention_stage2_opt1_v4`
+builder policy.
+
+`army_general_v4` reads
+[what else the team knew](army-general-file.md#format-3) besides its units. It
+is not told where the army's units are already going, the destinations of the
+player's own last orders (`own_heading`). In a game those are the model's own
+orders, so a model that leans on them can repeat itself. In the screen, the
+version without that input won 14 of 24 starts and the one with it 11, too few
+games to call a difference.
+
+**The general sometimes knew an enemy's type that a player would not.** The
+library kept a mobile enemy's type for up to two minutes after losing it. A
+unit found again on radar in that time and lost again was remembered with the
+type seen before, where a player knows only that an unknown blip was there. In
+these 48 games, 15.1% of the remembered mobile enemy rows it read carried such
+a type (10.4% on All That Glitters, 15.9% on Rosetta and 17.6% on Supreme
+Isthmus), and 8.6% of all the mobile enemy rows.
+
+**In another case it knew less.** The game keeps a unit's type on radar while
+contact is unbroken since it was last in sight. The general left those rows
+untyped, 41% of the radar-only mobile rows it read. The players' games it
+learned from have the same kind of gap (13.1% of remembered mobile rows in 24
+of them), so it played on the inputs it was trained on. The milestone stays
+passed with this noted.
+
+All 384 teams of each version kept within the governor's limits. On Fractal
+and Ryzen, `v4` made 5 builder decisions and 1 placement over 50 ms, and one
+retreat check of 2.8 s. The earlier general made 2 builder decisions over 50
+ms and one retreat check of 863 ms.
+
+What stalled those two checks is not known. Three more games of the start with
+the 2.8 s check, played with the final build and without the input logs, had
+no check over 50 ms. In the one that timed every check, none took more than
+1.6 ms, and the time grew with the units rated and around them as the work
+does. A check over 50 ms now writes the time of each part to the event file.
+
+On the MacBook VM, which runs x86 code under Rosetta, 81 of `v4`'s placements
+took more than 50 ms (at most 154 ms) against 3 of the earlier general's. Its
+network is larger (128 by 10 blocks against 64 by 6).
+
+### Front push with the usual player limits
+
+The experimental model committed more of the starting force and lost more
+fighters. Keep it off. Ten five-minute `push_on_front` games per setting used
+the same initial forces, v4 economy, default action and reaction limits and
+native library as the production check. Only the scenario engine copy had the
+experimental army file installed. Both settings passed all live windows. The
+highest logged individual decision time was 9.46 ms.
+
+| Mean per game                  | BARb control | Threat responder |
+| ------------------------------ | -----------: | ---------------: |
+| Fighters lost including scouts |          9.0 |             19.5 |
+| Enemy units destroyed          |          8.3 |              8.4 |
+| Extractors lost                |          2.4 |              1.6 |
+| Extractors at end              |         16.3 |             15.6 |
+| Commanders lost                |            0 |                0 |
+
+The 95% confidence interval for additional fighter losses was 5.77 to 15.2 per
+game. Neither the difference in extractors lost nor in enemy kills was
+conclusive. Of the 180 starting combat units per setting, excluding Fleas and
+later reinforcements, 125 dealt damage and 94 died with the responder on.
+Under BARb, 57 dealt damage and 32 died. Check both participation and losses.
+The same unit can appear in both counts.
+
+An army answer in the bot log records a submitted order. Two different moves
+for a unit can reach the engine in one frame, leaving only the second
+destination in the queue. Check the replay, queue and group positions before
+attributing a fight to a choice. A send alone proves neither arrival nor
+contact. See the [earlier army tests](../research/army-targets.md) for what
+changing order selection alone achieved.
+
+### What to test next
+
+Players sometimes advance before a nearby threat. In 24 human training
+replays, eight per map, 576 of 2,350 forward group starts had no recorded
+nearby damage exchange, sighting near the base or enemy massing event in the
+previous 30 seconds. Of those, 44% saw local contact within 30 seconds and 79%
+received another order toward the same area. The orders can include staging
+moves and can miss teammate cues. A nearby battle can involve a different
+group.
+
+First trace a group through departure, arrival, contact and the next order.
+Compare sending it toward a reachable expansion with waiting for a threat.
+Keep the starting forces, limits and orders on contact the same. Judge
+extractors retained, enemy losses and the cost in fighters. The
+[study of fight outcomes](../research/army-outcomes.md) explains why giving
+the last order credit for a good position can teach the wrong lesson.
 
 ## Phase 2 production
 
@@ -86,62 +236,6 @@ The gap in damaging buildings appeared on all three maps. Enemy fire destroyed
 timing, unit mix and losses can all affect these figures. Both sides used
 BARb's army controller, with different economies and action limits.
 
-## Phase 3 army control
-
-BARb directs the army in default games. With `army_control=threats`, Reason8's
-experimental `army_v6` responds to threats and BARb retains other army
-control. Neither setup demonstrates independent attacks. Full games use
-commander victory. Report wins over all starts alongside wins among decisive
-games. A cap without a winner counts in the first denominator only.
-
-### Front push with the usual player limits
-
-The experimental model committed more of the starting force and lost more
-fighters. Keep it off. Ten five-minute `push_on_front` games per setting used
-the same initial forces, v4 economy, default action and reaction limits and
-native library as the production check. Only the scenario engine copy had the
-experimental army file installed. Both settings passed all live windows. The
-highest logged individual decision time was 9.46 ms.
-
-| Mean per game                  | BARb control | Threat responder |
-| ------------------------------ | -----------: | ---------------: |
-| Fighters lost including scouts |          9.0 |             19.5 |
-| Enemy units destroyed          |          8.3 |              8.4 |
-| Extractors lost                |          2.4 |              1.6 |
-| Extractors at end              |         16.3 |             15.6 |
-| Commanders lost                |            0 |                0 |
-
-The 95% confidence interval for additional fighter losses was 5.77 to 15.2 per
-game. Neither the difference in extractors lost nor in enemy kills was
-conclusive. Of the 180 starting combat units per setting, excluding Fleas and
-later reinforcements, 125 dealt damage and 94 died with the responder on.
-Under BARb, 57 dealt damage and 32 died. Check both participation and losses.
-The same unit can appear in both counts.
-
-An army answer in the bot log records a submitted order. Two different moves
-for a unit can reach the engine in one frame, leaving only the second
-destination in the queue. Check the replay, queue and group positions before
-attributing a fight to a choice. A send alone proves neither arrival nor
-contact. See the [earlier army tests](../research/army-targets.md) for what
-changing order selection alone achieved.
-
-### What to test next
-
-Players sometimes advance before a nearby threat. In 24 human training
-replays, eight per map, 576 of 2,350 forward group starts had no recorded
-nearby damage exchange, sighting near the base or enemy massing event in the
-previous 30 seconds. Of those, 44% saw local contact within 30 seconds and 79%
-received another order toward the same area. The orders can include staging
-moves and can miss teammate cues. A nearby battle can involve a different
-group.
-
-First trace a group through departure, arrival, contact and the next order.
-Compare sending it toward a reachable expansion with waiting for a threat.
-Keep the starting forces, limits and orders on contact the same. Judge
-extractors retained, enemy losses and the cost in fighters. The
-[study of fight outcomes](../research/army-outcomes.md) explains why giving
-the last order credit for a good position can teach the wrong lesson.
-
 ## The shipped policy against BARb
 
 In the 20-game confirmation against stock BARb (`Supreme Isthmus v2.1`,
@@ -185,57 +279,100 @@ metal (9,642 absolute vs 11,569, K/D 1.39, 4× tighter 20:00 variance).
 four exit gates cleanly.
 
 On held-out human replays (`policy_samples_v4`, 285 games, 1,107,569 steps),
-the shipped policy scores 68.2% top-1 accuracy and 0.984 log-loss — 0.6 points
-below its imitation-only anchor `neural_policy_v4_attention_seed1` (68.8%,
-0.965) yet +74 points higher in 20:00 built metal in live games.
-[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) records
-the comparison rule;
-[replay scores](../results.md#the-shipped-policy-policy_v2-whole-games) and
-[comparison between trainings](../research/policy-on-whole-games.md) give the
-offline details.
+the shipped policy guesses 68.2% of players' orders, with a log-loss of 0.984.
+That is 0.6 points below the policy it was fine-tuned from (68.8%, 0.965), yet
+it builds 74 points more metal by 20:00 in live games.
+[Replay scores](../results.md#the-shipped-policy-policy_v2-whole-games) and
+the [comparison between trainings](../research/policy-on-whole-games.md) give
+the details.
+
+## Human-likeness
+
+### Three-map opening check
+
+How often can a program tell a bot opening from a human one? Each row uses 64
+openings per bot from eight games and the same 64 human openings matched by
+faction and position. The percentages are correct guesses on games kept out of
+training. A lower score near 50% means more overlap with human openings. The
+intervals for Reason8 come from resampling whole games.
+
+| Map               | Reason8 vs human (95% interval) | Stock vs human |
+| ----------------- | ------------------------------: | -------------: |
+| Supreme Isthmus   |              59.4% (50.9–68.3%) |          92.2% |
+| All That Glitters |              62.5% (53.9–71.0%) |          92.2% |
+| Rosetta           |              58.6% (49.6–68.3%) |          91.4% |
+
+Use these as small-sample checks. They say nothing about whether the player
+commands the army like a human. The earlier single-map test below had more
+training games for the program that distinguishes openings. Differences
+between the two tests cannot establish a change in human-likeness.
+
+### Method and original single-map comparison
+
+`reason8 eval openings` compares the units finished by the bot and by people
+at the same start position and faction, up to first contact or eight minutes.
+Consecutive units of the same type count as one step. A simple program (a
+*linear classifier*) learns to tell the two apart. An accuracy near 50% means
+that it cannot.
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) sets
+the criterion.
+
+All players of one game stay on the same side of the split between learning
+and testing (5-fold cross-validation grouped by game). The 95% ranges come
+from resampling the held-out games.
+
+By default the human side comes from `data/state`, the 10-minute re-simulated
+games of the `openings_v2` test split. They cover twice as many test games as
+`data/state-v8`, which `--state-dir data/state-v8` uses instead.
+`--compare orders` compares the orders given rather than the units finished.
+
+On the 20-game Supreme Isthmus confirmation run
+(`neural_policy_v4_attention_stage2_opt1_v4`, 160 bot openings versus 160
+matched human openings from `data/state`), the shipped policy is 15.4
+percentage points closer to human openings than stock BARb and 10.3 points
+closer than the retired opening-table bot:
+
+| comparison (Supreme Isthmus, finished builds unless noted) | combined                | separate                |
+| ---------------------------------------------------------- | ----------------------- | ----------------------- |
+| human vs human (null check)                                | 49.3% (47.4%–51.1%)     | 49.8% (47.9%–51.6%)     |
+| Reason8 (`opt1_v4`) vs human                               | **81.2%** (76.4%–85.8%) | **86.6%** (82.4%–90.4%) |
+| retired opening-table bot vs human                         | 91.5% (89.4%–93.4%)     | —                       |
+| stock BARb vs human                                        | 96.6% (94.3%–98.4%)     | 96.9% (94.7%–98.6%)     |
+| Reason8 (`opt1_v4`) vs stock BARb                          | 98.4% (96.9%–99.7%)     | 96.2% (94.1%–98.1%)     |
+| Reason8 (`opt1_v4`) vs human (`--compare orders`)          | 92.5% (88.9%–95.4%)     | 82.8% (78.3%–86.8%)     |
+
+The `separate` column scores structure sequences and factory-unit sequences
+independently so interleaving timing does not count. Passing
+`--state-dir data/state-v8` gives a consistent result: 80.6% (76.0%–84.8%)
+combined and 84.1% (79.9%–88.3%) separate.
+
+- **Length and variety.** Before first contact, Reason8 finishes a median of
+  26.0 units per opening versus 30.0 for humans and 22.0 for stock BARb.
+  Across 10 games per position it plays 8–10 distinct 10-step openings per
+  position, matching human opening variety. Reason8 versus stock BARb scores
+  98.4%, confirming a distinct, non-BARb opening style.
+- **What still gives the bot away.** Compared with humans at the same
+  positions, Reason8 under-builds energy storage, metal converters, solar
+  collectors and radar, and over-builds wind-to-shipyard and distinctive
+  sea-opening transitions.
+- This original comparison covers only Supreme Isthmus. Its 81.2% accuracy is
+  above the Phase 4 target of at most 60%.
 
 ## Running it
 
-```sh
-# once: the AI with the neural policy neural_policy_v4_attention_stage2_opt1_v4
-# (from `reason8 policy export`; --policy for another), in a copy of the
-# engine, on our BARb library (built the first time, 5 to 7 minutes)
-uv run reason8 bot build --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --engine-copy data/bar/engine-variants/reason8
+[`workflows.md`](workflows.md#paired-evaluation-games) has the commands: quick
+screens, 20-game comparisons and full games. The notes here say what the
+options change.
 
-# Reason8 against stock BARb: 10 seeds, two games each, to 20:30
-uv run reason8 eval games --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --engine-dir data/bar/engine-variants/reason8 \
-    --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
-uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
-
-# Fast real 8v8 opening/sea screen (~4–6 min) or Tier 2 macro screen (~10 min)
-uv run reason8 eval games --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --engine-dir data/bar/engine-variants/reason8 \
-    --seeds 6 --minutes 5 --jobs 6 --out data/eval/reason8-opening-screen
-
-# Phase 3 full-game win-rate check across all three maps against BARbLimited
-uv run reason8 eval games --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --engine-dir data/bar/engine-variants/reason8 \
-    --maps all --opponent BARbLimited --full-game --minutes 45 \
-    --seeds 10 --jobs 7 --out data/eval/reason8-vs-barblimited-full
-uv run reason8 eval report data/eval/reason8-vs-barblimited-full
-```
-
-For an A/A test, use `--ai BARb` and a separate output directory. To measure
-decisions with the limits off, set `reaction_delays=off`, `command_budget=off`
-and `batch_cap=1` with `--ai-option`. See the
-[scenario workflow](workflows.md#scripted-scenarios) to build the optional
-army model and run the fixed situations.
-
-`--ai-option KEY=VALUE` gives the evaluated AI an option of its
-`AIOptions.lua` in both games of a seed. The games turn on `log_inputs`, so
-that `reason8 bot check --state` can compare the logged inputs with the state
-export; `--ai-option log_inputs=off` plays as a lobby game logs.
+- `--ai-option KEY=VALUE` gives the evaluated AI an option of its
+  `AIOptions.lua` in both games of a seed.
+- To measure decisions with the limits off, set `reaction_delays=off`,
+  `command_budget=off` and `batch_cap=1`.
+- The games turn on `log_inputs`, so that `bot check --state` can compare the
+  logged inputs with the state. `--ai-option log_inputs=off` plays as a lobby
+  game logs.
+- For an A/A test, the same AI on both sides, use `--ai BARb` and a separate
+  output folder.
 
 ### Matched benchmarks
 
@@ -254,16 +391,18 @@ uv run reason8 eval benchmark --dry-run --host orb --priority normal \
     --ai-option general_retreat_cut=0.80 --out data/eval/candidate
 ```
 
-Install matching engines, bots, game and maps on both hosts first. On each
+Install the same engines, bots, game and maps on both hosts first. On each
 host that plays games, run `uv run reason8 maps fetch` once for the
-recommended start positions. The dry run reads the local files and prints the
-plan with the exact queue commands. Remove `--dry-run` to submit the current
-commit. The queue runs one start per job with two threads and 8 GB, as in the
-full-game benchmark. The worker checks its files against the plan before play.
-The dispatcher collects each result under the same relative path in the data
-directory. Choose a fresh `--out` under that directory. For local games, omit
-`--host` and both `--host-*-dir` flags. The local runner plays one game at a
-time.
+recommended start positions.
+
+The dry run reads the local files and prints the plan with the exact queue
+commands. Remove `--dry-run` to submit the current commit. The queue runs one
+game per job with two threads and 8 GB. The worker checks its files against
+the plan before play, and the dispatcher collects each result under the same
+relative path in the data directory. Choose a fresh `--out` there.
+
+For local games, omit `--host` and both `--host-*-dir` flags. They run one at
+a time.
 
 The defaults give the general army control, learned retreats at 0.80, team
 pings, deferred commands and reaction delays. Repeat `--ai-option KEY=VALUE`
@@ -287,12 +426,13 @@ missing start in the candidate. A larger baseline contributes only starts
 matching the candidate's maps, seeds, AI slots and factions. The engine, game,
 maps, opponent and game settings must match across arms.
 
-The scorer checks the policy and general hashes in every Reason8 team's log
-against the installed files recorded for its game. It runs `bot check` with a
-50 ms limit and returns a failure status if any check fails. By default it
-checks two replays at a time. The scorer caches check JSON by replay, logs,
-checker code, parser version and time limit under `scoreboard-checks/` in the
-data directory. Use `--cache DIR` to keep the archive read-only elsewhere.
+The scorer checks every replay, two at a time unless `--jobs` says otherwise.
+It compares the policy and general hashes in every Reason8 team's log with the
+installed files recorded for the game, and runs `bot check` with a 50 ms
+limit. It returns a failure status when any check fails. It keeps the results
+in `scoreboard-checks/` in the data directory and reuses them while the
+replay, the logs and the checker stay the same. `--cache DIR` puts them
+elsewhere.
 
 Read the scoreboard as follows.
 
@@ -357,42 +497,98 @@ Game
 
 Pairs
 : Every seed is played twice. In game `a` the evaluated AI (`--ai`) is the
-  first ally team and the opponent (`--opponent`, stock BARb) the second; in
-  game `b` they swap. So each AI plays every position once per seed, with the
-  same faction, and the two games of a seed give 16 pairs: the evaluated AI's
-  team and the opponent's team on the same spot. Neither BARb nor the bot
-  plays a seed the same way twice, so the games of a seed are no more alike
-  than any two ([Telling runs apart](#telling-runs-apart)); two runs are
-  compared by their games' means.
+  first ally team and the opponent (`--opponent`, stock BARb) the second. In
+  game `b` they swap. So each AI plays every position once per seed with the
+  same faction, and a seed gives 16 pairs of teams on the same spot.
+: Neither BARb nor the bot plays a seed the same way twice, so the games of a
+  seed are no more alike than any two
+  ([Telling runs apart](#telling-runs-apart)). Two runs are compared by their
+  games' means.
 
 Measures
-: The host spectates with the state export widget, which records every team's
+: The host spectates with the state export widget. It records every team's
   resources and units every 5 game seconds and every hit between the sides
-  (`reason8 headless run --snapshots`). A team's opening ends at its first
-  contact, the first time a unit of it other than a scout is hit by the enemy
+  (`reason8 headless run --snapshots`).
+: At a fixed minute, the harness takes the metal and energy income, the cost
+  of the finished units still standing (`built_metal`, `built_energy`) and
+  their count, from the last snapshot at or before that time.
+: It takes the same measures at the end of each team's opening: its first
+  contact, when the enemy first hits a unit other than a scout
   ([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)),
-  or after the 8-minute opening window. At the last snapshot before that the
-  harness takes its metal and energy income, the metal and energy cost of its
-  finished units still standing (`built_metal`, `built_energy`) and their
-  count. At a fixed minute it takes the same measures at the last snapshot at
-  or before that time.
+  or 8 minutes.
 
 Report
-: For each measure, the evaluated AI's geometric-mean share of the opponent's
-  (100% is equal), with a 95% Student's *t* interval on the per-game log
-  shares (games are independent draws, not seed-paired). Compare the two runs'
-  built-metal shares at 10:00 and 20:00. The change must be at least as good
-  at both times. The command reports both (`--at-seconds`, repeatable, for
-  other times). For multi-map runs (`--maps all`) it pairs by
-  `(map, seed, faction, position)` and adds a `## By map` economy table; when
-  games record match outcomes (`--full-game`), it also prints `## Win rate`
-  (decisive and overall, with Wilson 95% confidence intervals) and median
-  duration overall and per map. It also reports the economy at each player's
-  own first contact for information. In the 60-game opening-table test this
-  gave the bot 103.4% of BARb's built metal, versus 92–93% at fixed minutes
-  from 3:00 to 7:00. Its median contact was 4:13 versus BARb's 3:21, so the
-  two sides had different amounts of time to build.
-  [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md).
+: For each measure, the evaluated AI's share of the opponent's, where 100% is
+  equal. It is a geometric mean with a 95% Student's *t* interval over the
+  games, which are independent draws and not paired by seed.
+: Compare the two runs' built-metal shares at 10:00 and 20:00. The change must
+  be at least as good at both times. `--at-seconds` (repeatable) gives other
+  times.
+: Runs on several maps add a table by map. Games played to a victory add the
+  win rate, over all games and among decisive ones, and the median duration.
+
+Economy at first contact
+: Reported for information only, since the two sides get different amounts of
+  time. In a test of 60 games the bot had 103.4% of BARb's built metal at
+  first contact and 92-93% at fixed minutes from 3:00 to 7:00: its median
+  contact came at 4:13, BARb's at 3:21.
+
+## Telling runs apart
+
+**Summary.** Two runs of 10 games of the same setup differ at 20:00 by as much
+as any army change measured (50% and 32% of BARb's built metal), because games
+of one seed do not repeat: BARb and the bot part within seconds whatever the
+seed, so seeds are no pairs and every game is an independent draw. The fights
+at the bot's threats and the economy at 10:00 tell runs apart with 10 to 20
+games where built metal at 20:00 needs 40 or more
+([`measuring-fights.md`](../research/measuring-fights.md)).
+
+`reason8 eval fights RUN [OTHER]` measures what happened at every threat to
+the bot's teams, whether the army model is on or off. For each threat it
+takes:
+
+- the value lost and killed within 1,000 map units, from its first event to 30
+  s after its last;
+- the structures and extractors lost;
+- the enemy army in sight that died or left in those 30 s;
+- the value of own fighters that came within 30 s;
+- with the army model, whether and how soon it sent units, and which it took
+  from BARb.
+
+Per game it averages these over the threats and adds economy measures: built
+metal at 4:00, 10:00, 15:00 and 20:00, fighters' value at 10:00, value lost at
+home by 10:00, extractors standing and the land army's time on the enemy's
+side.
+
+With one run it prints each measure with a 95% interval. With two it prints
+each difference with Welch's 95% interval, which allows the runs to vary by
+different amounts. It also prints the smallest difference that 10, 20 and 40
+games a run would find (95% confidence, 80% power). `--out` writes the tables
+behind it.
+
+For a null test, play the same setup twice into separate run folders and pass
+those folders to `reason8 eval fights`. Over 6 such pairs and 18 measures, 7
+of 108 differences left out zero (1 in 20 expected). The table gives the
+smallest differences those runs could detect with the army model off.
+
+| measure, per game                    | found with 10 games | 20 games | 40 games |
+| ------------------------------------ | ------------------- | -------- | -------- |
+| share destroyed that was the enemy's | 14%                 | 10%      | 7%       |
+| value lost per threat                | 24%                 | 17%      | 12%      |
+| extractors lost per threat           | 26%                 | 19%      | 13%      |
+| enemy army gone 30 s after           | 15%                 | 11%      | 8%       |
+| built metal at 10:00, share          | ×1.14               | ×1.10    | ×1.07    |
+| extractors standing at 10:00         | 15%                 | 11%      | 8%       |
+| built metal at 20:00, share          | ×1.57               | ×1.38    | ×1.25    |
+
+A run takes about a minute. As
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
+decides, a comparison is 20 games a run, on built metal at 10:00 and at 20:00
+and, for an army change, the share destroyed that was the enemy's and the
+value and extractors lost per threat. The run compared with is played in the
+same batch: fighters' value at 10:00 and extractors standing over the minutes
+varied between repeats of one build more than their games explain (2 of 6 null
+tests each).
 
 ## The A/A test
 
@@ -423,129 +619,6 @@ Stock BARb against itself, 30 seeds, 60 games, all of them played to the end.
 - 99.5% of the teams met the enemy before the end, at a median of 3:31 and
   3:34.
 
-## Telling runs apart
-
-**Summary.** Two runs of 10 games of the same setup differ at 20:00 by as much
-as any army change measured (50% and 32% of BARb's built metal), because games
-of one seed do not repeat: BARb and the bot part within seconds whatever the
-seed, so seeds are no pairs and every game is an independent draw. The fights
-at the bot's threats and the economy at 10:00 tell runs apart with 10 to 20
-games where built metal at 20:00 needs 40 or more
-([`measuring-fights.md`](../research/measuring-fights.md)).
-
-`reason8 eval fights RUN [OTHER]` measures every threat of the army table
-(`reason8.analysis.army.threat_events`) to the evaluated AI's teams from the
-state tables of each game, whether the army model is on or off: the value lost
-and killed within 1,000 map units from its first event to 30 s after its last,
-structures and extractors lost, the enemy army in sight that died or left in
-those 30 s, and the value of own fighters that came within 30 s; with the army
-model, from the bot's event file, whether it sent units to the threat, how
-soon, and the units it took from BARb. Per game, of the evaluated AI's teams,
-it takes the means over the threats and economy measures: built metal at 4:00,
-10:00, 15:00 and 20:00 and fighters' value at 10:00 as shares of the
-opponent's in the same game, value lost at home by 10:00, extractors standing,
-and the land army's time on the enemy's side. With one run it prints each
-measure with a 95% interval; with two, each difference with Welch's 95%
-interval, which runs differ, and the smallest difference 10, 20 and 40 games a
-run would find (95% of the time, 80% power) from the spread between games in
-both. `--out` writes each run's `threats.parquet`, `teams.parquet` and
-`games.parquet`.
-
-For a null test, play the same setup twice into separate run folders and pass
-those folders to `reason8 eval fights`. Over 6 such pairs and 18 measures, 7
-of 108 differences left out zero (1 in 20 expected). The table gives the
-smallest differences those runs could detect with the army model off.
-
-| measure, per game                    | found with 10 games | 20 games | 40 games |
-| ------------------------------------ | ------------------- | -------- | -------- |
-| share destroyed that was the enemy's | 14%                 | 10%      | 7%       |
-| value lost per threat                | 24%                 | 17%      | 12%      |
-| extractors lost per threat           | 26%                 | 19%      | 13%      |
-| enemy army gone 30 s after           | 15%                 | 11%      | 8%       |
-| built metal at 10:00, share          | ×1.14               | ×1.10    | ×1.07    |
-| extractors standing at 10:00         | 15%                 | 11%      | 8%       |
-| built metal at 20:00, share          | ×1.57               | ×1.38    | ×1.25    |
-
-A run takes about a minute. As
-[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
-decides, a comparison is 20 games a run, on built metal at 10:00 and at 20:00
-and, for an army change, the share destroyed that was the enemy's and the
-value and extractors lost per threat. The run compared with is played in the
-same batch: fighters' value at 10:00 and extractors standing over the minutes
-varied between repeats of one build more than their games explain (2 of 6 null
-tests each).
-
-## Human-likeness
-
-### Three-map opening check
-
-How often can a program tell a bot opening from a human one? Each row uses 64
-openings per bot from eight games and the same 64 human openings matched by
-faction and position. The percentages are correct guesses on games kept out of
-training. A lower score near 50% means more overlap with human openings. The
-intervals for Reason8 come from resampling whole games.
-
-| Map               | Reason8 vs human (95% interval) | Stock vs human |
-| ----------------- | ------------------------------: | -------------: |
-| Supreme Isthmus   |              59.4% (50.9–68.3%) |          92.2% |
-| All That Glitters |              62.5% (53.9–71.0%) |          92.2% |
-| Rosetta           |              58.6% (49.6–68.3%) |          91.4% |
-
-Use these as small-sample checks. They say nothing about whether the player
-commands the army like a human. The earlier single-map test below had more
-training games for the program that distinguishes openings. Differences
-between the two tests cannot establish a change in human-likeness.
-
-### Method and original single-map comparison
-
-`reason8 eval openings` compares the units finished by the bot and by human
-players at the same start position and faction, using build sequences up to
-first contact or eight minutes (with consecutive runs of the same unit
-collapsed to one step). A simple linear classifier (logistic regression) is
-trained to tell bot and human openings apart while keeping all players from
-one game in the same train or test fold (5-fold game-grouped
-cross-validation). An accuracy near 50% means the sequences are
-indistinguishable; 95% ranges come from resampling held-out games. By default
-the command reads the human side from `data/state` (the 10-minute re-simulated
-games of the `openings_v2` test split, which cover twice as many test games as
-`data/state-v8`); pass `--state-dir data/state-v8` to use the whole-game state
-files instead, or `--compare orders` to compare raw build orders rather than
-finished units.
-[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) sets
-the criterion.
-
-On the 20-game Supreme Isthmus confirmation run
-(`neural_policy_v4_attention_stage2_opt1_v4`, 160 bot openings versus 160
-matched human openings from `data/state`), the shipped policy is 15.4
-percentage points closer to human openings than stock BARb and 10.3 points
-closer than the retired opening-table bot:
-
-| comparison (Supreme Isthmus, finished builds unless noted) | combined                | separate                |
-| ---------------------------------------------------------- | ----------------------- | ----------------------- |
-| human vs human (null check)                                | 49.3% (47.4%–51.1%)     | 49.8% (47.9%–51.6%)     |
-| Reason8 (`opt1_v4`) vs human                               | **81.2%** (76.4%–85.8%) | **86.6%** (82.4%–90.4%) |
-| retired opening-table bot vs human                         | 91.5% (89.4%–93.4%)     | —                       |
-| stock BARb vs human                                        | 96.6% (94.3%–98.4%)     | 96.9% (94.7%–98.6%)     |
-| Reason8 (`opt1_v4`) vs stock BARb                          | 98.4% (96.9%–99.7%)     | 96.2% (94.1%–98.1%)     |
-| Reason8 (`opt1_v4`) vs human (`--compare orders`)          | 92.5% (88.9%–95.4%)     | 82.8% (78.3%–86.8%)     |
-
-The `separate` column scores structure sequences and factory-unit sequences
-independently so interleaving timing does not count. Passing
-`--state-dir data/state-v8` gives a consistent result: 80.6% (76.0%–84.8%)
-combined and 84.1% (79.9%–88.3%) separate.
-
-- **Length and variety.** Before first contact, Reason8 finishes a median of
-  26.0 units per opening versus 30.0 for humans and 22.0 for stock BARb.
-  Across 10 games per position it plays 8–10 distinct 10-step openings per
-  position, matching human opening variety. Reason8 versus stock BARb scores
-  98.4%, confirming a distinct, non-BARb opening style.
-- **What still gives the bot away.** Compared with humans at the same
-  positions, Reason8 under-builds energy storage, metal converters, solar
-  collectors and radar, and over-builds wind-to-shipyard and distinctive
-  sea-opening transitions.
-- This original comparison covers only Supreme Isthmus. Its 81.2% accuracy is
-  above the Phase 4 target of at most 60%.
-
 ## Comparing under the same limits
 
 Build `BARbLimited` with `reason8 bot build --limits-only` and pass
@@ -555,87 +628,22 @@ that applying the human-like limits to BARb itself cost about 12% of its built
 metal at 4:00 (4,280 versus 4,876). That is the reason for the matched
 comparison in [ADR 0004](../decisions/0004-play-under-human-like-limits.md).
 
-### Phase 3 against BARbLimited
-
-**The general `army_general_v4` passed the first milestone at the second
-attempt.** It won 33 of 48 starts, 68.8% (95% Wilson interval 54.7%-80.1%).
-The [roadmap](../../README.md#roadmap) requires at least 50% with the lower
-end above 40%. In the same batch, main's eight-class general
-(`army_general_v3_scouts`) won 24 of 48, 50.0% (36.4%-63.6%), as it had in the
-first attempt, which failed. `army_general_v4` was the best of three generals
-in a screen of 24 starts on seeds 101-102; the confirmation used fresh seeds
-105-108. These results belong to the controller and weights that played those
-games. The controller now discards stale enemy readings when sight breaks and
-waits for the frame of a teammate's ping. The frozen weights still reflect the
-[original training examples](../research/learned-retreat.md#train-with-the-same-games-and-settings).
-
-| Map               | `v4` W-L-D | `v4` wins | `v3_scouts` wins |
-| ----------------- | ---------- | --------: | ---------------: |
-| All maps          | 33-0-15    |     68.8% |            50.0% |
-| All That Glitters | 16-0-0     |     16/16 |            15/16 |
-| Rosetta           | 13-0-3     |     13/16 |             9/16 |
-| Supreme Isthmus   | 4-0-12     |      4/16 |             0/16 |
-
-What the wins hide: of the 8 enemy commanders in each start, `v4` killed 315
-of 384 against 293. The difference per start, +0.46, has a 95% interval from
--0.31 to +1.21 that resamples whole starts, so more commanders killed is not
-shown. Supreme Isthmus still ends mostly in draws. In a screen of 8 starts
-there, `v4` killed fewer commanders than main's general; on the fresh seeds it
-killed 74 of 128 against 69.
-
-Each seed covered both slots and both faction orders on all three maps. Both
-sides played under default human limits with commander victory. Every draw at
-45:00 counts as a non-win. Reason8 used `army_control=general`, learned
-retreat at 0.80, zero tilt and the `neural_policy_v4_attention_stage2_opt1_v4`
-builder policy. `army_general_v4` reads what else the team knew besides its
-units (in [`army-general-file.md`](army-general-file.md#format-3)). It is not
-told where the army's units are already going: the destinations of the
-player's own last orders (`own_heading`). In a game those are the model's own
-orders, so a model that leans on them can repeat itself. In the screen, the
-version without that input won 14 of 24 starts and the one with it 11, too few
-games to call a difference.
-
-What the general knew of enemy unit types was not what the game shows a
-player. The library kept a mobile enemy's type for up to two minutes after
-losing it, so a unit found again on radar in that time and lost again was
-remembered at its last radar place with the type seen before, where a player
-knows only that an unknown blip was there. In these 48 games, 15.1% of the
-remembered mobile enemy rows `army_general_v4` read carried such a type (8.6%
-of all the mobile enemy rows it read; 10.4% on All That Glitters, 15.9% on
-Rosetta and 17.6% on Supreme Isthmus). It also knew less than a player in
-another case: the game keeps a unit's type on radar while contact is unbroken
-since it was last in sight, and the general left those rows untyped, 41% of
-the radar-only mobile rows it read. The players' games it learned from have
-the same kind of gap (13.1% of remembered mobile rows in 24 of them), so it
-played on the inputs it was trained on. The milestone stays passed with this
-noted.
-
-All 384 teams of each version kept within the governor's limits. On Fractal
-and Ryzen, `v4` made 5 builder decisions and 1 placement over 50 ms, and one
-retreat check of 2.8 s; main's general made 2 builder decisions over 50 ms and
-one retreat check of 863 ms. What stalled those two checks is not known. Three
-more games of the start with the 2.8 s check, played with the final build and
-without the input logs, had no check over 50 ms. In the one that timed every
-check, none took more than 1.6 ms, and the time grew with the units rated and
-around them as the work does. A check over 50 ms now writes the time of each
-part to the event file. On the MacBook VM, which runs x86 code under Rosetta,
-81 of `v4`'s placements took more than 50 ms (at most 154 ms) against 3 of
-main's: its network is larger (128 by 10 blocks against 64 by 6).
-
 ## Scripted scenarios
 
 **Summary.** Short games from fixed situations show what the army does there.
 With `army_v2` on, the tested bot lost more fighters in each of the three
-scenarios (2.8 more in the raid, 7.8 more in the push, 5.7 more in the attack
-on its base) and saved no more of what it defended. In the raid it lost 3.6 of
-the 4 outlying extractors either way. Until the bot acts a game repeats to a
-tenth of a second; what the bot then does differs from game to game whatever
-the seed, so two builds are compared like two runs, and 10 games each find a
-difference of 0.8 extractors of the 4 of the raid, 2 to 6 fighters, and half
-of the commander's health: whether the commander lives is too coarse for 10
-games. A game takes 44 s and 5.4 GB; with `--jobs 6`, all three scenarios (30
-games) take about 4 minutes (~23 minutes serially at `--jobs 1`). Scenarios
-are checks to run next to the paired games, which still judge a change
+scenarios (2.8 more in the raid, 7.8 in the push, 5.7 in the attack on its
+base) and saved no more of what it defended. In the raid it lost 3.6 of the 4
+outlying extractors either way.
+
+Until the bot acts, a game repeats to a tenth of a second. What the bot then
+does differs from game to game whatever the seed, so two builds are compared
+like two runs. With 10 games each, the smallest differences found are 0.8 of
+the 4 extractors of the raid, 2 to 6 fighters, and half of the commander's
+health. Whether the commander lives is too coarse for 10 games.
+
+Scenarios are checks to run next to the paired games, which still judge a
+change
 ([ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 `reason8 eval scenario NAME` plays the scenario of
@@ -701,15 +709,14 @@ path = [[5720, 6184], [6256, 6872]]
 ```
 
 - **A base of the middle of a game is taken from a game the bot played.**
-  `reason8 eval scenario-from-state` reads the state file of a game between
-  AIs and writes the scenario: every finished unit a team has at a minute,
-  structures where they were built and the others where they stand, and as the
-  enemy the fighters of the opposing teams, oldest first, until they are worth
-  what the bot's own fighters are (metal plus a sixtieth of energy), set down
-  in a block and sent along a path. It does not carry over the units' health,
-  units under construction, the stock of metal and energy, wrecks or the
-  allies. The state of a replay is refused: a scenario file is committed, and
-  nothing of players' games goes into one.
+  `reason8 eval scenario-from-state` writes the scenario from the state file
+  of a game between AIs: every finished unit a team has at a minute, in its
+  place. The enemy gets the oldest fighters of the opposing teams, until they
+  are worth what the bot's own fighters are.
+- **What it leaves out:** the units' health, units under construction, the
+  stock of metal and energy, wrecks and allies. It refuses the state of a
+  replay, since a scenario file is committed and nothing of players' games
+  goes into one.
 
 The scenarios, all at the front position P5 of Supreme Isthmus, the bot as
 Armada against Cortex units:
@@ -739,9 +746,10 @@ Armada against Cortex units:
 
 The measures, per game:
 
-`extractors_lost`, `structures_lost`, `fighters_lost`, `builders_lost`,
-`commander_lost`, `lost_value` : The bot's finished units the game destroyed,
-by kind, and their value (metal plus a sixtieth of energy).
+`*_lost` and `lost_value`
+: The bot's finished units the game destroyed, by kind (`extractors_lost`,
+  `structures_lost`, `fighters_lost`, `builders_lost`, `commander_lost`), and
+  their value (metal plus a sixtieth of energy).
 
 `extractors_end`, `extractors_mean`
 : The bot's extractors standing at the end, and averaged over the game's time:
@@ -762,11 +770,11 @@ by kind, and their value (metal plus a sixtieth of energy).
   enemy first damaged a unit of the bot, the bot first lost a unit, and an
   army unit of the bot first damaged an enemy unit.
 
-`threats`, `first_threat_s`, `answers`, `first_answer_s`, `sends`,
-`first_send_s`, `units_sent` : From the event file: the threats the library
-opened and when the first began; the orders the army model gave (send, pull
-back, move in place) and when it gave the first; the sends among them, the
-first send's second and how many units it ordered.
+`threats`, `answers`, `sends`, `units_sent`
+: From the event file: the threats the library opened, the orders the army
+  model gave (send, pull back, move in place), the sends among them and how
+  many units the first send ordered. `first_threat_s`, `first_answer_s` and
+  `first_send_s` give the second of the first of each.
 
 The scenario calibration used `neural_policy_v1_no_strategy` with `army_v2`
 switched off or on, the limits off and one order a decision. Each setup played
