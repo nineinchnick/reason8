@@ -88,6 +88,37 @@ def test_a_job_runs_to_done_and_its_results_come_back(queue, tmp_path):
     assert copied.read_text().strip() == job.id
 
 
+def test_a_job_that_leaves_no_declared_result_fails_and_frees_its_slot(queue, tmp_path):
+    job = add_job(queue, "true", results=["out"])
+    worker = HostWorker(queue, local_host(tmp_path, threads=1))
+    tick_until(worker, job, "failed")
+    failed = state_of(queue, job)[1]
+    assert failed.reason == "exit code 0, but no result at out" and failed.attempt == 1
+    following = add_job(queue, "true", name="following")
+    tick_until(worker, following, "done")
+
+
+def test_results_are_copied_later_when_the_host_stops_answering(queue, tmp_path):
+    flag = tmp_path / "unreachable"
+    ssh = ("sh", "-c", f'[ -e {flag} ] && exit 255; shift; exec sh -c "$*"', "ssh")
+    host = local_host(tmp_path, address="vm", ssh=ssh)
+    job = add_job(queue, 'echo kept > "$REASON8_JOB_DIR/out"', results=["out"])
+    worker = HostWorker(queue, host)
+
+    def exited() -> bool:
+        worker.tick(collect=False)
+        return state_of(queue, job)[1].exit_code == 0
+
+    wait_until(exited)
+    flag.touch()
+    worker.collect_results()
+    assert state_of(queue, job)[0] == "running", "the results are still on the host"
+    flag.unlink()
+    worker.collect_results()
+    assert state_of(queue, job)[0] == "done"
+    assert (queue.root / "results" / job.id / "out").read_text() == "kept\n"
+
+
 def test_status_counts_old_and_new_cancellations_separately_and_limits_failures(queue):
     for index, reason in enumerate(("first", "second", "cancelled", "stopped")):
         queue.write(

@@ -9,7 +9,7 @@ One thread per host, so a host that does not answer holds up no other. Each pass
 - stops the jobs of a paused host, and cancelled jobs, and puts them back in the queue (or
   in ``failed/`` when cancelled) once none of their processes is left;
 - moves jobs that ended to ``done/`` (after copying their results) or back to the queue, and
-  to ``failed/`` after their last attempt;
+  to ``failed/`` after their last attempt, or when a declared result is not there;
 - stops every job of a host whose disk is under its stop floor, and puts them back in the
   queue;
 - starts queued jobs that fit (`reason8.jobs.placement`), unless the host is paused or a
@@ -468,6 +468,7 @@ class HostWorker:
         for job in self.running_jobs():
             if job.exit_code != 0 or not job.results:
                 continue
+            state, reason = "done", None
             try:
                 for result in job.results:
                     transport.copy_results(
@@ -478,11 +479,31 @@ class HostWorker:
                     )
             except (Unreachable, HelperError) as error:
                 self.queue.log("results not copied", job=job.id, error=str(error))
-                continue
+                missing = self.missing_results(job)
+                if not missing:
+                    continue
+                state, reason = "failed", f"exit code 0, but no result at {', '.join(missing)}"
             with self.queue.lock(self.host.name):
                 current = self.queue.read("running", job.id)
                 if current is not None and current.exit_code == 0:
-                    self.finish(current, "done", None)
+                    self.finish(current, state, reason)
+
+    def missing_results(self, job: Job) -> list[str]:
+        """The declared results the host does not have; none when it cannot say."""
+        missing = []
+        for result in job.results:
+            path = result
+            if not result.startswith("/"):
+                path = f"{self.work_directory_absolute(job)}/{result}"
+            try:
+                inventory = transport.call_helper(
+                    self.host, {"action": "inventory", "source": path}
+                )
+            except Unreachable, HelperError:
+                return []
+            if inventory["missing"]:
+                missing.append(result)
+        return missing
 
     def log_tail(self, job: Job, lines: int = 30) -> str | None:
         try:
