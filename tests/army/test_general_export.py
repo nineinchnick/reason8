@@ -1,0 +1,249 @@
+"""Tests for ``reason8 army export-general`` and retreat-tree bundling."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from reason8 import cli
+from reason8.army import general, general_export
+from tools import export_army_general
+
+
+def _make_retreat_source(directory: Path) -> dict:
+    directory.mkdir(parents=True, exist_ok=True)
+    trees = b'{"format":"reason8.army-trees/1","trees":[]}\n'
+    units = b'{"classes":["raider"],"units":{"armpw":{"class":"raider"}}}\n'
+    (directory / "retreat_trees.json").write_bytes(trees)
+    (directory / "retreat_units.json").write_bytes(units)
+    retreat = {
+        "cut": 0.8,
+        "inputs": ["metal"],
+        "trees": {
+            "file": "retreat_trees.json",
+            "sha256": hashlib.sha256(trees).hexdigest(),
+        },
+        "units": {
+            "file": "retreat_units.json",
+            "sha256": hashlib.sha256(units).hexdigest(),
+        },
+    }
+    (directory / "manifest.json").write_text(
+        json.dumps({"format": export_army_general.FORMAT, "retreat": retreat}, indent=1) + "\n",
+        encoding="utf-8",
+    )
+    return retreat
+
+
+def _fake_export(
+    out: Path,
+    run: Path,
+    packed: Path,
+    *,
+    policy: Path | None = None,
+    unit_classes: Path | None = None,
+    games: Path | None = None,
+    ping_thresholds: tuple[float, ...] = export_army_general.DEFAULT_PING_THRESHOLDS,
+) -> None:
+    export_army_general.write_synthetic(out, seed=19, pings=True)
+    manifest_path = out / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["pings"]["thresholds"] = [float(value) for value in ping_thresholds]
+    manifest["test_args"] = {
+        "run": str(run),
+        "packed": str(packed),
+        "policy": str(policy) if policy else None,
+        "unit_classes": str(unit_classes) if unit_classes else None,
+        "games": str(games) if games else None,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+
+
+def test_defaults_match_tools_export_army_general():
+    assert general_export.DEFAULT_PING_THRESHOLDS == export_army_general.DEFAULT_PING_THRESHOLDS
+    assert len(general_export.DEFAULT_PING_THRESHOLDS) == len(general.PING_KINDS)
+
+
+def test_general_export_module_does_not_import_heavy_dependencies():
+    code = (
+        "import sys\n"
+        "from reason8.army import general_export\n"
+        "heavy = [\n"
+        "    name for name in ('torch', 'duckdb', 'xgboost', 'boto3') if name in sys.modules\n"
+        "]\n"
+        "assert not heavy, f'unexpectedly imported: {heavy}'\n"
+    )
+    completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_export_general_delegates_bundles_retreat_and_verifies(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(export_army_general, "export", _fake_export)
+
+    retreat_dir = tmp_path / "models" / "army_general_v4"
+    expected_retreat = _make_retreat_source(retreat_dir)
+
+    out = tmp_path / "exported" / "army_general_v5"
+    run_dir = tmp_path / "run"
+    packed_dir = tmp_path / "packed"
+    unit_classes = tmp_path / "unit_kinds.parquet"
+
+    exit_code = cli.main(
+        [
+            "army",
+            "export-general",
+            str(out),
+            "--run",
+            str(run_dir),
+            "--packed",
+            str(packed_dir),
+            "--unit-classes",
+            str(unit_classes),
+            "--retreat-from",
+            "army_general_v4",
+            "--ping-thresholds",
+            "0.55",
+            "0.7",
+            "0.85",
+        ]
+    )
+    assert exit_code == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["out"] == str(out)
+    assert summary["format"] == export_army_general.FORMAT
+    assert summary["has_retreat"] is True
+    assert summary["has_pings"] is True
+    assert summary["general_error"] <= export_army_general.TOLERANCE
+    assert summary["retreat_from"] == str(retreat_dir.resolve())
+    assert set(summary["files"]) == {
+        "manifest.json",
+        "general.onnx",
+        "unit_classes.json",
+        "maps.json",
+        "vectors.json",
+        "retreat_trees.json",
+        "retreat_units.json",
+    }
+
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["retreat"] == expected_retreat
+    assert manifest["pings"]["thresholds"] == [0.55, 0.7, 0.85]
+    assert manifest["test_args"]["unit_classes"] == str(unit_classes)
+    assert (out / "retreat_trees.json").read_bytes() == (
+        retreat_dir / "retreat_trees.json"
+    ).read_bytes()
+    assert (out / "retreat_units.json").read_bytes() == (
+        retreat_dir / "retreat_units.json"
+    ).read_bytes()
+
+
+def test_export_general_fails_fast_on_invalid_retreat_without_running_export(tmp_path, monkeypatch):
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("export should not run when retreat source is invalid")
+
+    monkeypatch.setattr(export_army_general, "export", fail_if_called)
+
+    # Missing folder
+    with pytest.raises(FileNotFoundError, match="retreat source folder not found"):
+        general_export.export_general(
+            tmp_path / "out_missing",
+            tmp_path / "run",
+            tmp_path / "packed",
+            retreat_from=tmp_path / "does_not_exist",
+        )
+    assert not called
+    assert not (tmp_path / "out_missing").exists()
+
+    # Corrupt retreat hash
+    retreat_dir = tmp_path / "corrupt_retreat"
+    _make_retreat_source(retreat_dir)
+    (retreat_dir / "retreat_trees.json").write_bytes(b'{"tampered": true}\n')
+    with pytest.raises(ValueError, match="SHA-256 differs from manifest"):
+        general_export.export_general(
+            tmp_path / "out_corrupt",
+            tmp_path / "run",
+            tmp_path / "packed",
+            retreat_from=retreat_dir,
+        )
+    assert not called
+    assert not (tmp_path / "out_corrupt").exists()
+
+    # Missing retreat section
+    no_retreat = tmp_path / "no_retreat"
+    no_retreat.mkdir()
+    (no_retreat / "manifest.json").write_text(json.dumps({"format": export_army_general.FORMAT}))
+    with pytest.raises(ValueError, match="missing 'retreat' section"):
+        general_export.export_general(
+            tmp_path / "out_no_retreat",
+            tmp_path / "run",
+            tmp_path / "packed",
+            retreat_from=no_retreat,
+        )
+    assert not called
+
+    # Colliding filename in retreat manifest
+    colliding = tmp_path / "colliding_retreat"
+    _make_retreat_source(colliding)
+    manifest = json.loads((colliding / "manifest.json").read_text(encoding="utf-8"))
+    manifest["retreat"]["trees"]["file"] = "general.onnx"
+    (colliding / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="collides with general bundle"):
+        general_export.verify_retreat_bundle(colliding)
+
+
+def test_export_general_refuses_overwrite_unless_requested(tmp_path, monkeypatch):
+    monkeypatch.setattr(export_army_general, "export", _fake_export)
+    out = tmp_path / "army_general_v5"
+    out.mkdir()
+    sentinel = out / "keep.txt"
+    sentinel.write_text("original", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="already exists"):
+        general_export.export_general(out, tmp_path / "run", tmp_path / "packed")
+    assert sentinel.read_text(encoding="utf-8") == "original"
+
+    summary = general_export.export_general(
+        out, tmp_path / "run", tmp_path / "packed", overwrite=True
+    )
+    assert summary["has_pings"] is True
+    assert not sentinel.exists()
+    assert (out / "manifest.json").is_file()
+
+
+def test_export_general_cleans_staging_on_error(tmp_path, monkeypatch):
+    def explode(out: Path, *args, **kwargs):
+        (out / "partial.bin").write_bytes(b"half")
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(export_army_general, "export", explode)
+    parent = tmp_path / "exports"
+    out = parent / "candidate"
+    with pytest.raises(RuntimeError, match="boom"):
+        general_export.export_general(out, tmp_path / "run", tmp_path / "packed")
+    assert not out.exists()
+    assert list(parent.iterdir()) == []
+
+
+def test_verify_export_catches_tampered_retreat_file(tmp_path):
+    exported = tmp_path / "general"
+    export_army_general.write_synthetic(exported, seed=7, pings=False)
+    retreat_dir = tmp_path / "older"
+    _make_retreat_source(retreat_dir)
+    general_export.bundle_retreat(exported, retreat_dir)
+
+    verified = general_export.verify_export(exported)
+    assert verified["has_retreat"] is True
+
+    (exported / "retreat_units.json").write_bytes(b'{"tampered": true}\n')
+    with pytest.raises(ValueError, match="SHA-256 differs from manifest"):
+        general_export.verify_export(exported)
