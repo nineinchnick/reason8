@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -12,6 +13,7 @@ from reason8.army.general_data import (
     SETTINGS,
     unit_classes_sha256,
 )
+from reason8.bot import provenance
 from reason8.game import maps
 from tests.portable import assert_no_local_paths
 from tools import army_general_data
@@ -727,6 +729,62 @@ def test_a_bottleneck_training_resumes_and_loads_as_it_was_trained(small_trainin
     assert not model.training
     for name, value in model.state_dict().items():
         torch.testing.assert_close(value, first[name])
+
+
+def test_a_training_records_its_command_without_paths_of_the_machine(
+    small_training, tmp_path, tmp_path_factory, monkeypatch
+):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    elsewhere = tmp_path_factory.mktemp("disk", numbered=False)
+    train.main([*small_training, "--cpu-inputs", "--inputs-folder", str(elsewhere)])
+    record = json.loads((tmp_path / "run" / "history.json").read_text())
+    assert record["command"] == (
+        "python -m tools.army_general_train fit $DATA_DIR $DATA_DIR/run --steps 2 --checks 1 "
+        "--batch 2 --width 4 --blocks 1 --checkpoint $DATA_DIR/state.pt "
+        "--cpu-inputs --inputs-folder <disk>"
+    )
+    assert record["code"] == provenance.code_version()
+    assert "command" not in record["settings"]  # these go into the manifest the bot gets
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "interrupted"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["recorded", "legacy"])
+def test_a_resumed_training_is_not_credited_to_the_later_code(
+    small_training, tmp_path, monkeypatch, finished, legacy
+):
+    options = [*small_training, "--checks", "2"]
+    first, later = ({"commit": digit * 40, "dirty": False} for digit in "12")
+    monkeypatch.setattr(provenance, "code_version", lambda: first)
+    if finished:
+        train.main(options)
+    else:
+        save = torch.save
+
+        def stop_after_the_first_check(state, path):
+            save(state, path)
+            Path(path).replace(tmp_path / "state.pt")
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(torch, "save", stop_after_the_first_check)
+            with pytest.raises(KeyboardInterrupt):
+                train.main(options)
+    checkpoint = torch.load(tmp_path / "state.pt", map_location="cpu")
+    assert checkpoint["checks"] == (2 if finished else 1)
+    if legacy:
+        del checkpoint["made_by"]
+        torch.save(checkpoint, tmp_path / "state.pt")
+
+    monkeypatch.setattr(provenance, "code_version", lambda: later)
+    train.main([*options, "--cpu-inputs"])
+
+    record = json.loads((tmp_path / "run" / "history.json").read_text())
+    assert len(record["history"]) == 2
+    if legacy:
+        assert not {"command", "code"} & set(record)
+        return
+    assert record["code"] == first
+    assert record["command"].endswith("--checks 2")
 
 
 def test_a_checkpoint_from_before_bottleneck_blocks_resumes_as_dense(small_training, tmp_path):
