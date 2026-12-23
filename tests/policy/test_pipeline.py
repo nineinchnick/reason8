@@ -389,6 +389,15 @@ def test_a_failed_gate_is_judged_again_with_other_limits(data):
     assert manifest(data)["gate"] == {"passed": True, "failed": []}
 
 
+def test_a_gate_that_cannot_judge_leaves_no_earlier_verdict(data):
+    assert retrain(data)[0] == 0
+    options = ["--max-early-wind-drift=0.1"]
+    assert retrain(data, *options, steps=Steps(gate=2), resume=True)[:2] == (2, ["gate"])
+    assert "gate" not in manifest(data)
+    assert not (data / "run" / "gate.json").exists()
+    assert not (data / "run" / "gate.md").exists()
+
+
 def test_a_changed_model_is_exported_again(data):
     retrain(data)
     touch(data / "run" / "candidate.r8onnx").unlink()
