@@ -14,6 +14,7 @@ from reason8.jobs import add, cancel, placement, remote, status
 from reason8.jobs.dispatcher import HostWorker
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import Job, JobQueue, new_job_id
+from reason8.jobs.transport import HelperError, copy_results
 
 # Stands in for ssh: drops the address and runs the script in a local shell, so a host with an
 # address goes through the remote code path.
@@ -117,6 +118,12 @@ def test_results_are_copied_later_when_the_host_stops_answering(queue, tmp_path)
     worker.collect_results()
     assert state_of(queue, job)[0] == "done"
     assert (queue.root / "results" / job.id / "out").read_text() == "kept\n"
+
+
+def test_a_results_copy_that_takes_too_long_is_an_error_the_pass_handles(tmp_path):
+    host = local_host(tmp_path, address="vm", ssh=("sh", "-c", "exec sleep 2", "ssh"))
+    with pytest.raises(HelperError, match="here: copying out took over 0.1 s"):
+        copy_results(host, "/jobs/work", "out", tmp_path / "results", timeout=0.1)
 
 
 def test_status_counts_old_and_new_cancellations_separately_and_limits_failures(queue):
