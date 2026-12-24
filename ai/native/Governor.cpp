@@ -235,6 +235,7 @@ struct Governor {
 	const SSkirmishAICallback* inner = nullptr;
 	SSkirmishAICallback governed;
 	Mode mode = Mode::OFF;
+	bool limitsOnly = false;  // BARbLimited: BARb's own play under the limits, as BARb plays it
 	int teamId = -1;
 	int minute = 0;
 	std::unique_ptr<Throttle<HeldCommand>> throttle;
@@ -531,6 +532,22 @@ Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner)
 	return Mode::OFF;
 }
 
+/* A directory or an empty file at the marker's path opens on Linux but holds
+ * no line: neither counts. */
+bool MarkerReadable(const std::string& path)
+{
+	std::ifstream marker(path);
+	std::string line;
+	return static_cast<bool>(std::getline(marker, line));
+}
+
+/* Whether the AI's folder holds CHEATING_MARKER, as BARbLimited's alone does. */
+bool IsLimitsOnly(int skirmishAIId, const SSkirmishAICallback* inner)
+{
+	const char* folder = inner->SkirmishAI_Info_getValueByKey(skirmishAIId, SKIRMISH_AI_PROPERTY_DATA_DIR);
+	return folder != nullptr && MarkerReadable(std::string(folder) + "/" + CHEATING_MARKER);
+}
+
 /* The AI starts: the event file opened by the first AI of the process, in the
  * engine's writable data directory, where its log and demos are. */
 void OpenEvents(const Governor& governor, const std::string& running, const std::string& builtFor, int frame)
@@ -575,6 +592,7 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	governor->skirmishAIId = skirmishAIId;
 	governor->inner = inner;
 	governor->mode = ModeFromOptions(skirmishAIId, inner);
+	governor->limitsOnly = IsLimitsOnly(skirmishAIId, inner);
 	governor->teamId = inner->SkirmishAI_getTeamId(skirmishAIId);
 	governors[skirmishAIId] = governor;
 
@@ -859,19 +877,6 @@ const SSkirmishAICallback* EngineCallback(int skirmishAIId)
 	return found == governors.end() ? nullptr : found->second->inner;
 }
 
-namespace {
-
-/* A directory or an empty file at the marker's path opens on Linux but holds
- * no line: neither counts. */
-bool MarkerReadable(const std::string& path)
-{
-	std::ifstream marker(path);
-	std::string line;
-	return static_cast<bool>(std::getline(marker, line));
-}
-
-}  // namespace
-
 bool CheatingOn(int skirmishAIId, bool requested)
 {
 	if (!requested) {
@@ -879,12 +884,11 @@ bool CheatingOn(int skirmishAIId, bool requested)
 	}
 	const auto found = governors.find(skirmishAIId);
 	if (found == governors.end()) {
-		return false;  // no folder to read the marker from: Reason8's default
+		return false;  // no folder was read for the marker: Reason8's default
 	}
 	const Governor& governor = *found->second;
-	const char* folder = governor.inner->SkirmishAI_Info_getValueByKey(skirmishAIId, SKIRMISH_AI_PROPERTY_DATA_DIR);
-	if (folder != nullptr && MarkerReadable(std::string(folder) + "/" + CHEATING_MARKER)) {
-		return true;  // BARbLimited: BARb's own play under the limits, as BARb plays it
+	if (governor.limitsOnly) {
+		return true;
 	}
 	const std::string text = "the AI option cheating is ignored: Reason8 sees only what its team sees";
 	Log(governor, text);
