@@ -135,9 +135,13 @@ entities too.
 
 ### Batches and queues
 
-A batch is the orders of one frame that went to the same units; a queue is a
-batch given without shift and the shift-queued batches to the same units after
-it.
+These measurements use the table's first definition of a batch, the orders of
+one frame that went to the same units. The table now also joins a player's
+clicks in a factory during one look
+([columns](../reference/context-dataset.md)), so the factory row, the number
+of batches and queues and the shares below do not hold for tables built since.
+A queue is a batch given without shift and the shift-queued batches to the
+same units after it.
 
 | kind      | batches | orders per batch: mean | median | 90% | 99% | batches of more than one |
 | --------- | ------- | ---------------------- | ------ | --- | --- | ------------------------ |
