@@ -69,7 +69,10 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   `reason8 bot export-reactions` from the idle events of
   `reason8 analysis reactions`. Per kind of unit and phase of the game it
   holds 19 quantiles of how long players of the 30-40 skill band took to give
-  an idle unit its next order, and how many units one look started on average.
+  an idle unit its next order, and per kind how much work one look gave on
+  average: the units started, or one job. The kinds are factory, commander,
+  builder and construction turret. A file without commanders gives them the
+  builders' delays and batches.
 
 `factory_counts.json`
 : How many units a player's factory order makes, written by
@@ -477,15 +480,17 @@ Reaction delays
   player of the 30-40 band takes to notice it
   ([ADR 0004](../decisions/0004-play-under-human-like-limits.md),
   [`reactions.md`](../research/reactions.md)). When a unit's batch of tasks is
-  used up, `reaction.as` draws a delay for its kind (factory, builder,
-  construction turret) and phase of the game from `reactions.json`, and gives
-  the unit a wait task. Past the last phase, 10 minutes, it keeps the last
-  one.
+  used up, `reaction.as` draws a delay for its kind (factory, commander,
+  builder, construction turret) and phase of the game from `reactions.json`,
+  and gives the unit a wait task. Past the last phase, 10 minutes, it keeps
+  the last one.
 : A batch is how many tasks one look gives a unit, drawn around what players
-  start between two idle events: about six units for a factory, one or two
-  structures for a builder. If a builder finishes only part of a construction
-  queue, only the finished sites count towards its next delay. A retreat or
-  the loss of the builder schedules no wait.
+  give between two idle events: about six units for a factory, three orders
+  for a commander, two for another builder. A finished job, such as a repair,
+  takes one from a builder's batch, as each structure does. A factory's order
+  takes one whatever number of units it queues. If a builder finishes only
+  part of a construction queue, only the finished sites count towards its next
+  delay. A retreat or the loss of the builder schedules no wait.
 : The AI option `reaction_delays=off` gives idle units their next task at
   once. `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb
   under the same limits: it has no model in its folder, so BARb decides every
@@ -603,7 +608,7 @@ A factory's order
   many as a player's burst counts.
 
   The order history records one order, as the decision table does. A factory's
-  reaction batch counts the units the order queued.
+  reaction batch counts the order as one too, however many units it queued.
 
 An extractor
 

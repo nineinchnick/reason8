@@ -14,7 +14,9 @@ from reason8.analysis.reactions import (
     reactions,
     report,
     unit_commands,
+    unit_kinds,
 )
+from reason8.game.unitdefs import UnitDef
 from tests import synthetic
 from tests.analysis.test_apm import click, make_replay, select, widget
 
@@ -146,3 +148,20 @@ def test_report():
     builder_rows = text.split("### Builder, by skill")[1].split("###")[0]
     assert "| 0%" in builder_rows.replace("  ", " ") or " 0% " in builder_rows
     assert "1 games, 2 idle events" in text
+
+
+def test_unit_kinds_tell_commanders_from_builders():
+    mobile, static = {"speed": 37}, {"workertime": 200}
+    kinds = unit_kinds(
+        {
+            unit.name: unit
+            for unit in (
+                UnitDef("armcom", mobile | {"customparams": {"iscommander": True}}),
+                UnitDef("armck", mobile),
+                UnitDef("armlab", static | {"buildoptions": ["armpw"]}),
+                UnitDef("armnanotc", static),
+            )
+        }
+    )
+    # what is left out is a builder
+    assert kinds == {"armcom": "commander", "armlab": "factory", "armnanotc": "turret"}

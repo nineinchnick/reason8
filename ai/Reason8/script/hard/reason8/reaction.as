@@ -59,11 +59,8 @@ void ReadReactions()
 	}
 }
 
-// A reaction delay in frames for a unit of `kind`, drawn for the current phase; 0: none.
-int DrawReaction(const string& in kind)
+SReaction@ CurrentReaction(const string& in kind)
 {
-	if (!areReactionsRead)
-		ReadReactions();
 	SReaction@ row = null;
 	for (uint i = 0; i < reactionRows.length(); ++i) {
 		if (reactionRows[i].kind != kind)
@@ -72,6 +69,17 @@ int DrawReaction(const string& in kind)
 		if (ai.frame < reactionRows[i].untilFrame)
 			break;
 	}
+	return row;
+}
+
+// A reaction delay in frames for a unit of `kind`, drawn for the current phase; 0: none.
+int DrawReaction(const string& in kind)
+{
+	if (!areReactionsRead)
+		ReadReactions();
+	SReaction@ row = CurrentReaction(kind);
+	if (row is null && kind == "commander")
+		@row = CurrentReaction("builder");  // an older reactions.json counts commanders as builders
 	if (row is null || row.quantiles.length() == 0)
 		return 0;
 	const float seconds = row.quantiles[AiRandom(0, int(row.quantiles.length()) - 1)];
@@ -82,6 +90,8 @@ string ReactionKind(CCircuitUnit@ unit, bool isFactory)
 {
 	if (isFactory)
 		return "factory";
+	if (unit.circuitDef.IsRoleAny(Unit::Role::COMM.mask))
+		return "commander";
 	return unit.circuitDef.GetName().findFirst("nanotc") >= 0 ? "turret" : "builder";
 }
 
@@ -163,7 +173,9 @@ int DrawBatch(const string& in kind)
 {
 	if (!areReactionsRead)
 		ReadReactions();
-	const int index = batchKinds.find(kind);
+	int index = batchKinds.find(kind);
+	if (index < 0 && kind == "commander")
+		index = batchKinds.find("builder");  // an older reactions.json, as in DrawReaction
 	if (index < 0)
 		return 1;
 	const int mean = int(batchMeans[index] + 0.5f);
@@ -202,6 +214,10 @@ void TaskEnded(IUnitTask@ task, bool done)
 			batchLeft.insertLast(DrawBatch(kind));
 			batch = int(batchUnits.length()) - 1;
 		}
+		// The factory mean counts units, but a factory's task takes 1 whatever it queued:
+		// the policy orders one factory batch at a time and never queues the next one
+		// ahead, as players do. Counting units here would double the factory's waits.
+		// Change it together with the policy's factory batches.
 		batchLeft[batch] -= kind == "factory" ? 1 : OrderUnits(task);
 		if (batchLeft[batch] > 0)
 			return;

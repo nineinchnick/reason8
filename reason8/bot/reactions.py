@@ -9,12 +9,12 @@ takes to notice it and give it orders, and one look gives it as much work as a p
 look does (``script/hard/reason8/reaction.as``). Both are measured from the idle events
 of `reason8 analysis reactions`:
 
-- **The reaction delays** (``reactions``): per kind of unit (factory, builder, turret) and
-  phase of the game, the share of idle events the band answered within the horizon and
+- **The reaction delays** (``reactions``): per kind of unit (factory, commander, builder,
+  turret) and phase of the game, the share of idle events the band answered within the horizon and
   `REACTION_QUANTILES` quantiles of those delays in seconds (`reaction_table`). The bot
   draws one of the quantiles of its phase; past the last phase it keeps the last one.
-- **The batches** (``batches``): per kind, how many units a player's idle unit started
-  between two idle events, on average (`batch_sizes`).
+- **The batches** (``batches``): per kind, how much work a player's unit did between two
+  idle events, on average: the units it started, or one job (`batch_sizes`).
 
 `reason8 bot build` turns the file into the table ``script/<profile>/reason8/
 reaction_table.as``. Every number is an aggregate over many players; nothing names a
@@ -29,6 +29,7 @@ from pathlib import Path
 
 import polars as pl
 
+from reason8.analysis.reactions import COMMANDER, KINDS, PHASES
 from reason8.paths import REPO_ROOT, data_dir
 
 DEFAULT_OUT = REPO_ROOT / "ai" / "Reason8" / "reactions.json"
@@ -44,8 +45,6 @@ def reaction_table(idle: pl.DataFrame, low: float = SKILL_LOW, high: float = SKI
     of idle events players of the skill band answered with a click within the horizon, and
     `REACTION_QUANTILES` quantiles of those delays in seconds (`reason8 analysis reactions`).
     A phase with fewer than `MIN_REACTIONS` events of the band takes every band's."""
-    from reason8.analysis.reactions import KINDS, PHASES
-
     idle = idle.with_columns(
         delay=(pl.col("clicked_frame") - pl.col("frame")) / 30, seconds=pl.col("frame") / 30
     )
@@ -79,17 +78,19 @@ def reaction_table(idle: pl.DataFrame, low: float = SKILL_LOW, high: float = SKI
 
 
 def batch_sizes(idle: pl.DataFrame, low: float = SKILL_LOW, high: float = SKILL_HIGH) -> dict:
-    """Per kind of unit, how many units a player's idle unit started between two idle
-    events, on average: how much one look at it keeps it busy (ADR 0004, queue ahead)."""
-    from reason8.analysis.reactions import KINDS
+    """Per kind of unit, how many orders kept a player's unit busy between two idle events,
+    on average: how much one look at it gives it to do (ADR 0004, queue ahead).
 
+    An idle event with nothing started counts as one order. The state export counts only
+    the units a builder starts, so a repair or a reclaim reads as no work at all, while
+    the bot takes one from the batch for it (``TaskEnded`` in ``reaction.as``)."""
     sizes = {}
     for kind in KINDS:
         part = idle.filter(pl.col("kind") == kind)
         band = part.filter(pl.col("skill") >= low, pl.col("skill") < high)
         part = band if band.height >= MIN_REACTIONS else part
-        mean = part["started"].mean() if part.height else None
-        sizes[kind] = round(max(float(mean), 1.0), 2) if mean is not None else 1.0
+        mean = part["started"].clip(lower_bound=1).mean()
+        sizes[kind] = round(float(mean), 2) if mean is not None else 1.0
     return sizes
 
 
@@ -120,7 +121,13 @@ def run(args: argparse.Namespace) -> int:
     reactions = args.reactions or data_dir() / "reactions" / "idle.parquet"
     if not reactions.is_file():
         raise SystemExit(f"no idle events at {reactions}: run `reason8 analysis reactions`")
-    document = export(pl.read_parquet(reactions))
+    idle = pl.read_parquet(reactions)
+    if idle.filter(pl.col("kind") == COMMANDER).is_empty():
+        raise SystemExit(
+            f"no commanders among the idle events at {reactions}, which an older version "
+            "counted as builders: run `reason8 analysis reactions` again"
+        )
+    document = export(idle)
     args.out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     print(f"reaction delays of {len(document['reactions'])} kinds of unit -> {args.out}")
     return 0

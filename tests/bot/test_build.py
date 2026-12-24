@@ -311,9 +311,9 @@ def test_reaction_table():
 def test_exported_reactions_build():
     reactions = json.loads((SOURCE / "reactions.json").read_text(encoding="utf-8"))
     table = build.reaction_table(reactions)
-    # a row per phase, and the batch
-    assert table.count('"builder ') == len(reactions["reactions"]["builder"]) + 1 > 1
-    assert '"turret ' in table and '"factory ' in table
+    for kind in ("factory", "commander", "builder", "turret"):
+        # a row per phase, and the batch
+        assert table.count(f'"{kind} ') == len(reactions["reactions"][kind]) + 1 > 1
 
 
 def test_assemble_with_our_library(tmp_path):
