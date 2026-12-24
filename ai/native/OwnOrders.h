@@ -14,6 +14,7 @@
 #ifndef REASON8_OWN_ORDERS_H
 #define REASON8_OWN_ORDERS_H
 
+#include "FactoryExit.h"
 #include "PlacesAndTargets.h"
 
 #include <algorithm>
@@ -287,6 +288,7 @@ struct OwnOrder {
 	float siteZ = 0.f;
 	bool finished = false;  // the engine finished this particular structure
 	std::vector<RankedPlace> ranked;  // the policy's places or spots, most likely first
+	Facings facings{};  // the policy's facings for those places, most likely first
 	std::vector<std::pair<float, float>> refused;  // places the engine refused for it
 
 	// progress, for STUCK_FRAMES

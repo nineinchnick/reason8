@@ -197,6 +197,7 @@ native_sources=(
 	"$here/OwnOrders.h"
 	"$here/PlacesAndTargets.h"
 	"$here/FactoryCounts.h"
+	"$here/FactoryExit.h"
 	"$here/FactoryHelp.h"
 	"$here/FriendlyFrames.h"
 	"$here/SiteSearch.h"

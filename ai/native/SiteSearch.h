@@ -263,7 +263,7 @@ private:
 enum class SearchEnd {
 	FOUND,       // a probe found a site
 	NONE,        // every probe ran and found none
-	REFUSED,     // the budget refused a probe
+	REFUSED,     // the budget refused a probe, or a search made within one
 	REMEMBERED,  // a search from about here found none within this lately: none ran
 };
 
@@ -284,6 +284,7 @@ SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int 
 	if (searched >= radius) {
 		return remembered >= radius ? SearchEnd::REMEMBERED : SearchEnd::NONE;
 	}
+	const int refusedBefore = budget.Refused();
 	const float inner = std::min(radius, POLICY_SITE_RADIUS);
 	if (searched < inner) {
 		if (!budget.Take(frame, PositionsWithin(inner))) {
@@ -291,6 +292,9 @@ SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int 
 		}
 		if (find(SiteProbe{.dx = 0.f, .dz = 0.f, .radius = inner})) {
 			return SearchEnd::FOUND;
+		}
+		if (budget.Refused() != refusedBefore) {
+			return SearchEnd::REFUSED;
 		}
 	}
 	if (radius > inner) {
@@ -316,6 +320,9 @@ SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int 
 			}
 			if (find(probe)) {
 				return SearchEnd::FOUND;
+			}
+			if (budget.Refused() != refusedBefore) {
+				return SearchEnd::REFUSED;
 			}
 		}
 	}
