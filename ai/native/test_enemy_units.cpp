@@ -172,6 +172,21 @@ void AFallingAircraftCountsAndADeadUnitDoesNot()
 	EXPECT(!reason8::CountsAsFriendly(&engine, AI, 52, -1));  // an id the engine no longer lists
 }
 
+/* Only a falling aircraft lives at no health. A unit that keeps its health
+ * is not shown destroyed, whatever it is. */
+void OnlyAFallingAircraftLivesAtNoHealth()
+{
+	using reason8::ShownDestroyed;
+	static_assert(ShownDestroyed({.health = -212.4f}));                // shot
+	static_assert(ShownDestroyed({.health = 0.f}));                    // reclaimed
+	static_assert(ShownDestroyed({.health = 0.f, .neutral = true}));   // a wall: neutral, and does not fly
+	static_assert(ShownDestroyed({.health = -30.f, .flies = true}));   // an aircraft shot on the ground
+	static_assert(!ShownDestroyed({.health = -30.f, .flies = true, .neutral = true}));  // falling
+	static_assert(!ShownDestroyed({.health = 0.1f}));                  // a nanoframe just started
+	static_assert(!ShownDestroyed({.health = 890.f, .neutral = true}));
+	EXPECT(ShownDestroyed({.health = -212.4f}));
+}
+
 }  // namespace
 
 int main()
@@ -181,6 +196,7 @@ int main()
 	AOneWayAllianceBringsInNoNeutralUnit();
 	SightComesFromTheOwnerNotTheHealth();
 	AFallingAircraftCountsAndADeadUnitDoesNot();
+	OnlyAFallingAircraftLivesAtNoHealth();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
