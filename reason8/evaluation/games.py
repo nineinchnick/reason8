@@ -520,6 +520,7 @@ def _game_inputs(
     game_dir: Path,
     data_dir: Path,
     engine_dir: Path,
+    threads: int,
 ) -> GameInputs:
     layout = team_game_layout(map_name)
     frames = round(minutes * FRAMES_PER_MINUTE)
@@ -548,7 +549,7 @@ def _game_inputs(
         out=game_dir / "state.jsonl",
         timeout=timeout,
         speed=SPEED,
-        threads=WORKER_THREADS,
+        threads=threads,
         snapshots=True,
         snapshot_seconds=SNAPSHOT_SECONDS,
     )
@@ -619,6 +620,7 @@ def play_game(
     full_game: bool = False,
     deathmode: str | None = None,
     expected_content: dict | None = None,
+    threads: int = WORKER_THREADS,
 ) -> dict:
     """Play one game (unless it was played) and measure its teams. `options` are AI options
     of the evaluated AI, whichever ally team it plays in this game."""
@@ -640,6 +642,7 @@ def play_game(
         full_game=full_game,
         deathmode=deathmode,
         content=content,
+        threads=threads,
     )
     result_path = game_dir / RESULT_NAME
     existing = _resume(game_dir, inputs.identity)
@@ -867,6 +870,27 @@ def _add_shared_game_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="GB",
         help="wait before each game until this much memory is available (default 8)",
     )
+    add_threads_argument(parser)
+
+
+def add_threads_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--threads",
+        type=_thread_count,
+        default=WORKER_THREADS,
+        help=(
+            "threads each engine simulates with, its main thread included "
+            f"(default {WORKER_THREADS}); use the same number for the runs you compare"
+        ),
+    )
+
+
+def _thread_count(text: str) -> int:
+    # The engine reads 0 as its own default, one thread per processor, which is far slower.
+    count = int(text)
+    if count < 1:
+        raise argparse.ArgumentTypeError("use at least 1 thread")
+    return count
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -985,6 +1009,7 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
             game=args.game,
             options=task.options,
             content=content,
+            threads=args.threads,
             **timing,
         )
         existing = _resume(game_dir, inputs.identity)
@@ -1012,6 +1037,7 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
                 unit_defs=unit_defs,
                 options=task.options,
                 expected_content=content_by_game[game_dir],
+                threads=args.threads,
                 **timing,
             )
         run_facts = result["run"]

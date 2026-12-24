@@ -40,6 +40,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ai-option", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--full-game", action="store_true", help="commander victory")
     parser.add_argument("--minutes", type=float, help="game length or full-game cap")
+    games.add_threads_argument(parser)
     parser.add_argument("--host", help="queue on this host instead of playing locally")
     parser.add_argument("--host-data-dir", type=Path, help="game and maps path on the worker")
     parser.add_argument("--host-engine-dir", type=Path, help="matching engine path on the worker")
@@ -149,6 +150,7 @@ def play(args, specs, *, data, engine, options, minutes, timeout, content) -> in
             options=options,
             full_game=args.full_game,
             expected_content=content[spec.map_name],
+            threads=args.threads,
         )
         folder = out
         if not played_before:
@@ -232,6 +234,8 @@ def job_arguments(args: argparse.Namespace, planned: list[dict]) -> list[list[st
         args.maps,
         "--opponent",
         args.opponent,
+        "--threads",
+        str(args.threads),
     ]
     if args.full_game:
         command.append("--full-game")
@@ -257,7 +261,7 @@ def job_arguments(args: argparse.Namespace, planned: list[dict]) -> list[list[st
                 "--engines",
                 "1",
                 "--threads",
-                "2",
+                str(args.threads + 1),  # the bots and the engine's other threads take the rest
                 "--memory-gb",
                 "8",
                 "--collect",

@@ -112,7 +112,9 @@ Isthmus, 10 game minutes, speed 100:
 One thread is 4 times faster than the default and uses a third of the CPU. In
 a big game more threads help a little, at double the CPU: the 8v8 replay below
 took 402 s with 1 thread (1.0 core) and 325 s with 4 threads (2.0 cores).
-**Use 1 thread per engine and run more engines.**
+**Use 1 thread per engine and run more engines.** Full evaluation games on
+Ryzen are the exception
+([threads per engine](../reference/machines.md#threads-per-engine)).
 
 Loading is not affected by the speed setting: 16 to 21 s per run with 1 thread
 (10 s with 16 threads).
