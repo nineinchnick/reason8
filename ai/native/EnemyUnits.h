@@ -49,9 +49,9 @@ inline bool AlliancesAreMutual(const SSkirmishAICallback* engine, int ai)
 	return true;
 }
 
-/* The enemy in the team's sight or on its radar, with the neutral units of the
- * enemy when `withNeutral` (AlliancesAreMutual). */
-inline std::vector<int> EnemyUnitsInRadarAndLos(
+/* What the engine lists of the enemy in the team's sight or on its radar, with
+ * the neutral units of the enemy when `withNeutral` (AlliancesAreMutual). */
+inline std::vector<int> ListedInRadarAndLos(
 	const SSkirmishAICallback* engine, int ai, int maxUnits, bool withNeutral)
 {
 	std::vector<int> ids(maxUnits);
@@ -102,6 +102,43 @@ struct Shown {
 constexpr bool ShownDestroyed(const Shown& shown)
 {
 	return shown.health <= 0.f && !(shown.flies && shown.neutral);
+}
+
+/* Whether the engine shows an enemy in the team's sight destroyed
+ * (ShownDestroyed). The engine tells a destruction only to a team that has
+ * the unit in sight or on radar. It goes on updating the sight of a destroyed
+ * unit until it deletes it, and tells and lists it coming into sight as any
+ * other: a frame after the death of a unit destroyed in the frame of its
+ * creation, before its sight was first set, and while its death script runs
+ * for one destroyed out of sight. The training counts no unit after its
+ * destruction, so such a contact is none: it begins no stretch of sight and
+ * moves no remembered place. A shot leaves a unit less than no health, and
+ * the engine destroys a reclaimed unit in the step that brings it to none. A
+ * unit that destroyed itself or that a script destroyed keeps its health, and
+ * nothing tells it from a live one. On radar alone the engine gives no
+ * health: a blip is never shown destroyed. */
+inline bool InSightDestroyed(const SSkirmishAICallback* engine, int ai, int unitId)
+{
+	if (!InSight(engine, ai, unitId)) {
+		return false;
+	}
+	const int defId = engine->Unit_getDef(ai, unitId);
+	return ShownDestroyed({
+		.health = engine->Unit_getHealth(ai, unitId),
+		.flies = defId >= 0 && engine->UnitDef_isAbleToFly(ai, defId),
+		.neutral = engine->Unit_isNeutral(ai, unitId),
+	});
+}
+
+/* The enemy in the team's sight or on its radar, as the general and the army's
+ * memory take it: what the engine lists (ListedInRadarAndLos) without the
+ * units in sight it shows destroyed (InSightDestroyed). */
+inline std::vector<int> EnemyUnitsInRadarAndLos(
+	const SSkirmishAICallback* engine, int ai, int maxUnits, bool withNeutral)
+{
+	std::vector<int> listed = ListedInRadarAndLos(engine, ai, maxUnits, withNeutral);
+	std::erase_if(listed, [engine, ai](int unitId) { return InSightDestroyed(engine, ai, unitId); });
+	return listed;
 }
 
 /* Whether the general counts a friendly unit of type `defId` the engine lists: a

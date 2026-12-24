@@ -1332,16 +1332,34 @@ private:
 	 * destroyed that the engine still lists: the training counts a unit until
 	 * its destruction, and the engine goes on listing a destroyed one, with
 	 * less than no health as a crashing aircraft has before its end. Listed
-	 * once a frame for every view of it. */
+	 * once a frame for every view of it, after a look at what the engine shows
+	 * in sight no more. */
 	const std::vector<int>& ListedEnemies()
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const int frame = engine->Game_getCurrentFrame(Id());
 		if (frame != listedFrame) {
 			listedFrame = frame;
+			EndUnshownSight(frame);
 			listedEnemies = sight.Admitted(EnemyUnitsInRadarAndLos(engine, Id(), MAX_UNITS, neutralListed), frame);
 		}
 		return listedEnemies;
+	}
+
+	/* Ends the sight of the enemies the engine shows in sight no more without
+	 * having told it (EnemySightings::Unshown), as EnemySight ends one told.
+	 * Each unit is asked by itself: the listing leaves out neutral units when
+	 * alliances are not mutual. A unit in sight has a type; with cheats on the
+	 * engine names team 0 as the owner of a unit that is no more, and no type. */
+	void EndUnshownSight(int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const auto shownInSight = [this, engine](int unitId) {
+			return InSight(engine, Id(), unitId) && engine->Unit_getDef(Id(), unitId) >= 0;
+		};
+		for (const int enemyId : sight.Unshown(shownInSight, frame)) {
+			ForgetLines(enemyId);
+		}
 	}
 
 	/* Where the enemy in sight or on radar stands at the export's snapshot at
@@ -1425,12 +1443,18 @@ private:
 	}
 
 	/* An enemy came into the team's sight: its stretch of sight begins, and a
-	 * commander is where it is seen. False for no enemy the team counts. */
+	 * commander is where it is seen. False for no enemy the team counts, and
+	 * for one that comes into sight destroyed (InSightDestroyed): the team saw
+	 * no more of it than before. */
 	bool EnteredSight(int enemyId, int frame)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const int defId = engine->Unit_getDef(Id(), enemyId);
 		if (defId < 0 || IsGaia(enemyId, defId)) {
+			return false;
+		}
+		if (InSightDestroyed(engine, Id(), enemyId)) {
+			listedFrame = -1;  // a listing earlier in the frame can have it, as a blip
 			return false;
 		}
 		float position[3];

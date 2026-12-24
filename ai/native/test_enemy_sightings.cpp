@@ -35,6 +35,18 @@ void Expect(bool condition, const std::string& what, int line)
 constexpr int COMMANDER = 5;
 constexpr int TANK = 9;
 
+/* The controller's look at what the engine shows in sight at `frame`
+ * (EndUnshownSight): the units whose sight ends there. */
+std::vector<int> LookAt(EnemySightings& sight, const std::set<int>& shownInSight, int frame)
+{
+	return sight.Unshown([&shownInSight](int unitId) { return shownInSight.contains(unitId); }, frame);
+}
+
+bool IsOpen(const EnemySightings::Stretch& stretch)
+{
+	return stretch.until == std::numeric_limits<int>::max();
+}
+
 /* The engine can tell a unit the team saw destroyed leaving sight and coming
  * into it again while its death script runs. The controller ends its stretch
  * of sight at the destruction (EnemyDestroyed: Gone); the second coming into
@@ -336,6 +348,97 @@ void TestWhere()
 	EXPECT(sight.Commanders().at(COMMANDER).x == 1200.f);
 }
 
+/* An enemy gives a unit to another enemy in the frame it moved out of the
+ * team's sight: the engine sets the unit's sight anew and tells the team
+ * neither a leaving nor the change of hands. The unit lives, so all the team
+ * saw of it stays: its stretch ends at the look that finds it shown no more,
+ * the army of a moment ago still has it, and its place and its sighting are
+ * those of that stretch. Seen again later, it has a second stretch. A unit the
+ * engine still shows is left alone. */
+void TestAUnitGivenAmongTheEnemyOutOfSightKeepsWhatWasSeen()
+{
+	EnemySightings sight;
+	EXPECT(sight.Entered(TANK, 100, 500.f, 500.f, 7, false));
+	EXPECT(sight.CountSighting(TANK, 100));
+	sight.Placed(TANK, {.frame = 270, .x = 1500.f, .z = 1600.f});
+	EXPECT(sight.Entered(TANK + 1, 150, 800.f, 800.f, 7, false));
+	EXPECT(sight.Entered(COMMANDER, 160, 1000.f, 2000.f, 3, true));
+
+	EXPECT(LookAt(sight, {TANK, TANK + 1, COMMANDER}, 299).empty());
+	EXPECT(LookAt(sight, {TANK + 1}, 300) == (std::vector<int>{COMMANDER, TANK}));
+	EXPECT(LookAt(sight, {TANK + 1}, 301).empty());  // ended once
+
+	const auto& stretches = sight.Stretches()[TANK];
+	EXPECT(stretches.size() == 1);
+	EXPECT(stretches.front().from == 100 && stretches.front().until == 300);
+	EXPECT(stretches.front().x == 500.f && stretches.front().defId == 7);
+	const control::Sample place = sight.Where({TANK, 7, 1510.f, 1610.f, 300, true, false, 100});
+	EXPECT(place.frame == 270 && place.x == 1500.f);
+	EXPECT(sight.InSight(TANK + 1) && IsOpen(sight.Stretches()[TANK + 1].back()));
+	const EnemySightings::Commander& commander = sight.Commanders().at(COMMANDER);
+	EXPECT(!commander.inSight && commander.lastSeen == 300 && commander.x == 1000.f);
+
+	EXPECT(sight.Entered(TANK, 900, 2500.f, 2600.f, 7, false));
+	EXPECT(sight.CountSighting(TANK, 900));  // a new stretch, a new sighting
+	EXPECT(stretches.size() == 2 && stretches.front().until == 300 && IsOpen(stretches.back()));
+}
+
+/* A unit that destroyed itself out of sight keeps its health, so nothing
+ * tells it from a live one when it comes into sight while its death script
+ * runs: it is entered. Its stretch ends when the engine deletes it, not at
+ * the end of the game. */
+void TestAnUntoldDeletionEndsTheStretch()
+{
+	EnemySightings sight;
+	EXPECT(sight.Entered(TANK, 100, 500.f, 500.f, 7, false));
+	EXPECT(LookAt(sight, {TANK}, 110).empty());
+	EXPECT(LookAt(sight, {}, 130) == std::vector<int>{TANK});
+	EXPECT(!sight.InSight(TANK));
+	EXPECT(sight.Stretches()[TANK].size() == 1 && sight.Stretches()[TANK].front().until == 130);
+}
+
+/* A tank the team saw goes out of sight and radar at 27014 and is shot
+ * there, untold. While its death script runs it comes into the team's sight
+ * elsewhere, destroyed, and the engine deletes it at 27036. The controller and
+ * the army's memory take no such contact (EnemyUnits.h's InSightDestroyed:
+ * the event is dropped and the listing leaves the unit out), so the tank is
+ * remembered where and when the team last saw it alive, with the place it
+ * had then. Told of the contact, the memory would have it leave sight at
+ * the deletion, at the place it was destroyed, since the earlier place is
+ * from before that contact. */
+void TestAContactWithADestroyedUnitMovesNoRememberedPlace()
+{
+	for (const bool contactTold : {false, true}) {
+		EnemyMemory memory;
+		EnemySightings sight;
+		memory.Seen(TANK, 26000, 500.f, 600.f, 7, true);
+		EXPECT(sight.Entered(TANK, 26000, 500.f, 600.f, 7, false));
+		sight.Placed(TANK, {.frame = 26990, .x = 1500.f, .z = 1600.f});
+		memory.Seen(TANK, 26990, 1500.f, 1600.f, 7, true);
+		sight.Left(TANK, 27014);
+		memory.Present(std::set<int>{}, 27014);
+
+		if (contactTold) {
+			memory.Seen(TANK, 27033, 9000.f, 9100.f, 7, true);
+		}
+		memory.Present(std::set<int>{}, 27036);  // the listing has it at no time
+
+		const auto remembered = memory.At(27040);
+		EXPECT(remembered.size() == 1);
+		if (remembered.size() != 1) {
+			continue;
+		}
+		const control::Sample place = sight.Where(remembered.front());
+		if (contactTold) {
+			EXPECT(remembered.front().until == 27036 && place.x == 9000.f && place.z == 9100.f);
+			continue;
+		}
+		EXPECT(remembered.front().until == 27014 && remembered.front().from == 26000);
+		EXPECT(place.frame == 26990 && place.x == 1500.f && place.z == 1600.f);
+		EXPECT(sight.Stretches()[TANK].size() == 1 && sight.Stretches()[TANK].front().until == 27014);
+	}
+}
+
 }  // namespace
 
 int main()
@@ -354,6 +457,9 @@ int main()
 	TestAPlaceFromAnEarlierContactIsNotUsed();
 	TestAPlaceFromTheLatestContactIsUsed();
 	TestWhere();
+	TestAUnitGivenAmongTheEnemyOutOfSightKeepsWhatWasSeen();
+	TestAnUntoldDeletionEndsTheStretch();
+	TestAContactWithADestroyedUnitMovesNoRememberedPlace();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_enemy_sightings: %d checks failed\n", failures);
 		return 1;

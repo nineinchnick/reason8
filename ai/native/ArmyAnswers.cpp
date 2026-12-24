@@ -445,6 +445,9 @@ public:
 		if (memory.Dying(enemyId, frame)) {
 			return;  // a destroyed unit the engine has not deleted yet
 		}
+		if (InSightDestroyed(engine, Id(), enemyId)) {
+			return;  // destroyed unseen: what the team remembers of it stays as it was
+		}
 		// health does not tell sight: a crashing aircraft in sight has less than none
 		const bool sighted = InSight(engine, Id(), enemyId);
 		memory.Seen(enemyId, frame, position[0], position[2], defId, facts == nullptr || facts->moves);
@@ -687,7 +690,9 @@ private:
 
 	std::vector<int> EnemyIds() const
 	{
-		// getEnemyUnits lists the enemy in sight only; the samples have radar blips too
+		// getEnemyUnits lists the enemy in sight only; the samples have radar blips too.
+		// A unit that came into sight destroyed is not among them (InSightDestroyed):
+		// the memory takes it for out of sight, where the team last saw it alive.
 		return EnemyUnitsInRadarAndLos(Engine(), Id(), MAX_UNITS, neutralListed);
 	}
 
