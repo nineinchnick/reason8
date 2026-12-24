@@ -29,9 +29,12 @@ decision.
 - **Giving.** A bot gives each second-tier builder its factories finish to a
   teammate, a bot or not, that holds no second-tier builder, has no
   second-tier factory built or being built, and has not had one from this bot.
-  It gives the first ones it makes and keeps the fifth for itself, as players
-  keep their fifth or sixth; once it holds one it gives the following ones
-  again. A second-tier builder is a unit that builds a second-tier extractor.
+  A teammate that paid still gets its builder while its own factory is being
+  built: nothing returns its metal, and its own first builder is minutes away.
+  Once that factory is finished it makes its own. The bot gives the first ones
+  it makes and keeps the fifth for itself, as players keep their fifth or
+  sixth; once it holds one it gives the following ones again. A second-tier
+  builder is a unit that builds a second-tier extractor.
 - **Order.** Teammates that paid first, then the back seats (air, the tech
   seats), then the nearest by start position. A teammate needs no request.
 - **Waiting for an action.** If the automatic STOP would exceed the player's

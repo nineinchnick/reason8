@@ -2,8 +2,9 @@
  * for them, as players do (ADR 0021). GPL-2.0-or-later.
  *
  *   - Giving: a team with a second-tier factory gives one builder to each
- *     teammate that has none and does not tech itself (NextToServe), the first
- *     ones it makes, and keeps a later one (Gives).
+ *     teammate that has none and does not tech itself, or paid before its own
+ *     factory was finished (NextToServe): the first ones it makes. It keeps a
+ *     later one (Gives).
  *   - Paying: a team without a second-tier builder sends a teammate that
  *     started a second-tier factory the price of the builder that factory
  *     makes, once, when it holds enough (PayTo, Payment). The price is the
@@ -184,27 +185,31 @@ inline int TechRoleTaker(const std::vector<Seat>& seats, int techSeat, const std
 }
 
 /* A teammate, as the giver of a kind of unit sees it (of second-tier
- * builders: it holds one, or has a second-tier factory built or being
- * built). */
+ * builders: it holds one, has a second-tier factory, or is building one). */
 struct Teammate {
 	int team = -1;
 	bool backSeat = false;  // IsBackSeat of its seat's role
 	float distance = 0.f;   // from the giver's start to its start
-	bool paid = false;      // it sent the giver a payment
-	bool holdsOne = false;  // it holds a unit of the kind, whoever gave it
-	bool makesOwn = false;  // it makes units of the kind itself
-	bool served = false;    // the giver gave it one, or tried lately
+	bool paid = false;         // it sent the giver a payment
+	bool holdsOne = false;     // it holds a unit of the kind, whoever gave it
+	bool makesOwn = false;     // it can make units of the kind itself
+	bool preparesOwn = false;  // it is building what will make them
+	bool served = false;       // the giver gave it one, or tried lately
 };
 
 /* The teammate to give the next unit of a kind to, -1 when none waits: one
  * that holds none, does not make its own and was not served; among those
  * the ones that paid first, then the back seats, then the nearest, the
- * lower team of two as near. */
+ * lower team of two as near.
+ *
+ * One that is preparing to make its own waits for none, unless it paid:
+ * nothing returns its metal, and its own first unit is minutes away. */
 inline int NextToServe(const std::vector<Teammate>& teammates)
 {
 	const Teammate* next = nullptr;
 	for (const Teammate& teammate : teammates) {
-		if (teammate.holdsOne || teammate.makesOwn || teammate.served) {
+		const bool helpsItself = teammate.makesOwn || (teammate.preparesOwn && !teammate.paid);
+		if (teammate.holdsOne || helpsItself || teammate.served) {
 			continue;
 		}
 		bool sooner = next == nullptr;

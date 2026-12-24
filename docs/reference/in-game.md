@@ -1760,9 +1760,11 @@ Seats
 Giving
 : A builder the bot's factory finished goes to the next teammate that holds
   none, does not tech and has had none from this bot: those that paid first,
-  then the back seats (air, tech, front/tech), then the nearest start. The bot
-  gives the first four it makes and keeps the fifth. While it holds one, it
-  gives every following one that a teammate waits for.
+  then the back seats (air, tech, front/tech), then the nearest start. A
+  teammate that paid still gets one while its own second-tier factory is being
+  built, but not once that factory is finished. The bot gives the first four
+  it makes and keeps the fifth. While it holds one, it gives every following
+  one that a teammate waits for.
 : It sends one gift at a time with the engine's send-units command and checks
   ownership on the next whole second. A gift not carried out in 5 s goes to
   the next teammate, and the refused one is tried again after a minute. After
