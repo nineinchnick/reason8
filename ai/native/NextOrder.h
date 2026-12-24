@@ -6,7 +6,14 @@
 #ifndef REASON8_NEXT_ORDER_H
 #define REASON8_NEXT_ORDER_H
 
+#include "OwnOrders.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <optional>
 #include <span>
+#include <vector>
 
 class asIScriptEngine;
 namespace circuit {
@@ -14,6 +21,248 @@ class CCircuitAI;
 }
 
 namespace reason8 {
+
+/* A unit after its idle event, as the state export and `bot check` read it. */
+struct Idle {
+	int since;     // the frame of its idle event
+	int busyFrom;  // the frame of the first order since, -1 for none
+
+	void Ordered(int frame)
+	{
+		if (busyFrom < 0) {
+			busyFrom = frame;
+		}
+	}
+
+	/* Whether it is idle in the state before `frame`. */
+	bool CountsAt(int frame) const { return since < frame && (busyFrom < 0 || busyFrom >= frame); }
+};
+
+/* A commander fires its D-gun while it carries out an order of ours, with
+ * BARb's own action (CDGunAction), as on BARb's builder tasks. That action
+ * gives the engine a manual fire without shift, which clears the unit's queue:
+ * what is left of the order is given again once the shot is over. */
+constexpr int MANUAL_FIRE_COMMAND_ID = 105;
+/* CDGunAction lets a shot expire after 5 s. The engine clears the queue even
+ * for a shot that reaches it too late to fire. */
+constexpr int D_GUN_EXPIRES_FRAMES = 5 * 30;
+
+/* Decoy commanders and other armed builders have a manual weapon too. */
+inline bool FiresDGun(bool isCommander, bool hasDGun)
+{
+	return isCommander && hasDGun;
+}
+
+/* A command in a unit's queue, with its first parameters. */
+struct QueuedCommand {
+	int id = 0;
+	int parameterCount = 0;
+	std::array<float, 3> parameters{};
+};
+
+inline bool HasDGunQueued(const std::vector<QueuedCommand>& queued)
+{
+	return std::ranges::find(queued, MANUAL_FIRE_COMMAND_ID, &QueuedCommand::id) != queued.end();
+}
+
+inline bool IsQueuedAs(const OwnOrder& order, const QueuedCommand& queued, int unitLimit)
+{
+	if (queued.id == 0 || queued.id != order.commandId) {
+		return false;
+	}
+	const auto& parameters = queued.parameters;
+	switch (order.command) {
+		case Command::BUILD:
+			return queued.parameterCount == 3 && SiteCommand{queued.id, parameters[0], parameters[2]}.Matches(order);
+		case Command::HELP_BUILD:
+		case Command::REPAIR:
+		case Command::RECLAIM_UNIT:
+		case Command::GUARD:
+			return queued.parameterCount == 1 && parameters[0] == order.targetId;
+		case Command::RECLAIM:
+		case Command::RESURRECT:
+			return queued.parameterCount == 1 && parameters[0] == unitLimit + order.targetId;
+		case Command::FIGHT:
+		case Command::WAIT:
+			break;
+	}
+	return false;
+}
+
+/* The first order of a batch still in its unit's queue (0 for `first`), none
+ * when the queue holds none of them. */
+inline std::optional<std::size_t> FirstOrderQueued(const OwnOrder& first, const std::vector<OwnOrder>& batch,
+	const std::vector<QueuedCommand>& queued, int unitLimit)
+{
+	for (std::size_t position = 0; position <= batch.size(); ++position) {
+		const OwnOrder& order = position == 0 ? first : batch[position - 1];
+		if (std::ranges::any_of(queued, [&](const auto& command) { return IsQueuedAs(order, command, unitLimit); })) {
+			return position;
+		}
+	}
+	return std::nullopt;
+}
+
+/* Whether a commander on `order` may look for a D-gun target. A shot replaces
+ * the commands the governor still holds for the unit and those on their way,
+ * so it waits until the order's own were seen in the queue. */
+inline bool MayDGun(const OwnOrder& order, std::optional<std::size_t> firstQueued, bool dGunQueued, bool held)
+{
+	if (dGunQueued || held) {
+		return false;
+	}
+	return order.command == Command::WAIT || (order.arrived && firstQueued.has_value());
+}
+
+/* How far a commander looks for a D-gun target during one order. */
+enum class DGunReach {
+	SIGHT,   // it walks up to an enemy it sees
+	WEAPON,  // only to one in the weapon's range
+	NONE,
+};
+
+/* The reach after a shot that took the queue. An enemy the commander cannot
+ * get to stays in sight: without a limit, it would leave its work for it again
+ * and again until each shot expires. */
+inline DGunReach ReachAfterShot(DGunReach reach, bool wentOff)
+{
+	if (wentOff) {
+		return DGunReach::SIGHT;
+	}
+	return reach == DGunReach::SIGHT ? DGunReach::WEAPON : DGunReach::NONE;
+}
+
+/* What the engine tells of a job's target. */
+struct JobTarget {
+	bool exists = false;
+	bool ofTeam = false;
+	bool beingBuilt = false;
+	bool damaged = false;
+	bool resurrectable = false;
+};
+
+/* Whether a job is still to be done, as when its target was a candidate
+ * (JobTargets): the engine takes orders for targets that need nothing any more. */
+inline bool IsJobLeft(Command command, const JobTarget& target)
+{
+	switch (command) {
+		case Command::HELP_BUILD: return target.exists && target.beingBuilt;
+		case Command::REPAIR: return target.exists && !target.beingBuilt && target.damaged;
+		case Command::RECLAIM_UNIT:
+		case Command::GUARD: return target.exists && target.ofTeam;
+		case Command::RECLAIM: return target.exists;
+		case Command::RESURRECT: return target.exists && target.resurrectable;
+		case Command::BUILD:
+		case Command::FIGHT:
+		case Command::WAIT: return true;  // no target
+	}
+	return true;
+}
+
+/* One D-gun shot fired in the middle of an order, from the command given to
+ * its end. */
+class DGunShot {
+public:
+	enum class Step {
+		NOTHING,
+		WITHDRAW,    // the governor held it until it expired: take it back
+		GIVE_AGAIN,  // it is over and cleared the queue
+	};
+
+	/* What is seen of the commander at one frame. */
+	struct Seen {
+		int frame = 0;
+		bool held = false;       // the governor holds a command of it
+		bool queued = false;     // the shot is in its queue
+		bool reloading = false;  // the D-gun went off a moment ago
+		std::optional<std::size_t> firstQueued = std::nullopt;  // the first order still in its queue
+	};
+
+	void Fired(int frame, std::size_t firstQueued)
+	{
+		*this = {};
+		state = State::ON_ITS_WAY;
+		firedFrame = frame;
+		firstLeft = firstQueued;
+	}
+
+	/* The engine finished a manual fire of the unit, perhaps within the frame
+	 * it arrived in. */
+	void Finished(int frame)
+	{
+		if (state == State::ON_ITS_WAY) {
+			Cleared(frame);
+		}
+	}
+
+	bool Active() const { return state != State::NONE; }
+	bool OnItsWay() const { return state == State::ON_ITS_WAY; }
+	/* The engine took the shot: until the order is given again, an empty queue
+	 * says nothing of the order. */
+	bool ClearedQueue() const { return state == State::CLEARED_QUEUE; }
+	/* Whether the ends of `order` wait for the shot. A wait has no command that
+	 * replaces a shot still on its way, so it lasts until the shot is over. */
+	bool Suspends(const OwnOrder& order) const
+	{
+		return ClearedQueue() || (Active() && order.command == Command::WAIT);
+	}
+	int ClearedFrame() const { return clearedFrame; }
+	bool WentOff() const { return wentOff; }
+	std::size_t FirstLeft() const { return firstLeft; }
+
+	/* Called at every frame while Active. */
+	Step Follow(const Seen& seen)
+	{
+		wentOff = wentOff || seen.reloading;
+		if (seen.queued) {
+			if (state == State::ON_ITS_WAY) {
+				Cleared(seen.frame);
+			}
+			return Step::NOTHING;
+		}
+		if (state == State::CLEARED_QUEUE) {
+			state = State::NONE;
+			return Step::GIVE_AGAIN;
+		}
+		firstLeft = seen.firstQueued.value_or(firstLeft);  // the unit works on until the shot arrives
+		if (seen.held) {
+			return seen.frame - firedFrame < D_GUN_EXPIRES_FRAMES ? Step::NOTHING : Step::WITHDRAW;
+		}
+		if (letGoFrame < 0) {
+			letGoFrame = seen.frame;
+		}
+		if (seen.frame - letGoFrame >= LOST_FRAMES) {
+			state = State::NONE;  // the engine refused it, its target gone: the queue is as it was
+		}
+		return Step::NOTHING;
+	}
+
+private:
+	enum class State { NONE, ON_ITS_WAY, CLEARED_QUEUE };
+
+	void Cleared(int frame)
+	{
+		state = State::CLEARED_QUEUE;
+		clearedFrame = frame;
+	}
+
+	State state = State::NONE;
+	int firedFrame = 0;
+	int letGoFrame = -1;
+	int clearedFrame = 0;
+	bool wentOff = false;
+	std::size_t firstLeft = 0;
+};
+
+/* A shot that is over is no progress of the order it interrupted, nor is the
+ * way the commander, now at (x, z), walked for it: the time without progress
+ * goes on from where it stood when the shot took the queue. */
+inline void LeaveOutShot(OwnOrder& order, const DGunShot& shot, int frame, float x, float z)
+{
+	order.progressFrame += frame - shot.ClearedFrame();
+	order.lastX = x;
+	order.lastZ = z;
+}
 
 /* Registers, for the scripts of one AI, the global functions
  *

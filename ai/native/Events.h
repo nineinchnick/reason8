@@ -66,6 +66,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(order_ended, "unit unit_def builder_kind answer end lasted") \
 	KIND(placed_again, "unit unit_def builder_kind answer attempt attempts refused_x refused_z x z place") \
 	KIND(not_placed_again, "unit answer reason code") \
+	KIND(given_again, "unit unit_def builder_kind") \
 	KIND(barb_ordered, "unit unit_def builder_kind answer") \
 	KIND(stands_nowhere, "unit_def") \
 	KIND(inputs, "unit unit_def builder_kind inputs") \

@@ -20,7 +20,8 @@ counts where the two differ:
 - the build power of the team's finished builders by kind, and of the idle ones: the
   build power and kind of each builder type from the definition's ``builders``, and a
   builder idle from its export ``idle`` line until the bot's next order to it in the log
-  (the model's when it was given, whether or not it was then carried out);
+  (the model's when it was given, whether or not it was then carried out) or until the
+  library gave its order again after a D-gun shot (``given_again``);
 - the builder: its kind, whether it moves and its build power from ``builders``, its
   type from its name;
 - the order history: the bot's orders in the log (the model's that were carried out, and
@@ -463,5 +464,8 @@ def _missing(logged: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _orders(items: Iterable[Event | str]) -> list[tuple[int, int]]:
-    """(frame, unit) of every order of the bot that the library records."""
-    return [(order[2], order[0]) for _, order in _with_orders(_records(items)) if order is not None]
+    """(frame, unit) of every order of the bot that the library records, and of every order
+    it gave again: the builder works again, on an order the history already has."""
+    records = _records(items)
+    given = [(order[2], order[0]) for _, order in _with_orders(records) if order is not None]
+    return given + [(event.frame, event.unit) for event in records if event.kind == "given_again"]
