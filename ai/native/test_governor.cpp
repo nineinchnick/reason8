@@ -560,6 +560,364 @@ void CheckRecipients()
 	assert(RecipientOf(UnitClass::SCOUT) == SCOUT);
 }
 
+/* A folder with the marker of a limits-only build, as BARbLimited's, while it lives. */
+class LimitsOnlyFolder {
+public:
+	LimitsOnlyFolder()
+	{
+		namespace fs = std::filesystem;
+		std::string pattern = (fs::temp_directory_path() / "reason8_test_limited_XXXXXX").string();
+		root = ::mkdtemp(pattern.data());
+		fs::create_directories((root / CHEATING_MARKER).parent_path());
+		std::ofstream(root / CHEATING_MARKER) << "BARbLimited\n";
+		aiFolder = root.string();
+	}
+	~LimitsOnlyFolder()
+	{
+		aiFolder.clear();
+		std::filesystem::remove_all(root);
+	}
+	LimitsOnlyFolder(const LimitsOnlyFolder&) = delete;
+	LimitsOnlyFolder& operator=(const LimitsOnlyFolder&) = delete;
+
+private:
+	std::filesystem::path root;
+};
+
+using Setting = std::tuple<int, int, int, int>;  // frame, unit, topic, value
+std::vector<Setting> settings;                   // the fire and move states the engine got
+const char* budgetMode;
+bool beingBuilt;
+int missilesQueued;
+
+SSkirmishAICallback ConstructionEngine()
+{
+	frame = 0;
+	sent.clear();
+	settings.clear();
+	budgetMode = "defer";
+	beingBuilt = true;
+	auto engine = Engine();
+	engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+		return std::strcmp(key, "command_budget") == 0 ? budgetMode : "off";
+	};
+	engine.Unit_isBeingBuilt = [](int, int unit) { return unit == LIVE && beingBuilt; };
+	engine.Unit_getStockpileQueued = [](int, int unit) { return unit == LIVE ? missilesQueued : -1; };
+	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
+		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
+		sent.emplace_back(frame, unit, topic);
+		if (topic == COMMAND_UNIT_SET_FIRE_STATE) {
+			settings.emplace_back(frame, unit, topic, static_cast<SSetFireStateUnitCommand*>(data)->fireState);
+		} else if (topic == COMMAND_UNIT_SET_MOVE_STATE) {
+			settings.emplace_back(frame, unit, topic, static_cast<SSetMoveStateUnitCommand*>(data)->moveState);
+		}
+		return 0;
+	};
+	return engine;
+}
+
+template <typename Command>
+void Give(int topic, Command command)
+{
+	assert(governors.at(AI)->governed.Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, topic, &command) == 0);
+}
+
+void SetFireState(int unit, int state)
+{
+	Give(COMMAND_UNIT_SET_FIRE_STATE, SSetFireStateUnitCommand{unit, -1, 0, INT_MAX, state});
+}
+
+void SetMoveState(int unit, int state)
+{
+	Give(COMMAND_UNIT_SET_MOVE_STATE, SSetMoveStateUnitCommand{unit, -1, 0, INT_MAX, state});
+}
+
+void Finish(int unit)
+{
+	beingBuilt = false;
+	const SUnitFinishedEvent finished{unit};
+	GovernorUnitEvent(AI, EVENT_UNIT_FINISHED, &finished);
+}
+
+/* Spends the opening burst on other units: the next action fits at frame 52. */
+void SpendBudget()
+{
+	for (int unit = 101; unit <= 105; ++unit) {
+		SBuildUnitCommand build{};
+		build.unitId = unit;
+		build.groupId = -1;
+		build.toBuildUnitDefId = unit;
+		Give(COMMAND_UNIT_BUILD, build);
+	}
+	AdvanceTo(6);
+	assert(governors.at(AI)->throttle->Total().actions == 5 && sent.size() == 5);
+}
+
+const SUnitCreatedEvent CREATED{LIVE, 101};
+
+/* The fire and move states given at the start of the construction reach the
+ * engine in the frame it ends, without an action and with no budget left. */
+void CheckSettingsKeptUntilFinished()
+{
+	const auto engine = ConstructionEngine();
+	InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	using Seen = std::tuple<int, int, bool>;  // unit, topic, marked
+	std::vector<Seen> seen;
+	SetCommandObserver(AI, [&seen](int, int topic, const void* data, bool marked) {
+		seen.emplace_back(static_cast<const SStopUnitCommand*>(data)->unitId, topic, marked);
+	});
+	SpendBudget();
+	seen.clear();
+	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+	SetFireState(LIVE, 0);
+	MarkCommands(AI, true);
+	SetMoveState(LIVE, 1);
+	MarkCommands(AI, false);
+	SetFireState(LIVE, 2);  // replaces the first
+	assert(!GovernorHolds(AI, LIVE) && total.seen == 5);
+	AdvanceTo(30);
+	assert(settings.empty() && seen.empty());
+
+	Finish(LIVE);
+	assert((settings == std::vector<Setting>{
+		{30, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 2}, {30, LIVE, COMMAND_UNIT_SET_MOVE_STATE, 1}}));
+	assert((seen == std::vector<Seen>{
+		{LIVE, COMMAND_UNIT_SET_FIRE_STATE, false}, {LIVE, COMMAND_UNIT_SET_MOVE_STATE, true}}));
+	// what BARb gives a finished unit is no longer stuck behind them
+	Give(COMMAND_UNIT_SET_ON_OFF, SSetOnOffUnitCommand{LIVE, -1, 0, INT_MAX, true});
+	assert(sent.back() == Delivery(30, LIVE, COMMAND_UNIT_SET_ON_OFF));
+	assert(total.actions == 5 && total.seen == 8 && total.sentAtOnce + total.sentLater == 8);
+	assert(governors.at(AI)->topics.at(COMMAND_UNIT_SET_FIRE_STATE) == 1);
+
+	// A finished unit's later settings are ordinary commands, also when it
+	// turns into a frame again as it is reclaimed.
+	beingBuilt = true;
+	SetFireState(LIVE, 1);
+	Finish(LIVE);
+	AdvanceTo(60);
+	assert(settings.size() == 3 && std::get<3>(settings.back()) == 1);
+	ReleaseGovernor(AI);
+}
+
+/* BARbLimited and the modes that hold nothing back send them as BARb gives
+ * them. Under BARbLimited's budget they block the finished unit's settings. */
+void CheckSettingsSentAsGiven()
+{
+	{
+		const LimitsOnlyFolder limited;
+		const auto engine = ConstructionEngine();
+		InstallGovernor(AI, &engine);
+		SpendBudget();
+		GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+		SetFireState(LIVE, 0);
+		assert(GovernorHolds(AI, LIVE));
+		Finish(LIVE);
+		Give(COMMAND_UNIT_SET_ON_OFF, SSetOnOffUnitCommand{LIVE, -1, 0, INT_MAX, true});
+		assert(settings.empty() && governors.at(AI)->throttle->Held() == 2);
+		AdvanceTo(53);
+		assert((settings == std::vector<Setting>{{52, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 0}}));
+		assert(sent.back() == Delivery(53, LIVE, COMMAND_UNIT_SET_ON_OFF));
+		assert(governors.at(AI)->throttle->Total().actions == 6);
+		ReleaseGovernor(AI);
+	}
+	for (const char* mode : {"off", "count"}) {
+		const auto engine = ConstructionEngine();
+		budgetMode = mode;
+		InstallGovernor(AI, &engine);
+		GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+		SetFireState(LIVE, 0);
+		assert(settings.size() == 1);
+		Finish(LIVE);
+		assert(settings.size() == 1);
+		ReleaseGovernor(AI);
+	}
+}
+
+/* The settings of a unit lost before it is finished, or of an id's previous
+ * unit, are never sent. */
+void CheckKeptSettingsOfLostUnits()
+{
+	const SUnitDestroyedEvent destroyed{LIVE, -1, -1};
+	const SUnitCapturedEvent captured{LIVE, TEAM, 2};
+	const SUnitGivenEvent given{LIVE, TEAM, 2};
+	const std::vector<std::pair<int, const void*>> losses = {
+		{EVENT_UNIT_DESTROYED, &destroyed},
+		{EVENT_UNIT_CAPTURED, &captured},
+		{EVENT_UNIT_GIVEN, &given},
+		{EVENT_UNIT_CREATED, &CREATED},
+	};
+	for (const auto& [topic, event] : losses) {
+		const auto engine = ConstructionEngine();
+		InstallGovernor(AI, &engine);
+		const auto& total = governors.at(AI)->throttle->Total();
+		GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+		SetFireState(LIVE, 0);
+		SetMoveState(LIVE, 0);
+		GovernorUnitEvent(AI, topic, event);
+		if (topic != EVENT_UNIT_CREATED) {
+			SetFireState(LIVE, 1);  // from BARb's loss handler
+			assert(total.seen == 1 && total.withdrawn == 1);
+			GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+		}
+		SetMoveState(LIVE, 2);
+		Finish(LIVE);
+		assert((settings == std::vector<Setting>{{0, LIVE, COMMAND_UNIT_SET_MOVE_STATE, 2}}));
+		ReleaseGovernor(AI);
+	}
+}
+
+/* A unit from another team keeps its settings back only when it arrives
+ * unfinished, and only in our team. */
+void CheckSettingsOfReceivedUnits()
+{
+	const SUnitGivenEvent given{LIVE, 2, TEAM};
+	const SUnitCapturedEvent captured{LIVE, 2, TEAM};
+	const SUnitGivenEvent toAlly{LIVE, 2, 4};
+	const std::vector<std::tuple<int, const void*, bool>> arrivals = {
+		{EVENT_UNIT_GIVEN, &given, true},
+		{EVENT_UNIT_CAPTURED, &captured, true},
+		{EVENT_UNIT_GIVEN, &toAlly, false},
+	};
+	for (const auto& [topic, event, ours] : arrivals) {
+		for (const bool unfinished : {false, true}) {
+			const auto engine = ConstructionEngine();
+			InstallGovernor(AI, &engine);
+			beingBuilt = unfinished;
+			GovernorUnitEvent(AI, topic, event);
+			SetFireState(LIVE, 0);
+			assert(settings.empty() == (ours && unfinished));
+			Finish(LIVE);
+			assert(settings.size() == 1 && governors.at(AI)->throttle->Total().actions == (ours && unfinished ? 0 : 1));
+			ReleaseGovernor(AI);
+		}
+	}
+}
+
+/* What cannot wait for the finish goes the usual way, and a kept setting it
+ * replaces does not undo it later. */
+void CheckSettingsThatCannotWait()
+{
+	auto engine = ConstructionEngine();
+	InstallGovernor(AI, &engine);
+	beingBuilt = false;  // spawned whole: no finish may follow
+	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+	SetFireState(LIVE, 0);
+	assert(settings.size() == 1);
+	ReleaseGovernor(AI);
+
+	engine = ConstructionEngine();
+	InstallGovernor(AI, &engine);
+	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+	Give(COMMAND_UNIT_SET_ON_OFF, SSetOnOffUnitCommand{LIVE, -1, 0, INT_MAX, true});  // another setting
+	assert(sent.size() == 1);
+	SetFireState(LIVE, 0);
+	beingBuilt = false;  // finished, but the event is still to come
+	SetFireState(LIVE, 1);
+	Finish(LIVE);
+	assert((settings == std::vector<Setting>{{0, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 1}}));
+	ReleaseGovernor(AI);
+
+	engine = ConstructionEngine();
+	InstallGovernor(AI, &engine);
+	SpendBudget();
+	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+	SetFireState(LIVE, 0);
+	Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, UNIT_COMMAND_OPTION_SHIFT_KEY, INT_MAX});
+	SetFireState(LIVE, 1);  // behind the held order
+	assert(governors.at(AI)->throttle->Held() == 2);
+	Finish(LIVE);
+	AdvanceTo(160);
+	assert(settings.size() == 1 && std::get<3>(settings.front()) == 1);
+	ReleaseGovernor(AI);
+
+	engine = ConstructionEngine();
+	engine.Unit_isBeingBuilt = nullptr;
+	InstallGovernor(AI, &engine);
+	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+	SetFireState(LIVE, 0);
+	assert(settings.size() == 1);
+	ReleaseGovernor(AI);
+}
+
+/* A kept setting joins the orders held for its unit, in turn. It can so miss
+ * the finish frame, in which it would have been free. */
+void CheckKeptSettingBehindHeldOrder()
+{
+	const auto engine = ConstructionEngine();
+	InstallGovernor(AI, &engine);
+	const auto& throttle = *governors.at(AI)->throttle;
+	SpendBudget();
+	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
+	SetFireState(LIVE, 0);
+	Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, 0, INT_MAX});
+	assert(throttle.Held() == 1 && throttle.Total().seen == 6);  // the kept setting is not in the queue yet
+	AdvanceTo(30);
+	Finish(LIVE);
+	assert(settings.empty() && throttle.Held() == 2 && throttle.Total().seen == 7);
+	AdvanceTo(52);
+	assert(settings.empty() && sent.back() == Delivery(52, LIVE, COMMAND_UNIT_STOP));
+	AdvanceTo(53);
+	assert((settings == std::vector<Setting>{{53, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 0}}));
+	assert(sent.size() == 7 && throttle.Held() == 0 && throttle.Total().actions == 6);
+	ReleaseGovernor(AI);
+}
+
+/* Whether a request for more missiles goes to the engine. */
+bool StockpileSent(const SSkirmishAICallback& engine, int queued, short options = UNIT_COMMAND_OPTION_SHIFT_KEY)
+{
+	missilesQueued = queued;
+	frame = 0;
+	sent.clear();
+	InstallGovernor(AI, &engine);
+	Give(COMMAND_UNIT_STOCKPILE, SStockpileUnitCommand{LIVE, -1, options, INT_MAX});
+	if (const auto& throttle = governors.at(AI)->throttle) {
+		assert(throttle->Total().seen == long(sent.size()) && throttle->Total().actions == long(sent.size()));
+	}
+	ReleaseGovernor(AI);
+	return !sent.empty();
+}
+
+/* Requests for more missiles stop while enough are queued. Taking missiles
+ * off the queue, and every request of BARbLimited, always goes through. */
+void CheckStockpile()
+{
+	auto engine = ConstructionEngine();
+	for (const int queued : {-1, 0, ENOUGH_MISSILES_QUEUED - 1}) {
+		assert(StockpileSent(engine, queued));
+	}
+	for (const int queued : {ENOUGH_MISSILES_QUEUED, 100}) {
+		assert(!StockpileSent(engine, queued));
+		assert(StockpileSent(engine, queued, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY));
+	}
+	for (const char* mode : {"off", "count"}) {
+		budgetMode = mode;
+		assert(StockpileSent(engine, 100));
+	}
+	budgetMode = "defer";
+	engine.Unit_getStockpileQueued = nullptr;
+	assert(StockpileSent(engine, 100));
+	{
+		const LimitsOnlyFolder limited;
+		assert(StockpileSent(ConstructionEngine(), 100));
+	}
+
+	// A request behind a held command, or to a lost unit, takes the usual way.
+	engine = ConstructionEngine();
+	missilesQueued = 100;
+	InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	SpendBudget();
+	Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, 0, INT_MAX});
+	Give(COMMAND_UNIT_STOCKPILE, SStockpileUnitCommand{LIVE, -1, 0, INT_MAX});
+	assert(governors.at(AI)->throttle->Held() == 2);
+	const SUnitDestroyedEvent destroyed{LIVE, -1, -1};
+	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &destroyed);
+	Give(COMMAND_UNIT_STOCKPILE, SStockpileUnitCommand{LIVE, -1, 0, INT_MAX});
+	assert(total.withdrawn == 3 && total.seen == 8);
+	ReleaseGovernor(AI);
+}
+
 /* BARb sets its flag from CheatingOn alone: only a folder with the marker of
  * a limits-only build takes the AI option `cheating`, whatever the folder is
  * called; Reason8 without its policy, with a corrupt one, or with an empty or
@@ -620,6 +978,13 @@ int main()
 	CheckTransferExemptions();
 	CheckTransferModes();
 	CheckObserverModes();
+	CheckSettingsKeptUntilFinished();
+	CheckSettingsSentAsGiven();
+	CheckKeptSettingsOfLostUnits();
+	CheckSettingsOfReceivedUnits();
+	CheckSettingsThatCannotWait();
+	CheckKeptSettingBehindHeldOrder();
+	CheckStockpile();
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	const SUnitCapturedEvent capture{LOST, TEAM, 2};
 	const SUnitGivenEvent gift{LOST, TEAM, 2};

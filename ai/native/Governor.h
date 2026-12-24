@@ -51,7 +51,8 @@ bool TransferFits(int skirmishAIId, int unitId, int frame);
 bool SendTransfer(int skirmishAIId, int unitId, int recipient);
 
 /* Before the AI handles a unit event, withdraw unsent commands on loss or
- * id reuse and mark a newly finished unit's settings free for this frame. */
+ * id reuse, mark a newly finished unit's settings free for this frame and
+ * send the ones kept for it. */
 void GovernorUnitEvent(int skirmishAIId, int topic, const void* data);
 
 /* Whether a unit command topic is an order that goes into the unit's queue, so
@@ -92,7 +93,9 @@ const SSkirmishAICallback* EngineCallback(int skirmishAIId);
  * `cheating`, which shows the AI every unit of the map. Only `reason8 bot build
  * --limits-only` installs it: BARbLimited keeps BARb's option. Reason8 sees only
  * what its team sees (ADR 0004), and so does any folder without the file or
- * with one that cannot be read. */
+ * with one that cannot be read. BARbLimited's needless commands also spend
+ * actions as before; the governor spares Reason8's. Read once, when the
+ * governor is installed. */
 inline constexpr const char* CHEATING_MARKER = "reason8/honours_cheating";
 
 /* Whether the AI plays with the engine's cheats when its option `cheating`
