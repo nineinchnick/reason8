@@ -86,6 +86,23 @@ void TestNextToServe()
 	payers[0].holdsOne = true;
 	EXPECT(NextToServe(payers) == 3);
 
+	// one that paid and then started its own factory is still owed its builder,
+	// before those that did not pay
+	std::vector<Teammate> owed = {Mate(1, true, 100.f), Mate(2, false, 900.f)};
+	owed[1].paid = true;
+	owed[1].preparesOwn = true;
+	EXPECT(NextToServe(owed) == 2);
+	owed[1].served = true;
+	EXPECT(NextToServe(owed) == 1);
+	owed[1].served = false;
+	// until its factory is finished
+	owed[1].preparesOwn = false;
+	owed[1].makesOwn = true;
+	EXPECT(NextToServe(owed) == 1);
+	// one that started a factory and did not pay is owed nothing
+	owed[0].preparesOwn = true;
+	EXPECT(NextToServe(owed) == -1);
+
 	// as near: the lower team, in either order
 	EXPECT(NextToServe({Mate(5, false, 700.f), Mate(2, false, 700.f)}) == 2);
 	EXPECT(NextToServe({Mate(2, false, 700.f), Mate(5, false, 700.f)}) == 2);

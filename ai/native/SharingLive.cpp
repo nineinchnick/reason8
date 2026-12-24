@@ -169,7 +169,8 @@ private:
 	struct Seen {
 		bool alive = false;
 		bool hasBuilder = false;
-		bool techs = false;
+		bool techs = false;       // a second-tier factory, built or being built
+		bool hasFactory = false;  // a finished one
 		float price = 0.f;  // of the cheapest builder its second-tier factories make
 		int makes = -1;     // that builder's type
 		bool hasStart = false;
@@ -336,6 +337,7 @@ private:
 			// a builder still in its factory is not held yet; a factory being built is one
 			teammate.hasBuilder = teammate.hasBuilder || (kind.builder && !engine->Unit_isBeingBuilt(Id(), unitId));
 			teammate.techs = teammate.techs || kind.factory;
+			teammate.hasFactory = teammate.hasFactory || (kind.factory && !engine->Unit_isBeingBuilt(Id(), unitId));
 			if (kind.factory && CheaperThan(kind.price, teammate.price)) {
 				teammate.price = kind.price;
 				teammate.makes = kind.makes;
@@ -578,7 +580,8 @@ private:
 					: std::numeric_limits<float>::max();
 				row.paid = paid.contains(other);
 				row.holdsOne = teammate.hasBuilder;
-				row.makesOwn = teammate.techs;
+				row.makesOwn = teammate.hasFactory;
+				row.preparesOwn = teammate.techs && !teammate.hasFactory;
 				row.served = served.contains(other) || (refused != refusedUntil.end() && frame < refused->second);
 				teammates.push_back(row);
 			}
