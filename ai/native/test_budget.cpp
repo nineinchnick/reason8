@@ -7,6 +7,7 @@
 
 #include "Budget.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -88,6 +89,88 @@ void AFinishedUnitsFirstCommandsAreFree()
 	EXPECT(counter.Counts(7, 108, FIRE_STATE));
 }
 
+void AnUnfinishedUnitsCommandsAreFree()
+{
+	bool beingBuilt = true;
+	ActionCounter counter({}, [&beingBuilt](int unitId) { return unitId == 5 && beingBuilt; });
+	EXPECT(!counter.Record(5, 100, FIRE_STATE));
+	EXPECT(counter.Record(6, 100, FIRE_STATE));  // the same kind to a finished unit counts
+	EXPECT(!counter.Record(5, 120, MOVE));
+	beingBuilt = false;
+	EXPECT(!counter.Counts(5, 126, MOVE));       // the free command marked it like any other
+	EXPECT(counter.Counts(5, 127, MOVE));
+}
+
+/* A command of one player or team and whether it is an action.
+ * tests/bot/test_budget.py reads this table and expects the same answers of
+ * reason8.analysis.apm, so keep one row a line. The ids and options are the
+ * engine's; an inserted command has the INSERT's options in the fifth column. */
+struct CountedCommand {
+	int frame;
+	int unitId;
+	int commandId;
+	int options;
+	int insertOptions;
+	bool beingBuilt;
+	bool isAction;
+};
+const std::vector<CountedCommand> COUNTED_COMMANDS = {
+	{100, 1, 10, 0, 0, false, true},      // MOVE
+	{100, 2, 10, 0, 0, false, false},     // the same kind in the frame
+	{100, 1, 10, 32, 0, false, true},     // a queued MOVE
+	{104, 1, 20, 0, 0, false, false},     // ATTACK within 7 frames of the MOVE
+	{200, 1, 2, 0, 0, false, false},      // REMOVE: queue clean-up
+	{200, 1, 2, 192, 0, false, false},    // REMOVE as BARb gives it
+	{201, 1, 10, 0, 0, false, true},      // upkeep leaves no mark on its unit
+	{210, 3, 34571, 0, 0, false, false},  // PRIORITY
+	{220, 4, 16, 4, 0, false, false},     // FIGHT that keeps a construction turret working
+	{220, 4, 16, 0, 0, false, true},      // FIGHT of an army
+	{230, 5, 40, 8, 0, false, false},     // REPAIR flagged internal: an idle builder
+	{230, 5, 40, 0, 0, false, true},      // REPAIR
+	{240, 6, -101, 136, 192, false, false},  // an internal inserted build: a factory quota
+	{250, 6, -101, 128, 200, false, false},  // the INSERT itself flagged internal
+	{260, 6, -101, 128, 192, false, true},   // an inserted build
+	{300, 7, 45, 0, 0, true, false},      // FIRE_STATE of a unit still being built
+	{300, 8, 45, 0, 0, false, true},      // FIRE_STATE: people click it too
+	{310, 8, 115, 0, 0, false, true},     // REPEAT
+	{320, 8, 100, 32, 0, false, true},    // STOCKPILE
+	{330, 9, 40, 4, 0, false, true},      // the option of a turret's FIGHT on another order
+};
+
+void UpkeepIsNoAction()
+{
+	bool beingBuilt = false;
+	ActionCounter counter({}, [&beingBuilt](int) { return beingBuilt; });
+	for (const CountedCommand& command : COUNTED_COMMANDS) {
+		beingBuilt = command.beingBuilt;
+		const int options = command.options | command.insertOptions;
+		const reason8::Kind kind = reason8::IsUpkeep(command.commandId, options)
+			? reason8::UPKEEP
+			: (static_cast<reason8::Kind>(static_cast<unsigned>(command.commandId)) << 16) + options + 1;
+		Expect(counter.Record(command.unitId, command.frame, kind) == command.isAction,
+			"command " + std::to_string(command.commandId) + " at frame " + std::to_string(command.frame), __LINE__);
+	}
+}
+
+/* Upkeep is sent at once when no action fits, unless its unit has an earlier
+ * command waiting: then it keeps its place. */
+void UpkeepPassesHeldOrders()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
+	throttle.Submit(frame, 9, MOVE, false, false, 100);
+	frame = 1;
+	throttle.Submit(frame, 1, FIRE_STATE, false, false, 101);
+	throttle.Submit(frame, 1, reason8::UPKEEP, false, false, 102);
+	throttle.Submit(frame, 2, reason8::UPKEEP, false, false, 103);
+	EXPECT((sent.ids == std::vector<int>{100, 103}));
+	frame = 30;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 103, 101, 102}));
+	EXPECT(throttle.Total().actions == 2);
+}
+
 void PacesSpending()
 {
 	// 8 in any 10 s: a bucket of 2, refilled at (8 - 2) / 300 (one token every 50 frames)
@@ -104,9 +187,9 @@ void PacesSpending()
 
 void SustainedRateMatchesWindowCap()
 {
-	// 250 actions in 5 minutes (50 APM): burst capped at 5 tokens so sustained
-	// refill reaches 49 APM (98% of cap) without ever hitting the sliding-window wall.
-	ActionCounter single({{5 * reason8::FRAMES_PER_MINUTE, 250, 0}});
+	// The burst is capped at 5 tokens, so the sustained refill reaches 98% of
+	// the 5-minute cap without ever hitting the sliding-window wall.
+	ActionCounter single({{5 * reason8::FRAMES_PER_MINUTE, 318, 0}});
 	int burst = 0;
 	for (int unit = 1; unit <= 100 && single.Fits(0); ++unit) {
 		if (single.Record(unit, 0, MOVE + unit)) {
@@ -116,7 +199,7 @@ void SustainedRateMatchesWindowCap()
 	EXPECT(burst == 5);
 	EXPECT(!single.Fits(0));
 
-	// Under continuous load on Band30To40, minutes 5-10 sustain ~49 APM
+	// Under continuous load on Band30To40, minutes 5-10 sustain ~63 a minute
 	// with zero multi-second sliding-window stalls and every window cap held.
 	ActionCounter band(reason8::Band30To40());
 	std::vector<int> actions;
@@ -139,8 +222,8 @@ void SustainedRateMatchesWindowCap()
 			maxGap = std::max(maxGap, actions[i] - actions[i - 1]);
 		}
 	}
-	EXPECT(secondHalf >= 244 && secondHalf <= 250);
-	EXPECT(maxGap <= 60);
+	EXPECT(secondHalf >= 312 && secondHalf <= 318);
+	EXPECT(maxGap <= 82);  // the first two minutes refill 22 a minute
 	for (const Window& window : reason8::Band30To40()) {
 		std::size_t first = 0;
 		for (std::size_t last = 0; last < actions.size(); ++last) {
@@ -152,6 +235,28 @@ void SustainedRateMatchesWindowCap()
 			}
 		}
 	}
+}
+
+/* The most actions the pacing lets through at once and in the windows of ADR
+ * 0004, from any moment after a rest: docs/research/command-governor.md. */
+void BurstsStayUnderTheShortCaps()
+{
+	constexpr int start = 10 * reason8::FRAMES_PER_MINUTE;
+	ActionCounter band(reason8::Band30To40());
+	std::vector<int> actions;
+	for (int frame = start; frame < start + reason8::FRAMES_PER_MINUTE; ++frame) {
+		for (int unit = frame * 10; band.Fits(frame); ++unit) {
+			band.Record(unit, frame, MOVE + unit);
+			actions.push_back(frame);
+		}
+	}
+	const auto within = [&actions](int frames) {
+		return std::ranges::count_if(actions, [frames](int frame) { return frame < start + frames; });
+	};
+	EXPECT(within(1) == 2);
+	EXPECT(within(reason8::FRAMES_PER_SECOND) == 6);
+	EXPECT(within(10 * reason8::FRAMES_PER_SECOND) == 15);
+	EXPECT(within(reason8::FRAMES_PER_MINUTE) == 67);
 }
 
 void WindowEndsAtItsFrame()
@@ -370,7 +475,7 @@ void HoldsAKindThatDoesNotFit()
 
 void StaysWithinTheBandUnderLoad()
 {
-	// BARb-like load: a command to one of 40 units every other frame for 10 minutes
+	// BARb-like load: a command to one of 60 units every other frame for 10 minutes
 	int frame = 0;
 	Sent sent;
 	auto throttle = MakeThrottle(reason8::Band30To40(), sent, frame);
@@ -379,7 +484,7 @@ void StaysWithinTheBandUnderLoad()
 	for (frame = 0; frame < 10 * reason8::FRAMES_PER_MINUTE; ++frame) {
 		throttle.Update(frame);
 		if (frame % 2 == 0) {
-			throttle.Submit(frame, (frame / 2) % 40, MOVE, false, false, frame);
+			throttle.Submit(frame, (frame / 2) % 60, MOVE, false, false, frame);
 		}
 		throttle.TakeMinute();
 	}
@@ -387,7 +492,7 @@ void StaysWithinTheBandUnderLoad()
 	EXPECT(total.dropped == 0);
 	EXPECT(total.seen == static_cast<long>(sent.ids.size() + throttle.Held()));
 	for (std::size_t index = 0; index < sent.ids.size(); ++index) {
-		if (check.Record(sent.ids[index] / 2 % 40, sent.frames[index], MOVE)) {
+		if (check.Record(sent.ids[index] / 2 % 60, sent.frames[index], MOVE)) {
 			actions.push_back(sent.frames[index]);
 		}
 	}
@@ -570,9 +675,13 @@ int main()
 	CountsLikeTheGadget();
 	CountsEachKindInAFrame();
 	AFinishedUnitsFirstCommandsAreFree();
+	AnUnfinishedUnitsCommandsAreFree();
+	UpkeepIsNoAction();
+	UpkeepPassesHeldOrders();
 	HoldsAKindThatDoesNotFit();
 	PacesSpending();
 	SustainedRateMatchesWindowCap();
+	BurstsStayUnderTheShortCaps();
 	WindowEndsAtItsFrame();
 	HoldsAndSendsInOrder();
 	LossDuringDispatchWithdrawsOnlyUnsentOrders();

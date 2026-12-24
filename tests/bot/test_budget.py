@@ -4,8 +4,12 @@ import re
 
 import pytest
 
+from reason8.analysis import apm
 from reason8.bot import budget, engine_log
+from reason8.bot.events import GOVERNOR_COUNTERS, Event, make
 from reason8.paths import REPO_ROOT
+
+NATIVE = REPO_ROOT / "ai" / "native"
 
 
 def test_bands_are_adr_0004s_table():
@@ -15,19 +19,19 @@ def test_bands_are_adr_0004s_table():
     for band, windows in budget.BANDS.items():
         row = re.search(rf"^\| {re.escape(band)} +\|(.*)\|$", adr, re.M)
         assert row, band
-        second, ten, minute, first, average = (int(cell) for cell in row.group(1).split("|"))
+        second, ten, minute, first, five_minutes = (int(cell) for cell in row.group(1).split("|"))
         caps = {window.name: window.cap for window in windows}
         assert caps == {
             "1 s": second,
             "10 s": ten,
             "60 s, first 2 min": first,
             "60 s": minute,
-            "5 min": 5 * average,
+            "5 min": five_minutes,
         }
 
 
 def test_c_plus_plus_budget_is_the_default_band():
-    header = (REPO_ROOT / "ai" / "native" / "Budget.h").read_text(encoding="utf-8")
+    header = (NATIVE / "Budget.h").read_text(encoding="utf-8")
     body = header.split("Band30To40()")[1].split("};")[0]
     windows = [
         (int(seconds) * {"FRAMES_PER_SECOND": 30, "FRAMES_PER_MINUTE": 1800}[unit], int(cap))
@@ -36,6 +40,42 @@ def test_c_plus_plus_budget_is_the_default_band():
     windows += [(1800, int(cap)) for cap in re.findall(r"\{FRAMES_PER_MINUTE, (\d+),", body)]
     expected = {(window.frames, window.cap) for window in budget.BANDS[budget.DEFAULT_BAND]}
     assert set(windows) == expected
+    assert f"constexpr int BUDGET_REVISION = {budget.REVISION};" in header
+
+
+def test_c_plus_plus_tells_upkeep_by_the_same_commands():
+    header = (NATIVE / "Budget.h").read_text(encoding="utf-8")
+    constants = dict(re.findall(r"constexpr int (\w+) = (\d+);", header))
+    assert {
+        "REMOVE_COMMAND": str(apm.REMOVE_COMMAND),
+        "FIGHT_COMMAND": str(apm.FIGHT_COMMAND),
+        "BUILD_PRIORITY_COMMAND": str(apm.BUILD_PRIORITY_COMMAND),
+        "FIGHT_ON_OPTION": str(apm.META_OPTION),
+        "INTERNAL_OPTION": str(apm.INTERNAL_OPTION),
+        "SPAM_FRAMES": str(apm.SPAM_FRAMES),
+    }.items() <= constants.items()
+
+
+def counted_commands() -> list[tuple[int, int, int, int, int, bool, bool]]:
+    """The rows of the C++ test's table COUNTED_COMMANDS: frame, unit, command id, options,
+    the INSERT's options, whether the unit is being built and whether it is an action."""
+    source = (NATIVE / "test_budget.cpp").read_text(encoding="utf-8")
+    body = source.split("COUNTED_COMMANDS = {")[1].split("\n};")[0]
+    rows = re.findall(r"^\t\{(.+?)\},", body, re.M)
+    assert len(rows) == body.strip().count("\n") + 1  # one row a line, none missed
+    cells = [row.split(", ") for row in rows]
+    return [(*map(int, row[:5]), row[5] == "true", row[6] == "true") for row in cells]
+
+
+def test_people_and_the_bot_are_counted_alike():
+    counter = apm.ActionCounter()
+    rows = counted_commands()
+    for frame, unit, command_id, options, insert_options, being_built, is_action in rows:
+        kind = f"{command_id}::{options}:{insert_options or ''}"
+        free = {unit} if being_built else frozenset()
+        counted = counter.command(frame, [unit], kind, free)
+        assert counted == is_action, (command_id, frame)
+    assert {row[-1] for row in rows} == {True, False}
 
 
 def test_most_in_window():
@@ -53,12 +93,15 @@ def test_window_of_the_first_minutes_ends():
 
 
 def test_windows_kept():
-    kept = budget.windows_kept(range(0, 9000, 60))  # 30 a minute
-    assert kept["ok"] and kept["5 min"]["most"] == 150
+    kept = budget.windows_kept(range(0, 9000, 75))  # 24 a minute
+    assert kept["ok"] and kept["5 min"]["most"] == 120
     kept = budget.windows_kept(range(0, 9000, 30))  # one a second: 60 a minute
     assert not kept["ok"]
     assert kept["60 s, first 2 min"]["most"] == 60 and kept["60 s"]["most"] == 60
     assert kept["5 min"]["most"] == 300
+    slow = budget.windows_kept(range(3600, 27000, 28))  # 64 a minute: only 5 minutes are over
+    over = [name for name, row in slow.items() if name != "ok" and row["most"] > row["cap"]]
+    assert over == ["5 min"]
 
 
 def test_parse_tally():
@@ -172,6 +215,49 @@ def test_governor_log_over_budget():
     checked = budget.governor_log(lines)[3]
     assert "over the budget" in checked["problems"]
     assert checked["windows"]["60 s, first 2 min"]["most"] == 60
+
+
+def game_events(actions: int, revision: int | None) -> list[Event]:
+    """One team's governor records of a first minute with evenly spaced actions."""
+    counts = dict.fromkeys(GOVERNOR_COUNTERS, 0)
+    counts |= {"seen": actions, "sent_at_once": actions, "actions": actions}
+    frames = [index * 1800 // actions for index in range(actions)]
+    return [
+        make("governor_mode", 0, 3, mode="defer", band="30-40", revision=revision),
+        make("governor_minute", 1800, 3, minute=1, action_frames=frames, **counts),
+        make("governor_total", 1800, 3, **counts),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("revision", "actions", "cap", "problems"),
+    [
+        (None, 30, 40, []),  # a game from before revisions were logged
+        (None, 41, 40, ["over the budget"]),
+        (1, 30, 40, []),
+        (2, 27, 27, []),
+        (2, 30, 27, ["over the budget"]),
+    ],
+)
+def test_a_game_is_checked_against_the_caps_it_was_played_under(revision, actions, cap, problems):
+    checked = budget.governor_events(game_events(actions, revision))[3]
+    assert checked["problems"] == problems
+    assert checked["windows"]["60 s, first 2 min"] == {
+        "cap": cap,
+        "most": actions,
+        "at_frame": (actions - 1) * 1800 // actions,
+    }
+
+
+def test_the_first_revisions_caps():
+    caps = {window.name: window.cap for window in budget.LEGACY_BANDS[budget.DEFAULT_BAND]}
+    assert caps == {"1 s": 14, "10 s": 60, "60 s, first 2 min": 40, "60 s": 90, "5 min": 250}
+
+
+def test_a_revision_we_do_not_know_is_a_problem():
+    checked = budget.governor_events(game_events(1, revision=99))[3]
+    assert checked["problems"] == ["unknown budget revision 99: not checked"]
+    assert "windows" not in checked
 
 
 def test_governor_log_engine_mismatch():

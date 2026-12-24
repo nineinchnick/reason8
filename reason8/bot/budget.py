@@ -2,9 +2,12 @@
 
 The bot's actions are counted the way a player's are (`reason8.analysis.apm.ActionCounter`):
 one for each kind of order in a frame, and a command counts only if one of its units got no
-command in the 7 frames before. A skill band allows at most so many actions in any 1, 10 and
-60 seconds (fewer in the first two minutes) and in any 5 minutes (the game average).
-`ai/native/Budget.h` keeps the same table for the 30-40 band, the one the bot plays.
+command in the 7 frames before. Upkeep that people leave to widgets
+(`reason8.analysis.apm.is_upkeep`) and orders to a unit still being built are no actions. A
+skill band allows at most so many actions in any 1, 10 and 60 seconds (fewer in the first two
+minutes) and in any 5 minutes. `ai/native/Budget.h` keeps the same table for the 30-40 band,
+the one Reason8 and BARbLimited play. A saved game is checked against the caps it was played
+under, which the governor's log names by their revision (`BANDS_BY_REVISION`).
 
 `windows_kept` checks a list of action frames against a band; `governor_log` reads what the
 command governor of our BARb library logged in a game (``Reason8 governor: team N: ...``).
@@ -24,6 +27,10 @@ FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
 FIRST_MINUTES_FRAMES = 2 * FRAMES_PER_MINUTE
 #: The band the bot plays (ADR 0004).
 DEFAULT_BAND = "30-40"
+#: The caps and the counting the governor plays under (``BUDGET_REVISION`` of
+#: `ai/native/Budget.h`). Logs that name no revision are of the first.
+LEGACY_REVISION = 1
+REVISION = 2
 
 
 @dataclass(frozen=True)
@@ -35,26 +42,30 @@ class Window:
 
 
 def band_windows(
-    any_second: int, any_10_seconds: int, any_minute: int, first_minutes: int, average: int
+    any_second: int, any_10_seconds: int, any_minute: int, first_minutes: int, any_5_minutes: int
 ) -> tuple[Window, ...]:
     return (
         Window("1 s", FRAMES_PER_SECOND, any_second),
         Window("10 s", 10 * FRAMES_PER_SECOND, any_10_seconds),
         Window("60 s, first 2 min", FRAMES_PER_MINUTE, first_minutes, FIRST_MINUTES_FRAMES),
         Window("60 s", FRAMES_PER_MINUTE, any_minute),
-        Window("5 min", 5 * FRAMES_PER_MINUTE, 5 * average),
+        Window("5 min", 5 * FRAMES_PER_MINUTE, any_5_minutes),
     )
 
 
-#: ADR 0004's table: any 1 s, any 10 s, any 60 s, any 60 s in the first 2 minutes, and the
-#: game average per minute, kept over any 5 minutes.
+#: ADR 0004's table: any 1 s, any 10 s, any 60 s, any 60 s in the first 2 minutes and any 5
+#: minutes.
 BANDS = {
-    "below 10": band_windows(11, 40, 50, 25, 25),
-    "10-20": band_windows(12, 50, 65, 30, 30),
-    "20-30": band_windows(13, 60, 80, 35, 40),
-    "30-40": band_windows(14, 60, 90, 40, 50),
-    "40 and up": band_windows(14, 60, 100, 45, 55),
+    "below 10": band_windows(3, 12, 18, 8, 78),
+    "10-20": band_windows(6, 28, 45, 19, 205),
+    "20-30": band_windows(6, 32, 58, 22, 273),
+    "30-40": band_windows(8, 33, 68, 27, 318),
+    "40 and up": band_windows(9, 38, 79, 29, 371),
 }
+#: The first revision counted upkeep and orders to unfinished units as actions. The governor
+#: only ever played the default band.
+LEGACY_BANDS = {DEFAULT_BAND: band_windows(14, 60, 90, 40, 250)}
+BANDS_BY_REVISION = {LEGACY_REVISION: LEGACY_BANDS, REVISION: BANDS}
 
 
 def most_in_window(frames: Sequence[int], window: Window) -> tuple[int, int | None]:
@@ -73,11 +84,11 @@ def most_in_window(frames: Sequence[int], window: Window) -> tuple[int, int | No
     return most, at
 
 
-def windows_kept(frames: Iterable[int], band: str = DEFAULT_BAND) -> dict:
+def windows_kept(frames: Iterable[int], band: str = DEFAULT_BAND, revision: int = REVISION) -> dict:
     """For each window of the band: its cap, the most actions in it, and whether it held."""
     ordered = sorted(frames)
     result = {}
-    for window in BANDS[band]:
+    for window in BANDS_BY_REVISION[revision][band]:
         most, at = most_in_window(ordered, window)
         result[window.name] = {"cap": window.cap, "most": most, "at_frame": at}
     result["ok"] = all(row["most"] <= row["cap"] for row in result.values())
@@ -88,6 +99,7 @@ def new_team() -> dict:
     return {
         "mode": None,
         "band": None,
+        "revision": LEGACY_REVISION,
         "engine_built_for": None,
         "engine_running": None,
         "minutes": [],
@@ -115,6 +127,8 @@ def read_event(teams: dict[int, dict], event: Event) -> None:
         team["engine_built_for"], team["engine_running"] = event.built_for, event.engine
     elif event.kind == "governor_mode":
         team["mode"], team["band"] = event.mode, event.band
+        if event.revision is not None:
+            team["revision"] = event.revision
     elif event.kind == "governor_minute":
         if event.seen is not None:
             team["minutes"].append({"minute": event.minute, **read_tally(event)})
@@ -173,10 +187,14 @@ def check_team(team: dict) -> dict:
             f"{len(team['action_frames'])} action frames logged for {total['actions']} actions"
         )
     if team["mode"] == "defer":
-        kept = windows_kept(team["action_frames"], team["band"] or DEFAULT_BAND)
-        result["windows"] = kept
-        if not kept["ok"]:
-            problems.append("over the budget")
+        revision = team["revision"]
+        if revision in BANDS_BY_REVISION:
+            kept = windows_kept(team["action_frames"], team["band"] or DEFAULT_BAND, revision)
+            result["windows"] = kept
+            if not kept["ok"]:
+                problems.append("over the budget")
+        else:
+            problems.append(f"unknown budget revision {revision}: not checked")
     result.update({"problems": problems, "ok": not problems})
     return result
 

@@ -103,7 +103,8 @@ Budget in the replay (always): each team's commands in the replay, counted as
   actions the way a player's are, and the most in each window of the budget.
   A cross-check of the governor's own count, not part of the verdict: a
   headless game's replay records a command 12 to 30 frames after the AI
-  gave it.
+  gave it, and no replay tells that a unit was still being built, whose
+  orders are free.
 
 Prints one JSON object. The exit code is non-zero when the model decided no
 order for a team, no team was played by the AI, the log shows the AI did

@@ -41,7 +41,7 @@ constexpr int SCHEMA_VERSION = 1;
 		"skill skill_source batch_cap metal_spots first_spot_metal reaction_band state_format map_awareness") \
 	KIND(factory_counts, "file unit_types") \
 	KIND(start_position, "map x z position role usual_spots distance reach") \
-	KIND(governor_mode, "mode band") \
+	KIND(governor_mode, "mode band revision") \
 	KIND(governor_minute, "minute part seen sent_at_once sent_later deferred collapsed withdrawn expired dropped failed " \
 		"actions worst_delay held action_frames by_recipient") \
 	KIND(governor_total, "seen sent_at_once sent_later deferred collapsed withdrawn expired dropped failed actions " \
