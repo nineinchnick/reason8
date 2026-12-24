@@ -6,9 +6,11 @@ from reason8.analysis.apm import (
     PLAYER_SCHEMA,
     WITH_BOTS,
     ActionCounter,
+    budget_caps,
     day_apm,
     end_frames,
     game_apm,
+    is_upkeep,
     measure,
     most_in_window,
     order_kind,
@@ -215,13 +217,14 @@ def test_order_kind_leaves_out_parameters_and_units():
 
 
 def test_each_kind_of_order_in_a_frame_is_an_action():
+    move, queued_move, fire_state, attack = "10::0:", "10::32:", "45::0:", "20::0:"
     counter = ActionCounter()
-    assert counter.command(10, [1], "move")
-    assert counter.command(10, [1], "queued move")  # a path to one unit: two clicks
-    assert counter.command(10, [2], "fire state")
-    assert not counter.command(10, [3], "fire state")  # the same kind: the same action
-    assert not counter.command(12, [1], "attack")  # the frame's marks hold from frame 11 on
-    assert counter.command(12, [4], "attack")
+    assert counter.command(10, [1], move)
+    assert counter.command(10, [1], queued_move)  # a path to one unit: two clicks
+    assert counter.command(10, [2], fire_state)
+    assert not counter.command(10, [3], fire_state)  # the same kind: the same action
+    assert not counter.command(12, [1], attack)  # the frame's marks hold from frame 11 on
+    assert counter.command(12, [4], attack)
     assert counter.frames == [10, 10, 10, 12]
 
 
@@ -239,3 +242,101 @@ def test_player_actions_count_kinds():
     assert actions[0]["clicked"] == [50, 50]
     assert actions[0]["widget"] == [50, 50]
     assert actions[0]["all"] == [50, 50, 50]  # the formation move is a MOVE, like the click
+
+
+def test_upkeep_is_a_closed_set():
+    def kind(command_id, *options, **command):
+        return order_kind({"type": "cmd", "cmd_id": command_id, "opts": list(options), **command})
+
+    upkeep = [
+        kind(2),  # REMOVE
+        kind(34571),  # PRIORITY
+        kind(16, "meta"),  # the FIGHT that keeps a construction turret working
+        kind(16, "meta", "shift"),
+        kind(40, "internal"),  # an idle builder's REPAIR
+        kind(1, cmd="INSERT", inner={"cmd_id": -3, "opts": ["internal"]}),  # a factory's quota
+    ]
+    assert all(map(is_upkeep, upkeep))
+    actions = [
+        kind(16),
+        kind(10, "meta"),
+        kind(0),  # STOP
+        kind(45),  # FIRE_STATE
+        kind(100, "shift"),  # STOCKPILE
+        kind(1, "alt", cmd="INSERT", inner={"cmd_id": -3, "opts": []}),
+        None,  # a counter without kinds
+    ]
+    assert not any(map(is_upkeep, actions))
+
+
+def test_the_budget_leaves_out_upkeep_and_its_marks():
+    events = [
+        widget(1, 0, 100),  # the unit's first command: free
+        {**widget(50, 0, 100, command="REMOVE"), "cmd_id": 2},
+        {**widget(53, 0, 100), "cmd_id": 10},  # within 7 frames of the upkeep
+    ]
+    actions = player_actions(make_replay(events))
+    assert actions[0]["all"] == actions[0]["widget"] == [50]
+    assert actions[0]["budget"] == [53]
+
+
+def test_running_budget_starts_with_the_fifth_minute():
+    events = [select(0, 0, 100)]
+    events += [click(minute * MINUTE + 30 * i, 0) for minute in range(6) for i in range(minute)]
+    result = game_apm(make_replay(events, end_frame=6 * MINUTE), "game")
+    assert result.minutes["budget"][:6] == [0, 1, 2, 3, 4, 5]
+    assert result.minutes["budget_last_5min"][:6] == [None] * 4 + [10, 15]
+
+
+def test_budget_caps_cover_nine_in_ten():
+    band = "30-40"
+    players = pl.DataFrame(
+        {
+            "skill_band": [band] * 11,
+            "minutes": [6] * 11,
+            "budget_max_1s": range(11),
+            "budget_max_10s": range(0, 110, 10),
+        }
+    )
+    minutes = pl.DataFrame(
+        {
+            "skill_band": [band] * 11,
+            "minute": [0, 1, *range(2, 11)],
+            "budget": [3, 5, *range(20, 29)],
+            "budget_last_5min": [None] * 4 + list(range(100, 107)),
+        }
+    )
+    assert budget_caps(players, minutes).to_dicts() == [
+        {
+            "skill_band": band,
+            "any 1 s": 9,
+            "any 10 s": 90,
+            "any 60 s": 27,
+            "any 60 s, first 2 min": 4,  # 4.8
+            "any 5 min": 105,  # 105.4
+        }
+    ]
+
+
+def test_budget_caps_round_the_interpolated_quantile_down():
+    # The p90 of 20 values is a tenth of the way from the 18th to the 19th (index 17.1),
+    # and of 3 values eight tenths of the way from the 2nd to the 3rd (index 1.8).
+    players = pl.DataFrame(
+        {
+            "skill_band": ["10-20"] * 20 + ["30-40"] * 3,
+            "minutes": [5] * 23,
+            "budget_max_1s": [0] * 17 + [7, 17, 17] + [2, 4, 9],
+            "budget_max_10s": [0] * 17 + [7, 8, 8] + [2, 4, 5],
+        }
+    )
+    minutes = pl.DataFrame(
+        {
+            "skill_band": ["10-20", "30-40"],
+            "minute": [0, 0],
+            "budget": [1, 1],
+            "budget_last_5min": [1, 1],
+        }
+    )
+    caps = budget_caps(players, minutes).sort("skill_band")
+    assert caps["any 1 s"].to_list() == [8, 8]  # 8.0 and 8.0; the nearest values are 7 and 9
+    assert caps["any 10 s"].to_list() == [7, 4]  # 7.1 and 4.8; the nearest values are 7 and 5

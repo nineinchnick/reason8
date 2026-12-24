@@ -22,8 +22,11 @@ second goes from 11 to 13, in any 10 seconds from 47 to 56
 not checked against BAR's own in-game number.
 
 Used in [ADR 0004](../decisions/0004-play-under-human-like-limits.md), which
-owns the limits: the bot's action budget per skill band is rounded from these
-measurements, counted each kind of order in a frame.
+owns the limits. The bot's budget leaves out the upkeep that widgets do on
+their own, about a quarter of a strong player's actions. Its caps come from a
+smaller sample with the game's state
+([The caps of the budget](#the-caps-of-the-budget)). The tables of the whole
+slice count upkeep, so do not compare them with the caps or with the bot.
 
 ## Context
 
@@ -64,11 +67,21 @@ and widgets alike, and it counts:
 - a command only if at least one of its units got no command in the 7 frames
   before; every command marks its units for the next 7 frames ("don't count
   severe command spam");
-- not commands to drones or to units still being built, nor the commands a
-  unit gets in the frame it is finished (`UnitFinished`, so the settings a
-  widget gives a new unit at once).
+- not commands to units still being built, nor the commands a unit gets in the
+  frame it is finished (`UnitFinished`, so the settings a widget gives a new
+  unit at once).
 
-We count per player as ADR 0004 says: a `COMMAND` packet goes to the player's
+BAR changed the gadget on 2026-12-20 (commit `ca4403de90`, "apm broadcast:
+improved accuracy"). Since then it also leaves out `REMOVE`, any order with
+the internal option and `FIGHT` orders to builders that cannot move, and these
+mark no unit. It holds a finished or received unit back for 30 frames instead
+of one, ignores orders given by the game's own Lua code, and no longer treats
+drones apart. It still counts `PRIORITY` and at most one action a frame. On
+the sample of [the caps](#the-caps-of-the-budget) the 30-40 band averages 36
+actions a minute by this rule and 54 by `all`. So numbers seen in game before
+and after that day do not compare.
+
+We count per player as follows: a `COMMAND` packet goes to the player's
 current selection (the last `select` event, pregame ones included), an
 `AICOMMAND`/`AICOMMANDS` packet to the units it lists, and
 
@@ -83,7 +96,7 @@ current selection (the last `select` event, pregame ones included), an
   command. The gadget leaves out the commands a unit gets in the frame it is
   finished (`UnitFinished`), the settings widgets give a new unit; the replay
   doesn't say when a unit was finished, and the frame of its first command
-  stands in for it. A click is always counted. Drones are not left out.
+  stands in for it. A click is always counted.
 
 With these rules a dragged line of buildings is one action, and so are a
 formation move and a held right button (each repeat comes within 7 frames of
@@ -102,7 +115,7 @@ selection a `COMMAND` packet has no units, so the 7-frame rule can't apply to
 clicks: by our numbers below, widget commands and click spam each come close
 to doubling the count.
 
-Four counts are kept for every player:
+Five counts are kept for every player:
 
 `clicked`
 : `COMMAND` packets: what the player clicked or typed. This is the main
@@ -115,8 +128,12 @@ Four counts are kept for every player:
   build priorities, idle modes, factory guard).
 
 `all`
-: Both, counted together: what the bot's budget is drawn from. BAR's in-game
-  APM counts at most one action a frame and has to be a little lower.
+: Both, counted together, upkeep included.
+
+`budget`
+: `all` without [the upkeep](#upkeep-that-widgets-do): the count of the bot's
+  budget, as near as a replay alone gives it. The tables of the whole slice
+  below were made before it and do not show it.
 
 `clicked_raw`
 : `COMMAND` packets, at most one per frame, without the 7-frame rule: closest
@@ -346,16 +363,78 @@ commands left out (*each kind*,
   11 in the five bands to 11, 12, 13, 14 and 14, in any 10 seconds from 35,
   42, 50, 49 and 48 to 38, 49, 59, 59 and 60.
 
-A budget rounded from one count does not fit the other: by kind, the 1-second
-and 10-second caps of the 30-40 band are 14 and 60, where by frame they would
-be 11 and 50.
+A budget drawn from one count does not fit the other: by kind, the p90 of the
+30-40 band in any 1 and 10 seconds is 14 and 59, and by frame 11 and 49.
+
+## Upkeep that widgets do
+
+Some widget commands follow a click, such as a formation move. Others run on
+their own and tell nothing about how fast a person plays. The bot's budget
+leaves out a closed list of the second kind
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)). It rests on
+who sends each command in the 180 games of
+[the caps](#the-caps-of-the-budget), 30-40 band, in counted actions:
+
+| command                      | sent by widgets | clicked | upkeep |
+| ---------------------------- | --------------: | ------: | ------ |
+| `REMOVE`                     |            100% |       0 | yes    |
+| `PRIORITY`                   |           98.7% |   1,038 | yes    |
+| `FIGHT` with the meta option |            100% |       0 | yes    |
+| orders flagged internal      |            100% |       0 | yes    |
+| `REPEAT`                     |            0.2% |   3,996 | no     |
+| `FIRE_STATE`                 |             58% |     640 | no     |
+| `MOVE_STATE`                 |             80% |      93 | no     |
+| `STOCKPILE`                  |              0% |      81 | no     |
+
+- **`FIGHT` with the meta option is the construction turret's own order.**
+  Over all bands, 167,950 of these commands went to construction turrets and
+  13 to other builders. The bot sends its turrets the same command. Told by
+  its options, it needs no knowledge of the unit, which a replay lacks.
+- **The settings stay counted**, because people click them as well. The ones a
+  new unit gets are free in the frame it is finished.
+- **`PRIORITY` is an exception to BAR's rule**, which counts it. Nearly all
+  come from a widget, so counting them would measure the widget.
+- **Other automatic orders stay counted.** Cancelled targets and widgets'
+  `STOP` orders are mostly automatic, but the replay does not tell which
+  follow a key press.
+
+## The caps of the budget
+
+The caps of ADR 0004 need the state of the game, to know when a unit was still
+being built. So they come from 180 clean 8v8 games that were re-simulated,
+2,880 player-games. People's commands were counted by exactly the bot's rule:
+no upkeep, and nothing for orders to an unfinished unit or in the frame it is
+finished. The p90 of each window:
+
+| skill band | player-games | 1 s | 10 s | 60 s | 60 s, first 2 min | 5 min | game average, median (p90) |
+| ---------- | -----------: | --: | ---: | ---: | ----------------: | ----: | -------------------------: |
+| below 10   |            8 | 3.3 |   12 | 18.5 |               8.5 |    78 |                 8.6 (12.3) |
+| 10-20      |          236 |   6 |   28 |   45 |                19 |   205 |                19.8 (36.8) |
+| 20-30      |          764 |   6 |   32 |   58 |                22 |   273 |                26.5 (47.4) |
+| 30-40      |        1,263 |   8 |   33 |   68 |                27 |   318 |                35.6 (56.6) |
+| 40 and up  |          609 |   9 | 38.2 |   79 |                29 |   371 |                43.9 (64.3) |
+
+How much each part of the rule matters, 30-40 band:
+
+| counted                             | 1 s | 10 s | 60 s | 60 s, first 2 min | 5 min |
+| ----------------------------------- | --: | ---: | ---: | ----------------: | ----: |
+| everything, from the replay (`all`) |  14 |   63 |   92 |                40 |   423 |
+| no upkeep, from the replay          |   8 |   33 |   69 |                34 |   323 |
+| no upkeep, with the state (caps)    |   8 |   33 |   68 |                27 |   318 |
+
+- **The replay alone is close**, but for the first two minutes, when people
+  order units still under construction. `reason8 analysis apm --report` prints
+  its caps for any set of games.
+- **What a p90 hides.** One in ten of these players' minutes is busier than
+  the cap, and one in ten players reaches more in their busiest second. The
+  bot can do neither.
 
 ## What is left open
 
-- **Widget commands are not split** into those that follow a click (formation
-  moves, area commands) and those widgets send on their own. Both are in
-  `all`, as in BAR's own counter, so `all` overstates what the player decided
-  and `clicked` understates it.
+- **Widget commands are split only in part.** `budget` leaves out what is
+  surely upkeep. Other commands widgets send on their own stay in it and in
+  `all`, so both overstate what the player decided, and `clicked` understates
+  it.
 - **When a unit is finished is guessed** from its first command. A unit that
   gets no command when it is finished, and a unit id used again after its unit
   died, are counted as BAR's gadget would not.
