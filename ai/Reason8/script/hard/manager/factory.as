@@ -63,8 +63,11 @@ IUnitTask@ AiMakeTask(CCircuitUnit@ unit)
 {
 	// Reason8: an idle factory waits as long as a player takes to notice it
 	const int reactionFrames = Reason8::ReactionWait(unit, true);
-	if (reactionFrames > 0)
-		return aiFactoryMgr.Enqueue(TaskS::Wait(false, reactionFrames));
+	if (reactionFrames > 0) {
+		IUnitTask@ waitTask = aiFactoryMgr.Enqueue(TaskS::Wait(false, reactionFrames));
+		Reason8::WaitGiven(unit.id, waitTask);
+		return waitTask;
+	}
 
 	// Reason8: the model decides the factory's next unit
 	IUnitTask@ task = Reason8::NextOrderFor(unit, true);
@@ -132,6 +135,8 @@ void AiUnitAdded(CCircuitUnit@ unit, Unit::UseAs usage)
 
 void AiUnitRemoved(CCircuitUnit@ unit, Unit::UseAs usage)
 {
+	Reason8::ForgetReactions(unit.id);  // Reason8:
+	Reason8::ForgetBarbUnit(unit.id);  // Reason8:
 }
 
 void AiLoad(IStream& istream)

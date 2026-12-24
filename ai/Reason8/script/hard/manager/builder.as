@@ -73,6 +73,9 @@ void AiUnitAdded(CCircuitUnit@ unit, Unit::UseAs usage)
 
 void AiUnitRemoved(CCircuitUnit@ unit, Unit::UseAs usage)
 {
+	Reason8::ForgetReactions(unit.id);  // Reason8:
+	Reason8::ForgetBarbUnit(unit.id);  // Reason8:
+
 	if (energizer1 is unit)
 		@energizer1 = null;
 	else if (energizer2 is unit)

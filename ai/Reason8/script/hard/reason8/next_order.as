@@ -151,9 +151,16 @@ void BarbGave(CCircuitUnit@ unit, IUnitTask@ task)
 		return;
 	if (areModelOrders && !areModelOrdersOver)
 		BarbOrdered(unit, task);  // an order of the bot all the same, for the model's history
-	const int index = barbUnits.find(unit.id);
+	ForgetBarbUnit(unit.id);  // at its next idle the model decides again
+}
+
+// Called when BARb gave the unit something to do, and when the unit is lost: a later unit
+// can get its id.
+void ForgetBarbUnit(int unitId)
+{
+	const int index = barbUnits.find(unitId);
 	if (index >= 0)
-		barbUnits.removeAt(index);  // at its next idle the model decides again
+		barbUnits.removeAt(index);
 }
 
 /*
