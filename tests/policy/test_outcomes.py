@@ -473,6 +473,87 @@ def test_sample_weighter_calibrates_and_streams_through_pinned_pool(
     assert weights_tensor[valid_tensor].mean().item() == pytest.approx(1.0, abs=1e-4)
 
 
+def _steps(rows: list[tuple[int, int, int, int, str]]) -> dict[str, np.ndarray]:
+    match_id, slot, step, frame, kind = zip(*rows, strict=True)
+    return {
+        "match_id": np.array(match_id, np.int64),
+        "player_slot": np.array(slot, np.int16),
+        "step_idx": np.array(step, np.int32),
+        "frame": np.array(frame, np.int32),
+        "builder_kind": np.array([samples.BUILDER_KINDS.index(name) for name in kind], np.int8),
+    }
+
+
+def test_the_first_batch_is_what_the_commander_got_in_the_first_frame():
+    group = _steps(
+        [
+            (7, 1, 0, 40, "commander"),
+            (7, 1, 1, 40, "commander"),  # a later order of the same batch
+            (7, 1, 2, 90, "commander"),
+            (7, 0, 0, 90, "commander"),  # another player starts later
+            (7, 0, 1, 90, "factory"),
+            (8, 0, 1, 90, "commander"),  # a game whose first step is not here
+        ]
+    )
+    assert outcomes.first_batch_steps(group).tolist() == [True, True, False, True, False, False]
+
+
+def test_the_first_batch_weighs_one_and_the_rest_keeps_a_mean_of_one(
+    rich_samples_dir: Path, tmp_path: Path
+):
+    objectives = _write_objectives(tmp_path / "objectives")
+    manifest = json.loads((rich_samples_dir / "manifest.json").read_text())
+    parts = training.parts_of(rich_samples_dir, "train")
+    for part in parts:
+        kinds = np.load(part / "builder_kind.npy")
+        kinds[0] = samples.BUILDER_KINDS.index("commander")
+        np.save(part / "builder_kind.npy", kinds)
+    weighter = outcomes.SampleWeighter(
+        manifest,
+        use_outcome_weights=True,
+        use_action_weights=True,
+        objectives_path=objectives,
+        train_parts=parts,
+    )
+    group = training.load_parts(parts, ["orders_what", *weighter.required_arrays()])
+    weights = weighter(group)
+    first = outcomes.first_batch_steps(group)
+    valid = group["orders_what"] >= 0
+    assert first.sum() == len(parts)
+    assert (weights[first] == valid[first]).all()
+    assert np.unique(weights[~first][valid[~first]]).size > 5
+    assert weights[~first][valid[~first]].mean() == pytest.approx(1.0, abs=1e-4)
+
+
+def test_what_the_first_batch_holds_does_not_change_later_weights(
+    rich_samples_dir: Path, tmp_path: Path
+):
+    objectives = _write_objectives(tmp_path / "objectives")
+    manifest = json.loads((rich_samples_dir / "manifest.json").read_text())
+    parts = training.parts_of(rich_samples_dir, "train")
+
+    def later_weights(first_answer: str) -> np.ndarray:
+        for part in parts:
+            changed = {name: np.load(part / f"{name}.npy") for name in ("builder_kind", "clicked")}
+            changed["orders_what"] = np.load(part / "orders_what.npy")
+            changed["builder_kind"][0] = samples.BUILDER_KINDS.index("commander")
+            changed["clicked"][0] = 1
+            changed["orders_what"][0, :] = RICH_ANSWERS.index(first_answer)
+            for name, array in changed.items():
+                np.save(part / f"{name}.npy", array)
+        weighter = outcomes.SampleWeighter(
+            manifest,
+            use_outcome_weights=True,
+            use_action_weights=True,
+            objectives_path=objectives,
+            train_parts=parts,
+        )
+        group = training.load_parts(parts, ["orders_what", *weighter.required_arrays()])
+        return weighter(group)[~outcomes.first_batch_steps(group)]
+
+    np.testing.assert_array_equal(later_weights("armwin"), later_weights("armshltx"))
+
+
 def test_weighted_cross_entropy_and_bce_match_reference():
     torch.manual_seed(0)
     logits = torch.randn(3, 4, 5, requires_grad=True)
