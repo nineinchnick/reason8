@@ -375,9 +375,9 @@ The next order
     orders placed again) and `OrderBook.h` (what became of each order).
 
   The parts without the engine have tests that `build.sh` runs before every
-  build: `test_next_order.cpp`, `test_own_orders.cpp` and `test_policy.cpp`,
-  which repeats every decision of the policy's test vectors
-  ([`policy-file.md`](policy-file.md)).
+  build: `test_next_order.cpp`, `test_own_orders.cpp`, `test_factory_exit.cpp`
+  and `test_policy.cpp`, which repeats every decision of the policy's test
+  vectors ([`policy-file.md`](policy-file.md)).
 
 The event file
 
@@ -682,6 +682,17 @@ Looking for a site
   the spacing and reaches 3,200. The search can miss gaps between patches.
   BARb and the engine still check each proposed site.
 
+  A factory also needs a way out over the ground, wherever its site comes from
+  (`FactoryExit.h`). Every type of unit it makes has to get about 400 map
+  units away from it, past the factory's own walls and over the slopes, water
+  and terrain types the engine lets that type cross. Types that cannot stand
+  on the ground of the yard at all, such as boats on land, do not count. When
+  the policy's facing is blocked, as by a cliff, the player turns the factory
+  on the same site to the next facing the policy prefers that is free and lets
+  the units out. When no facing does, the player moves on to the next site.
+  Aircraft plants need no way out. Other structures in front of the exit are
+  left to BARb's block masks.
+
   BARb's site finder may examine at most 60,000 places for one decision
   (including redraws and batch orders) or one order placed again, and 80,000
   in one frame. Each of the policy's ten draws can search its ranked cells and
@@ -724,12 +735,13 @@ The policy chooses among these candidates:
   features nearest to the builder), the nearest;
 - an extractor: the free metal spot it scores highest;
 - a geothermal plant: the free vent nearest to the place it finds most likely;
-- any other structure: the policy's facing, and the first cell around its
-  three most likely anchors where the structure can stand, most likely first
-  and at most 64 tried. BARb's site finder must find a site within 16 of the
-  cell's centre that BARb and the engine allow with that facing, that overlaps
-  no other planned site and that the builder can reach safely. When none
-  works, the player searches for a site as described above.
+- any other structure: the policy's facing, unless a factory's units could not
+  leave that way (above), and the first cell around its three most likely
+  anchors where the structure can stand, most likely first and at most 64
+  tried. BARb's site finder must find a site within 16 of the cell's centre
+  that BARb and the engine allow with that facing, that overlaps no other
+  planned site and that the builder can reach safely. When none works, the
+  player searches for a site as described above.
 
 A place the engine refuses is not tried again for the order, and placing again
 goes on down the same list. An order without such a list (a geothermal plant,

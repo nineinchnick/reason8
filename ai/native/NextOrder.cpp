@@ -6,6 +6,7 @@
 #include "Choice.h"
 #include "Events.h"
 #include "FactoryCounts.h"
+#include "FactoryExit.h"
 #include "FactoryHelp.h"
 #include "FriendlyFrames.h"
 #include "Governor.h"
@@ -45,6 +46,7 @@
 
 #include "Feature.h"
 #include "FeatureDef.h"
+#include "MoveData.h"
 #include "Unit.h"
 #include "WrappFeature.h"
 #include "WrappUnit.h"
@@ -55,6 +57,8 @@
 #include "angelscript/include/angelscript.h"
 
 #include <algorithm>
+#include <array>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -364,6 +368,9 @@ struct FeatureFacts {
 	int defId = -1;
 	int wreck = -1;  // the policy's type index of what it is resurrected as, -1 for none
 };
+
+/* A place for a structure and its facing; the place is invalid when there is none. */
+using Site = FacedSite<springai::AIFloat3>;
 
 class NextOrders final : public ArmyWorld {
 public:
@@ -1904,7 +1911,6 @@ private:
 			center.z += SITE_SHIFT * std::sin(angle);
 			circuit::CTerrainManager::CorrectPosition(center);
 		}
-		const int facing = Facing(center);
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		const float radius = built->GetRadius();
 		const int unitId = unit->GetId();
@@ -1915,12 +1921,12 @@ private:
 		};
 		// its predicate is the same for every builder of this mobility class near here: remembered
 		std::string what = "a free site";
-		const auto site = SiteWhereItCanStand(built, mobileId, center, facing, predicate, what, true);
+		const Site site = SiteWhereItCanStand(built, mobileId, center, FacingsFrom(Facing(center)), predicate, what, true);
 		std::vector<Candidate> sites;
-		if (geom::is_valid(site)) {
+		if (geom::is_valid(site.position)) {
 			Candidate candidate;
-			candidate.x = site.x;
-			candidate.z = site.z;
+			candidate.x = site.position.x;
+			candidate.z = site.position.z;
 			candidate.what = what;
 			candidate.kind = "site";
 			sites.push_back(candidate);
@@ -1928,19 +1934,20 @@ private:
 		if (!Take(order, request, Pick::SITE, sites, reason, "no site to build it near the builder")) {
 			return false;
 		}
-		order.facing = facing;
+		order.facing = site.facing;
 		return true;
 	}
 
-	/* Where a structure `built` facing `facing` goes in the cell around `place`
-	 * for the builder: the site BARb's site finder gives within CELL_SITE_RADIUS
-	 * of it, inside the map, free for BARb and the engine with the gap BARb's
-	 * block masks keep around it (sites planned by the bot's orders included),
+	/* Where a structure `built` facing the first of `facings` (SiteSearch)
+	 * goes in the cell around `place` for the builder: the site BARb's site
+	 * finder gives within CELL_SITE_RADIUS of it, inside the map, free for BARb
+	 * and the engine with the gap BARb's block masks keep around it (sites
+	 * planned by the bot's orders included),
 	 * not overlapping a site another order of the bot or an earlier order of the
 	 * batch plans, not refused lately for this order, and reachable safely.
 	 * Invalid when there is none. */
-	springai::AIFloat3 SiteInCell(CCircuitUnit* unit, CCircuitDef* built, const OwnOrder& order,
-		const springai::AIFloat3& place, int facing)
+	Site SiteInCell(CCircuitUnit* unit, CCircuitDef* built, const OwnOrder& order,
+		const springai::AIFloat3& place, const Facings& facings)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		const float radius = built->GetRadius();
@@ -1952,7 +1959,7 @@ private:
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
 				&& terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance());
 		};
-		return SiteSearch(built, mobileId, place, CELL_SITE_RADIUS, facing, predicate, false);
+		return SiteSearch(built, mobileId, place, CELL_SITE_RADIUS, facings, predicate, false);
 	}
 
 	/* The place of a structure the policy decides: its facing, then the cells it
@@ -1966,7 +1973,7 @@ private:
 			reason = "an answer the policy does not have";
 			return false;
 		}
-		order.facing = static_cast<int>(std::ranges::max_element(heads->facing) - heads->facing.begin());
+		order.facings = RankedFacings(std::span(heads->facing).first<FACINGS>());
 		order.ranked = RankPlaces(*heads);
 		return PlaceRanked(unit, built, order, reason);
 	}
@@ -1987,13 +1994,14 @@ private:
 				continue;
 			}
 			++tried;
-			const springai::AIFloat3 site = SiteInCell(unit, built, order, at, order.facing);
-			if (!geom::is_valid(site)) {
+			const Site site = SiteInCell(unit, built, order, at, order.facings);
+			if (!geom::is_valid(site.position)) {
 				continue;
 			}
 			order.pick = Pick::SITE;
-			order.x = site.x;
-			order.z = site.z;
+			order.x = site.position.x;
+			order.z = site.position.z;
+			order.facing = site.facing;
 			order.place = "a cell near " + place.what + " at " + std::to_string(static_cast<int>(place.x)) + " "
 				+ std::to_string(static_cast<int>(place.z)) + ", the policy's place " + std::to_string(rank + 1)
 				+ ", p " + Rounded(std::exp(place.logProbability));
@@ -2025,16 +2033,17 @@ private:
 		// places refused for this order and sites its batch took make the result its own
 		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty();
 		std::string where = "near the policy's place";
-		const auto site = SiteWhereItCanStand(built, mobileId, center, order.facing, predicate, where, shared);
-		if (!geom::is_valid(site)) {
+		const Site site = SiteWhereItCanStand(built, mobileId, center, order.facings, predicate, where, shared);
+		if (!geom::is_valid(site.position)) {
 			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
 			return false;
 		}
 		order.pick = Pick::SITE;
-		order.x = site.x;
-		order.z = site.z;
-		order.place = "a free site at " + std::to_string(static_cast<int>(site.x)) + " "
-			+ std::to_string(static_cast<int>(site.z)) + " " + where + ", after " + std::to_string(tried)
+		order.x = site.position.x;
+		order.z = site.position.z;
+		order.facing = site.facing;
+		order.place = "a free site at " + std::to_string(static_cast<int>(site.position.x)) + " "
+			+ std::to_string(static_cast<int>(site.position.z)) + " " + where + ", after " + std::to_string(tried)
 			+ " cells that cannot be built on";
 		order.placed = PlaceFacts();
 		order.placed.what = "site";
@@ -2048,60 +2057,77 @@ private:
 	 * shore. When distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS,
 	 * widen from there as on crowded ground around the policy's place.
 	 * Farther away only search the sector's surroundings. */
-	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, int mobileId, const springai::AIFloat3& place, int facing,
+	Site SiteWhereItCanStand(CCircuitDef* built, int mobileId, const springai::AIFloat3& place, const Facings& facings,
 		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		const Site none{-RgtVector, facings.front()};
 		if (terrain == nullptr || !std::isfinite(place.x) || !std::isfinite(place.z)) {
-			return -RgtVector;
+			return none;
 		}
 		const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
 		const int ownIndex = terrain->GetSectorIndex(place);
 		if (type == nullptr || type->sector.contains(ownIndex)) {
-			const auto nearbySite = SiteSearch(built, mobileId, place, POLICY_SITE_RADIUS, facing, predicate, shared);
-			if (geom::is_valid(nearbySite) || searchRefused) {
+			const Site nearbySite = SiteSearch(built, mobileId, place, POLICY_SITE_RADIUS, facings, predicate, shared);
+			if (geom::is_valid(nearbySite.position) || searchRefused) {
 				return nearbySite;
 			}
 			// Even when this order cannot share the miss, skip the area it already searched.
 			const float reach = SiteSearchRadius(built->GetDef()->GetXSize(), built->GetDef()->GetZSize());
-			return SiteSearch(built, mobileId, place, reach, facing, predicate, shared, POLICY_SITE_RADIUS);
+			return SiteSearch(built, mobileId, place, reach, facings, predicate, shared, POLICY_SITE_RADIUS);
 		}
 		// BARb's GetBuildPosition dereferences the first sector even on a map without water.
 		float distance = 0.f;
 		const auto* nearest = NearestSector(type->sector, ownIndex, place, distance);
 		if (nearest == nullptr) {
-			return -RgtVector;
+			return none;
 		}
 		springai::AIFloat3 center = nearest->position;
 		circuit::CTerrainManager::CorrectPosition(center);
 		what = "a site in the nearest area where it can stand, " + std::to_string(static_cast<int>(distance))
 			+ " from the place";
 		const float radius = SiteSearchRadius(built->GetDef()->GetXSize(), built->GetDef()->GetZSize(), distance);
-		return SiteSearch(built, mobileId, center, radius, facing, predicate, shared);
+		return SiteSearch(built, mobileId, center, radius, facings, predicate, shared);
 	}
 
 	/* BARb's site finder within `radius` of `center`, every search of the
 	 * library, run by RunSiteSearch: in probes charged to the budget of places,
 	 * those within a distance a search for this builder mobility class from
 	 * about here found nothing lately skipped, remembered when it finds nothing
-	 * and is `shared` (its predicate has no term of one order or batch).
+	 * and is `shared` (its predicate has no term of one order or batch). The
+	 * structure faces the first of `facings`. A factory whose units could not
+	 * drive out that way is turned to the next of them that lets them, or is
+	 * not built there (FactoryExit.h).
 	 * Invalid when there is no site or the budget refuses a probe, which sets
 	 * `searchRefused`. */
-	springai::AIFloat3 SiteSearch(CCircuitDef* built, int mobileId, const springai::AIFloat3& center, float radius, int facing,
+	Site SiteSearch(CCircuitDef* built, int mobileId, const springai::AIFloat3& center, float radius, const Facings& facings,
 		circuit::CTerrainManager::TerrainPredicate& predicate, bool shared, float searchedRadius = 0.f)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
-		springai::AIFloat3 site = -RgtVector;
+		Site site{-RgtVector, facings.front()};
+		const FactoryExits* exits = ExitsOf(built);
+		circuit::CTerrainManager::TerrainPredicate acceptFactory = [&](const springai::AIFloat3& position) {
+			if (!predicate(position)) {
+				return false;
+			}
+			const std::optional<Site> faced = FaceFactory(built, *exits, position, facings, predicate);
+			site = faced.value_or(site);
+			return faced.has_value();
+		};
+		circuit::CTerrainManager::TerrainPredicate& accept = exits == nullptr ? predicate : acceptFactory;
 		const SiteMap map{.width = terrain->GetTerrainWidth(), .height = terrain->GetTerrainHeight()};
 		const SearchEnd end = RunSiteSearch(siteSearches, unplaceable, built->GetId(), mobileId, map,
 			center.x, center.z, radius, searchedRadius, shared, circuit->GetLastFrame(), [&](SiteProbe probe) {
 				const springai::AIFloat3 at(center.x + probe.dx, center.y, center.z + probe.dz);
 				const auto start = std::chrono::steady_clock::now();
-				site = terrain->FindBuildSite(built, at, probe.radius, facing, predicate,
+				const springai::AIFloat3 found = terrain->FindBuildSite(built, at, probe.radius, facings.front(), accept,
 					/*isIgnore=*/false, probe.HighResolution());
 				const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 				searchMilliseconds += took;
-				if (geom::is_valid(site)) {
+				if (geom::is_valid(found)) {
+					if (exits == nullptr) {
+						site.position = found;
+					}
 					return true;
 				}
 				emptyRingPlaces += PositionsWithin(probe.radius);
@@ -2113,7 +2139,122 @@ private:
 		} else if (end == SearchEnd::REMEMBERED) {
 			++searchesRemembered;
 		}
-		return end == SearchEnd::FOUND ? site : -RgtVector;
+		return site;
+	}
+
+	/* The factory `built` at `position`, free for the first of `facings`: turned
+	 * there when its units could not drive out that way (FaceAWayOut). BARb's
+	 * site finder says where it can stand turned, as its block mask turns with
+	 * it; those searches are charged to the budget of places too. */
+	std::optional<Site> FaceFactory(CCircuitDef* built, const FactoryExits& exits, const springai::AIFloat3& position,
+		const Facings& facings, circuit::CTerrainManager::TerrainPredicate& predicate)
+	{
+		const Ground ground = GroundNow();
+		if (!ground.Complete()) {
+			return Site{position, facings.front()};
+		}
+		const auto exitOf = [&](const springai::AIFloat3& place, int facing) {
+			return ExitOf(ground, enclosedGround, exits, facing, place.x, place.z);
+		};
+		return FaceAWayOut(position, facings, exitOf, [&](int facing, const auto& accepts) -> std::optional<springai::AIFloat3> {
+			if (!siteSearches.Take(circuit->GetLastFrame(), PositionsWithin(CELL_SITE_RADIUS))) {
+				return std::nullopt;
+			}
+			circuit::CTerrainManager::TerrainPredicate accept = [&](const springai::AIFloat3& place) {
+				return predicate(place) && accepts(place);
+			};
+			const springai::AIFloat3 turned = circuit->GetTerrainManager()->FindBuildSite(built, position, CELL_SITE_RADIUS,
+				facing, accept, /*isIgnore=*/false, /*isHighRes=*/true);
+			return geom::is_valid(turned) ? std::optional(turned) : std::nullopt;
+		});
+	}
+
+	/* The yards and the products of `built`; null when it is no factory or
+	 * everything it makes flies. Read from the engine once for each type. */
+	const FactoryExits* ExitsOf(CCircuitDef* built)
+	{
+		if (Kind(built) != FACTORY) {
+			return nullptr;
+		}
+		const auto [found, isNew] = factoryExits.try_emplace(built->GetId());
+		FactoryExits& exits = found->second;
+		if (isNew) {
+			for (int facing = 0; facing < FACINGS; ++facing) {
+				exits.yards[facing] = YardOf(built, facing);
+			}
+			for (const CCircuitDef::Id id : built->GetBuildOptions()) {
+				// the engine gives none for aircraft
+				const std::unique_ptr<springai::MoveData> move(circuit->GetCircuitDef(id)->GetDef()->GetMoveData());
+				if (move != nullptr) {
+					exits.Add({
+						.width = move->GetXSize(),
+						.maxSlope = move->GetMaxSlope(),
+						.depth = move->GetDepth(),
+						.travel = static_cast<Travel>(move->GetSpeedModClass()),
+					});
+				}
+			}
+			for (const MoveClass& move : exits.products) {
+				ReadBars(move.travel);
+			}
+		}
+		return exits.products.empty() ? nullptr : &exits;
+	}
+
+	/* Which terrain types stop units that travel this way. Read once: BAR's Lua
+	 * never changes them, and a copy of the map's takes as long as many checks. */
+	void ReadBars(Travel travel)
+	{
+		const auto index = static_cast<std::size_t>(travel);
+		if (barsRead[index]) {
+			return;
+		}
+		barsRead.set(index);
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<float> speeds(engine->Map_getSpeedModMap(Id(), static_cast<int>(travel), nullptr, 0));
+		engine->Map_getSpeedModMap(Id(), static_cast<int>(travel), speeds.data(), static_cast<int>(speeds.size()));
+		const auto stops = [](float speed) { return speed <= 0.f; };
+		if (std::ranges::any_of(speeds, stops)) {
+			bars[index].resize(speeds.size());
+			std::transform(speeds.begin(), speeds.end(), bars[index].begin(), stops);
+		}
+	}
+
+	static Yard YardOf(CCircuitDef* built, int facing)
+	{
+		// what an open yard lets units through, of the engine's YardMapStatus: YARD, UNBUILDABLE and EXITONLY
+		constexpr int OPEN_YARD = 4 | 16 | 64;
+		const bool sideways = facing % 2 == 1;
+		const int xSize = built->GetDef()->GetXSize();
+		const int zSize = built->GetDef()->GetZSize();
+		std::vector<bool> walls(static_cast<std::size_t>(xSize) * zSize, false);
+		const std::vector<short> squares = built->GetDef()->GetYardMap(facing);
+		if (squares.size() == walls.size()) {
+			std::transform(squares.begin(), squares.end(), walls.begin(), [](short square) { return (square & ~OPEN_YARD) != 0; });
+		}
+		return Yard(sideways ? zSize : xSize, sideways ? xSize : zSize, walls);
+	}
+
+	/* The ground as it is this frame: craters and levelled sites change it. */
+	Ground GroundNow()
+	{
+		if (slopesFrame != circuit->GetLastFrame()) {
+			circuit->GetMap()->GetSlopeMap(slopes);
+			enclosedGround.Clear();
+			slopesFrame = circuit->GetLastFrame();
+		}
+		const SSkirmishAICallback* engine = Engine();
+		return {
+			.width = circuit->GetMap()->GetWidth(),
+			.height = circuit->GetMap()->GetHeight(),
+			.cornerHeight = [engine, id = Id()](int x, int z) {
+				// not smoothed at a corner; past the last square the engine gives the height just inside the map
+				return engine->Map_getElevationAt(id, x * EXIT_SQUARE_SIZE, z * EXIT_SQUARE_SIZE);
+			},
+			.slopes = slopes,
+			.bars = bars,
+			.waterDamage = engine->Map_getWaterDamage(Id()),
+		};
 	}
 
 	/* Whether a structure `built` can stand anywhere on this map: a tidal
@@ -4568,6 +4709,12 @@ private:
 	Unplaceable unplaceable{UNPLACEABLE_CELL, UNPLACEABLE_FRAMES, UNPLACEABLE_NEAR};
 	int searchesRemembered = 0;  // wide searches not run: no site there lately
 	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
+	std::unordered_map<int, FactoryExits> factoryExits;  // by unit def: ExitsOf
+	std::vector<float> slopes;  // the engine's slope map, and the frame it is of
+	int slopesFrame = NO_CACHED_FRAME;
+	EnclosedGround enclosedGround;  // found on the ground of that frame
+	std::array<std::vector<bool>, TRAVELS> bars;  // by Travel: ReadBars
+	std::bitset<TRAVELS> barsRead;
 	bool placingAgain = false;  // an order placed again without the policy's decision: the nearest candidate
 	bool snapshots = false;  // kept for the army answers while the policy decides
 	bool armyEachSecond = false;  // the army model reads the places of state format 8
