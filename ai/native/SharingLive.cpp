@@ -124,6 +124,7 @@ public:
 			return;
 		}
 		ConfirmGift(frame);
+		FindLostGifts(frame);
 		CollectBuilders();
 		if (!waitingForBudget) {
 			GiveBuilders(frame);
@@ -453,11 +454,12 @@ private:
 			const sharing::SideBoard& board = boards[allyTeam];
 			bots = board.PaidTo(team);
 		}
-		for (int payer : bots) {
-			if (paid.insert(payer).second) {
-				Log("team " + std::to_string(payer) + " paid");
-				Event(events::Kind::payment_seen, frame).Str("unit_kind", SECOND_TIER_BUILDER).Int("payer", payer).Str("by", "bot");
-			}
+		// each payment once: FindLostGifts forgets those that were answered
+		for (; botPaymentsSeen < bots.size(); ++botPaymentsSeen) {
+			const int payer = bots[botPaymentsSeen];
+			paid.insert(payer);
+			Log("team " + std::to_string(payer) + " paid");
+			Event(events::Kind::payment_seen, frame).Str("unit_kind", SECOND_TIER_BUILDER).Int("payer", payer).Str("by", "bot");
 		}
 		if (frame % sharing::SECOND != sharing::SECOND / 2) {
 			return;
@@ -502,7 +504,7 @@ private:
 		const SSkirmishAICallback* engine = Engine();
 		if (circuit->GetTeamUnit(sentUnit) == nullptr) {
 			if (engine->Unit_getTeam(Id(), sentUnit) == sentTo) {
-				served.insert(sentTo);
+				givenUnits.Given(sentTo, {.id = sentUnit, .type = engine->Unit_getDef(Id(), sentUnit)});
 				refusedInARow = 0;
 				++given;
 				Log("gave " + sentName + " " + std::to_string(sentUnit) + " to team " + std::to_string(sentTo));
@@ -535,6 +537,21 @@ private:
 			.Bool("gives_up", givesUp);
 		finished.push_back(sentUnit);  // for the next teammate, or to keep
 		sentUnit = -1;
+	}
+
+	/* The given builders that died, or were captured: their receivers wait
+	 * for another one. What a receiver paid was for the one it lost. */
+	void FindLostGifts(int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		// the engine says -1 for the side of a unit that is gone
+		const auto lives = [&](const sharing::TypedUnit& unit) {
+			return engine->Unit_getAllyTeam(Id(), unit.id) == allyTeam && engine->Unit_getDef(Id(), unit.id) == unit.type;
+		};
+		for (int receiver : givenUnits.TakeLosses(frame, lives)) {
+			paid.erase(receiver);
+			Log("the builder given to team " + std::to_string(receiver) + " is lost");
+		}
 	}
 
 	void CollectBuilders()
@@ -586,7 +603,8 @@ private:
 				row.holdsOne = teammate.hasBuilder;
 				row.makesOwn = teammate.hasFactory;
 				row.preparesOwn = teammate.techs && !teammate.hasFactory;
-				row.served = served.contains(other) || (refused != refusedUntil.end() && frame < refused->second);
+				row.served = givenUnits.Served(other, frame) || (refused != refusedUntil.end() && frame < refused->second);
+				row.replaces = givenUnits.Replaces(other);
 				teammates.push_back(row);
 			}
 			const int next = sharing::NextToServe(teammates);
@@ -773,8 +791,9 @@ private:
 	int sentFrame = 0;
 	std::string sentName;
 	std::string sentRole;
-	std::set<int> served;
-	std::set<int> paid;
+	sharing::GivenUnits givenUnits;
+	std::set<int> paid;  // the teammates whose payment is not answered, or whose builder lives
+	size_t botPaymentsSeen = 0;  // of those on the board
 	int lastPaymentCheck = -1;
 	std::map<int, int> refusedUntil;
 

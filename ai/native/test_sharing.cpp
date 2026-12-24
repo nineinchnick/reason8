@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -113,6 +114,99 @@ void TestNextToServe()
 	const float unknown = std::numeric_limits<float>::max();
 	EXPECT(NextToServe({Mate(1, false, unknown), Mate(4, false, 9000.f)}) == 4);
 	EXPECT(NextToServe({Mate(3, false, unknown), Mate(1, false, unknown)}) == 1);
+}
+
+/* The team served next when each row says what the giver knows of it. */
+Teammate Known(Teammate teammate, const GivenUnits& given, int frame)
+{
+	teammate.served = given.Served(teammate.team, frame);
+	teammate.replaces = given.Replaces(teammate.team);
+	return teammate;
+}
+
+void TestReplacement()
+{
+	constexpr int BUILDER = 7;
+	std::map<int, int> alive = {{100, BUILDER}, {200, BUILDER}};  // the side's units: id and type
+	const auto lives = [&](const TypedUnit& unit) {
+		const auto found = alive.find(unit.id);
+		return found != alive.end() && found->second == unit.type;
+	};
+	const Teammate front = Mate(1, false, 900.f);
+	const Teammate air = Mate(2, true, 100.f);
+	const auto next = [&](const GivenUnits& given, int frame) { return NextToServe({Known(front, given, frame), Known(air, given, frame)}); };
+
+	GivenUnits given;
+	EXPECT(!given.Served(2, 0) && !given.Replaces(2));
+	EXPECT(next(given, 0) == 2);
+	given.Given(2, {200, BUILDER});
+	EXPECT(next(given, 0) == 1);
+	given.Given(1, {100, BUILDER});
+	EXPECT(given.TakeLosses(5000, lives).empty());
+	EXPECT(next(given, 5000) == -1);  // both have theirs, however long ago
+
+	// one died: its receiver is served again after the wait, the other is not
+	alive.erase(200);
+	EXPECT(given.TakeLosses(6000, lives) == std::vector<int>{2});
+	EXPECT(given.TakeLosses(6030, lives).empty());  // one loss, not one a second
+	EXPECT(next(given, 6000 + RETRY_AFTER - 1) == -1);
+	EXPECT(next(given, 6000 + RETRY_AFTER) == 2);
+	given.Given(2, {201, BUILDER});
+	alive[201] = BUILDER;
+	EXPECT(next(given, 90000) == -1);
+
+	// it died and another unit of the side has its id already: lost all the same.
+	// No replacement for a receiver that got a builder elsewhere or techs now
+	alive[201] = BUILDER + 1;
+	EXPECT(given.TakeLosses(90000, lives) == std::vector<int>{2});
+	Teammate lost = Known(air, given, 200000);
+	EXPECT(NextToServe({lost}) == 2);
+	lost.holdsOne = true;
+	EXPECT(NextToServe({lost}) == -1);
+	lost.holdsOne = false;
+	lost.makesOwn = true;
+	EXPECT(NextToServe({lost}) == -1);
+	lost.makesOwn = false;
+	lost.preparesOwn = true;
+	EXPECT(NextToServe({lost}) == -1);
+
+	// a replacement comes after a teammate's first, whatever their seats;
+	// a payment for it goes first as any payment does
+	lost.preparesOwn = false;
+	const Teammate first = Mate(3, false, 5000.f);
+	EXPECT(NextToServe({lost, first}) == 3);
+	EXPECT(NextToServe({first, lost}) == 3);
+	lost.paid = true;
+	EXPECT(NextToServe({lost, first}) == 2);
+	EXPECT(NextToServe({first, lost}) == 2);
+}
+
+/* A receiver that loses every builder within 30 s, and a giver that makes one
+ * every 10 s for a game of 45 minutes. */
+void TestReplacementsEnd()
+{
+	GivenUnits given;
+	int gifts = 0;
+	int diesAt = 0;
+	std::vector<int> givenAt;
+	for (int frame = 0; frame < 45 * 60 * SECOND; frame += SECOND) {
+		given.TakeLosses(frame, [&](const TypedUnit&) { return frame < diesAt; });
+		const bool finishedOne = frame % (10 * SECOND) == 0;
+		if (finishedOne && NextToServe({Known(Mate(1, false, 0.f), given, frame)}) == 1) {
+			given.Given(1, {++gifts, 7});
+			diesAt = frame + 30 * SECOND;
+			givenAt.push_back(frame / SECOND);
+		}
+	}
+	// 30 s of life, then a wait of 1, 2, 4, 8 and 16 minutes
+	EXPECT((givenAt == std::vector<int>{0, 90, 240, 510, 1020, 2010}));
+
+	// many more losses than any game has: the wait stays a wait
+	for (int loss = 0; loss < 100; ++loss) {
+		given.Given(1, {1, 7});
+		given.TakeLosses(0, [](const TypedUnit&) { return false; });
+		EXPECT(given.Served(1, RETRY_AFTER));
+	}
 }
 
 void TestGives()
@@ -417,6 +511,8 @@ void TestBoard()
 int main()
 {
 	TestNextToServe();
+	TestReplacement();
+	TestReplacementsEnd();
 	TestGives();
 	TestPayTo();
 	TestPayment();
