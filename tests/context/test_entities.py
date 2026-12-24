@@ -165,3 +165,26 @@ def test_units_at_are_the_units_of_the_whole_view():
         assert list(units) == list(whole)
         for name, values in whole.items():
             np.testing.assert_array_equal(units[name], values, err_msg=name)
+
+
+def test_a_unit_enters_sight_at_one_place_a_frame():
+    lines = [
+        (95, 5, 0, "los", True, 1000, 2000),
+        (95, 5, 0, "los", True, 990, 2100),  # twice in one frame: the first by place
+        (95, 5, 1, "los", True, 1000, 2000),
+        (90, 5, 0, "radar", True, 700, 800),
+        (99, 5, 0, "los", False, 1100, 2000),
+        (120, 5, 0, "los", True, 1500, 2500),
+        (95, 6, 0, "los", True, 0, 30),
+    ]
+    columns = ["frame", "unit_id", "ally_team", "sense", "entered", "x", "z"]
+    expected = [
+        (5, 0, False, 90, 700, 800),
+        (5, 0, True, 95, 990, 2100),
+        (5, 0, True, 120, 1500, 2500),
+        (5, 1, True, 95, 1000, 2000),
+        (6, 0, True, 95, 0, 30),
+    ]
+    for order in (lines, lines[::-1]):
+        found = entities.entry_rows(pl.DataFrame(order, schema=columns, orient="row"))
+        assert found.rows() == expected

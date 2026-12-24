@@ -10,11 +10,23 @@ import polars as pl
 
 from reason8.context.entities import ALLY, ENEMY, OWN
 from reason8.context.factory_state import HEAVY_METAL_COST, FactoryTimeline
-from reason8.context.global_awareness import MOBILE_HEAVY_METAL_COST, MOBILE_T3_METAL_COST
+from reason8.context.global_awareness import (
+    MOBILE_HEAVY_METAL_COST,
+    MOBILE_T3_METAL_COST,
+    NO_STRIKE_AIR_DISTANCE,
+    STRIKE_AIR_FAR,
+    STRIKE_AIR_NEAR,
+)
 from reason8.context.table import RESOURCES
 from reason8.context.views_sql import table_of
 
 SQL_DIRECTORY = Path(__file__).parent / "sql"
+#: What a sample says of its builder besides its team, frame and income.
+BUILDER_SCHEMA = {
+    "builder_id": pl.Int32,
+    "builder_x": pl.Float32,  # null where its place is not known
+    "builder_z": pl.Float32,
+}
 
 
 def unit_traits(
@@ -22,6 +34,7 @@ def unit_traits(
     metal_costs: np.ndarray,
     can_fly: np.ndarray,
     armed: np.ndarray,
+    strike_air: np.ndarray,
     enemy_types: np.ndarray,
 ) -> pl.DataFrame:
     """Traits by type as seen by friends and opponents, who see disguises instead."""
@@ -35,6 +48,7 @@ def unit_traits(
                 "metal_cost": metal_costs[visible].astype(np.float64),
                 "can_fly": can_fly[visible],
                 "armed": armed[visible],
+                "strike_air": strike_air[visible],
             }
         )
         for enemy, visible in ((False, types), (True, enemy_types))
@@ -84,6 +98,9 @@ def game_scalars(
         "heavy_structure": HEAVY_METAL_COST,
         "heavy_mobile": MOBILE_HEAVY_METAL_COST,
         "t3_mobile": MOBILE_T3_METAL_COST,
+        "strike_air_near": STRIKE_AIR_NEAR,
+        "strike_air_far": STRIKE_AIR_FAR,
+        "no_strike_air": NO_STRIKE_AIR_DISTANCE,
     }.items():
         connection.execute(f"set variable {name} = ?", [value])
     table_of(connection, "sample_rows", samples.with_row_index("sample_index"))
@@ -95,5 +112,6 @@ def game_scalars(
         )
     table_of(connection, "resource_readings", resources)
     connection.execute((SQL_DIRECTORY / "view_totals.sql").read_text(), [match_id])
+    connection.execute((SQL_DIRECTORY / "strike_air.sql").read_text(), {"match_id": match_id})
     result = connection.sql((SQL_DIRECTORY / "sample_scalars.sql").read_text())
     return result.pl().fill_null(0)

@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 from reason8.context import factory_state, global_awareness, team_views_sql, views_sql
-from reason8.context.entities import BUILD_SCHEMA
+from reason8.context.entities import BUILD_SCHEMA, ENTRY_SCHEMA
 from reason8.context.table import state_stem
 from reason8.headless import tables
 from reason8.policy import sample_scalars_sql, samples
@@ -213,12 +213,7 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
         samples.STAY_IDLE,
         "<unknown>",
     ]
-    assert built.numeric == [
-        "time_s",
-        "metal_income",
-        *samples.V5_NUMERIC,
-        *samples.GLOBAL_AWARENESS_NUMERIC,
-    ]
+    assert built.numeric == ["time_s", "metal_income", *samples.VIEW_NUMERIC]
 
     stay_idle_idx = built.answers.index(samples.STAY_IDLE)
     reclaim_idx = built.answers.index("reclaim")
@@ -257,8 +252,7 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
             "team_build_power",
             "team_build_power_factory",
             "skill",
-            *samples.V5_NUMERIC,
-            *samples.GLOBAL_AWARENESS_NUMERIC,
+            *samples.VIEW_NUMERIC,
         ],
         categorical={
             "faction": ["Armada", "Cortex"],
@@ -333,7 +327,9 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
     )
     fake_game = SimpleNamespace(at=lambda _frame, _team: view)
     timeline = factory_state.FactoryTimeline(
-        team_frames={0: [1000]}, team_counts={0: [(0, 1)]}, idle_intervals=[]
+        team_frames={0: [1000]},
+        team_counts={0: [(0, 1)]},
+        idle_intervals=[],
     )
     checkpoint = factory_state.IdleCheckpoint(
         team=0, unit_id=10, unit_def="armlab", builder_unit="armlab", frame=1800, x=100.0, z=100.0
@@ -375,11 +371,13 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
                     "team": [0],
                     "state_frame": [checkpoint.frame - 1],
                     "builder_id": [10],
+                    "builder_x": [100.0],
+                    "builder_z": [100.0],
                     "step_income": [None],
                 }
             ),
             sample_scalars_sql.unit_traits(
-                type_moves, type_costs, type_moves, type_moves, np.arange(2)
+                type_moves, type_costs, type_moves, type_moves, type_moves, np.arange(2)
             ),
             timeline,
             resources,
@@ -600,18 +598,36 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
 def test_sample_scalars_match_the_single_moment_loaders():
     from tests.context import test_team_views_sql as tiny
 
-    tables = tiny.timelines()
+    entries = pl.DataFrame(
+        [
+            {
+                **{"match_id": 1, "unit_id": unit_id, "ally_team": ally_team},
+                **{"in_sight": True, "frame": frame, "x": x, "z": z},
+            }
+            for unit_id, ally_team, frame, x, z in (
+                (7, 0, 10, 880, 905),
+                (7, 0, 400, 460, 885),
+                (4, 0, 0, 140, 100),  # its own unit, before an enemy has the id
+                (1, 1, 20, 105, 100),
+                (9, 0, 110, 690, 295),
+            )
+        ],
+        schema=ENTRY_SCHEMA,
+    )
+    tables = tiny.timelines() | {"entries": entries}
     game = tiny.GameEntities(tables, tiny.TEAMS, tiny.SPOTS, tiny.VOCABULARY, tiny.EXTRACTORS)
     # Opponents see the third type as the first. Its allies still see the real cost.
     moves = np.array([True, False, True, False, False, False, False])
     costs = np.array([48, 1000, 3000, 85, 0, 500, 60], np.float32)
     can_fly = np.array([True, False, False, False, False, False, False])
     armed = np.array([True, False, True, True, False, False, False])
+    strike_air = np.array([True, False, False, True, False, False, False])
     enemy_types = np.array([0, 1, 0, 3, 4, 5, 6])
-    traits = sample_scalars_sql.unit_traits(moves, costs, can_fly, armed, enemy_types)
+    traits = sample_scalars_sql.unit_traits(moves, costs, can_fly, armed, strike_air, enemy_types)
     moments = tiny.team_moments()
+    builder = (310.0, 1250.0)
     rows = pl.DataFrame(moments, schema=["state_frame", "team"], orient="row").with_columns(
-        builder_id=1, step_income=2.5
+        builder_id=1, builder_x=builder[0], builder_z=builder[1], step_income=2.5
     )
     with tiny.loaded(tables) as connection:
         tiny.loaded(tiny.other_timelines(), match_id=2, connection=connection)
@@ -630,10 +646,42 @@ def test_sample_scalars_match_the_single_moment_loaders():
                 *global_awareness.global_awareness_scalars(
                     units, moves, costs, can_fly, armed, enemy_types
                 ),
+                *global_awareness.strike_air_scalars(units, builder, strike_air, enemy_types),
             )
         )
-    actual = result.select(*samples.V5_NUMERIC, *samples.GLOBAL_AWARENESS_NUMERIC)
-    np.testing.assert_array_equal(actual.to_numpy(), expected)
+    np.testing.assert_array_equal(result.select(samples.VIEW_NUMERIC).to_numpy(), expected)
+    nearest = result["enemy_strike_air_distance"]
+    assert nearest.min() < global_awareness.NO_STRIKE_AIR_DISTANCE == nearest.max()
+
+
+def test_samples_place_an_enemy_where_the_team_first_saw_it():
+    from tests.context import test_team_views_sql as tiny
+
+    # The state writes unit 7's place at frames 0 and 90, and its team's enemy sees it from
+    # frame 10. Where it was at 0 is not known to them.
+    tables = tiny.timelines() | {"entries": tiny.entries((7, 0, True, 10, 300, 900))}
+    corak = np.arange(len(tiny.VOCABULARY)) == tiny.VOCABULARY.index("corak")
+    none = np.zeros(corak.size, bool)
+    traits = sample_scalars_sql.unit_traits(
+        corak, none.astype(np.float32), corak, none, corak, np.arange(corak.size)
+    )
+    frames = [9, 10, 89, 90]
+    rows = pl.DataFrame(
+        {"state_frame": frames, "team": 0, "builder_id": 1, "builder_x": 0.0, "builder_z": 900.0}
+    ).with_columns(step_income=0.0)
+    with tiny.loaded(tables) as connection:
+        team_views_sql.run_queries(connection)
+        scalars = sample_scalars_sql.game_scalars(
+            connection, 1, rows, traits, factory_state.FactoryTimeline({}, {}, []), None
+        )
+        game = team_views_sql.GameViews(connection, 1)
+    unseen = global_awareness.NO_STRIKE_AIR_DISTANCE
+    assert scalars["enemy_strike_air_distance"].to_list() == [unseen, 300, 300, 700]
+    for frame, dx in zip(frames[1:], (300, 300, 700), strict=True):
+        arrays = samples._empty(1)
+        slots = samples.entity_arrays(game.at(frame, 0), (0.0, 900.0), corak, arrays, 0)
+        slot = slots.unit_slot[7]
+        assert (arrays["units_dx"][0, slot], arrays["units_dz"][0, slot]) == (dx, 0)
 
 
 def test_same_view_different_builders_and_income_sources():
@@ -653,7 +701,7 @@ def test_same_view_different_builders_and_income_sources():
             "builder_id": [1, 1, None, 2, 2],
             "step_income": [5.0, None, float("inf"), None, None],
         }
-    )
+    ).with_columns(builder_x=0.0, builder_z=0.0)
     readings = pl.DataFrame(
         {"team": [0, 1, 0], "frame": [10, 10, 21], "metal_income": [25.0, 15.0, 35.0]}
     )
@@ -665,12 +713,13 @@ def test_same_view_different_builders_and_income_sources():
             "in_sight": [True, True, True, True, True, True, False],
             "build": [0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
         }
-    ).with_columns(match_id=1, frame=10, team=0)
+    ).with_columns(match_id=1, frame=10, team=0, x=0.0, z=0.0, unit_id=pl.int_range(pl.len()))
     traits = sample_scalars_sql.unit_traits(
         np.array([False, True, True, False]),
         np.array([1000.0, 48.0, 75.0, 85.0]),
         np.array([False, False, True, False]),
         np.array([True, True, True, True]),
+        np.array([False, False, True, False]),
         np.arange(4),
     )
     with views_sql.connect() as connection:
@@ -679,7 +728,7 @@ def test_same_view_different_builders_and_income_sources():
 
     assert result.select("busy_factories", "idle_factories").rows() == [
         timeline.counts_at(team, frame, exclude_unit_id=builder)
-        for team, frame, builder, _ in rows.iter_rows()
+        for team, frame, builder in rows.select("team", "state_frame", "builder_id").iter_rows()
     ]
     assert result["unfinished_metal_seconds"].to_list() == [100, 0, 500, 0, 20]
     assert result["unfinished_heavy_count"].to_list() == [1, 0, 1, 0, 1]

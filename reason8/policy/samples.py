@@ -60,7 +60,16 @@ import polars as pl
 
 from reason8.context import builders, factory_state, inputs_and_answers, team_views_sql, views_sql
 from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
-from reason8.context.entities import ALLY, BUILD_SCHEMA, FREE, OWN, TAKEN_OWN, build_rows
+from reason8.context.entities import (
+    ALLY,
+    BUILD_SCHEMA,
+    ENTRY_SCHEMA,
+    FREE,
+    OWN,
+    TAKEN_OWN,
+    build_rows,
+    entry_rows,
+)
 from reason8.context.factory_state import (
     IDLE_SAMPLE_WEIGHT,
     STAY_IDLE,
@@ -72,6 +81,8 @@ from reason8.context.factory_state import (
 )
 from reason8.context.global_awareness import (
     GLOBAL_AWARENESS_NUMERIC,
+    STRIKE_AIR_NUMERIC,
+    strike_air_types,
     unit_awareness_traits,
     visible_enemy_types,
 )
@@ -101,7 +112,7 @@ from reason8.replays.replay import GAME_SPEED
 #: of v4.
 NAME = "policy_samples_v5"
 RECLAIM_UNIT_ANSWER = "reclaim_unit"
-FORMAT = "reason8.policy-samples/4"
+FORMAT = "reason8.policy-samples/5"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
 #: 65% (8 validation games): most features are trees and rocks, and reclaims are often
@@ -169,6 +180,9 @@ ORDER_KINDS = (
 #: the team's own extractor, not the nearest free one.
 UPGRADE_EXTRACTOR_MARKS = ("moho", "mexp", "shockwave")
 BUILDER_KINDS = (*builders.BUILDER_KINDS, "none")
+#: The numbers computed from a team's full view and its factories' queues, which the
+#: definition of the inputs does not have, in the order they follow its own.
+VIEW_NUMERIC = (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC, *STRIKE_AIR_NUMERIC)
 
 # anchors: the builder, the previous order of the batch, the units, the spots
 ANCHOR_BUILDER = 0
@@ -286,6 +300,23 @@ def game_builds(
     return pl.concat(found) if found else pl.DataFrame(schema=BUILD_SCHEMA)
 
 
+def game_entries(policy_dir: Path, states: Path, match_ids: Sequence[int]) -> pl.DataFrame:
+    """The ``entries`` (`ENTRY_SCHEMA`) of the games `match_ids` of the policy table, from
+    their state tables in `states`."""
+    games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id", "replay"]).filter(
+        pl.col("match_id").is_in(list(match_ids))
+    )
+    found = [pl.DataFrame(schema=ENTRY_SCHEMA)]
+    for match_id, replay in games.iter_rows():
+        path = state_tables.table_path(state_stem(states, replay), "visibility")
+        found.append(
+            entry_rows(pl.read_parquet(path))
+            .with_columns(pl.lit(match_id, pl.Int64).alias("match_id"))
+            .select(list(ENTRY_SCHEMA))
+        )
+    return pl.concat(found)
+
+
 @dataclass
 class Inputs:
     """What the samples encode and in which order: from the definition of the inputs and
@@ -322,7 +353,7 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
             categorical[entry.name] = list(entry.categories)
         else:
             numeric.append(entry.name)
-    for name in (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC):
+    for name in VIEW_NUMERIC:
         if name not in numeric:
             numeric.append(name)
     manifest = json.loads((policy_dir / "manifest.json").read_text())
@@ -1156,7 +1187,7 @@ def part_samples(
         int(match_id): set(group["player_slot"].unique().to_list())
         for (match_id,), group in steps.group_by("match_id")
     }
-    idle_moment_rows: list[tuple[int, int, int, int]] = []
+    idle_moment_rows: list[tuple[int, int, int, int, float, float]] = []
     for match_id in games:
         meta = game_meta[match_id]
         replay = str(meta["replay"])
@@ -1200,7 +1231,9 @@ def part_samples(
                 state_tables.table_path(stem, "resources"), columns=["team", "frame", *RESOURCES]
             )
             for cp in checkpoints:
-                idle_moment_rows.append((match_id, max(cp.frame - 1, 0), cp.team, cp.unit_id))
+                idle_moment_rows.append(
+                    (match_id, max(cp.frame - 1, 0), cp.team, cp.unit_id, cp.x, cp.z)
+                )
 
     # Keep one row per sample for builder-specific counts, but request each view only once.
     keys = [*PLAYER, "decision_index"]
@@ -1208,7 +1241,7 @@ def part_samples(
     step_rows = (
         steps.select(*keys, income.cast(pl.Float32).fill_null(0).alias("step_income"))
         .join(
-            orders.select(*keys, "state_frame", "builder_id"),
+            orders.select(*keys, "state_frame", *sample_scalars_sql.BUILDER_SCHEMA),
             on=keys,
             how="left",
             maintain_order="left",
@@ -1218,7 +1251,10 @@ def part_samples(
             pl.col("match_id").cast(pl.Int64),
             pl.col("state_frame").cast(pl.Int32),
             pl.col("player_slot").cast(pl.Int16).alias("team"),
-            pl.col("builder_id").cast(pl.Int32),
+            *[
+                pl.col(name).cast(dtype)
+                for name, dtype in sample_scalars_sql.BUILDER_SCHEMA.items()
+            ],
             "step_income",
         )
     )
@@ -1229,6 +1265,8 @@ def part_samples(
             "state_frame": pl.Int32,
             "team": pl.Int16,
             "builder_id": pl.Int32,
+            "builder_x": pl.Float32,
+            "builder_z": pl.Float32,
         },
         orient="row",
     )
@@ -1279,24 +1317,26 @@ def part_samples(
                 dataset.vocabulary,
                 dataset.extractors,
                 game_builds(policy_dir, states, split, together),
+                game_entries(policy_dir, states, together),
             )
             team_views_sql.run_queries(connection)
         game = team_views_sql.GameViews(connection, mid)
         game_ver = str(game_meta[mid]["game"])
         costs = unit_metal_costs(content, game_ver, inputs.unit_types)
         can_fly, armed = unit_awareness_traits(content, game_ver, inputs.unit_types)
+        strike_air = strike_air_types(content, game_ver, inputs.unit_types)
         enemy_types_by_id = visible_enemy_types(content, game_ver, inputs.unit_types)
         scalars = sample_scalars_sql.game_scalars(
             connection,
             mid,
             sample_rows.filter(pl.col("match_id") == mid),
-            sample_scalars_sql.unit_traits(type_moves, costs, can_fly, armed, enemy_types_by_id),
+            sample_scalars_sql.unit_traits(
+                type_moves, costs, can_fly, armed, strike_air, enemy_types_by_id
+            ),
             timelines[mid],
             resources_by_game.get(mid),
         )
-        step_scalars.append(
-            scalars.head(game_steps.height).select(*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC)
-        )
+        step_scalars.append(scalars.head(game_steps.height).select(VIEW_NUMERIC))
         game_samples(
             game_steps,
             orders.filter(pl.col("match_id") == mid),
@@ -1580,6 +1620,7 @@ def prepare(
             "v5_numeric": list(V5_NUMERIC),
             "enemy_disguises": True,
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
+            "strike_air_numeric": list(STRIKE_AIR_NUMERIC),
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
                 "interval_frames": factory_state.IDLE_INTERVAL,

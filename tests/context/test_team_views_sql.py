@@ -8,6 +8,7 @@ import pytest
 from reason8.context import army_views_sql, team_views_sql, views_sql
 from reason8.context.entities import (
     BUILD_SCHEMA,
+    ENTRY_SCHEMA,
     FEATURE_SCHEMA,
     PLACE_SCHEMA,
     RECLAIM_SCHEMA,
@@ -152,6 +153,11 @@ def timelines() -> dict[str, pl.DataFrame]:
     return tables
 
 
+def entries(*rows: tuple[int, int, bool, int, int, int]) -> pl.DataFrame:
+    """The `rows` (unit, ally team, in sight, frame, x, z) of units coming into sight."""
+    return pl.DataFrame([(1, *row) for row in rows], schema=ENTRY_SCHEMA, orient="row")
+
+
 def team_moments() -> list[tuple[int, int]]:
     more = {299, 300, 301, 319, 320, 321, 399, 400, 401, 419, 420, 421, 449, 450, 451}
     more |= {499, 500, 609, 610, 611, 619, 620, 699, 700, 749, 750, 759, 760, 761}
@@ -197,6 +203,41 @@ def test_sql_views_are_the_loaders_at_every_moment():
     connection = loaded(timelines())
     team_views_sql.run_queries(connection)
     assert_views_equal(game, team_views_sql.GameViews(connection, 1))
+
+
+def test_an_enemy_is_where_the_team_first_saw_it_until_its_next_written_place():
+    """Unit 7 has places written at 0 and 90 and comes into team 0's sight at 10. Unit 11,
+    created at 0, comes onto its radar at 40 and has its first place written at 60. Unit 22 is a
+    structure and stands still."""
+    tables = timelines() | {
+        "entries": entries(
+            (7, 0, True, 10, 880, 905),
+            (7, 0, False, 50, 1, 2),  # onto radar while in sight
+            (7, 1, True, 10, 3, 4),  # another team's sight
+            (11, 0, False, 40, 123, 456),
+            (4, 0, True, 0, 140, 100),  # its own unit, before an enemy has the id
+            (22, 0, True, 300, 5, 6),
+        )
+    }
+    game = GameEntities(tables, TEAMS, SPOTS, VOCABULARY, EXTRACTORS)
+    connection = loaded(tables)
+    team_views_sql.run_queries(connection)
+    assert_views_equal(game, team_views_sql.GameViews(connection, 1))
+
+    def seen(frame, unit_id, source=game):
+        units = source.at(frame, 0).units
+        (row,) = np.nonzero(units["unit_id"] == unit_id)[0]
+        return tuple(units[name][row].item() for name in ("x", "z", "place_age", "health"))
+
+    unknown = pytest.approx(np.nan, nan_ok=True)
+    assert seen(10, 7) == (880, 905, 0, unknown)
+    assert seen(89, 7) == (880, 905, 79, unknown)
+    assert seen(59, 11) == (123, 456, 19, unknown)
+    assert seen(60, 11)[:3] == (310, 900, 0)
+    assert seen(300, 22) == (2000, 200, 0, unknown)
+    without = GameEntities(timelines(), TEAMS, SPOTS, VOCABULARY, EXTRACTORS)
+    assert seen(90, 7) == seen(90, 7, without)
+    assert seen(89, 7, without)[:3] == (900, 900, 89)
 
 
 @pytest.mark.parametrize("view", [team_views_sql, army_views_sql])

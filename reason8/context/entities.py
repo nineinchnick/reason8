@@ -44,6 +44,12 @@ structure under construction has no reading there; with ``builds`` the team's ow
 allies' structures get the last one of their life, as the bot's library sees them. The
 policy table does not keep them: the policy's samples read them from the state tables.
 
+It can also take ``entries`` (`ENTRY_SCHEMA`): where each unit came into an ally team's sight
+or radar (`entry_rows`). The ``places`` and ``positions`` are written now and then, whether or
+not a team sees the unit. One written before an enemy came into sight is one the team never
+saw. With ``entries`` that enemy is where it came into sight, its health unknown, until the
+next is written. The policy table does not keep these either.
+
 `timelines()` makes them from a chunk of games' state tables; `GameEntities` holds one
 game's and gives the entities a team had at a frame (`GameEntities.at`): its own and its
 allies' units, the enemy units in its sight or radar (a unit on radar only has no type), the
@@ -168,6 +174,17 @@ BUILD_SCHEMA = {
     "unit_id": pl.Int32,
     "frame": pl.Int32,
     "build_pct": pl.Int16,
+}
+#: Where each unit was when it came into an ally team's sight, or its radar (`in_sight`
+#: false), for `GameEntities` (`entry_rows`).
+ENTRY_SCHEMA = {
+    "match_id": pl.Int64,
+    "unit_id": pl.Int32,
+    "ally_team": pl.Int16,
+    "in_sight": pl.Boolean,
+    "frame": pl.Int32,
+    "x": pl.Int32,
+    "z": pl.Int32,
 }
 TIMELINES = {
     "units": UNIT_SCHEMA,
@@ -294,6 +311,21 @@ def build_rows(snapshots: pl.DataFrame) -> pl.DataFrame:
         pl.col("unit_id").cast(pl.Int32),
         pl.col("frame").cast(pl.Int32),
         pl.col("build_pct").fill_null(0).cast(pl.Int16),
+    )
+
+
+def entry_rows(visibility: pl.DataFrame) -> pl.DataFrame:
+    """The ``entries`` of `GameEntities` (`ENTRY_SCHEMA`, without ``match_id``) from the
+    state's ``visibility`` table. One place per frame, whichever way it is sorted."""
+    moment = ["unit_id", "ally_team", "in_sight", "frame"]
+    return (
+        visibility.filter("entered")
+        .with_columns(in_sight=pl.col("sense").cast(pl.String) == "los")
+        .select(
+            pl.col(name).cast(kind) for name, kind in ENTRY_SCHEMA.items() if name != "match_id"
+        )
+        .sort(*moment, "x", "z")
+        .unique(moment, keep="first", maintain_order=True)
     )
 
 
@@ -532,7 +564,7 @@ class GameEntities:
     """The timelines of one game, ready to give the entities at any frame.
 
     `tables` are the game's rows of each timeline (`TIMELINES`) and, if any, its ``builds``
-    (`BUILD_SCHEMA`), `teams` maps every team of
+    (`BUILD_SCHEMA`) and ``entries`` (`ENTRY_SCHEMA`), `teams` maps every team of
     the game to its ally team, `spots` the map's metal spots (``spot``, ``x``, ``z``,
     ``metal``), `vocabulary` the unit types by index, `extractors` the types that extract
     metal."""
@@ -611,6 +643,8 @@ class GameEntities:
         ].to_numpy().astype(np.int64)
         self.build_frame = self.build_key & 0xFFFFFFFF
         self.build_value = _array(builds, "build_pct", np.float32, 0) / 100
+        self._entries = tables.get("entries", pl.DataFrame(schema=ENTRY_SCHEMA))
+        self._entries_of: dict[tuple[int, bool], tuple[np.ndarray, ...]] = {}
         self._coverage = tables.get("coverage", pl.DataFrame(schema=COVERAGE_SCHEMA))
         self._sighted: dict[int, tuple[np.ndarray, float, int]] = {}
 
@@ -677,6 +711,28 @@ class GameEntities:
         begins, unit, los, until = self._sight_of[ally_team]
         count = int(np.searchsorted(begins, frame, side="right"))
         return unit[:count], los[:count], until[:count]
+
+    def _last_entry(
+        self, unit_ids: np.ndarray, ally_team: int, in_sight: bool, frame: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """When each of `unit_ids` last came into `ally_team`'s sight (or its radar without
+        `in_sight`) by `frame`, or -1, and where."""
+        entries = self._entries_of.get((ally_team, in_sight))
+        if entries is None:
+            rows = self._entries.filter(
+                pl.col("ally_team") == ally_team, pl.col("in_sight") == in_sight
+            ).sort("unit_id", "frame")
+            entries = (
+                (rows["unit_id"].to_numpy().astype(np.int64) << 32)
+                | rows["frame"].to_numpy().astype(np.int64),
+                _array(rows, "frame", np.int32, 0),
+                _array(rows, "x", np.float32, 0),
+                _array(rows, "z", np.float32, 0),
+            )
+            self._entries_of[ally_team, in_sight] = entries
+        keys, entry_frame, entry_x, entry_z = entries
+        entry = self._last(keys, unit_ids, frame)
+        return _pick(entry_frame, entry, -1), _pick(entry_x, entry, 0), _pick(entry_z, entry, 0)
 
     def first_sighted_by_life(self, ally_team: int) -> np.ndarray:
         """For each life of `self.unit_id`, the first frame `ally_team` had that enemy life
@@ -868,6 +924,8 @@ class GameEntities:
         has[timed] = found["found"]
         x[has], z[has] = found["x"][found["found"]], found["z"][found["found"]]
         age[has] = frame - found["seen"][found["found"]]
+        written = np.full(index.size, -1, np.int32)
+        written[timed] = found["seen"]
         health[timed] = found["health"]
         unfinished = np.zeros(index.size, bool)
         unfinished[timed] = ~np.isnan(found["build"])
@@ -882,6 +940,16 @@ class GameEntities:
         side = np.where(
             self.team[index] == team, OWN, np.where(self.ally_team[index] == ally_team, ALLY, ENEMY)
         ).astype(np.int8)
+        # a place written before the enemy came into sight is one the team never saw
+        for in_sight in (True, False):
+            sensed = np.nonzero(visible[index] & self.moves[index] & (in_los[index] == in_sight))[0]
+            entered, entry_x, entry_z = self._last_entry(ids[sensed], ally_team, in_sight, frame)
+            unseen = (entered >= self.from_frame[index][sensed]) & (entered > written[sensed])
+            rows = sensed[unseen]
+            x[rows], z[rows] = entry_x[unseen], entry_z[unseen]
+            age[rows] = frame - entered[unseen]
+            health[rows] = np.nan
+            build[rows] = np.where(finished[rows], 1, 0)
         # the team's and its allies' structures being built: the last reading of their life
         building = (side != ENEMY) & ~finished & ~self.moves[index]
         reading = self._last(self.build_key, ids[building], frame)

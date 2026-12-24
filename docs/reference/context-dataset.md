@@ -848,6 +848,11 @@ units
   unknown), `build` (0 to 1), `finished`, `in_sight`, `place_age` (frames) and
   `task` (what a builder works on, an index of `WORK_TASKS`; -1 for units
   without work lines).
+: The export writes places now and then, seen or not. The policy samples
+  replace a place from before an enemy came into sight, or onto radar, with
+  the place where it came in, its health unknown, until the next is written.
+  They read where from the state's `visibility` table. The policy table lacks
+  it, so a view loaded from there keeps the written place.
 
 features
 : `feature_id`, `x`, `z`, `metal` and `energy` left (after the stretches of

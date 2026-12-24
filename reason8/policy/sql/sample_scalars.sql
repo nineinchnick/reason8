@@ -25,7 +25,12 @@ select
         as unfinished_metal_seconds,
     greatest(0, busy - if(builder_state = 1, 1, 0)) as busy_factories,
     greatest(0, idle - if(builder_state = 2, 1, 0)) as idle_factories,
+    coalesce(strike.enemy_strike_air_distance, getvariable('no_strike_air'))
+        as enemy_strike_air_distance,
+    strike.enemy_strike_air_within_2000,
+    strike.enemy_strike_air_within_4000,
     history.* exclude (sample_index, team, frame, busy, idle, builder_state)
 from history
+left join strike_air as strike using (sample_index)
 left join view_totals as totals using (team, frame)
 order by sample_index;

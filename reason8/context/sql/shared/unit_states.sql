@@ -20,7 +20,8 @@ select
         if(line.health.frame >= unit.from_frame, line.health.value, null)::float / 100::float,
         'nan'::float
     ) as health,
-    if(line.frame >= unit.from_frame, unit.frame - line.frame, 0)::integer as place_age,
+    if(line.frame >= unit.from_frame, line.frame, null) as written_frame,
+    coalesce(unit.frame - written_frame, 0)::integer as place_age,
     life.finished_frame <= unit.frame as finished,
     case
         when life.finished_frame <= unit.frame then 1::float
@@ -59,6 +60,7 @@ select
         if(line.frame >= unit.from_frame, line.health_pct, null)::float / 100::float,
         'nan'::float
     ) as health,
+    null as written_frame,
     0::integer as place_age,
     true as finished,
     1::float as build
