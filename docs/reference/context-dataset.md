@@ -755,10 +755,14 @@ and builder, as `context_v4`, with its columns about the order and the builder
   it is: at most a second (30 frames) for units that move.
 
 `batch_index`, `batch_size`, `in_batch`, `queue_index`
-: A batch is the orders of one frame that went to the same units, numbered per
-  player in stream order, with its size and the order's place in it. A queue
-  is a batch given without shift and the shift-queued batches to the same
-  units after it.
+: A batch is what a player ordered in one go, numbered per player in stream
+  order, with its size and the order's place in it. For builders it is the
+  orders of one frame that went to the same units, such as a drag of
+  structures. For a factory it is the clicks that add units to it, each at
+  most 60 frames after the one before and with no other order between them. An
+  order that takes units out of a factory's queue is a batch of its own. A
+  queue is a batch given without shift and the shift-queued batches to the
+  same units after it.
 
 ### Entities
 

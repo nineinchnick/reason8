@@ -18,8 +18,9 @@ of the game one by one. This table adds that to the same orders, with the same k
   (`reason8.game.metal_spots`);
 - the **builder's place** at the frame before the order, from the last snapshot of it (5 s
   apart for units that move) or its last unit line;
-- how the order was **batched**: the orders of one frame that went to the same units, and
-  the shift-queued runs (`batch_index`, `queue_index`);
+- how the order was **batched**: the orders of one frame that went to the same units, a
+  player's clicks in a factory during one look at it, and the shift-queued runs
+  (`batch_index`, `queue_index`);
 - per game, the **entity timelines** (`reason8.context.entities`) from which a loader
   rebuilds the units, features, metal spots and visible enemy units at any frame, instead
   of a copy of them per order.
@@ -482,13 +483,22 @@ def scan_state(stems: Sequence, table: str) -> pl.LazyFrame:
 # --- batches and queues
 
 
+#: Clicks in a factory at most this far apart are one look at it. Players' clicks in the
+#: same factory with nothing ordered between them are a median of 5 frames apart, and 90%
+#: come within this gap; a look rarely has more than the 16 orders a sample keeps.
+FACTORY_LOOK_FRAMES = 2 * GAME_SPEED
+
+
 def with_batches(rows: pl.DataFrame) -> pl.DataFrame:
-    """`rows` (one or more per decision, with ``command_units`` and ``shift``) with how the
-    player gave the order:
+    """`rows` (one or more per decision, with ``kind``, ``answer``, ``command_units`` and
+    ``shift``) with how the player gave the order:
 
     ``batch_index``
-        numbers the player's batches: the orders of one frame that went to the same units
-        (a drag of structures, a widget's orders for a list of features), in stream order;
+        numbers the player's batches, in stream order: the orders of one frame that went to
+        the same builders (a drag of structures, a widget's orders for a list of features),
+        and the units a player adds to a factory one click after the other, at most
+        `FACTORY_LOOK_FRAMES` apart, with no other order between them. Taking units out of
+        the queue is such an order, also within a frame, and a batch of its own;
     ``batch_size``, ``in_batch``
         how many orders the batch has, and the order's place in it (0: first);
     ``queue_index``
@@ -498,13 +508,25 @@ def with_batches(rows: pl.DataFrame) -> pl.DataFrame:
     player = decision_table.PLAYER
     first = rows.filter(pl.col("builder_index") == 0).sort(*player, "decision_index")
     units = pl.col("command_units").list.sort()
-    first = first.select(*KEY, "frame", "shift", units.alias("_units")).with_columns(
-        (
-            (pl.col("frame") != pl.col("frame").shift(1).over(player))
-            | (pl.col("_units") != pl.col("_units").shift(1).over(player))
-        )
-        .fill_null(True)
-        .alias("_new_batch")
+    in_factory = pl.col("kind") == "factory"
+    first = first.select(
+        *KEY,
+        "frame",
+        "shift",
+        units.alias("_units"),
+        in_factory.alias("_in_factory"),
+        (in_factory & pl.col("answer").is_not_null()).alias("_adds_to_factory"),
+    )
+    frames_between = pl.col("frame") - pl.col("frame").shift(1).over(player)
+    same_drag = ~pl.col("_in_factory") & (frames_between == 0)
+    same_look = (
+        pl.col("_adds_to_factory")
+        & pl.col("_adds_to_factory").shift(1).over(player)
+        & (frames_between <= FACTORY_LOOK_FRAMES)
+    )
+    same_units = pl.col("_units") == pl.col("_units").shift(1).over(player)
+    first = first.with_columns(
+        (~(same_units & (same_drag | same_look))).fill_null(True).alias("_new_batch")
     )
     first = first.with_columns(
         (pl.col("_new_batch").cum_sum().over(player) - 1).cast(pl.Int32).alias("batch_index")
@@ -518,14 +540,15 @@ def with_batches(rows: pl.DataFrame) -> pl.DataFrame:
         (pl.col("_new_queue").cum_sum().over(player) - 1).cast(pl.Int32).alias("queue_index")
     ).select(*player, "batch_index", "queue_index")
     batches = (
-        first.join(starts, on=[*player, "batch_index"])
+        # the orders are numbered in their batch as they come, so they have to stay in order
+        first.join(starts, on=[*player, "batch_index"], how="left", maintain_order="left")
         .with_columns(
             pl.len().over(*player, "batch_index").cast(pl.Int32).alias("batch_size"),
             pl.int_range(pl.len()).over(*player, "batch_index").cast(pl.Int32).alias("in_batch"),
         )
         .select(*KEY, "batch_index", "batch_size", "in_batch", "queue_index")
     )
-    return rows.join(batches, on=KEY, how="left")
+    return rows.join(batches, on=KEY, how="left", maintain_order="left")
 
 
 # --- the build

@@ -171,6 +171,80 @@ def built(tmp_path_factory):
     return tmp_path, manifest
 
 
+def order_rows(orders: list[dict]) -> pl.DataFrame:
+    """One player's `orders`, by default to add a unit to one factory."""
+    defaults = {"kind": "factory", "answer": "armpw", "units": [20], "shift": False}
+    return pl.DataFrame(
+        [
+            {"match_id": 7, "player_slot": 0, "decision_index": index, "builder_index": 0}
+            | defaults
+            | order
+            for index, order in enumerate(orders)
+        ],
+        schema_overrides={"answer": pl.String},
+    ).rename({"units": "command_units"})
+
+
+def batches_of(orders: list[dict]) -> list[tuple[int, int, int]]:
+    """The batch, its size and the place in it of one player's `orders`."""
+    found = policy.with_batches(order_rows(orders)).sort("decision_index")
+    return found.select("batch_index", "batch_size", "in_batch").rows()
+
+
+def test_clicks_in_a_factory_during_one_look_are_a_batch():
+    look = policy.FACTORY_LOOK_FRAMES
+    clicks = [
+        {"frame": 100},
+        {"frame": 105, "answer": "armck"},
+        {"frame": 105 + look},  # each click is measured from the one before it
+        {"frame": 106 + 2 * look},  # a frame too late
+    ]
+    assert batches_of(clicks) == [(0, 3, 0), (0, 3, 1), (0, 3, 2), (1, 1, 0)]
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        {"units": [21]},
+        {"kind": "job", "answer": "reclaim", "units": [1]},
+        {"answer": None},  # takes units out of the queue
+    ],
+    ids=["another factory", "a builder", "a removal"],
+)
+def test_another_order_ends_the_look_at_a_factory(between):
+    clicks = [{"frame": 100}, {"frame": 105} | between, {"frame": 110}]
+    assert batches_of(clicks) == [(0, 1, 0), (1, 1, 0), (2, 1, 0)]
+
+
+def test_a_removal_ends_the_look_at_a_factory_within_a_frame():
+    clicks = [{"frame": 100}, {"frame": 100, "answer": None}, {"frame": 100}]
+    assert batches_of(clicks) == [(0, 1, 0), (1, 1, 0), (2, 1, 0)]
+
+
+def test_batches_follow_the_stream_whatever_the_order_of_the_rows():
+    clicks = [{"frame": 100 + 5 * index} for index in range(40)]
+    rows = order_rows(clicks).sample(fraction=1.0, shuffle=True, seed=1)
+    found = policy.with_batches(rows)
+    assert found["decision_index"].to_list() == rows["decision_index"].to_list()
+    assert found["in_batch"].to_list() == found["decision_index"].to_list()
+    assert found["batch_size"].unique().to_list() == [40]
+
+
+def test_only_a_drag_batches_the_orders_of_a_builder():
+    wind = {"kind": "structure", "answer": "armwin", "units": [1], "shift": True}
+    drag = [wind | {"frame": 100}] * 3
+    next_click = [wind | {"frame": 105}]
+    jobs = [{"kind": "job", "answer": "repair", "units": [1], "frame": f} for f in (110, 115)]
+    assert batches_of(drag + next_click + jobs) == [
+        (0, 3, 0),
+        (0, 3, 1),
+        (0, 3, 2),
+        (1, 1, 0),
+        (2, 1, 0),
+        (3, 1, 0),
+    ]
+
+
 def test_rows_have_the_decision_tables_keys(built):
     tmp_path, manifest = built
     rows = pl.read_parquet(tmp_path / "policy" / "train.parquet")
