@@ -13,7 +13,8 @@
  *   2. the matching, a labelled stopgap standing in for the officer, the
  *      model that is to place the units from the general's maps: each class's
  *      units are shared out over the cells by the class's map (the largest
- *      remainders) and matched to those places with the least total travel
+ *      remainders); a unit keeps the cell it has while the counts allow it,
+ *      and the rest are matched to the places left with the least total travel
  *      (GeneralInputs.h's Assign); every unit not in its cell, and not on its
  *      way there with the order it was given, gets an attack-move (FIGHT) to
  *      the cell's centre, all in one gesture: one action of the budget

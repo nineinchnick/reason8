@@ -39,6 +39,8 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 using reason8::OnnxModel;
@@ -1439,6 +1441,283 @@ void TestMatchIsLeast()
 	}
 }
 
+using ClassShares = std::array<float, CELLS>;
+using Cells = std::unordered_map<int, int>;
+
+// for the matching over successive decisions: 6 by 10 cells, the player's start in
+// the low corner, so that cell 1 is x 1024 to 2048
+const Layout SUCCESSIVE_MAP = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+
+ArmyUnit UnitAt(int id, float x, float z = 500.f)
+{
+	return {.id = id, .x = x, .z = z, .metal = 100.f, .armyClass = 0};
+}
+
+ClassShares SharesOf(const std::map<int, float>& byCell)
+{
+	ClassShares shares{};
+	for (const auto& [cell, share] : byCell) {
+		shares[static_cast<std::size_t>(cell)] = share;
+	}
+	return shares;
+}
+
+Cells AssignOneClass(const std::vector<ArmyUnit>& army, const ClassShares& shares, const Cells& previous)
+{
+	return Assign(army, std::span(&shares, 1), previous, SUCCESSIVE_MAP);
+}
+
+Places CountsOf(const Cells& cells)
+{
+	Places counts{};
+	for (const auto& [unit, cell] : cells) {
+		++counts[static_cast<std::size_t>(cell)];
+	}
+	return counts;
+}
+
+int KeptOf(const Cells& previous, const Cells& cells)
+{
+	int kept = 0;
+	for (const auto& [unit, cell] : cells) {
+		const auto held = previous.find(unit);
+		kept += held != previous.end() && held->second == cell;
+	}
+	return kept;
+}
+
+double TravelOf(const std::vector<ArmyUnit>& army, const Cells& cells)
+{
+	double travel = 0.;
+	for (const ArmyUnit& unit : army) {
+		travel += TravelInto(SUCCESSIVE_MAP, cells.at(unit.id), unit.x, unit.z);
+	}
+	return travel;
+}
+
+/* A place at the front opens as a unit leaves the factory. Were every unit to
+ * move one cell up, each would cross a border close by; the new unit walks. */
+void TestNewUnitDoesNotMoveTheColumn()
+{
+	const std::vector<ArmyUnit> army = {UnitAt(1, 1000.f), UnitAt(2, 2000.f), UnitAt(3, 3000.f), UnitAt(4, 100.f)};
+	const Cells previous = {{1, 0}, {2, 1}, {3, 2}};
+	const ClassShares shares = SharesOf({{0, 0.25f}, {1, 0.25f}, {2, 0.25f}, {3, 0.25f}});
+	EXPECT((AssignOneClass(army, shares, previous) == Cells{{1, 0}, {2, 1}, {3, 2}, {4, 3}}));
+	// without the last decision the column moves: the least travel
+	EXPECT((AssignOneClass(army, shares, {}) == Cells{{1, 1}, {2, 2}, {3, 3}, {4, 0}}));
+}
+
+void TestSmallShareShifts()
+{
+	std::vector<ArmyUnit> army;
+	Cells previous;
+	for (int id = 0; id < 10; ++id) {
+		const int cell = id < 5 ? 0 : id < 8 ? 1 : 2;
+		army.push_back(UnitAt(id, 1024.f * cell + 100.f + 90.f * id));
+		previous[id] = cell;
+	}
+	EXPECT(AssignOneClass(army, SharesOf({{0, 0.5f}, {1, 0.3f}, {2, 0.2f}}), previous) == previous);
+	// too little to change a count: nobody moves
+	EXPECT(AssignOneClass(army, SharesOf({{0, 0.48f}, {1, 0.31f}, {2, 0.21f}}), previous) == previous);
+	// one place moves from cell 0 to cell 2: one unit goes, the closest to cell 2
+	Cells moved = previous;
+	moved[4] = 2;
+	EXPECT(AssignOneClass(army, SharesOf({{0, 0.4f}, {1, 0.3f}, {2, 0.3f}}), previous) == moved);
+}
+
+/* Two units on their way to each other's place go on, though each now stands
+ * where the other goes: turning them back changes no count. */
+void TestCrossingUnitsGoOn()
+{
+	const std::vector<ArmyUnit> army = {UnitAt(1, 500.f), UnitAt(2, 2500.f)};
+	const Cells previous = {{1, 2}, {2, 0}};
+	EXPECT(AssignOneClass(army, SharesOf({{0, 0.5f}, {2, 0.5f}}), previous) == previous);
+}
+
+void TestEqualDistances()
+{
+	// three units on one spot and places for two: the last of the army leaves
+	const std::vector<ArmyUnit> together = {UnitAt(1, 1500.f), UnitAt(2, 1500.f), UnitAt(3, 1500.f)};
+	const Cells previous = {{1, 1}, {2, 1}, {3, 1}};
+	const ClassShares oneLeaves = SharesOf({{1, 0.67f}, {2, 0.33f}});
+	const Cells left = AssignOneClass(together, oneLeaves, previous);
+	EXPECT((left == Cells{{1, 1}, {2, 1}, {3, 2}}));
+	EXPECT(AssignOneClass(together, oneLeaves, left) == left);
+	// one unit between two cells of equal shares: the lower cell, or the one it was sent to
+	const std::vector<ArmyUnit> between = {UnitAt(1, 1536.f)};
+	const ClassShares tied = SharesOf({{0, 0.5f}, {2, 0.5f}});
+	EXPECT((AssignOneClass(between, tied, {}) == Cells{{1, 0}}));
+	EXPECT((AssignOneClass(between, tied, {{1, 2}}) == Cells{{1, 2}}));
+}
+
+void TestRebalancingSeveralCells()
+{
+	// 4, 3, 1 and 0 units become 1, 3, 2 and 2: three leave cell 0, the other cells keep theirs
+	const std::vector<ArmyUnit> army = {
+		UnitAt(1, 100.f), UnitAt(2, 300.f), UnitAt(3, 600.f), UnitAt(4, 900.f),
+		UnitAt(5, 1100.f), UnitAt(6, 1500.f), UnitAt(7, 2000.f),
+		UnitAt(8, 2500.f)};
+	const Cells previous = {{1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 1}, {6, 1}, {7, 1}, {8, 2}};
+	const Cells cells = AssignOneClass(army, SharesOf({{0, 0.125f}, {1, 0.375f}, {2, 0.25f}, {3, 0.25f}}), previous);
+	EXPECT(cells.at(1) == 0);
+	for (const int stays : {5, 6, 7, 8}) {
+		EXPECT(cells.at(stays) == previous.at(stays));
+	}
+	EXPECT((CountsOf(cells) == CountsOf({{1, 0}, {2, 1}, {3, 1}, {4, 1}, {5, 2}, {6, 2}, {7, 3}, {8, 3}})));
+	// a cell the general gives up empties, whatever it held
+	const Cells emptied = AssignOneClass(army, SharesOf({{1, 1.f}}), previous);
+	EXPECT(CountsOf(emptied)[1] == 8);
+}
+
+/* Each class keeps its own places: a place of one class holds no unit of another. */
+void TestClassesApart()
+{
+	std::vector<ArmyUnit> army = {UnitAt(1, 500.f), UnitAt(2, 500.f)};
+	army[1].armyClass = 1;
+	const std::array<ClassShares, 2> shares = {SharesOf({{2, 1.f}}), SharesOf({{0, 1.f}})};
+	EXPECT((Assign(army, shares, {{1, 0}, {2, 0}}, SUCCESSIVE_MAP) == Cells{{1, 2}, {2, 0}}));
+}
+
+/* On small random armies over successive decisions, against every way to fill the
+ * places: the counts are PlacesOf's, no way keeps more units, and none of those
+ * that keep as many has less travel. */
+void TestKeepsMostThenLeastTravel()
+{
+	std::mt19937 stream(573);
+	std::uniform_real_distribution<float> along(0.f, 6000.f);
+	std::uniform_real_distribution<float> share(0.f, 1.f);
+	for (int round = 0; round < 200; ++round) {
+		const int count = 2 + static_cast<int>(stream() % 5);
+		Cells previous;
+		for (int decision = 0; decision < 4; ++decision) {
+			std::vector<ArmyUnit> army;
+			for (int id = 0; id < count; ++id) {
+				const float x = along(stream);
+				const float z = along(stream);
+				army.push_back(UnitAt(id, x, z));
+			}
+			ClassShares shares{};
+			for (const int cell : {0, 1, 2, SIDE, SIDE + 1, 3 * SIDE}) {
+				shares[static_cast<std::size_t>(cell)] = share(stream);
+			}
+			const Places places = PlacesOf(shares, count, CountsOf(previous));
+			const Cells cells = AssignOneClass(army, shares, previous);
+			EXPECT(CountsOf(cells) == places);
+
+			std::vector<int> slots;
+			for (int cell = 0; cell < CELLS; ++cell) {
+				slots.insert(slots.end(), static_cast<std::size_t>(places[static_cast<std::size_t>(cell)]), cell);
+			}
+			int mostKept = 0;
+			double leastTravel = std::numeric_limits<double>::infinity();
+			do {
+				Cells other;
+				for (int id = 0; id < count; ++id) {
+					other[id] = slots[static_cast<std::size_t>(id)];
+				}
+				const int kept = KeptOf(previous, other);
+				const double travel = TravelOf(army, other);
+				if (kept > mostKept) {
+					mostKept = kept;
+					leastTravel = travel;
+				} else if (kept == mostKept) {
+					leastTravel = std::min(leastTravel, travel);
+				}
+			} while (std::next_permutation(slots.begin(), slots.end()));
+			EXPECT(KeptOf(previous, cells) == mostKept);
+			EXPECT(TravelOf(army, cells) <= leastTravel + 1e-2);
+			previous = cells;
+			// one unit is new at the next decision
+			previous.erase(static_cast<int>(stream() % static_cast<unsigned>(count)));
+		}
+	}
+}
+
+/* A large army that walks across the map while its shares drift: a cell loses no
+ * more units than its count fell by, and the same decision gives the same cells. */
+void TestLargeArmyMovesOnlyWhatTheCountsNeed()
+{
+	std::mt19937 stream(11);
+	std::uniform_real_distribution<float> along(0.f, 6100.f);
+	std::uniform_real_distribution<float> drift(0.95f, 1.05f);
+	std::vector<ArmyUnit> army;
+	for (int id = 0; id < 600; ++id) {
+		const float x = along(stream);
+		const float z = along(stream);
+		army.push_back(UnitAt(id, x, z));
+	}
+	ClassShares shares{};
+	for (int cell = 0; cell < 10 * SIDE; ++cell) {
+		shares[static_cast<std::size_t>(cell)] = SUCCESSIVE_MAP.OnMap(cell) ? along(stream) : 0.f;
+	}
+	Cells previous = AssignOneClass(army, shares, {});
+	for (int decision = 0; decision < 10; ++decision) {
+		for (float& cellShare : shares) {
+			cellShare *= drift(stream);
+		}
+		for (ArmyUnit& unit : army) {
+			unit.x = along(stream);
+		}
+		const Places before = CountsOf(previous);
+		const Places places = PlacesOf(shares, static_cast<int>(army.size()), before);
+		int keepable = 0;
+		for (int cell = 0; cell < CELLS; ++cell) {
+			keepable += std::min(before[static_cast<std::size_t>(cell)], places[static_cast<std::size_t>(cell)]);
+		}
+		const Cells cells = AssignOneClass(army, shares, previous);
+		EXPECT(CountsOf(cells) == places);
+		EXPECT(KeptOf(previous, cells) == keepable);
+		EXPECT(AssignOneClass(army, shares, previous) == cells);
+		previous = cells;
+	}
+}
+
+/* The time a thousand units of one class take when most of them have to leave
+ * the cells they had, spread over the map or all in one cell. */
+void TestLargeRedistributionTime()
+{
+	for (const bool bunched : {false, true}) {
+		std::vector<ArmyUnit> army;
+		Cells previous;
+		ClassShares shares{};
+		for (int cell = 0; cell < 10 * SIDE; ++cell) {
+			// the half of the map that held no unit is to hold nine in ten
+			const int row = cell / SIDE;
+			shares[static_cast<std::size_t>(cell)] = !SUCCESSIVE_MAP.OnMap(cell) ? 0.f : row < 5 ? 1.f : 9.f;
+		}
+		for (int id = 0; id < 1000; ++id) {
+			const float x = bunched ? 100.f + 0.5f * id : 100.f + 5900.f * (id % 61) / 61.f;
+			const float z = bunched ? 300.f : 100.f + 4900.f * (id % 37) / 37.f;
+			army.push_back(UnitAt(id, x, z));
+			previous[id] = SUCCESSIVE_MAP.CellOf(x, z);
+		}
+		const Places places = PlacesOf(shares, static_cast<int>(army.size()), CountsOf(previous));
+		const auto started = std::chrono::steady_clock::now();
+		const Cells cells = AssignOneClass(army, shares, previous);
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+		EXPECT(CountsOf(cells) == places);
+		EXPECT(KeptOf(previous, cells) < 150);
+		std::printf("test_army_general: 1000 units with cells before, %s, %d of them moved, matched in %.1f ms (a decision may take 50)\n",
+			bunched ? "from one cell" : "from half the map", 1000 - KeptOf(previous, cells), ms);
+	}
+}
+
+/* A new unit without a finite position gets no cell and takes no place, and the
+ * others are matched as if it were not there. */
+void TestInvalidPositions()
+{
+	const ClassShares shares = SharesOf({{0, 0.5f}, {2, 0.5f}});
+	const Cells previous = {{1, 0}, {2, 2}};
+	const float infinity = std::numeric_limits<float>::infinity();
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	for (const auto& [x, z] : {std::pair{infinity, 500.f}, {500.f, -infinity}, {nan, 500.f}, {500.f, nan}}) {
+		const std::vector<ArmyUnit> invalidFirst = {UnitAt(0, x, z), UnitAt(1, 2500.f), UnitAt(2, 500.f)};
+		const std::vector<ArmyUnit> invalidLast = {UnitAt(1, 2500.f), UnitAt(2, 500.f), UnitAt(3, x, z)};
+		EXPECT(AssignOneClass(invalidFirst, shares, previous) == previous);
+		EXPECT(AssignOneClass(invalidLast, shares, previous) == previous);
+	}
+}
+
 /* Whatever the map, a class's places add up to its units, all on the map. */
 void TestPlacesAddUp()
 {
@@ -1698,6 +1977,16 @@ int main(int argc, char** argv)
 	TestPlaces();
 	TestMatch();
 	TestMatchIsLeast();
+	TestNewUnitDoesNotMoveTheColumn();
+	TestSmallShareShifts();
+	TestCrossingUnitsGoOn();
+	TestEqualDistances();
+	TestRebalancingSeveralCells();
+	TestClassesApart();
+	TestKeepsMostThenLeastTravel();
+	TestLargeArmyMovesOnlyWhatTheCountsNeed();
+	TestLargeRedistributionTime();
+	TestInvalidPositions();
 	TestPlacesAddUp();
 	TestPlacing();
 	TestGuards();
