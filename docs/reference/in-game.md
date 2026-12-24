@@ -289,6 +289,30 @@ What happens to a held command
   The logic is in `Budget.h`, which knows nothing of the engine, and
   `test_budget.cpp` tests it before every build.
 
+What it keeps from costing actions
+
+: BARb's code gives some commands that change nothing, or that would be free a
+  little later. In `defer` mode the governor handles three kinds itself:
+
+  - it keeps a new unit's fire and move state from the start of its
+    construction until the frame it is finished, where settings take no
+    action. Only the last of each is sent, and none if the unit is lost first.
+    When an earlier order to the unit is still held at the finish, the setting
+    waits behind it and can miss the free frame;
+  - it drops the removal of a wait from a factory, a turret or another
+    building whose queue holds none;
+  - it drops a request for more missiles while at least five are still to be
+    made. Taking missiles off the queue always goes through.
+
+  When it cannot rule out a wait, for example in a building another team gave,
+  the removal goes the usual way. The tallies leave out a dropped command.
+  They count a kept one from the finish of its unit, when it is submitted like
+  any other command, even if it then has to wait.
+
+  BARbLimited gets none of this, so it stays the opponent earlier results were
+  measured against. For both, the governor drops the removal of a wait from a
+  mobile unit whose queue is empty.
+
 What it reports
 
 : Its mode (`governor_mode`), one `governor_minute` event per team and minute

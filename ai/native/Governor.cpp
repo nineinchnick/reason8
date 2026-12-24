@@ -14,6 +14,7 @@
 #include "Sim/Misc/GlobalConstants.h"
 #include "Sim/Units/CommandAI/CommandQueue.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -251,7 +252,17 @@ struct Governor {
 	bool marking = false;                      // the commands given now are marked (MarkCommands)
 	bool checkEmptyWait = false;
 	std::unordered_set<int> possibleWait;
+	// unit under construction -> the last fire and move state given to it, kept until it is finished
+	std::unordered_map<int, std::vector<HeldCommand>> unfinishedUnits;
 };
+
+/* Whether commands of BARb's code that buy nothing are kept from spending
+ * actions. BARbLimited's are not: it stays the opponent earlier results were
+ * measured against. */
+bool SparesActions(const Governor& governor)
+{
+	return governor.mode == Mode::DEFER && !governor.limitsOnly;
+}
 
 /* Tells the observer of a unit command that goes to the engine now. */
 void Observe(Governor& governor, int topic, const void* data, bool marked, int result)
@@ -397,6 +408,54 @@ bool IsEconomyUnit(Governor& governor, int unitId)
 	return economy;
 }
 
+bool IsBeingBuilt(const Governor& governor, int unitId)
+{
+	const auto* engine = governor.inner;
+	return engine->Unit_isBeingBuilt && engine->Unit_isBeingBuilt(governor.skirmishAIId, unitId);
+}
+
+/* BARb gives a unit its fire and move state when its construction starts. A
+ * new unit's settings are free only in the frame it is finished (ADR 0004), so
+ * keep the last of each until then. False when the command has to go now. */
+bool KeepUntilFinished(Governor& governor, int unitId, HeldCommand& command)
+{
+	if (command.topic != COMMAND_UNIT_SET_FIRE_STATE && command.topic != COMMAND_UNIT_SET_MOVE_STATE) {
+		return false;
+	}
+	const auto unfinished = governor.unfinishedUnits.find(unitId);
+	if (unfinished == governor.unfinishedUnits.end()) {
+		return false;
+	}
+	auto& settings = unfinished->second;
+	const auto earlier = std::ranges::find(settings, command.topic, &HeldCommand::topic);
+	if (governor.throttle->Holds(unitId) || !IsBeingBuilt(governor, unitId)) {
+		if (earlier != settings.end()) {
+			settings.erase(earlier);  // or it would undo this newer one at the finish
+		}
+		return false;
+	}
+	if (earlier == settings.end()) {
+		settings.push_back(std::move(command));
+	} else {
+		*earlier = std::move(command);
+	}
+	return true;
+}
+
+/* BARb asks every missile unit for 100 more missiles every 5 s, for ever. With
+ * this many still to be made, another request changes nothing. */
+constexpr int ENOUGH_MISSILES_QUEUED = 5;
+
+bool AlreadyStockpiling(const Governor& governor, int unitId, int topic, short options)
+{
+	const auto* engine = governor.inner;
+	return topic == COMMAND_UNIT_STOCKPILE
+		&& (options & UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY) == 0  // which takes missiles off the queue
+		&& !governor.lostUnits.contains(unitId) && !governor.throttle->Holds(unitId)
+		&& engine->Unit_getStockpileQueued
+		&& engine->Unit_getStockpileQueued(governor.skirmishAIId, unitId) >= ENOUGH_MISSILES_QUEUED;
+}
+
 /* A second controller could have a WAIT in flight outside this governor.
  * Recoil returns -1 for spectators and unused player slots. Its AI count
  * includes remote AIs, but Team_hasAIController sees only local ones. */
@@ -430,6 +489,50 @@ bool SoleController(const Governor& governor)
 		&& teamsWithAI == engine->getNumSkirmishAIs(id);
 }
 
+bool IsWait(int commandId)
+{
+	return commandId >= CMD_WAIT && commandId <= CMD_GATHERWAIT;
+}
+
+/* False also when the engine cannot tell whether the unit moves. */
+bool IsStationary(const Governor& governor, int unitId)
+{
+	const auto* engine = governor.inner;
+	const int id = governor.skirmishAIId;
+	const int def = engine->Unit_getDef(id, unitId);
+	return def > 0 && engine->UnitDef_isAbleToMove && engine->UnitDef_getSpeed
+		&& (!engine->UnitDef_isAbleToMove(id, def) || engine->UnitDef_getSpeed(id, def) <= 0.f);
+}
+
+/* Most commands of a building's queue looked through for a WAIT. */
+constexpr int MAX_QUEUE_SCAN = 64;
+
+/* Whether the queue a wait removal reads holds no WAIT. A factory's is its
+ * build queue, seldom empty, so a building's queue is looked through. */
+bool QueueHasNoWait(const Governor& governor, int unitId)
+{
+	const auto* engine = governor.inner;
+	const int id = governor.skirmishAIId;
+	if (!engine->Unit_CurrentCommand_getType || !engine->Unit_getCurrentCommands || !engine->Unit_CurrentCommand_getId) {
+		return false;
+	}
+	// Recoil reports zero commands even for a missing queue (type -1).
+	const int type = engine->Unit_CurrentCommand_getType(id, unitId);
+	if (type != CCommandQueue::CommandQueueType && type != CCommandQueue::BuildQueueType) {
+		return false;
+	}
+	const int commands = engine->Unit_getCurrentCommands(id, unitId);
+	if (commands < 0 || commands > MAX_QUEUE_SCAN) {
+		return false;
+	}
+	for (int index = 0; index < commands; ++index) {
+		if (IsWait(engine->Unit_CurrentCommand_getId(id, unitId, index))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /* Remember waits at submission, before the throttle can hold them. Even
  * after dispatch an empty queue cannot rule out a wait in transit. Keep
  * the mark across frames and id reuse, and treat unfamiliar INSERTs as uncertain. */
@@ -442,7 +545,7 @@ bool EmptyWaitCleanup(Governor& governor, int toId, int commandId, int topic, co
 		return false;
 	}
 	if ((topic >= COMMAND_UNIT_WAIT && topic <= COMMAND_UNIT_WAIT_GATHER)
-			|| (custom && (custom->cmdId == CMD_INSERT || (custom->cmdId >= CMD_WAIT && custom->cmdId <= CMD_GATHERWAIT)))) {
+			|| (custom && (custom->cmdId == CMD_INSERT || IsWait(custom->cmdId)))) {
 		const int unit = static_cast<const SStopUnitCommand*>(data)->unitId;
 		if (unit < 0) {
 			governor.checkEmptyWait = false;  // a group wait has no single owner
@@ -462,10 +565,15 @@ bool EmptyWaitCleanup(Governor& governor, int toId, int commandId, int topic, co
 	const int unit = custom->unitId;
 	const auto* engine = governor.inner;
 	const int id = governor.skirmishAIId;
-	// Recoil reports zero commands even for a missing queue (type -1).
 	if (governor.possibleWait.contains(unit) || governor.throttle->Holds(unit)
-			|| !engine->Unit_getTeam || engine->Unit_getTeam(id, unit) != governor.teamId
-			|| !engine->Unit_CurrentCommand_getType || engine->Unit_CurrentCommand_getType(id, unit) != CCommandQueue::CommandQueueType
+			|| !engine->Unit_getTeam || engine->Unit_getTeam(id, unit) != governor.teamId) {
+		return false;
+	}
+	if (SparesActions(governor) && IsStationary(governor, unit)) {
+		return QueueHasNoWait(governor, unit) && SoleController(governor);
+	}
+	// Recoil reports zero commands even for a missing queue (type -1).
+	if (!engine->Unit_CurrentCommand_getType || engine->Unit_CurrentCommand_getType(id, unit) != CCommandQueue::CommandQueueType
 			|| !engine->Unit_getCurrentCommands || engine->Unit_getCurrentCommands(id, unit) != 0) {
 		return false;
 	}
@@ -498,6 +606,10 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 		++governor.unknownTopics;
 		return governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
 	}
+	if (SparesActions(governor) && (AlreadyStockpiling(governor, common->unitId, topic, common->options)
+			|| KeepUntilFinished(governor, common->unitId, held))) {
+		return 0;
+	}
 	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
 	CloseMinutes(governor, frame);
 	++governor.topics[topic];
@@ -518,6 +630,31 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	const int deadline = directArmyMove ? static_cast<const SMoveUnitCommand*>(data)->timeOut : NO_DEADLINE;
 	return governor.throttle->Submit(
 		frame, common->unitId, KindOf(topic, data), supersedes, collapsible, std::move(held), highPriority, deadline, recipient);
+}
+
+/* The unit was just finished: gives it the settings kept for this frame, in
+ * the order their kinds were first given. */
+void SendKeptSettings(Governor& governor, int unitId)
+{
+	auto unit = governor.unfinishedUnits.extract(unitId);
+	if (unit.empty()) {
+		return;
+	}
+	const bool marking = governor.marking;
+	for (HeldCommand& setting : unit.mapped()) {
+		governor.marking = setting.marked;
+		GovernedHandleCommand(governor.skirmishAIId, COMMAND_TO_ID_ENGINE, -1, setting.topic, setting.Data());
+	}
+	governor.marking = marking;
+}
+
+/* A unit starts being the team's, new or from another team. */
+void FollowConstruction(Governor& governor, int unitId)
+{
+	governor.unfinishedUnits.erase(unitId);
+	if (SparesActions(governor) && IsBeingBuilt(governor, unitId)) {
+		governor.unfinishedUnits.try_emplace(unitId);
+	}
 }
 
 Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner)
@@ -763,8 +900,9 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 	}
 	Governor& governor = *found->second;
 	if (topic == EVENT_UNIT_FINISHED) {
-		governor.throttle->Finished(static_cast<const SUnitFinishedEvent*>(data)->unit,
-			governor.inner->Game_getCurrentFrame(skirmishAIId));
+		const int unitId = static_cast<const SUnitFinishedEvent*>(data)->unit;
+		governor.throttle->Finished(unitId, governor.inner->Game_getCurrentFrame(skirmishAIId));
+		SendKeptSettings(governor, unitId);
 		return;
 	}
 	if (governor.mode != Mode::DEFER) {
@@ -775,6 +913,10 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 	auto transferOut = [&](const auto& event) {
 		if (event.newTeamId == governor.teamId) {
 			governor.lostUnits.erase(event.unitId);
+			FollowConstruction(governor, event.unitId);
+			if (SparesActions(governor) && IsStationary(governor, event.unitId)) {
+				governor.possibleWait.insert(event.unitId);  // a WAIT its former owner may have given
+			}
 			return -1;
 		}
 		return event.oldTeamId == governor.teamId ? event.unitId : -1;
@@ -802,7 +944,9 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 	}
 	if (topic == EVENT_UNIT_CREATED) {
 		governor.lostUnits.erase(unitId);
+		FollowConstruction(governor, unitId);
 	} else {
+		governor.unfinishedUnits.erase(unitId);
 		// BARb's loss handler can still issue commands while removing the old task.
 		governor.lostUnits.insert(unitId);
 	}
