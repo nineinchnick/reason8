@@ -48,6 +48,7 @@
 #include "Feature.h"
 #include "FeatureDef.h"
 #include "MoveData.h"
+#include "Pathing.h"
 #include "Unit.h"
 #include "WrappFeature.h"
 #include "WrappUnit.h"
@@ -134,6 +135,9 @@ constexpr float REACH_MARGIN = 64.f;
 /* How far the middle of a builder's model, which the engine tells, can be from
  * the base it measures the build range from: one of its squares. */
 constexpr float BUILD_RANGE_SLACK = 8.f;
+/* The most waypoints read of one such path: more than its straight line has
+ * squares. The engine repeats the last one for ever. */
+constexpr int WAYPOINTS_READ = 200;
 /* How many of a unit's commands are read to see whether its order's command
  * is with it: the engine may put a command of its own before it (a feature
  * to reclaim on the site, a move out of another builder's way). */
@@ -152,8 +156,6 @@ constexpr int BATCH_CAP = 16;
  * tried in the order of their joint probability, at most this many of each. */
 constexpr int ANCHORS_TRIED = 3;
 constexpr int PLACES_TRIED = 64;
-/* A place whose build the engine refused is not tried again within this. */
-constexpr float REFUSED_PLACE_RADIUS = 48.f;
 /* SiteSearchBudget limits one decision (including redraws and batch
  * orders) or one order placed again, and all searches in a frame. A
  * failed search of POLICY_SITE_RADIUS or more around a place (a square of
@@ -800,6 +802,14 @@ public:
 			Busy(fight.unitId, fight.givenFrame);  // not idle build power from now on
 			return Give(unit, fight);
 		}
+		if (!WorkAreaOf(unit).isKnown) {
+			// whether it is walled in shows once the next frames' paths are found; an order
+			// given before that could send it to the wall again
+			OwnOrder wait = NewOrder(unit, "");
+			wait.command = Command::WAIT;
+			wait.untilFrame = wait.givenFrame + SEARCH_REFUSED_WAIT_FRAMES;
+			return Give(unit, wait);
+		}
 		phases.ended = Since(phases);
 		std::string answer = Decide(unit);
 		phases.decided = Since(phases);
@@ -891,6 +901,9 @@ public:
 			return false;
 		}
 		waiting->second.checked = frame;
+		if (!WorkAreaOf(unit).isKnown) {
+			return false;
+		}
 		const std::set<std::pair<int, int>> now = TargetsInReach(unit);
 		if (!EnteredReach(waiting->second.inReach, now)) {
 			return false;
@@ -1286,6 +1299,7 @@ public:
 			sharer->UnitLost(unitId);
 		}
 		leaving = unitId;
+		stuckBuilders.Forget(unitId);  // it may come back, from elsewhere
 		friendlyCache.frame = NO_CACHED_FRAME;
 		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
 	}
@@ -1310,6 +1324,7 @@ public:
 		startedBy.erase(unitId);
 		seen.Forget(unitId);
 		idle.erase(unitId);
+		stuckBuilders.Forget(unitId);
 	}
 
 	/* The engine destroyed an enemy in sight or on radar: it keeps listing it
@@ -1389,6 +1404,7 @@ public:
 		seen.Forget(unitId);
 		worked.erase(unitId);
 		rezbotWaits.erase(unitId);
+		stuckBuilders.Forget(unitId);
 		lastStarted.erase(unitId);
 		for (auto& [builder, started] : lastStarted) {
 			if (started == unitId) {
@@ -1929,13 +1945,17 @@ private:
 		const float radius = built->GetRadius();
 		const int unitId = unit->GetId();
 		const int mobileId = unit->GetCircuitDef()->GetMobileId();
+		const WorkArea& area = WorkAreaOf(unit);
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
-				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId);
+				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
+				&& area.Allows({position.x, position.z}, radius);
 		};
-		// its predicate is the same for every builder of this mobility class near here: remembered
+		// its predicate is the same for every builder of this mobility class near here: remembered,
+		// unless the builder got stuck
+		const bool shared = !area.IsLimited();
 		std::string what = "a free site";
-		const Site site = SiteWhereItCanStand(built, mobileId, center, FacingsFrom(Facing(center)), predicate, what, true);
+		const Site site = SiteWhereItCanStand(built, mobileId, center, FacingsFrom(Facing(center)), predicate, what, shared);
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site.position)) {
 			Candidate candidate;
@@ -1958,7 +1978,8 @@ private:
 	 * and the engine with the gap BARb's block masks keep around it (sites
 	 * planned by the bot's orders included),
 	 * not overlapping a site another order of the bot or an earlier order of the
-	 * batch plans, not refused lately for this order, and reachable safely.
+	 * batch plans, not refused lately for this order, reachable safely, and
+	 * where the builder can be given work if it got stuck (WorkAreaOf).
 	 * Invalid when there is none. */
 	Site SiteInCell(CCircuitUnit* unit, CCircuitDef* built, const OwnOrder& order,
 		const springai::AIFloat3& place, const Facings& facings)
@@ -1967,8 +1988,9 @@ private:
 		const float radius = built->GetRadius();
 		const int unitId = unit->GetId();
 		const int mobileId = unit->GetCircuitDef()->GetMobileId();
+		const WorkArea& area = WorkAreaOf(unit);
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
-			return !RefusedNear(order, position.x, position.z, REFUSED_PLACE_RADIUS)
+			return AllowsSite(order, area, {position.x, position.z}, radius)
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
 				&& terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance());
@@ -2000,22 +2022,21 @@ private:
 			reason = "the policy has no place for it";
 			return false;
 		}
-		int tried = 0;
-		for (std::size_t rank = 0; rank < order.ranked.size() && tried < PLACES_TRIED; ++rank) {
+		const WorkArea& area = WorkAreaOf(unit);
+		const float radius = built->GetRadius();
+		Site inCell;
+		const auto findSite = [&](const RankedPlace& place) {
+			inCell = SiteInCell(unit, built, order, springai::AIFloat3(place.x, 0.f, place.z), order.facings);
+			return geom::is_valid(inCell.position);
+		};
+		const CellSearch cells = SearchRankedCells(order, area, radius, PLACES_TRIED, findSite);
+		if (cells.found.has_value()) {
+			const std::size_t rank = *cells.found;
 			const RankedPlace& place = order.ranked[rank];
-			springai::AIFloat3 at(place.x, 0.f, place.z);
-			if (RefusedNear(order, place.x, place.z, REFUSED_PLACE_RADIUS)) {
-				continue;
-			}
-			++tried;
-			const Site site = SiteInCell(unit, built, order, at, order.facings);
-			if (!geom::is_valid(site.position)) {
-				continue;
-			}
 			order.pick = Pick::SITE;
-			order.x = site.position.x;
-			order.z = site.position.z;
-			order.facing = site.facing;
+			order.x = inCell.position.x;
+			order.z = inCell.position.z;
+			order.facing = inCell.facing;
 			order.place = "a cell near " + place.what + " at " + std::to_string(static_cast<int>(place.x)) + " "
 				+ std::to_string(static_cast<int>(place.z)) + ", the policy's place " + std::to_string(rank + 1)
 				+ ", p " + Rounded(std::exp(place.logProbability));
@@ -2024,8 +2045,12 @@ private:
 			order.placed.by = "policy_cell";
 			order.placed.rank = static_cast<int>(rank) + 1;
 			order.placed.probability = std::exp(place.logProbability);
-			order.placed.cells = tried - 1;
+			order.placed.cells = cells.failed;
 			return true;
+		}
+		if (area.IsWalledIn()) {  // the search below would go through places out of its reach
+			reason = "none of the policy's places is in reach of the builder, which is walled in";
+			return false;
 		}
 		const RankedPlace& best = order.ranked.front();
 		if (!std::isfinite(best.x) || !std::isfinite(best.z)) {
@@ -2035,21 +2060,21 @@ private:
 		springai::AIFloat3 center(best.x, 0.f, best.z);
 		circuit::CTerrainManager::CorrectPosition(center);
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
-		const float radius = built->GetRadius();
 		const int unitId = unit->GetId();
 		const int mobileId = unit->GetCircuitDef()->GetMobileId();
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
-				&& !RefusedNear(order, position.x, position.z, REFUSED_PLACE_RADIUS);
+				&& AllowsSite(order, area, {position.x, position.z}, radius);
 		};
-		// places refused for this order and sites its batch took make the result its own
-		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty();
+		// places refused for this order or its builder and sites its batch took make the result its own
+		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty()
+			&& !area.IsLimited();
 		std::string where = "near the policy's place";
 		const Site site = SiteWhereItCanStand(built, mobileId, center, order.facings, predicate, where, shared);
 		if (!geom::is_valid(site.position)) {
-			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
+			reason = "no site to build it near the policy's place (" + std::to_string(cells.failed) + " cells tried)";
 			return false;
 		}
 		order.pick = Pick::SITE;
@@ -2057,12 +2082,12 @@ private:
 		order.z = site.position.z;
 		order.facing = site.facing;
 		order.place = "a free site at " + std::to_string(static_cast<int>(site.position.x)) + " "
-			+ std::to_string(static_cast<int>(site.position.z)) + " " + where + ", after " + std::to_string(tried)
+			+ std::to_string(static_cast<int>(site.position.z)) + " " + where + ", after " + std::to_string(cells.failed)
 			+ " cells that cannot be built on";
 		order.placed = PlaceFacts();
 		order.placed.what = "site";
 		order.placed.by = where == "near the policy's place" ? "site_near_policy" : "site_where_it_stands";
-		order.placed.cells = tried;
+		order.placed.cells = cells.failed;
 		return true;
 	}
 
@@ -2378,6 +2403,7 @@ private:
 			}
 		}
 		static const std::vector<StandingExtractor> none;
+		const WorkArea& area = WorkAreaOf(unit);
 		for (int index = 0; index < static_cast<int>(spots.size()); ++index) {
 			const springai::AIFloat3& spot = spots[index].position;
 			if (claims.TakenByOther(Pick::SPOT, index, unit->GetId())
@@ -2397,7 +2423,8 @@ private:
 				position.x = upgraded->x;
 				position.z = upgraded->z;
 			}
-			if (!terrain->CanBeBuiltAt(built, position)
+			if (!area.Allows({position.x, position.z}, built->GetRadius())
+				|| !terrain->CanBeBuiltAt(built, position)
 				|| !map->IsPossibleToBuildAt(built->GetDef(), position, UNIT_NO_FACING)
 				|| !terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())) {
 				continue;
@@ -2436,10 +2463,12 @@ private:
 		circuit::CMap* map = circuit->GetMap();
 		const int frame = circuit->GetLastFrame();
 		const auto& vents = circuit->GetEnergyManager()->GetSpots();
+		const WorkArea& area = WorkAreaOf(unit);
 		for (int index = 0; index < static_cast<int>(vents.size()); ++index) {
 			const springai::AIFloat3& position = vents[index];
 			if (claims.TakenByOther(Pick::SITE, index, unit->GetId()) || claims.IsRefused(Pick::SITE, index, frame)
 				|| batchTaken.Has(Pick::SITE, index)
+				|| !area.Allows({position.x, position.z}, built->GetRadius())
 				|| !map->IsPossibleToBuildAt(built->GetDef(), position, UNIT_NO_FACING)
 				|| !terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())) {
 				continue;
@@ -2457,8 +2486,8 @@ private:
 
 	/* The team's structures of type `built` under construction that the builder
 	 * would help build instead of starting another: a factory anywhere, any other
-	 * structure within HELP_DISTANCE of the builder. None for a builder that
-	 * cannot move. */
+	 * structure within HELP_DISTANCE of the builder, neither where it cannot get
+	 * to (WorkAreaOf). None for a builder that cannot move. */
 	std::vector<Candidate> UnderConstruction(CCircuitUnit* unit, CCircuitDef* built)
 	{
 		std::vector<Candidate> candidates;
@@ -2468,12 +2497,14 @@ private:
 		const int frame = circuit->GetLastFrame();
 		const springai::AIFloat3& position = unit->GetPos(frame);
 		const bool anywhere = !built->GetBuildOptions().empty() && !built->IsMobile();  // a factory
+		const float helpDistance = anywhere ? std::numeric_limits<float>::infinity() : HELP_DISTANCE;
+		const WorkArea& area = WorkAreaOf(unit);
 		for (const auto& [id, teamUnit] : circuit->GetTeamUnits()) {
 			if (teamUnit == unit || teamUnit->GetCircuitDef() != built || !teamUnit->GetUnit()->IsBeingBuilt()) {
 				continue;
 			}
 			const springai::AIFloat3& at = teamUnit->GetPos(frame);
-			if (!anywhere && position.SqDistance2D(at) > HELP_DISTANCE * HELP_DISTANCE) {
+			if (!HelpsBuild(area, {position.x, position.z}, {at.x, at.z}, built->GetRadius(), helpDistance)) {
 				continue;
 			}
 			Candidate candidate;
@@ -2507,6 +2538,7 @@ private:
 		const float buildDistance = def->GetBuildDistance();
 		const float radius = mobile ? JOB_RADIUS : buildDistance * 0.9f;
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		const WorkArea& area = WorkAreaOf(unit);
 		auto add = [&](int id, const springai::AIFloat3& at, const std::string& name, Command command) {
 			const bool isFeature = command == Command::RECLAIM || command == Command::RESURRECT;
 			if (batchTaken.Has(Pick::TARGET, id, isFeature)) {
@@ -2539,7 +2571,8 @@ private:
 				}
 				springai::AIFloat3 at = candidate->GetPos();
 				circuit::CTerrainManager::CorrectPosition(at);
-				if (mobile && !terrain->CanReachAt(unit, at, buildDistance)) {
+				if (mobile && (!area.Allows({at.x, at.z}, targetDef->GetRadius())
+						|| !terrain->CanReachAt(unit, at, buildDistance))) {
 					continue;
 				}
 				add(ally->GetId(), at, targetDef->GetDef()->GetName(), Command::RECLAIM_UNIT);
@@ -2563,7 +2596,8 @@ private:
 				// inside the map, as BARb's own callers keep every position they ask about:
 				// an aircraft can be outside it, and BARb's terrain has no sector there
 				circuit::CTerrainManager::CorrectPosition(at);
-				if (mobile && !terrain->CanReachAt(unit, at, buildDistance)) {
+				if (mobile && (!area.Allows({at.x, at.z}, ally->GetCircuitDef()->GetRadius())
+						|| !terrain->CanReachAt(unit, at, buildDistance))) {
 					continue;
 				}
 				const std::string name = ally->GetCircuitDef()->GetDef()->GetName();
@@ -2598,7 +2632,8 @@ private:
 			springai::AIFloat3 at = feature->GetPosition();
 			circuit::CTerrainManager::CorrectPosition(at);
 			if (claims.TakenByOther(Pick::TARGET, id, unit->GetId()) || claims.IsRefused(Pick::TARGET, id, frame)
-				|| (mobile && !terrain->CanReachAtSafe2(unit, at, buildDistance))) {
+				|| (mobile && (!terrain->CanReachAtSafe2(unit, at, buildDistance)
+					|| (area.IsLimited() && !area.Allows({at.x, at.z}, FeatureRadius(id)))))) {
 				continue;
 			}
 			const std::unique_ptr<springai::FeatureDef> featureDef(feature->GetDef());
@@ -2628,6 +2663,73 @@ private:
 		for (const int unitId : ids.first(count)) {
 			units.push_back(springai::WrappUnit::GetInstance(Id(), unitId));
 		}
+	}
+
+	/* Where the builder can be given work. BARb's terrain, by which a place is
+	 * reachable, knows only the ground, so after the builder got stuck here the
+	 * engine's path finder, which knows the structures, says how far it gets. */
+	const WorkArea& WorkAreaOf(CCircuitUnit* unit)
+	{
+		const int frame = circuit->GetLastFrame();
+		if (const WorkArea* area = stuckBuilders.KnownArea(unit->GetId(), frame)) {
+			return *area;
+		}
+		springai::AIFloat3 position = unit->GetPos(frame);
+		circuit::CTerrainManager::CorrectPosition(position);  // the path finder takes no place off the map
+		// the engine gives none for aircraft
+		const std::unique_ptr<springai::MoveData> move(unit->GetCircuitDef()->GetDef()->GetMoveData());
+		const StuckBuilders::Builder builder{
+			.unitId = unit->GetId(),
+			.at = {position.x, position.z},
+			.buildDistance = unit->GetCircuitDef()->GetBuildDistance(),
+			.flies = move == nullptr,
+		};
+		const int pathType = move == nullptr ? -1 : move->GetPathType();
+		const auto onMap = [](const MapPoint& point) {
+			springai::AIFloat3 corrected(point.x, 0.f, point.z);
+			circuit::CTerrainManager::CorrectPosition(corrected);
+			return MapPoint{corrected.x, corrected.z};
+		};
+		const auto groundLeadsTo = [&](const WayOut& way) {
+			return circuit->GetTerrainManager()->CanReachAt(unit, springai::AIFloat3(way.goal.x, 0.f, way.goal.z), way.radius);
+		};
+		std::optional<WaysOut> ways;  // most builders take no search
+		return stuckBuilders.AreaOf(builder, frame, [&](const MapPoint& from, int way) {
+			if (!ways.has_value()) {
+				ways = WaysOutFrom(from, onMap, groundLeadsTo);
+			}
+			return FarthestOnPath(from, (*ways)[way], position.y, pathType);
+		});
+	}
+
+	/* The last place of the engine's path from `start` along `way`, or the first
+	 * that is OUT_DISTANCE away. Where structures or the ground bar the way, the
+	 * path ends at the place nearest to the goal. None when there is no path at
+	 * all, the goal when the engine does not tell its waypoints. */
+	std::optional<MapPoint> FarthestOnPath(const MapPoint& start, const WayOut& way, float y, int pathType) const
+	{
+		springai::Pathing* pathing = circuit->GetPathing();
+		const int path = pathing->InitPath(springai::AIFloat3(start.x, y, start.z),
+			springai::AIFloat3(way.goal.x, y, way.goal.z), pathType, way.radius);
+		if (path == 0) {
+			return std::nullopt;
+		}
+		std::optional<MapPoint> last;
+		for (int read = 0; read < WAYPOINTS_READ; ++read) {
+			const springai::AIFloat3 waypoint = pathing->GetNextWaypoint(path);
+			if (waypoint.x < 0.f || waypoint.z < 0.f) {
+				break;  // the engine's answer for no waypoint
+			}
+			if (last.has_value() && last->x == waypoint.x && last->z == waypoint.z) {
+				break;
+			}
+			last = MapPoint{waypoint.x, waypoint.z};
+			if (!last->IsWithin(OUT_DISTANCE, start)) {
+				break;
+			}
+		}
+		pathing->FreePath(path);
+		return last.value_or(way.goal);
 	}
 
 	/* The order becomes ours, with the orders of its batch queued after it: its
@@ -2943,7 +3045,9 @@ private:
 			// geothermal plant, an extractor whose spots it did not see) by the
 			// nearest candidate, not by the policy's last decision, which is another builder's
 			bool placedAgain = false;
-			if (built != nullptr && policyModel != nullptr && !order.ranked.empty()) {
+			if (!WorkAreaOf(unit).isKnown) {
+				searchRefused = true;  // the paths of this frame are used up: tried again in the next
+			} else if (built != nullptr && policyModel != nullptr && !order.ranked.empty()) {
 				placedAgain = PlaceFromRanked(unit, built, placed, reason);
 			} else if (built != nullptr) {
 				const ScopedFlag byNearest(placingAgain);
@@ -3210,6 +3314,27 @@ private:
 		float position[3];
 		engine->Feature_getPosition(Id(), featureId, position);
 		return WithinWorkReach(x, z, position[0], position[2], buildDistance, FeatureRadius(featureId), REACH_MARGIN);
+	}
+
+	/* The builder got stuck: until it gets away from here it is not given work
+	 * at the place of the order it was on, nor work that it cannot get to. */
+	void RememberStuck(CCircuitUnit* unit, const Given& given, int frame)
+	{
+		const int unitId = unit->GetId();
+		const OrderUnderWay current = CurrentOrderOf(given.order, given.batch, ReadQueue(unitId), Engine()->Unit_getMax(Id()));
+		const OwnOrder& order = OrderAt(given.order, given.batch, current.position.value_or(0));
+		float targetX = order.x;
+		float targetZ = order.z;
+		float targetRadius = order.targetRadius;
+		if (current.resurrected >= 0) {
+			LiveUnitTarget(current.resurrected, frame, targetX, targetZ, targetRadius);
+		} else if (!order.IsBuild() && order.command != Command::RECLAIM && order.command != Command::RESURRECT) {
+			LiveUnitTarget(order.targetId, frame, targetX, targetZ, targetRadius);
+		}
+		const springai::AIFloat3& at = unit->GetPos(frame);
+		const bool arrived = WithinWorkReach(at.x, at.z, targetX, targetZ, unit->GetCircuitDef()->GetBuildDistance(),
+			targetRadius, BUILD_RANGE_SLACK);
+		stuckBuilders.GotStuck(unitId, {at.x, at.z}, {targetX, targetZ}, arrived, frame);
 	}
 
 	/* The order of `unit` ended: logged, its place or target free again, the end
@@ -3615,6 +3740,9 @@ private:
 			const auto ended = orders.find(unit->GetId());
 			if (ended == orders.end()) {
 				continue;
+			}
+			if (end == End::STUCK) {
+				RememberStuck(unit, ended->second, frame);
 			}
 			const bool waits = ended->second.order.command == Command::WAIT;
 			const int finished = end == End::STUCK ? Progress(ended->second).finished : 0;
@@ -4957,6 +5085,7 @@ private:
 		int checked = 0;  // the frame they were last looked for
 	};
 	std::unordered_map<int, RezbotWait> rezbotWaits;  // by unit
+	StuckBuilders stuckBuilders{REFUSED_PLACE_RADIUS};
 	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
 	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
 	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again
