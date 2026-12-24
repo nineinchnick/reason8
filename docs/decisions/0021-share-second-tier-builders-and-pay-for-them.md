@@ -28,15 +28,23 @@ decision.
 
 - **Giving.** A bot gives each second-tier builder its factories finish to a
   teammate, a bot or not, that holds no second-tier builder, has no
-  second-tier factory built or being built, and has not had one from this bot.
-  A teammate that paid still gets its builder while its own factory is being
-  built: nothing returns its metal, and its own first builder is minutes away.
-  Once that factory is finished it makes its own. The bot gives the first ones
-  it makes and keeps the fifth for itself, as players keep their fifth or
-  sixth; once it holds one it gives the following ones again. A second-tier
-  builder is a unit that builds a second-tier extractor.
-- **Order.** Teammates that paid first, then the back seats (air, the tech
-  seats), then the nearest by start position. A teammate needs no request.
+  second-tier factory built or being built, and has no living one from this
+  bot. A teammate that paid still gets its builder while its own factory is
+  being built: nothing returns its metal, and its own first builder is minutes
+  away. Once that factory is finished it makes its own. The bot gives the
+  first ones it makes and keeps the fifth for itself, as players keep their
+  fifth or sixth; once it holds one it gives the following ones again. A
+  second-tier builder is a unit that builds a second-tier extractor.
+- **Replacing a lost one.** When a given builder dies or is captured, its
+  receiver may get another from the same bot, under the same conditions. What
+  it paid was for the lost one. It waits a minute after the first loss, and
+  twice as long after each further one: a receiver that keeps losing builders
+  does not take every builder the giver makes, and one that lost its only
+  builder is not left without for the rest of the game. Another giver of the
+  side does not wait.
+- **Order.** Teammates that paid first, then those this bot has given none
+  yet, then the back seats (air, the tech seats), then the nearest by start
+  position. A teammate needs no request.
 - **Waiting for an action.** If the automatic STOP would exceed the player's
   [action limits](0004-play-under-human-like-limits.md), one gift waits for
   the next available action. Before sending, check that the player still owns

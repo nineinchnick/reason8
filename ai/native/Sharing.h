@@ -4,7 +4,8 @@
  *   - Giving: a team with a second-tier factory gives one builder to each
  *     teammate that has none and does not tech itself, or paid before its own
  *     factory was finished (NextToServe): the first ones it makes. It keeps a
- *     later one (Gives).
+ *     later one (Gives). A teammate whose given builder died gets another
+ *     (GivenUnits).
  *   - Paying: a team without a second-tier builder sends a teammate that
  *     started a second-tier factory the price of the builder that factory
  *     makes, once, when it holds enough (PayTo, Payment). The price is the
@@ -196,13 +197,14 @@ struct Teammate {
 	bool holdsOne = false;     // it holds a unit of the kind, whoever gave it
 	bool makesOwn = false;     // it can make units of the kind itself
 	bool preparesOwn = false;  // it is building what will make them
-	bool served = false;       // the giver gave it one, or tried lately
+	bool served = false;       // the giver gave it one that lives, or tried lately
+	bool replaces = false;     // the giver gave it one before, which died
 };
 
 /* The teammate to give the next unit of a kind to, -1 when none waits: one
  * that holds none, does not make its own and was not served; among those
- * the ones that paid first, then the back seats, then the nearest, the
- * lower team of two as near.
+ * the ones that paid first, then the ones the giver has given none yet, then
+ * the back seats, then the nearest, the lower team of two as near.
  *
  * One that is preparing to make its own waits for none, unless it paid:
  * nothing returns its metal, and its own first unit is minutes away. */
@@ -217,6 +219,8 @@ inline int NextToServe(const std::vector<Teammate>& teammates)
 		bool sooner = next == nullptr;
 		if (!sooner && teammate.paid != next->paid) {
 			sooner = teammate.paid;
+		} else if (!sooner && teammate.replaces != next->replaces) {
+			sooner = next->replaces;
 		} else if (!sooner && teammate.backSeat != next->backSeat) {
 			sooner = teammate.backSeat;
 		} else if (!sooner && teammate.distance != next->distance) {
@@ -230,6 +234,70 @@ inline int NextToServe(const std::vector<Teammate>& teammates)
 	}
 	return next == nullptr ? -1 : next->team;
 }
+
+/* A unit by its id and its type: the engine uses the ids of dead units again
+ * once it runs out of others. */
+struct TypedUnit {
+	int id = -1;
+	int type = -1;
+};
+
+/* The units a giver gave its teammates, one at a time to each, and when it
+ * may give a teammate another because the last one died.
+ *
+ * A teammate that keeps losing them must not take every unit the giver
+ * makes, nor go without for the rest of the game. So the wait after a loss is
+ * RETRY_AFTER and doubles with each further one: a unit lost right away each
+ * time costs the giver six in a game of 45 minutes. A first replacement
+ * hardly waits: a giver takes longer than that to make its next unit. */
+class GivenUnits {
+public:
+	void Given(int receiver, TypedUnit unit) { gifts[receiver].unit = unit; }
+
+	/* The teammates whose unit died since the last call, by `lives`, which
+	 * says whether the side still has a unit of that id and type. Call it
+	 * every second or so: a later unit of the same type can get the id. */
+	template <typename Lives>
+	std::vector<int> TakeLosses(int frame, Lives lives)
+	{
+		std::vector<int> receivers;
+		for (auto& [receiver, gift] : gifts) {
+			if (gift.unit.id < 0 || lives(gift.unit)) {
+				continue;
+			}
+			gift.unit = TypedUnit();
+			gift.nextFrom = frame + gift.wait;
+			gift.wait = std::min(gift.wait * 2, LONGEST_WAIT);
+			receivers.push_back(receiver);
+		}
+		return receivers;
+	}
+
+	/* Whether the teammate has had its unit: it lives, or died too lately. */
+	bool Served(int receiver, int frame) const
+	{
+		const auto gift = gifts.find(receiver);
+		return gift != gifts.end() && (gift->second.unit.id >= 0 || frame < gift->second.nextFrom);
+	}
+
+	/* Whether the next unit for the teammate replaces one that died. */
+	bool Replaces(int receiver) const
+	{
+		const auto gift = gifts.find(receiver);
+		return gift != gifts.end() && gift->second.unit.id < 0;
+	}
+
+private:
+	/* Longer than a game; a bound only so that doubling cannot overflow. */
+	static constexpr int LONGEST_WAIT = 256 * RETRY_AFTER;
+
+	struct Gift {
+		TypedUnit unit;  // none once it died
+		int nextFrom = 0;
+		int wait = RETRY_AFTER;  // after the next loss
+	};
+	std::map<int, Gift> gifts;  // by receiver
+};
 
 /* Whether the giver gives away the builder it just made, the `made`-th of
  * its factories (1 for the first), while it holds `held` others and a
