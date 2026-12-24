@@ -8,7 +8,8 @@
  * way in, the engine's events of sight and its listings, goes through Admits:
  * no unit inside its destruction window, none the team or its allies own. Every
  * way out, a destruction or a unit becoming the team's or an ally's, goes
- * through Gone. The controller keeps no copy of either rule.
+ * through Gone, or through Unshown when the engine ends a unit's sight without
+ * telling. The controller keeps no copy of these rules.
  *
  * GPL-2.0-or-later. */
 
@@ -113,6 +114,34 @@ public:
 		}
 		counted.erase(enemyId);
 		refused.erase(enemyId);
+	}
+
+	/* The enemies whose stretch of sight is open that the engine shows in
+	 * sight no more (`shownInSight(unitId)` is false), by id: their stretch
+	 * ends at `frame`, as for one that Left, up to the time between two looks
+	 * late. The engine tells a unit's leaving sight, its destruction in sight
+	 * and its coming to the team or an ally. It tells neither that it deleted
+	 * a unit nor that a unit out of the team's sight changed hands among the
+	 * enemy, when it sets the sight anew without a word: a unit that moved out
+	 * of sight in that frame is gone untold. Nothing else ends such a stretch.
+	 * The unit may live, so what the team saw of it stays. A unit that was
+	 * destroyed before it came into sight and kept its health (EnemyUnits.h's
+	 * InSightDestroyed tells it not) ends here too, when the engine deletes
+	 * it. */
+	template <typename ShownInSight>
+	std::vector<int> Unshown(ShownInSight shownInSight, int frame)
+	{
+		std::vector<int> found;
+		for (const auto& [unitId, seen] : stretches) {
+			if (InSight(unitId) && !shownInSight(unitId)) {
+				found.push_back(unitId);
+			}
+		}
+		std::ranges::sort(found);
+		for (const int unitId : found) {
+			Left(unitId, frame);
+		}
+		return found;
 	}
 
 	/* The units Entered refused that Admits takes at `frame`, by id: a new unit

@@ -1627,7 +1627,18 @@ leaves the record when:
   and a new unit under it that stays in sight is entered after they pass;
 - the team or an ally gains it, up to a second late. What was seen before
   stays, and it counts as no sighting. One the team gives back is entered
-  again, at the place the team sees it.
+  again, at the place the team sees it;
+- the engine shows it in sight no more without telling that it left, as when
+  it changes hands among the enemy in the frame it moved out of sight. Its
+  sight ends at the next listing, and what was seen before stays.
+
+A unit that comes into sight already destroyed is not entered. The engine
+tells a destruction only to a team that has the unit in sight or on radar, and
+shows a destroyed unit until it deletes it. The general and the army's memory
+take no contact with a unit in sight at no health that is not a falling
+aircraft, so they know of it what the team last saw of it alive. A unit that
+destroyed itself, or that a script destroyed, keeps its health and is entered.
+Its sight ends when the engine deletes it.
 
 A commander the team saw die, or that the team or an ally gained, is
 forgotten. So is a unit the team sees to be Gaia's when it enters sight or

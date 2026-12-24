@@ -41,7 +41,8 @@ struct Owner {
 std::vector<int> enemies;
 std::vector<int> neutral;
 std::map<int, Owner> owners;
-std::map<int, float> healths;  // the engine's 0 for a unit it does not show
+std::map<int, float> healths;  // unless given: whole for a unit whose owner is named, else the engine's 0
+std::map<int, int> defs;       // the types the engine gives, -1 for the others
 std::set<int> beingBuilt;
 std::set<int> neutralUnits;
 std::set<int> flyingDefs;
@@ -68,7 +69,17 @@ SSkirmishAICallback Engine()
 	};
 	engine.Unit_getTeam = [](int, int id) { return owners[id].team; };
 	engine.Unit_getAllyTeam = [](int, int id) { return owners[id].allyTeam; };
-	engine.Unit_getHealth = [](int, int id) { return healths[id]; };
+	engine.Unit_getHealth = [](int, int id) {
+		const auto given = healths.find(id);
+		if (given != healths.end()) {
+			return given->second;
+		}
+		return owners[id].team >= 0 ? 100.f : 0.f;
+	};
+	engine.Unit_getDef = [](int, int id) {
+		const auto given = defs.find(id);
+		return given == defs.end() ? -1 : given->second;
+	};
 	engine.Unit_isBeingBuilt = [](int, int id) { return beingBuilt.contains(id); };
 	engine.Unit_isNeutral = [](int, int id) { return neutralUnits.contains(id); };
 	engine.UnitDef_isAbleToFly = [](int, int defId) { return flyingDefs.contains(defId); };
@@ -81,6 +92,7 @@ void Reset()
 	neutral.clear();
 	owners.clear();
 	healths.clear();
+	defs.clear();
 	beingBuilt.clear();
 	neutralUnits.clear();
 	flyingDefs.clear();
@@ -172,6 +184,35 @@ void AFallingAircraftCountsAndADeadUnitDoesNot()
 	EXPECT(!reason8::CountsAsFriendly(&engine, AI, 52, -1));  // an id the engine no longer lists
 }
 
+/* The engine tells the team no destruction of a unit destroyed out of its
+ * sight and radar, and lists the unit when it comes into sight before the
+ * engine deletes it: a tank shot (60), a nanoframe reclaimed (61), a fighter
+ * shot on the ground (63). The general and the army's memory take none of
+ * them from the listing. They keep a fighter that falls (62), a tank alive
+ * (64), one that destroyed itself and keeps its health (65), which nothing
+ * tells from a live one, and a blip on radar (66), whose health and owner the
+ * engine does not give. */
+void AnEnemyThatCameIntoSightDestroyedIsNotListed()
+{
+	Reset();
+	const SSkirmishAICallback engine = Engine();
+	flyingDefs = {7};
+	enemies = {60, 61, 63, 64, 65, 66};
+	neutral = {62};
+	neutralUnits = {62};
+	owners = {{60, {2, 1}}, {61, {2, 1}}, {62, {2, 1}}, {63, {2, 1}}, {64, {2, 1}}, {65, {2, 1}}};
+	defs = {{60, 8}, {61, 8}, {62, 7}, {63, 7}, {64, 8}, {65, 8}};
+	healths = {{60, -212.4f}, {61, 0.f}, {62, -35.f}, {63, -30.f}, {64, 890.f}, {65, 410.f}, {66, -1.f}};
+	EXPECT(reason8::InSightDestroyed(&engine, AI, 60));
+	EXPECT(reason8::InSightDestroyed(&engine, AI, 61));
+	EXPECT(reason8::InSightDestroyed(&engine, AI, 63));
+	EXPECT(!reason8::InSightDestroyed(&engine, AI, 62));
+	EXPECT(!reason8::InSightDestroyed(&engine, AI, 64));
+	EXPECT(!reason8::InSightDestroyed(&engine, AI, 65));
+	EXPECT(!reason8::InSightDestroyed(&engine, AI, 66));
+	EXPECT(Listed(engine) == (std::vector<int>{64, 65, 66, 62}));
+}
+
 /* Only a falling aircraft lives at no health. A unit that keeps its health
  * is not shown destroyed, whatever it is. */
 void OnlyAFallingAircraftLivesAtNoHealth()
@@ -197,6 +238,7 @@ int main()
 	SightComesFromTheOwnerNotTheHealth();
 	AFallingAircraftCountsAndADeadUnitDoesNot();
 	OnlyAFallingAircraftLivesAtNoHealth();
+	AnEnemyThatCameIntoSightDestroyedIsNotListed();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
