@@ -484,8 +484,12 @@ Reaction delays
   builder, construction turret) and phase of the game from `reactions.json`,
   and gives the unit a wait task. Past the last phase, 10 minutes, it keeps
   the last one.
-: When a unit is lost, the scripts forget its wait and its batch, since a
-  later unit can get its id.
+: The delay runs from the moment the unit's order ended. BARb looks at an idle
+  unit no sooner than 20 frames after its last task, and again after the wait
+  task. The wait is shorter by both, so the unit gets its next order within a
+  few frames of the drawn delay, but never before it. A drawn delay shorter
+  than BARb's own pause adds no wait. When a unit is lost, the scripts forget
+  its wait and its batch, since a later unit can get its id.
 : A batch is how many tasks one look gives a unit, drawn around what players
   give between two idle events: about six units for a factory, three orders
   for a commander, two for another builder. A finished job, such as a repair,

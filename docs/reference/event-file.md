@@ -257,7 +257,9 @@ The scripts:
   team's finished units by name).
 
 `reaction_wait`
-: An idle unit waits its reaction delay: `unit`, `frames`.
+: An idle unit waits out its reaction delay: `unit`, `frames` (what is left of
+  the delay when BARb first asks for the unit's next order). The delay runs
+  from the end of the last order, so one that is over by then has no event.
 
 `contact`
 : The team's first contact: `contact_frame`, `what` (`armck by corak`).
