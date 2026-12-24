@@ -264,6 +264,15 @@ inline void LeaveOutShot(OwnOrder& order, const DGunShot& shot, int frame, float
 	order.lastZ = z;
 }
 
+/* The units an ended order counts towards the player's next reaction delay.
+ * An order that ended at once took none of the player's attention: a job that
+ * found nothing to do counts only the structures its batch finished. */
+inline int AttentionUsed(const OwnOrder& first, const std::vector<OwnOrder>& batch, End end, int finishedSites,
+	bool endedAtOnce)
+{
+	return endedAtOnce ? finishedSites : ReactionUnits(first, batch, end, finishedSites);
+}
+
 /* Registers, for the scripts of one AI, the global functions
  *
  *   bool Reason8ModelOrders()

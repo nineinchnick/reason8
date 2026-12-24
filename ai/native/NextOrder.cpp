@@ -3155,15 +3155,18 @@ private:
 		WithdrawShot(found->second);
 		const OwnOrder order = found->second.order;
 		IUnitTask* task = found->second.task;
-		endedTask = task;
-		endedUnits = ReactionUnits(order, found->second.batch, end, finishedSites);
-		std::erase_if(startedBy, [&](const auto& entry) { return entry.second.builderId == order.unitId; });
-		orders.erase(found);
-		FreeClaims(order.unitId);
 		const int frame = circuit->GetLastFrame();
 		const int lasted = frame - order.givenFrame;
 		const bool done = end == End::DONE
 			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && order.command == Command::GUARD);
+		const bool endedAtOnce = !Gone(end) && end != End::RETREATED && end != End::INTERRUPTED
+			&& order.command != Command::FIGHT && order.command != Command::WAIT
+			&& EndedAtOnce(order.answer, done, lasted);
+		endedTask = task;
+		endedUnits = AttentionUsed(order, found->second.batch, end, finishedSites, endedAtOnce);
+		std::erase_if(startedBy, [&](const auto& entry) { return entry.second.builderId == order.unitId; });
+		orders.erase(found);
+		FreeClaims(order.unitId);
 		if (order.command != Command::WAIT) {
 			UnitOf(Event(events::Kind::order_ended), order.unitId)
 				.Str("answer", order.answer)
@@ -3173,8 +3176,7 @@ private:
 				&& (order.command == Command::RECLAIM || order.command == Command::RESURRECT) && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
-			if (!Gone(end) && end != End::RETREATED && end != End::INTERRUPTED && order.command != Command::FIGHT
-				&& EndedAtOnce(order.answer, done, lasted)) {
+			if (endedAtOnce) {
 				Fail(order.unitId, order.answer,
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
 			}

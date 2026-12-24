@@ -1038,6 +1038,22 @@ void ACommanderGivenItsOrderAgainIsBusy()
 	EXPECT(!idle.CountsAt(180));  // busy from the first order on
 }
 
+void AnOrderThatEndedAtOnceUsesNoAttention()
+{
+	using reason8::AttentionUsed;
+	using reason8::End;
+	const OwnOrder reclaim = Job(Command::RECLAIM, 12);
+	const std::vector<OwnOrder> batch{Job(Command::RECLAIM, 13), Structure(100.f, 200.f)};
+	EXPECT(AttentionUsed(reclaim, {}, End::DONE, 0, true) == 0);  // its wreck was gone already
+	EXPECT(AttentionUsed(reclaim, batch, End::DONE, 0, true) == 0);
+	EXPECT(AttentionUsed(reclaim, batch, End::DONE, 1, true) == 1);  // the structure stands
+
+	EXPECT(AttentionUsed(reclaim, {}, End::DONE, 0, false) == 1);
+	EXPECT(AttentionUsed(reclaim, batch, End::DONE, 1, false) == 3);
+	EXPECT(AttentionUsed(Job(Command::GUARD, 12), {}, End::NOT_NEEDED, 0, false) == 1);
+	EXPECT(AttentionUsed(Structure(100.f, 200.f), batch, End::STUCK, 1, false) == 1);
+}
+
 }  // namespace
 
 int main()
@@ -1082,6 +1098,7 @@ int main()
 	JobsWhoseTargetNeedsNothingAreLeftOut();
 	AnOrderGivenAgainIsNotIdle();
 	ACommanderGivenItsOrderAgainIsBusy();
+	AnOrderThatEndedAtOnceUsesNoAttention();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
