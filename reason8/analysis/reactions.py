@@ -25,7 +25,8 @@ The output, in ``<data dir>/reactions/``:
 
 ``idle.parquet``
     One row per idle event of a human player: game, team, unit, unit name, its kind (``factory``,
-    ``turret`` for a construction turret, ``builder`` for a mobile builder),
+    ``turret`` for a construction turret, ``commander``, ``builder`` for any other mobile
+    builder),
     frame, the player's skill, and the frame of each reaction (empty: none within the
     horizon).
 """
@@ -58,8 +59,8 @@ from reason8.replays import tables
 from reason8.replays.replay import GAME_SPEED, Replay, parse_skill
 
 HORIZON_SECONDS = 60
-FACTORY, TURRET, BUILDER = "factory", "turret", "builder"
-KINDS = (FACTORY, BUILDER, TURRET)
+FACTORY, TURRET, COMMANDER, BUILDER = "factory", "turret", "commander", "builder"
+KINDS = (FACTORY, COMMANDER, BUILDER, TURRET)
 #: The first state format with idle events.
 IDLE_FORMAT = 4
 IDLE_SCHEMA = {
@@ -67,7 +68,7 @@ IDLE_SCHEMA = {
     "team": pl.Int32,
     "unit_id": pl.Int32,
     "unit": pl.String,
-    "kind": pl.String,  # factory, turret (a static builder) or builder (a mobile one)
+    "kind": pl.String,  # factory, turret (a static builder), commander or builder (mobile)
     "frame": pl.Int32,
     "skill": pl.Float64,
     "started": pl.Int32,  # units it started since its previous idle event
@@ -274,11 +275,13 @@ def measure(
 
 
 def unit_kinds(unit_defs: Mapping[str, UnitDef]) -> dict[str, str]:
-    """Factory or turret, by unit name, for the static units that build; every other unit
-    that goes idle is a (mobile) builder."""
+    """Commander, factory or turret, by unit name; every other unit that goes idle is a
+    (mobile) builder. Commanders are apart because players answer them twice as fast."""
     kinds = {}
     for name, unit in unit_defs.items():
-        if unit.is_static and unit.build_options:
+        if unit.custom.get("iscommander"):
+            kinds[name] = COMMANDER
+        elif unit.is_static and unit.build_options:
             kinds[name] = FACTORY
         elif unit.is_static and unit.number("workertime") > 0:
             kinds[name] = TURRET
@@ -328,7 +331,7 @@ def report(idle: pl.DataFrame) -> str:
     bands = [name for name, _, _ in SKILL_BANDS] + ["all"]
     lines = [
         f"{idle['replay'].n_unique()} games, {idle.height} idle events of human players' "
-        f"factories and builders; answered: an order within {HORIZON_SECONDS} s.",
+        f"factories, commanders and builders; answered: an order within {HORIZON_SECONDS} s.",
         "",
     ]
     for reaction, title in (("clicked", "Clicked orders"), ("any", "Any order, widgets included")):
