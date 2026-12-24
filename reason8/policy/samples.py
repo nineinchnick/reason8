@@ -763,6 +763,27 @@ def label_repeat(arrays: dict[str, np.ndarray], first: int, after: np.ndarray) -
     arrays["orders_repeat"][first + rows, last] = after[rows]
 
 
+def weigh_factory_looks(arrays: dict[str, np.ndarray], first: int, steps: pl.DataFrame) -> None:
+    """Let the samples of each look at a factory weigh together as much as its orders, from
+    row `first` on. `steps` has the player (`team`), `batch_index` and `builder_kind` of each
+    sample.
+
+    Every order of a look has a sample, of that order and those after it. Unweighted, a look
+    of 12 orders would count 78 times in the loss and crowd out the builders' orders."""
+    looks = steps.select(
+        looked=(pl.col("builder_kind") == builders.FACTORY) & pl.col("batch_index").is_not_null(),
+        look=pl.struct("team", "batch_index").rle_id(),
+    )
+    held = (arrays["orders_what"][first : first + steps.height] >= 0).sum(axis=1)
+    rows = np.flatnonzero(looks["looked"].to_numpy() & (held > 0))
+    look = looks["look"].to_numpy()[rows]
+    counted = np.bincount(look, weights=held[rows])
+    # a sample keeps at most `SEQUENCE` orders, so a longer look weighs that many
+    orders = np.zeros_like(counted)
+    np.maximum.at(orders, look, held[rows])
+    arrays["sample_weight"][first + rows] = (orders[look] / counted[look]).astype(np.float32)
+
+
 @dataclass(kw_only=True)
 class IdleRows:
     """These arrays hold only idle checkpoints. Entity and order arrays start with normal steps."""
@@ -1350,10 +1371,11 @@ def part_samples(
         can_fly, armed = unit_awareness_traits(content, game_ver, inputs.unit_types)
         strike_air = strike_air_types(content, game_ver, inputs.unit_types)
         enemy_types_by_id = visible_enemy_types(content, game_ver, inputs.unit_types)
+        game_rows = sample_rows.filter(pl.col("match_id") == mid)
         scalars = sample_scalars_sql.game_scalars(
             connection,
             mid,
-            sample_rows.filter(pl.col("match_id") == mid),
+            game_rows,
             sample_scalars_sql.unit_traits(
                 type_moves, costs, can_fly, armed, strike_air, enemy_types_by_id
             ),
@@ -1373,6 +1395,13 @@ def part_samples(
             offset,
         )
         label_repeat(arrays, offset, own_scalars[sample_scalars_sql.REPEAT_AFTER].to_numpy())
+        weigh_factory_looks(
+            arrays,
+            offset,
+            game_rows.head(game_steps.height)
+            .select("team", "batch_index")
+            .with_columns(game_steps["builder_kind"]),
+        )
         offset += game_steps.height
         checkpoints = idle_by_game[mid]
         if checkpoints:
@@ -1649,6 +1678,7 @@ def prepare(
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "strike_air_numeric": list(STRIKE_AIR_NUMERIC),
             "factory_repeat": {"look_frames": FACTORY_LOOK_FRAMES},
+            "factory_look_weight": "orders",
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
                 "interval_frames": factory_state.IDLE_INTERVAL,

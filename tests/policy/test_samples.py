@@ -836,6 +836,45 @@ def test_the_repeat_is_a_label_of_the_last_order_kept():
     np.testing.assert_array_equal(arrays["orders_repeat"], expected)
 
 
+def weighed_looks(rows):
+    """The arrays and weights of samples given as (player, batch, builder kind, orders held),
+    after an untouched one of another game."""
+    held = np.array([1, *(row[3] for row in rows)])
+    arrays = {
+        "orders_what": np.where(np.arange(samples.SEQUENCE) < held[:, None], 3, -1),
+        "sample_weight": np.ones(held.size, np.float32),
+    }
+    steps = pl.DataFrame(
+        [row[:3] for row in rows], schema=["team", "batch_index", "builder_kind"], orient="row"
+    )
+    samples.weigh_factory_looks(arrays, 1, steps)
+    return held, arrays["sample_weight"]
+
+
+def test_a_look_at_a_factory_weighs_as_much_as_its_orders():
+    looks = [(0, 0, 3), (0, 1, 1), (0, 2, 12), (1, 2, 2)]
+    rows = [(p, b, "factory", left) for p, b, n in looks for left in range(n, 0, -1)]
+    held, weight = weighed_looks(rows)
+    in_loss = held[1:] * weight[1:]
+    first = np.cumsum([0, *(n for _, _, n in looks[:-1])])
+    np.testing.assert_allclose(np.add.reduceat(in_loss, first), [3, 1, 12, 2])
+    np.testing.assert_allclose(weight[1:4], 1 / 2)  # its samples hold 3, 2 and 1 orders
+
+
+def test_a_look_longer_than_a_sample_weighs_what_a_sample_holds():
+    orders = samples.SEQUENCE + 4
+    rows = [(0, 0, "factory", min(left, samples.SEQUENCE)) for left in range(orders, 0, -1)]
+    held, weight = weighed_looks(rows)
+    assert (held[1:] * weight[1:]).sum() == pytest.approx(samples.SEQUENCE)
+
+
+def test_only_looks_at_factories_are_weighed():
+    batch = [(0, 0, "construction", left) for left in (3, 2, 1)]
+    unmatched = [(0, None, "factory", 1), (0, None, "factory", 0), (0, 1, "factory", 0)]
+    _, weight = weighed_looks([*batch, *unmatched])
+    assert weight.tolist() == [1] * 7
+
+
 def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
     part = tmp_path / "train" / "part-train-000000"
     arrays = {samples.LAST_ARRAY: np.arange(2)}
