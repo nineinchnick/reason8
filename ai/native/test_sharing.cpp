@@ -9,9 +9,12 @@
 
 #include "Sharing.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace reason8;
 using namespace reason8::sharing;
@@ -161,13 +164,94 @@ void TestPayment()
 	// a builder without a price is not paid for
 	EXPECT(Payment(2000.f, 1000.f, 0.f) == 0.f);
 	EXPECT(Payment(2000.f, 1000.f, -1.f) == 0.f);
+}
 
-	// the payment left: the stored metal dropped by most of it, whatever came in meanwhile
-	EXPECT(HasLeft(700.f, 250.f, PRICE));
-	EXPECT(HasLeft(700.f, 330.f, PRICE));
-	// refused: the metal only moved as income and spending move it
-	EXPECT(!HasLeft(700.f, 760.f, PRICE));
-	EXPECT(!HasLeft(700.f, 600.f, PRICE));
+/* How a game carries out a payment. */
+enum class Payout { COUNTED, TAXED, REFUSED };
+
+struct Payer {
+	float stored = 700.f;
+	float storage = 5000.f;
+	float income = 0.f;    // metal a second
+	float spending = 0.f;  // metal a second
+};
+
+/* What the watch says of a payment sent at frame 3000 that lands in the
+ * `landsIn`-th second after it, reading the counters as SharingLive.cpp does,
+ * and the frame at which it says so. */
+std::pair<PaymentWatch::Outcome, int> Watch(Payer payer, Payout payout, int landsIn = 1)
+{
+	constexpr int SENT_AT = 100 * SECOND;
+	PaymentWatch watch(SENT_AT, payer.stored, PRICE);
+	// the counters of the second before the command, with another payment in them
+	EXPECT(watch.Read(SENT_AT + 1, {.sent = PRICE, .after = payer.stored}) == PaymentWatch::Outcome::WAITING);
+	for (int second = 1; second <= 10; ++second) {
+		MetalSecond counters{.gained = payer.income, .spent = payer.spending};
+		if (second == landsIn && payout != Payout::REFUSED) {
+			payer.stored -= PRICE;
+			counters.sent = payout == Payout::COUNTED ? PRICE : 0.f;
+		}
+		payer.stored = std::min(payer.stored + payer.income - payer.spending, payer.storage);
+		counters.after = payer.stored;
+		const int frame = SENT_AT + second * SECOND + 1;
+		const PaymentWatch::Outcome outcome = watch.Read(frame, counters);
+		if (outcome != PaymentWatch::Outcome::WAITING) {
+			return {outcome, frame - SENT_AT};
+		}
+	}
+	return {PaymentWatch::Outcome::WAITING, 0};
+}
+
+void TestPaymentWatch()
+{
+	using Outcome = PaymentWatch::Outcome;
+	const std::pair leftInFirstSecond{Outcome::LEFT, SECOND + 1};
+	const std::pair refused{Outcome::REFUSED, PAYMENT_LANDS + 1};
+
+	// a payment that left is seen in the second it left, whatever the team
+	// earns: from 78 a second on, the stored metal alone hid it after three
+	for (const Payout payout : {Payout::COUNTED, Payout::TAXED}) {
+		for (const float income : {0.f, 20.f, 78.f, 150.f, 500.f, 2000.f}) {
+			EXPECT(Watch({.income = income}, payout) == leftInFirstSecond);
+		}
+		EXPECT(Watch({.income = 150.f, .spending = 140.f}, payout) == leftInFirstSecond);
+		EXPECT(Watch({.income = 150.f}, payout, 2) == std::pair(Outcome::LEFT, 2 * SECOND + 1));
+		EXPECT(Watch({.income = 150.f}, payout, 3) == std::pair(Outcome::LEFT, 3 * SECOND + 1));
+		// earned back up to a full storage within the same second
+		EXPECT(Watch({.stored = 1000.f, .storage = 1000.f, .income = 500.f}, payout) == leftInFirstSecond);
+	}
+
+	// a refused one is not taken for paid, however fast the team earns or spends
+	EXPECT(Watch({}, Payout::REFUSED) == refused);
+	EXPECT(Watch({.income = 500.f}, Payout::REFUSED) == refused);
+	EXPECT(Watch({.spending = 200.f}, Payout::REFUSED) == refused);
+	EXPECT(Watch({.stored = 1000.f, .storage = 1000.f, .income = 100.f}, Payout::REFUSED) == refused);
+
+	// the command's own frame: the engine plays it after the command and closes
+	// the counters after that, so its income is in no second the watch reads.
+	// 500 metal gained there must not hide a payment the game took uncounted
+	PaymentWatch gainedAtOnce(3000, 700.f, PRICE);
+	EXPECT(gainedAtOnce.Read(3001, {.gained = 500.f, .after = 1200.f}) == Outcome::WAITING);
+	EXPECT(gainedAtOnce.Read(3031, {.after = 1200.f - PRICE}) == Outcome::LEFT);
+	// nor may metal spent there look like one that was refused
+	PaymentWatch spentAtOnce(3000, 700.f, PRICE);
+	EXPECT(spentAtOnce.Read(3001, {.spent = 200.f, .after = 500.f}) == Outcome::WAITING);
+	EXPECT(spentAtOnce.Read(3031, {.spent = 100.f, .after = 400.f}) == Outcome::WAITING);
+	// a payment that landed before the first reading
+	PaymentWatch landedAtOnce(3000, 700.f, PRICE);
+	EXPECT(landedAtOnce.Read(3001, {.after = 700.f - PRICE}) == Outcome::LEFT);
+
+	// known limit: a refused payment counts as paid when the team overflows
+	// half of it in one second, handed to teammates by the engine or wasted
+	const float half = PRICE * LEFT_AT_LEAST;
+	EXPECT(HasLeft({.before = 1000.f, .gained = half, .sent = half, .after = 1000.f}, PRICE));
+	EXPECT(HasLeft({.before = 1000.f, .gained = half, .after = 1000.f}, PRICE));
+	EXPECT(!HasLeft({.before = 1000.f, .gained = half - 1.f, .sent = half - 1.f, .after = 1000.f}, PRICE));
+	EXPECT(!HasLeft({.before = 1000.f, .gained = half - 1.f, .after = 1000.f}, PRICE));
+
+	// half of it is enough: the engine and the game may cut a payment
+	EXPECT(HasLeft({.before = 700.f, .sent = PRICE * LEFT_AT_LEAST, .after = 700.f - PRICE * LEFT_AT_LEAST}, PRICE));
+	EXPECT(!HasLeft({.before = 700.f, .sent = 100.f, .after = 600.f}, PRICE));
 }
 
 void TestPayers()
@@ -336,6 +420,7 @@ int main()
 	TestGives();
 	TestPayTo();
 	TestPayment();
+	TestPaymentWatch();
 	TestPayers();
 	TestSeats();
 	TestTechRoleTaker();

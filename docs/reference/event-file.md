@@ -450,8 +450,11 @@ The events of gifts and payments name the kind of unit given or paid for in
   before.
 
 `payment_not_sent`
-: The team's metal did not drop within 3 s of a payment sent: `unit_kind`,
-  `unit_def`, `to`, `metal`. That teammate is not paid for a minute.
+: The game refused a payment: in none of the 3 s after it did half of it leave
+  the team, by the engine's counters. Fields: `unit_kind`, `unit_def`, `to`,
+  `metal`. That teammate is not paid for a minute. A payment refused while the
+  team overflowed half as much metal in one second is reported as
+  `payment_sent` instead, because the counters do not tell the two apart.
 
 `payment_seen`
 : A teammate paid the team: `unit_kind`, `payer`, and how the team knows

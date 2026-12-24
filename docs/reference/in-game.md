@@ -1790,9 +1790,14 @@ Paying
   second-tier builder that teammate's second-tier factories can build.
 : It pays when it holds that price and 200 metal more, and the receiver's
   storage has room for the price below its share level, counting the payments
-  of the side's other bots still on their way. The payment counts when the
-  bot's stored metal has dropped by half of it 3 s later. Otherwise the game
-  refused it, and that teammate is not paid for a minute.
+  of the side's other bots still on their way.
+: The payment counts when at least half of it left the bot in one of the next
+  3 seconds. The bot reads that from the engine's counters: the metal sent, or
+  the metal missing from its store after income and spending. Otherwise the
+  game refused it, and that teammate is not paid for a minute.
+: Overflow looks the same. When the game refuses a payment while the bot
+  overflows half as much metal in one second, to teammates or wasted, the bot
+  takes it for paid and does not try again.
 
 Seeing a payment
 : The bots of a process tell each other who paid whom. A teammate that is no

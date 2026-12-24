@@ -27,10 +27,12 @@
 #ifndef REASON8_SHARING_H
 #define REASON8_SHARING_H
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace reason8 {
@@ -80,9 +82,9 @@ constexpr int RETRY_AFTER = 60 * SECOND;
  * another teammate, the bot stops giving: the game does not allow it (a
  * game without unit sharing), and every try stops the builder. */
 constexpr int GIVE_UP_AFTER = 3;
-/* A payment has left when the payer's stored metal has dropped by at least
- * this share of it PAYMENT_LANDS later: a bot's income and spending move its
- * metal by far less in that time. */
+/* A payment has left when at least this share of it left the payer in one
+ * second (HasLeft): the engine cuts a payment to what the payer still holds,
+ * and the game may cut it to what the receiver has room for. */
 constexpr float LEFT_AT_LEAST = 0.5f;
 
 /* A start position of the map and its role (front, tech, air, sea, or
@@ -277,12 +279,69 @@ inline float Room(float stored, float storage, float shareLevel)
 	return storage * shareLevel - stored;
 }
 
-/* Whether a payment of `amount` has left a team that held `before` when it
- * sent it and holds `now` PAYMENT_LANDS later. */
-inline bool HasLeft(float before, float now, float amount)
+/* A team's metal over one second of the engine's counters. */
+struct MetalSecond {
+	float before = 0.f;  // stored when the second began
+	float gained = 0.f;  // made and received
+	float spent = 0.f;
+	float sent = 0.f;    // to teammates, moved by the engine, overflow included
+	float after = 0.f;   // stored when the second ended
+};
+
+/* Whether a payment of `amount` left the team in that second. The engine
+ * counts what it sends itself. A game that taxes shares moves the metal
+ * without counting it, so there the payment is what is missing from the store
+ * once income and spending are accounted for. The stored metal alone does not
+ * tell: a rich team earns the payment back while it is being checked.
+ *
+ * What a full storage overflows looks the same: the engine counts the part it
+ * hands to teammates as sent, and the rest is missing. So when a payment was
+ * refused and the team overflowed half of it in one second, the team counts as
+ * having paid. No counter tells the two apart, and one payment too few is
+ * better than one every RETRY_AFTER. */
+inline bool HasLeft(const MetalSecond& second, float amount)
 {
-	return before - now >= amount * LEFT_AT_LEAST;
+	const float missing = second.before + second.gained - second.spent - second.after;
+	return std::max(second.sent, missing) >= amount * LEFT_AT_LEAST;
 }
+
+/* Follows one payment from the command until it left the team or the game
+ * must have refused it, one second of the engine's counters at a time, so
+ * that no more than a second's income can blur it. */
+class PaymentWatch {
+public:
+	enum class Outcome { WAITING, LEFT, REFUSED };
+
+	PaymentWatch() = default;
+	PaymentWatch(int frame, float stored, float amount) : sentAt(frame), stored(stored), amount(amount) {}
+
+	/* The counters of the second that ended just before `frame`, and what the
+	 * team holds now. Call once a second, first on the frame after the
+	 * command. The watch knows what the team held when that second began, so
+	 * `second.before` is not read. */
+	Outcome Read(int frame, MetalSecond second)
+	{
+		const float before = std::exchange(stored, second.after);
+		if (frame - sentAt < SECOND) {
+			// The AI sends the command before the engine plays that frame and
+			// closes the counters after it: they hold the second before the
+			// command, and the frame's own income with it. What the team holds
+			// now is where the first whole second begins. Spending cannot take
+			// this much in the one frame in between.
+			return before - second.after >= amount * LEFT_AT_LEAST ? Outcome::LEFT : Outcome::WAITING;
+		}
+		second.before = before;
+		if (HasLeft(second, amount)) {
+			return Outcome::LEFT;
+		}
+		return frame - sentAt < PAYMENT_LANDS ? Outcome::WAITING : Outcome::REFUSED;
+	}
+
+private:
+	int sentAt = 0;
+	float stored = 0.f;  // at the last reading
+	float amount = 0.f;
+};
 
 /* What a team must hold to spare a builder's price: the price and what
  * players keep. */

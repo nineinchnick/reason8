@@ -115,6 +115,11 @@ public:
 			// the engine's counters of the second that ended at the last whole one
 			WatchPayments(frame);
 		}
+		if (frame % sharing::SECOND == 1) {
+			// the engine closes a second's counters at the end of the whole one's
+			// frame: only now do they and the stored metal speak of the same time
+			ConfirmPayment(frame);
+		}
 		if (frame % sharing::SECOND != 0) {
 			return;
 		}
@@ -123,7 +128,6 @@ public:
 		if (!waitingForBudget) {
 			GiveBuilders(frame);
 		}
-		ConfirmPayment(frame);
 		Pay(frame);
 	}
 
@@ -624,16 +628,25 @@ private:
 		}
 	}
 
-	/* Whether the payment under way left the team: its stored metal dropped.
-	 * Then it is the team's one payment; else the game refused it, and that
-	 * teammate is not paid again for a while. */
+	/* Whether the payment under way left the team. Then it is the team's one
+	 * payment; else the game refused it, and that teammate is not paid again
+	 * for a while. */
 	void ConfirmPayment(int frame)
 	{
-		if (payTo < 0 || frame - payFrame < sharing::PAYMENT_LANDS) {
+		if (payTo < 0) {
 			return;
 		}
-		const float stored = Engine()->Game_getTeamResourceCurrent(Id(), team, metal);
-		if (sharing::HasLeft(payStored, stored, payAmount)) {
+		const SSkirmishAICallback* engine = Engine();
+		sharing::MetalSecond second;
+		second.gained = engine->Game_getTeamResourceIncome(Id(), team, metal) + engine->Game_getTeamResourceReceived(Id(), team, metal);
+		second.spent = engine->Game_getTeamResourceUsage(Id(), team, metal);
+		second.sent = engine->Game_getTeamResourceSent(Id(), team, metal);
+		second.after = engine->Game_getTeamResourceCurrent(Id(), team, metal);
+		const sharing::PaymentWatch::Outcome outcome = payWatch.Read(frame, second);
+		if (outcome == sharing::PaymentWatch::Outcome::WAITING) {
+			return;
+		}
+		if (outcome == sharing::PaymentWatch::Outcome::LEFT) {
 			hasPaid = true;
 			{
 				const std::lock_guard<std::mutex> lock(boardsMutex);
@@ -723,9 +736,10 @@ private:
 			notPaidUntil[payee] = frame + sharing::RETRY_AFTER;  // a team that is gone
 			return;
 		}
-		// sent is not arrived: ConfirmPayment looks at the team's metal
+		// the engine says it took the command, not that the game allowed the
+		// payment: ConfirmPayment looks at the team's metal
 		payTo = payee;
-		payFrame = frame;
+		payWatch = sharing::PaymentWatch(frame, stored, amount);
 		payAmount = amount;
 		payStored = stored;
 		payFor = Name(receiver.makes);
@@ -769,7 +783,7 @@ private:
 	bool everHeldBuilder = false;
 	bool hasPaid = false;
 	int payTo = -1;  // the payment under way
-	int payFrame = 0;
+	sharing::PaymentWatch payWatch;
 	float payAmount = 0.f;
 	float payStored = 0.f;
 	std::string payRole;
