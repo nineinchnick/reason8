@@ -1054,6 +1054,138 @@ void AnOrderThatEndedAtOnceUsesNoAttention()
 	EXPECT(AttentionUsed(Structure(100.f, 200.f), batch, End::STUCK, 1, false) == 1);
 }
 
+void StandingAtASiteIsNoWorkUntilItsStructureStands()
+{
+	using reason8::WorkSeen;
+	const OwnOrder site = Structure(100.f, 200.f);
+	EXPECT(!reason8::WorksOn(site, WorkSeen{.inReach = true, .inBuildRange = true}));
+	EXPECT(reason8::WorksOn(site, WorkSeen{.inBuildRange = true, .needsWork = true}));  // stalled or not
+	EXPECT(!reason8::WorksOn(site, WorkSeen{.inReach = true, .needsWork = true}));  // others build it
+	EXPECT(reason8::WorksOn(site, WorkSeen{.clearsSite = true}));
+	EXPECT(!reason8::WorksOn(site, WorkSeen{}));
+
+	for (const Command command : {Command::HELP_BUILD, Command::REPAIR, Command::RECLAIM, Command::RECLAIM_UNIT,
+			Command::RESURRECT, Command::GUARD}) {
+		EXPECT(reason8::WorksOn(Job(command, 12), WorkSeen{.inReach = true}));
+		EXPECT(!reason8::WorksOn(Job(command, 12), WorkSeen{}));
+	}
+}
+
+void ABuilderWorksOnAnyUnfinishedOrDamagedStructureOverItsSite()
+{
+	using reason8::FootprintAt;
+	constexpr bool UNFINISHED = true;
+	constexpr bool DAMAGED = true;
+	const auto isWorkedOn = [](const auto& ordered, const auto& standing, bool isUnfinished, bool isDamaged) {
+		const reason8::BuildReach atTheSite{.x = ordered.x, .z = ordered.z, .range = 200.f};
+		return reason8::IsWorkedOnFrom(atTheSite, ordered, standing, isUnfinished, isDamaged);
+	};
+	const auto converter = [](float x, float z) { return FootprintAt(x, z, 8, 8, 0); };
+	const reason8::Footprint site = converter(3328.f, 9024.f);
+	EXPECT(isWorkedOn(site, site, UNFINISHED, DAMAGED));
+	EXPECT(isWorkedOn(site, site, UNFINISHED, !DAMAGED));
+	EXPECT(isWorkedOn(site, converter(3312.f, 9072.f), UNFINISHED, DAMAGED));  // a teammate's
+	EXPECT(isWorkedOn(site, site, !UNFINISHED, DAMAGED));  // finished under fire: repaired first
+	EXPECT(!isWorkedOn(site, site, !UNFINISHED, !DAMAGED));
+	EXPECT(!isWorkedOn(site, converter(3328.f + 64.f, 9024.f), UNFINISHED, DAMAGED));  // wall to wall
+	EXPECT(!isWorkedOn(site, converter(3328.f, 9024.f - 64.f), !UNFINISHED, DAMAGED));
+
+	// a long structure turned on its side reaches as far along the other axis
+	const auto lab = [](float x, float z, int facing) { return FootprintAt(x, z, 12, 6, facing); };
+	EXPECT(isWorkedOn(lab(0.f, 0.f, 0), lab(90.f, 0.f, 0), UNFINISHED, DAMAGED));
+	EXPECT(!isWorkedOn(lab(0.f, 0.f, 0), lab(90.f, 0.f, 1), UNFINISHED, DAMAGED));
+	EXPECT(!isWorkedOn(lab(0.f, 0.f, 0), lab(0.f, 70.f, 2), UNFINISHED, DAMAGED));
+	EXPECT(isWorkedOn(lab(0.f, 0.f, 0), lab(0.f, 70.f, 3), UNFINISHED, DAMAGED));
+}
+
+void ABuilderDoesNotWorkOnAStructureOutOfItsRangeThoughItsSiteIsInRange()
+{
+	constexpr bool UNFINISHED = true;
+	constexpr bool DAMAGED = true;
+	const auto converter = [](float x) { return reason8::FootprintAt(x, 1000.f, 8, 8, 0); };
+	const reason8::BuildReach builder{.x = 1000.f, .z = 1000.f, .range = 160.f};
+	const reason8::Footprint site = converter(1144.f);
+	const reason8::Footprint nearer = converter(1112.f);
+	const reason8::Footprint farther = converter(1176.f);  // it overlaps the site as much as the nearer one
+	EXPECT(builder.Covers(site.x, site.z) && !builder.Covers(farther.x, farther.z));
+	EXPECT(reason8::IsWorkedOnFrom(builder, site, site, UNFINISHED, DAMAGED));
+	EXPECT(reason8::IsWorkedOnFrom(builder, site, nearer, UNFINISHED, DAMAGED));
+	EXPECT(!reason8::IsWorkedOnFrom(builder, site, farther, UNFINISHED, DAMAGED));
+	EXPECT(!reason8::IsWorkedOnFrom(builder, site, farther, !UNFINISHED, DAMAGED));  // hit after it was finished
+}
+
+void OnlyTheOrderABuilderIsOnTellsWhetherItWorks()
+{
+	using reason8::WorkSeen;
+	const OwnOrder first = Structure(100.f, 200.f);
+	const std::vector<OwnOrder> batch{Job(Command::REPAIR, 12), Structure(300.f, 200.f)};
+	const auto nearTheRepair = [](const OwnOrder& order) { return WorkSeen{.inReach = order.targetId == 12}; };
+	const auto current = [&](const std::vector<QueuedCommand>& queued) {
+		return reason8::CurrentOrderOf(first, batch, queued, UNIT_LIMIT);
+	};
+	const QueuedCommand repair = QueuedJob(40, 12.f);
+	const QueuedCommand last = QueuedBuild(300.f, 200.f);
+	// it stands next to the unit it is to repair later, and never starts the structure
+	EXPECT(!reason8::WorksOnCurrentOrder(first, batch, current({QueuedBuild(100.f, 200.f), repair, last}), nearTheRepair));
+	EXPECT(reason8::WorksOnCurrentOrder(first, batch, current({repair, last}), nearTheRepair));
+	EXPECT(!reason8::WorksOnCurrentOrder(first, batch, current({last}), nearTheRepair));
+	// the queue names none of them
+	EXPECT(reason8::WorksOnCurrentOrder(first, batch, current({QueuedBuild(116.f, 200.f)}), nearTheRepair));
+	EXPECT(!reason8::WorksOnCurrentOrder(first, batch, current({}), [](const OwnOrder&) { return WorkSeen{}; }));
+}
+
+void RepairingAResurrectedUnitIsNotTheNextOrder()
+{
+	using reason8::WorkSeen;
+	constexpr int RESURRECTED = 900;
+	const OwnOrder first = Job(Command::RESURRECT, 12);
+	const std::vector<OwnOrder> batch{Structure(5000.f, 200.f), Job(Command::REPAIR, 13)};
+	const QueuedCommand repairsIt = QueuedJob(40, static_cast<float>(RESURRECTED));
+	const QueuedCommand farSite = QueuedBuild(5000.f, 200.f);
+	const QueuedCommand farRepair = QueuedJob(40, 13.f);
+	const auto currentOf = [&](const std::vector<QueuedCommand>& queued) {
+		return reason8::CurrentOrderOf(first, batch, queued, UNIT_LIMIT);
+	};
+	const reason8::OrderUnderWay repairing = currentOf({repairsIt, farSite, farRepair});
+	EXPECT(repairing.position == 0 && repairing.resurrected == RESURRECTED);
+	const auto nearTheResurrected = [&](const OwnOrder& order) {
+		return WorkSeen{.inReach = order.command == Command::RESURRECT && repairing.resurrected == RESURRECTED};
+	};
+	EXPECT(reason8::WorksOnCurrentOrder(first, batch, repairing, nearTheResurrected));
+	EXPECT(!reason8::WorksOnCurrentOrder(first, batch, repairing, [](const OwnOrder&) { return WorkSeen{}; }));
+
+	const reason8::OrderUnderWay last = reason8::CurrentOrderOf(first, {}, {repairsIt}, UNIT_LIMIT);
+	EXPECT(last.position == 0 && last.resurrected == RESURRECTED);  // nothing queued after it
+	const reason8::OrderUnderWay resurrecting = currentOf({QueuedJob(125, UNIT_LIMIT + 12.f), farSite, farRepair});
+	EXPECT(resurrecting.position == 0 && resurrecting.resurrected == -1);
+	const reason8::OrderUnderWay building = currentOf({farSite, farRepair});
+	EXPECT(building.position == 1 && building.resurrected == -1);
+	const reason8::OrderUnderWay ordered = currentOf({farRepair});  // the batch's own repair
+	EXPECT(ordered.position == 2 && ordered.resurrected == -1);
+
+	// the engine repairs a frame at a site of its own accord too: no resurrection
+	const reason8::OrderUnderWay frame =
+		reason8::CurrentOrderOf(batch[0], {batch[1]}, {repairsIt, farSite, farRepair}, UNIT_LIMIT);
+	EXPECT(frame.position == 0 && frame.resurrected == -1);
+}
+
+void ABuilderAtASiteItCannotStartIsStuck()
+{
+	OwnOrder site = Structure(100.f, 200.f);
+	site.lastX = 60.f;
+	site.lastZ = 200.f;
+	site.progressFrame = 1000;
+	const auto stuckAt = [&](int frame, const reason8::WorkSeen& seen) {
+		return reason8::Stuck(site, frame, 60.f, 200.f, reason8::WorksOn(site, seen));
+	};
+	const reason8::WorkSeen refused{.inReach = true, .inBuildRange = true};
+	const reason8::WorkSeen building{.inReach = true, .inBuildRange = true, .needsWork = true};
+	EXPECT(!stuckAt(1000 + reason8::STUCK_FRAMES - 1, refused));
+	EXPECT(!stuckAt(1000 + reason8::STUCK_FRAMES, building));  // started at last: the time begins anew
+	EXPECT(!stuckAt(1000 + 2 * reason8::STUCK_FRAMES - 1, refused));
+	EXPECT(stuckAt(1000 + 2 * reason8::STUCK_FRAMES, refused));
+}
+
 }  // namespace
 
 int main()
@@ -1099,6 +1231,12 @@ int main()
 	AnOrderGivenAgainIsNotIdle();
 	ACommanderGivenItsOrderAgainIsBusy();
 	AnOrderThatEndedAtOnceUsesNoAttention();
+	StandingAtASiteIsNoWorkUntilItsStructureStands();
+	ABuilderWorksOnAnyUnfinishedOrDamagedStructureOverItsSite();
+	ABuilderDoesNotWorkOnAStructureOutOfItsRangeThoughItsSiteIsInRange();
+	OnlyTheOrderABuilderIsOnTellsWhetherItWorks();
+	RepairingAResurrectedUnitIsNotTheNextOrder();
+	ABuilderAtASiteItCannotStartIsStuck();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

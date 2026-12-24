@@ -813,7 +813,8 @@ Batches
   The batch's orders are sent in one frame, the later ones queued with shift
   (a factory queues without it), so the governor counts one action per kind of
   order, as for a drag. The batch ends when the builder is idle after the last
-  order, and it is stuck only when it is far from every place of the batch.
+  order. It is stuck when the order the builder is on is stuck, even when the
+  builder stands near the place of a later one.
 
   All orders of a batch that were sent enter the order history when the first
   is carried out. An order left out because its target went does not, nor does
@@ -827,8 +828,11 @@ Following it
   - the builder is idle again: built, or the target repaired, reclaimed,
     resurrected or gone;
   - a guard has lasted a minute, or its factory is no longer the bottleneck;
-  - the builder has neither moved 32 nor been within reach of its place or
-    target for 20 s. It is stuck, and the bot stops it.
+  - for 20 s, the builder has neither moved 32 nor worked on the order it is
+    on. It is stuck, and the bot stops it. Within reach of a job's target it
+    counts as working. At a site it does so only while it clears a feature off
+    it, or while a structure of the ordered type there is unfinished or
+    damaged and within its build range.
 
   A build that started nothing (a site or spot the engine refused, or an order
   it dropped) is placed again without that place, up to three times.

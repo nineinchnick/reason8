@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -101,6 +102,124 @@ inline std::optional<std::size_t> FirstOrderQueued(const OwnOrder& first, const 
 		}
 	}
 	return std::nullopt;
+}
+
+/* The order of a batch at `position`, 0 for the first. */
+inline const OwnOrder& OrderAt(const OwnOrder& first, const std::vector<OwnOrder>& batch, std::size_t position)
+{
+	return position == 0 ? first : batch[position - 1];
+}
+
+/* The order of a batch that its builder is on. */
+struct OrderUnderWay {
+	std::optional<std::size_t> position;  // none when the queue shows none of them
+	int resurrected = -1;  // the unit a resurrection made, while the builder repairs it
+};
+
+/* The first order still in the queue, or the resurrection before it. The
+ * engine puts a repair of the new unit in the place of a finished
+ * resurrection's command: no order has that command, and the next order of the
+ * batch, perhaps far away, would pass for the one the builder is on. */
+inline OrderUnderWay CurrentOrderOf(const OwnOrder& first, const std::vector<OwnOrder>& batch,
+	const std::vector<QueuedCommand>& queued, int unitLimit)
+{
+	const std::optional<std::size_t> firstQueued = FirstOrderQueued(first, batch, queued, unitLimit);
+	const OrderUnderWay asQueued{.position = firstQueued};
+	if (queued.empty() || queued.front().id != EngineCommandId(Command::REPAIR, 0) || queued.front().parameterCount != 1
+		|| (firstQueued.has_value() && IsQueuedAs(OrderAt(first, batch, *firstQueued), queued.front(), unitLimit))) {
+		return asQueued;
+	}
+	for (std::size_t before = firstQueued.value_or(batch.size() + 1); before > 0; --before) {
+		if (OrderAt(first, batch, before - 1).command == Command::RESURRECT) {
+			return {.position = before - 1, .resurrected = static_cast<int>(queued.front().parameters[0])};
+		}
+	}
+	return asQueued;
+}
+
+/* The ground a structure stands on, in map units. */
+struct Footprint {
+	float x = 0.f;
+	float z = 0.f;
+	float halfX = 0.f;
+	float halfZ = 0.f;
+};
+
+/* The footprint of a structure of `xSquares` by `zSquares` engine squares (8 map
+ * units each) that faces `facing`: east and west turn it on its side. */
+inline Footprint FootprintAt(float x, float z, int xSquares, int zSquares, int facing)
+{
+	const bool sideways = facing % 2 == 1;
+	return {.x = x, .z = z, .halfX = 4.f * static_cast<float>(sideways ? zSquares : xSquares),
+		.halfZ = 4.f * static_cast<float>(sideways ? xSquares : zSquares)};
+}
+
+/* Where a builder stands, and how far from there the middle of a structure can
+ * be for it to work on it. */
+struct BuildReach {
+	float x = 0.f;
+	float z = 0.f;
+	float range = 0.f;
+
+	bool Covers(float structureX, float structureZ) const
+	{
+		return std::hypot(structureX - x, structureZ - z) <= range;
+	}
+};
+
+/* Whether a builder whose build command for the site `ordered` is still queued
+ * can be at work on a structure of that type on `standing`. The engine lets it
+ * join any unfinished one whose footprint overlaps the site's, a teammate's too
+ * (CBuilder::StartBuild). It keeps the command until the structure is at full
+ * health, so a finished one that was damaged is repaired first
+ * (CBuilder::UpdateBuild). A builder that was not at work on a finished one
+ * there loses its command at once, and cannot be mistaken for one that is.
+ *
+ * That its site is in range is not enough. The engine lets a builder join a
+ * structure that lies just out of its range, and then does nothing, neither
+ * building nor dropping the command (CBuilder::UpdateBuild). */
+inline bool IsWorkedOnFrom(const BuildReach& builder, const Footprint& ordered, const Footprint& standing,
+	bool isUnfinished, bool isDamaged)
+{
+	return (isUnfinished || isDamaged) && builder.Covers(standing.x, standing.z)
+		&& std::abs(ordered.x - standing.x) < ordered.halfX + standing.halfX
+		&& std::abs(ordered.z - standing.z) < ordered.halfZ + standing.halfZ;
+}
+
+/* What is seen of a builder and the place or target of an order of its batch. */
+struct WorkSeen {
+	bool inReach = false;       // near enough, with a margin, to be working on a target
+	bool inBuildRange = false;  // where the engine lets it build at the site
+	bool needsWork = false;     // a structure there that it reaches is unfinished or damaged (IsWorkedOnFrom)
+	bool clearsSite = false;    // it reclaims a feature that stands on the site
+};
+
+/* Whether a builder works on `order`. Standing near is enough for a job: its
+ * target is there, and reclaiming one shows nothing until it is over. For a
+ * structure it is not: the engine can refuse to start it without dropping the
+ * command. A frame in range counts although it does not grow: the builder
+ * waits for metal or energy. */
+inline bool WorksOn(const OwnOrder& order, const WorkSeen& seen)
+{
+	if (!order.IsStructure()) {
+		return seen.inReach;
+	}
+	return seen.clearsSite || (seen.needsWork && seen.inBuildRange);
+}
+
+/* Whether a builder works on the order it is on, `current` by CurrentOrderOf.
+ * One it only happens to stand near while an earlier one is stuck does not
+ * count. When its queue shows none of them, as when the game's Lua has moved
+ * a site, any may be the one. */
+template <typename See>
+bool WorksOnCurrentOrder(const OwnOrder& first, const std::vector<OwnOrder>& batch, const OrderUnderWay& current,
+	See&& see)
+{
+	const auto works = [&](const OwnOrder& order) { return WorksOn(order, see(order)); };
+	if (current.position.has_value()) {
+		return works(OrderAt(first, batch, *current.position));
+	}
+	return works(first) || std::ranges::any_of(batch, works);
 }
 
 /* Whether a commander on `order` may look for a D-gun target. A shot replaces
