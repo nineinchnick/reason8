@@ -101,6 +101,13 @@ grows as the disk fills, up to 600,000 MB.
   with a record that the file is still attached. Only `wsl --shutdown` clears
   it, and that stops every job on Fractal.
 
+- **Write live games to `/`, never to this disk.** Give `eval` commands and
+  headless runs on Fractal an `--out` under the data directory, for example
+  `data/scratch/NAME`. An engine writes its log, state and events from the
+  game loop. While a sample build filled this disk, all three engines that
+  wrote to it stood still for 15% to 17% of the time. A finished game may be
+  moved here.
+
 - Use nothing else on D: for the project. A path under `/mnt/d` is as slow as
   the table shows.
 
