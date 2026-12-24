@@ -79,6 +79,8 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
         "45",
         "--maps",
         "Glitters",
+        "--threads",
+        "4",
         "--ai-option",
         "general_retreat_cut=0.65",
         "--ai-option",
@@ -108,6 +110,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
     for i, job in enumerate(jobs):
         assert job.command == shlex.split(plan["jobs"][i])[-1]
         assert job.hosts == ["orb"] and job.priority == "urgent" and not job.gpu
+        assert job.threads == 5
         assert job.collect[0]["target"] == job.collect[0]["source"] == f"my test/raw/{i:02}"
     worker = shlex.split(jobs[0].command)[1:]
     content["engine_sha256"] = "2" * 64
@@ -120,6 +123,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
         assert benchmark.start_key(spec) == plan["starts"][0]["key"]
         assert kwargs["options"] == plan["options"]
         assert kwargs["full_game"] and kwargs["minutes"] == 45
+        assert kwargs["threads"] == 4
         assert kwargs["expected_content"] == content
         (kwargs["out_dir"] / "played").touch()
         return {"ok": True}

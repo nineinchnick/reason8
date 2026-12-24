@@ -314,6 +314,7 @@ def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(
         jobs=1,  # single worker makes interleaving order deterministic
         timeout=10,
         free_memory=8,
+        threads=1,
         ai_a="Reason8",
         ai_option_a=["army_control=barb"],
         out_a=out_a,
@@ -861,6 +862,24 @@ def suite_args(root, *, compare=False, nested=False):
     )
 
 
+@pytest.mark.parametrize("compare", [False, True])
+def test_threads_reach_every_engine(tmp_path, launches, compare):
+    args = suite_args(tmp_path, compare=compare)
+    args.threads = 4
+    assert (evaluation_games.run_compare if compare else evaluation_games.run)(args) == 0
+    settings = [request.settings["WorkerThreadCount"] for request in launches]
+    assert settings == [4] * (4 if compare else 2)
+
+
+def test_threads_default_to_one_and_refuse_the_engine_default(capsys):
+    parser = argparse.ArgumentParser()
+    evaluation_games.add_threads_argument(parser)
+    assert parser.parse_args([]).threads == 1
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--threads", "0"])
+    assert "at least 1 thread" in capsys.readouterr().err
+
+
 def test_play_game_records_real_files_and_canonical_script(
     tmp_path, installed_engine, launches, monkeypatch
 ):
@@ -915,6 +934,7 @@ def test_play_game_records_real_files_and_canonical_script(
         {"deathmode": "builders"},
         {"full_game": True},
         {"timeout": 1},
+        {"threads": 2},
     ],
 )
 def test_run_rejects_changed_request_without_touching_results(tmp_path, launches, change):

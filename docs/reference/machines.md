@@ -50,6 +50,38 @@ Notes on common traps:
   explicitly. A GPU training can run safely alongside a headless CPU batch on
   the same host as long as combined RAM stays below ~80% of available memory.
 
+## Threads per engine
+
+**When all games of a comparison play on Ryzen, use `--threads 4` for full
+games with at most 3 engines. Otherwise keep the default of 1.** More threads
+change when the bot's orders arrive, so games are only comparable at the same
+number, and `eval scoreboard` refuses runs that differ in it.
+
+Each row is one batch of full games of the same starts, played together. The
+batches of a host ran one after the other with the same number of engines. The
+last column divides the time by what the games' unit counts predict, because
+games of one seed do not repeat.
+
+| host, engines | threads | median game | whole batch | cores per engine | change for equal work (95%) |
+| ------------- | ------- | ----------- | ----------- | ---------------- | --------------------------- |
+| Ryzen, 3      | 1       | 859 s       | 1,128 s     | 1.2              |                             |
+| Ryzen, 3      | 2       | 673 s       | 861 s       | 1.7              | -13% (-18% to -7%)          |
+| Ryzen, 3      | 4       | 602 s       | 718 s       | 2.1              | -16% (-23% to -9%)          |
+| MacBook VM, 6 | 1       | 1,298 s     | 1,728 s     | 1.1              |                             |
+| MacBook VM, 6 | 2       | 1,189 s     | 1,279 s     | 1.4              | -13% (-20% to -6%)          |
+
+- **Ryzen's raw times overstate the gain.** More of its games with 2 and 4
+  threads happened to end early or stay small. Expect the last column.
+- **Ryzen passed** the line set beforehand: median game and whole batch both
+  at least 10% shorter. Four threads are not shown to beat two.
+- **The MacBook VM missed it** on the median game (-8%). For equal work it
+  gained about as much as Ryzen, so a larger test may still change this.
+- **Nothing broke.** All 21 full games passed `bot check --state`, without a
+  crash, a desync or a decision over 50 ms.
+- **Not measured:** Fractal, more than 3 engines on Ryzen, and whether threads
+  change how well the bot plays. Short games are
+  [slower with more threads](../research/state-extraction.md).
+
 ## Splitting work across the two hosts
 
 1. **Train two seeds in parallel across the two GPUs.** When a candidate model

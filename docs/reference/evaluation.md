@@ -366,6 +366,10 @@ options change.
 
 - `--ai-option KEY=VALUE` gives the evaluated AI an option of its
   `AIOptions.lua` in both games of a seed.
+- `--threads N` lets each engine simulate with N threads instead of 1. A
+  folder resumes only with the number it was played with, and
+  `eval scoreboard` refuses runs that differ in it. When it saves time:
+  [threads per engine](machines.md#threads-per-engine).
 - To measure decisions with the limits off, set `reaction_delays=off`,
   `command_budget=off` and `batch_cap=1`.
 - The games turn on `log_inputs`, so that `bot check --state` can compare the
@@ -397,11 +401,11 @@ recommended start positions.
 
 The dry run reads the local files and prints the plan with the exact queue
 commands. Remove `--dry-run` to submit the current commit. The queue runs one
-game per job with two threads and 8 GB. The worker checks its files against
-the plan before play, and the dispatcher collects each result under the same
-relative path in the data directory. Choose a fresh `--out` there. A game that
-failed moves to `failed/` beside `raw/`, and the job's next attempt plays it
-again.
+game per job with 8 GB and one thread more than `--threads`. The worker checks
+its files against the plan before play, and the dispatcher collects each
+result under the same relative path in the data directory. Choose a fresh
+`--out` there. A game that failed moves to `failed/` beside `raw/`, and the
+job's next attempt plays it again.
 
 For local games, omit `--host` and both `--host-*-dir` flags. They run one at
 a time. After a stop or a failed game, repeat the command: it goes on with the
