@@ -16,6 +16,10 @@
 
 namespace Reason8 {
 
+// BARb gives a unit nothing within this many frames of the end of its last task, a wait
+// included (CIdleTask::Update), so a wait ends this much before the unit can get an order.
+const int BARB_IDLE_FRAMES = 20;
+
 class SReaction {  // one kind of unit in one phase of the game
 	string kind;
 	int untilFrame;
@@ -24,7 +28,8 @@ class SReaction {  // one kind of unit in one phase of the game
 
 array<SReaction@> reactionRows;
 bool areReactionsRead = false;
-array<int> busyUnits;  // units whose task finished: their next idle draws a delay
+array<int> dueUnits;  // units whose batch is used up, and since when: their next idle draws a delay
+array<int> idleSince;
 array<int> givenUnits;  // the real task each unit was last given, and the unit's kind
 array<IUnitTask@> givenTasks;
 array<string> givenKinds;
@@ -32,7 +37,7 @@ array<int> batchUnits;  // units in a batch, and how many tasks the batch has le
 array<int> batchLeft;
 array<string> batchKinds;  // mean units started per look, by kind (BATCHES)
 array<float> batchMeans;
-array<int> waitingUnits;  // units waiting out a delay, and when it ends
+array<int> waitingUnits;  // units waiting out a delay, and when a player would notice them
 array<int> releaseFrames;
 array<IUnitTask@> waitingTasks;
 
@@ -96,8 +101,10 @@ string ReactionKind(CCircuitUnit@ unit, bool isFactory)
 }
 
 /*
- * Called first for every idle factory or builder. After a real task, the unit waits a
- * drawn delay before its next one: returns the frames to wait, or 0 to go on.
+ * Called first for every idle factory or builder. After a real task, the unit gets no
+ * order until a drawn delay after it went idle: returns the frames its wait task has to
+ * last, or 0 to go on. BARb asks at least BARB_IDLE_FRAMES after the unit went idle and
+ * again as long after the wait ended. Both are part of the delay, not added to it.
  */
 int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 {
@@ -107,22 +114,29 @@ int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 	const int waiting = waitingUnits.find(unit.id);
 	if (waiting >= 0) {
 		if (ai.frame < releaseFrames[waiting])
-			return releaseFrames[waiting] - ai.frame;
+			return WaitTaskFrames(releaseFrames[waiting]);
 		RemoveWaiting(waiting);
 		return 0;
 	}
-	const int busy = busyUnits.find(unit.id);
-	if (busy < 0)
+	const int due = dueUnits.find(unit.id);
+	if (due < 0)
 		return 0;
-	busyUnits.removeAt(busy);
-	const int frames = DrawReaction(ReactionKind(unit, isFactory));
-	if (frames <= 0)
+	const int releaseFrame = idleSince[due] + DrawReaction(ReactionKind(unit, isFactory));
+	RemoveDue(due);
+	if (releaseFrame <= ai.frame)
 		return 0;
 	waitingUnits.insertLast(unit.id);
-	releaseFrames.insertLast(ai.frame + frames);
+	releaseFrames.insertLast(releaseFrame);
 	waitingTasks.insertLast(null);
-	LogWaitEvent(unit.id, frames);
-	return frames;
+	LogWaitEvent(unit.id, releaseFrame - ai.frame);
+	return WaitTaskFrames(releaseFrame);
+}
+
+// At least 1: a BARb wait of 0 frames never ends.
+int WaitTaskFrames(int releaseFrame)
+{
+	const int frames = releaseFrame - ai.frame - BARB_IDLE_FRAMES;
+	return frames > 1 ? frames : 1;
 }
 
 // Records the wait task holding `unitId` so aborting it (e.g. to retreat) clears the wait.
@@ -139,9 +153,9 @@ void CancelReactionWait(int unitId)
 	const int waiting = waitingUnits.find(unitId);
 	if (waiting >= 0)
 		RemoveWaiting(waiting);
-	const int busy = busyUnits.find(unitId);
-	if (busy >= 0)
-		busyUnits.removeAt(busy);
+	const int due = dueUnits.find(unitId);
+	if (due >= 0)
+		RemoveDue(due);
 }
 
 // Called when a unit is lost: the engine gives its id to a later unit, which must not
@@ -162,6 +176,12 @@ void RemoveWaiting(int index)
 	waitingUnits.removeAt(index);
 	releaseFrames.removeAt(index);
 	waitingTasks.removeAt(index);
+}
+
+void RemoveDue(int index)
+{
+	dueUnits.removeAt(index);
+	idleSince.removeAt(index);
 }
 
 void RemoveGiven(int index)
@@ -246,8 +266,11 @@ void TaskEnded(IUnitTask@ task, bool done)
 		if (batchLeft[batch] > 0)
 			return;
 		RemoveBatch(batch);
-		if (busyUnits.find(unitId) < 0)
-			busyUnits.insertLast(unitId);
+		const int due = dueUnits.find(unitId);
+		if (due >= 0)
+			RemoveDue(due);
+		dueUnits.insertLast(unitId);
+		idleSince.insertLast(ai.frame);
 		return;
 	}
 }
