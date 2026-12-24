@@ -128,9 +128,12 @@ constexpr float SITE_SHIFT = 256.f;
 /* A builder that can move looks for the target of a job this far around it:
  * about 40 s of a construction bot's travel, within BARb's 20 to 60 s. */
 constexpr float JOB_RADIUS = 1500.f;
-/* A builder is at its work when it is within its build distance plus the
+/* A builder is at a job when it is within its build distance plus the
  * target's radius plus this slack for elevation, turning, and pathing. */
 constexpr float REACH_MARGIN = 64.f;
+/* How far the middle of a builder's model, which the engine tells, can be from
+ * the base it measures the build range from: one of its squares. */
+constexpr float BUILD_RANGE_SLACK = 8.f;
 /* How many of a unit's commands are read to see whether its order's command
  * is with it: the engine may put a command of its own before it (a feature
  * to reclaim on the site, a move out of another builder's way). */
@@ -3114,31 +3117,99 @@ private:
 		return 0.f;
 	}
 
-	/* Whether (x, z) is within working reach of the order or of an order of its
-	 * batch. Recoil's builder range is `buildDistance + buildeeRadius` (the
-	 * structure, unit or feature's model radius), plus REACH_MARGIN for 2D/3D
-	 * elevation and turning slack. */
+	/* Whether the builder of `given`, at (x, z), works on the order of its batch
+	 * it is on. Recoil's builder range is `buildDistance + buildeeRadius` (the
+	 * structure, unit or feature's model radius); near a job's target it is
+	 * widened by REACH_MARGIN for 2D/3D elevation and turning slack. */
 	bool AtWork(const Given& given, int frame, float x, float z, float buildDistance) const
 	{
-		const auto isNear = [&](const OwnOrder& order) {
+		const std::vector<QueuedCommand> queued = ReadQueue(given.order.unitId);
+		const OrderUnderWay current = CurrentOrderOf(given.order, given.batch, queued, Engine()->Unit_getMax(Id()));
+		const auto see = [&](const OwnOrder& order) {
+			WorkSeen seen;
+			if (order.IsStructure()) {
+				const BuildReach builder{
+					.x = x, .z = z, .range = WorkReach(buildDistance, order.targetRadius, BUILD_RANGE_SLACK)};
+				seen.inBuildRange = builder.Covers(order.siteX, order.siteZ);
+				seen.needsWork = seen.inBuildRange && StructureNeedsWorkAt(order, builder, frame);
+				seen.clearsSite = ClearsSite(queued, x, z, buildDistance);
+				return seen;
+			}
 			float targetX = order.x;
 			float targetZ = order.z;
 			float targetRadius = order.targetRadius;
-			if (order.command == Command::BUILD) {
-				if (order.startedUnit >= 0) {
-					const SSkirmishAICallback* engine = Engine();
-					if (engine != nullptr && engine->Unit_getDef(Id(), order.startedUnit) > 0
-						&& engine->Unit_isBeingBuilt(Id(), order.startedUnit)) {
-						LiveUnitTarget(order.startedUnit, frame, targetX, targetZ, targetRadius);
-					}
+			if (order.command == Command::RESURRECT && current.resurrected >= 0) {
+				if (!LiveUnitTarget(current.resurrected, frame, targetX, targetZ, targetRadius)) {
+					return seen;  // it died: nothing left to repair
 				}
 			} else if (order.command == Command::HELP_BUILD || order.command == Command::REPAIR
 				|| order.command == Command::GUARD || order.command == Command::RECLAIM_UNIT) {
 				LiveUnitTarget(order.targetId, frame, targetX, targetZ, targetRadius);
 			}
-			return WithinWorkReach(x, z, targetX, targetZ, buildDistance, targetRadius, REACH_MARGIN);
+			seen.inReach = WithinWorkReach(x, z, targetX, targetZ, buildDistance, targetRadius, REACH_MARGIN);
+			return seen;
 		};
-		return isNear(given.order) || std::ranges::any_of(given.batch, isNear);
+		return WorksOnCurrentOrder(given.order, given.batch, current, see);
+	}
+
+	/* Whether a structure that `builder`, on `order`, can be at work on stands at
+	 * its site (IsWorkedOnFrom). Another builder of its side may have started it,
+	 * of which the order knows nothing. */
+	bool StructureNeedsWorkAt(const OwnOrder& order, const BuildReach& builder, int frame) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int defId = -order.commandId;
+		const int allyTeam = engine->Game_getMyAllyTeam(Id());
+		const int xSquares = engine->UnitDef_getXSize(Id(), defId);
+		const int zSquares = engine->UnitDef_getZSize(Id(), defId);
+		const Footprint ordered = FootprintAt(order.siteX, order.siteZ, xSquares, zSquares, order.facing);
+		const auto needsWork = [&](int unitId) {
+			const float health = engine->Unit_getHealth(Id(), unitId);
+			if (engine->Unit_getDef(Id(), unitId) != defId || engine->Unit_getAllyTeam(Id(), unitId) != allyTeam
+				|| !IsAliveFriendly(unitId, frame, health, dyingUnits)) {
+				return false;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), unitId, position);
+			const Footprint standing = FootprintAt(
+				position[0], position[2], xSquares, zSquares, engine->Unit_getBuildingFacing(Id(), unitId));
+			return IsWorkedOnFrom(builder, ordered, standing, engine->Unit_isBeingBuilt(Id(), unitId),
+				health < engine->Unit_getMaxHealth(Id(), unitId));
+		};
+		if (order.startedUnit >= 0 && needsWork(order.startedUnit)) {
+			return true;
+		}
+		// the middles of 2 footprints that overlap are at most this far apart
+		const float apart = 2.f * std::hypot(ordered.halfX, ordered.halfZ);
+		constexpr bool SPHERICAL = false;  // whatever the height it floats or stands at
+		float site[3] = {order.siteX, 0.f, order.siteZ};
+		const std::span<int> ids = UnitIdsBuffer();
+		const int friendly = engine->getFriendlyUnitsIn(
+			Id(), site, apart, SPHERICAL, ids.data(), static_cast<int>(ids.size()));
+		if (std::ranges::any_of(ids.first(friendly), needsWork)) {
+			return true;
+		}
+		// a frame just started is neutral, and not in the friendly list (FriendlyFrames.h)
+		const int neutral = engine->getNeutralUnitsIn(
+			Id(), site, apart, SPHERICAL, ids.data(), static_cast<int>(ids.size()));
+		return std::ranges::any_of(ids.first(neutral), needsWork);
+	}
+
+	/* Whether a builder on a structure's order reclaims a feature first: the
+	 * engine puts that command in front of the build when one is in the way. */
+	bool ClearsSite(const std::vector<QueuedCommand>& queued, float x, float z, float buildDistance) const
+	{
+		if (queued.empty() || queued.front().id != CMD_RECLAIM_ID || queued.front().parameterCount != 1) {
+			return false;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		const int featureId = static_cast<int>(queued.front().parameters[0]) - engine->Unit_getMax(Id());
+		if (featureId < 0 || engine->Feature_getDef(Id(), featureId) < 0) {
+			return false;
+		}
+		float position[3];
+		engine->Feature_getPosition(Id(), featureId, position);
+		return WithinWorkReach(x, z, position[0], position[2], buildDistance, FeatureRadius(featureId), REACH_MARGIN);
 	}
 
 	/* The order of `unit` ended: logged, its place or target free again, the end
@@ -3515,6 +3586,7 @@ private:
 				}
 			}
 			if (given.queue.Pending(frame, GovernorHolds(Id(), unitId))) {
+				order.progressFrame = frame;  // it stands still for want of its commands, not stuck
 				continue;
 			}
 			if (IsLost(order, frame) && !circuit->GetCallback()->Unit_HasCommands(unitId)) {
