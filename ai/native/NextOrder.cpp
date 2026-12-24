@@ -41,6 +41,7 @@
 #include "terrain/TerrainManager.h"
 #include "unit/CircuitDef.h"
 #include "unit/CircuitUnit.h"
+#include "unit/action/DGunAction.h"
 #include "util/Utils.h"
 #include "util/math/Geometry.h"
 
@@ -462,6 +463,10 @@ public:
 		const auto found = orders.find(unitId);
 		if (found != orders.end()) {
 			Given& given = found->second;
+			if (topic == COMMAND_UNIT_D_GUN || topic == COMMAND_UNIT_D_GUN_POS) {
+				given.dGunShot.Finished(Engine()->Game_getCurrentFrame(Id()));
+				return;
+			}
 			reason8::CommandFinished(given.order, given.batch, CommandIdOfTopic(topic));
 			if (given.queue.remaining == 0 || given.queue.interrupted) {
 				return;
@@ -1109,6 +1114,7 @@ public:
 	{
 		const auto found = orders.find(unit->GetId());
 		if (found != orders.end() && found->second.task == task && found->second.order.arrived
+			&& !found->second.dGunShot.ClearedQueue()
 			&& !found->second.queue.Pending(circuit->GetLastFrame(), GovernorHolds(Id(), unit->GetId()))) {
 			OrderOver(unit, task);
 		}
@@ -1139,6 +1145,7 @@ public:
 			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
 			found->second.queue = {};
 			queuedAnswers.Drop(unit->GetId());  // and does not enter the history unless it already has
+			WithdrawShot(found->second);  // following it would take the new command for the shot
 			if (order.attempts < PLACE_ATTEMPTS) {
 				const Placed placed = PlaceAgain(unit, order);
 				if (placed == Placed::AGAIN) {
@@ -1495,6 +1502,9 @@ private:
 		int notNeeded = 0;  // a guard's checks in a row that found its factory no bottleneck
 		ConstructionQueue queue;
 		BuildRecovery recovery;
+		DGunShot dGunShot;
+		DGunReach dGunReach = DGunReach::SIGHT;
+		std::unique_ptr<circuit::CDGunAction> dGun;  // looks within dGunReach, made when first needed
 	};
 
 	Construction Progress(const Given& given)
@@ -1529,7 +1539,8 @@ private:
 
 	/* The task of one of our orders: BARb's player-controlled type, so that BARb's
 	 * managers leave the unit alone (no reevaluation, no actions of BARb's, its
-	 * idle and damage events to us). */
+	 * idle and damage events to us). A commander's D-gun is an action as well:
+	 * Watch runs it (LookForDGunTarget). */
 	class OwnOrderTask final : public IUnitTask {
 	public:
 		OwnOrderTask(circuit::ITaskModule* manager, NextOrders* orders)
@@ -3141,6 +3152,7 @@ private:
 		if (found == orders.end()) {
 			return;
 		}
+		WithdrawShot(found->second);
 		const OwnOrder order = found->second.order;
 		IUnitTask* task = found->second.task;
 		endedTask = task;
@@ -3177,12 +3189,162 @@ private:
 		released.push_back(task);  // not from within its own event
 	}
 
+	/* Lets a commander on an order of ours fire at an enemy in reach. BARb's
+	 * action chooses the target and gives the command, through the governor.
+	 * It looks at its first update and every fourth after it: every 4 s here,
+	 * BARb's own pace with 30 units or more. */
+	void LookForDGunTarget(CCircuitUnit* unit, Given& given)
+	{
+		CCircuitDef* def = unit->GetCircuitDef();
+		if (!FiresDGun(def->IsRoleComm(), unit->HasDGun()) || given.dGunReach == DGunReach::NONE
+			|| given.dGunShot.Active()) {
+			return;
+		}
+		const int unitId = unit->GetId();
+		const std::vector<QueuedCommand> queued = ReadQueue(unitId);
+		const auto firstQueued = FirstOrderQueued(given.order, given.batch, queued, Engine()->Unit_getMax(Id()));
+		if (!MayDGun(given.order, firstQueued, HasDGunQueued(queued), GovernorHolds(Id(), unitId))) {
+			return;
+		}
+		if (given.dGun == nullptr) {
+			// the range of BARb's builder tasks: it walks up to an enemy it sees
+			const float range = given.dGunReach == DGunReach::SIGHT
+				? std::max(unit->GetDGunRange(), def->GetLosRadius()) : unit->GetDGunRange();
+			given.dGun = std::make_unique<circuit::CDGunAction>(unit, range);
+		}
+		given.dGun->SetBlocking(false);  // an update that does not look keeps the last answer
+		given.dGun->Update(circuit);
+		if (given.dGun->IsBlocking()) {
+			given.queue.playerMove = false;
+			given.dGunShot.Fired(circuit->GetLastFrame(), firstQueued.value_or(0));
+		}
+	}
+
+	void FollowDGunShot(CCircuitUnit* unit, Given& given, int frame)
+	{
+		const int unitId = given.order.unitId;
+		const std::vector<QueuedCommand> queued = ReadQueue(unitId);
+		const DGunShot::Seen seen{
+			.frame = frame,
+			.held = GovernorHolds(Id(), unitId),
+			.queued = HasDGunQueued(queued),
+			.reloading = !unit->IsDGunReady(frame, std::numeric_limits<float>::max()),
+			.firstQueued = FirstOrderQueued(given.order, given.batch, queued, Engine()->Unit_getMax(Id())),
+		};
+		switch (given.dGunShot.Follow(seen)) {
+			case DGunShot::Step::NOTHING:
+				return;
+			case DGunShot::Step::WITHDRAW:
+				WithdrawShot(given);
+				return;
+			case DGunShot::Step::GIVE_AGAIN: {
+				const DGunReach reach = ReachAfterShot(given.dGunReach, given.dGunShot.WentOff());
+				if (reach != given.dGunReach) {
+					given.dGunReach = reach;
+					given.dGun.reset();
+				}
+				GiveAgain(unit, given, frame);
+				return;
+			}
+		}
+	}
+
+	/* A shot still on its way when its order ends or is placed again must not
+	 * clear the queue of what is given next. One the governor has let go
+	 * arrives before anything given now, which replaces it. */
+	void WithdrawShot(Given& given)
+	{
+		if (given.dGunShot.OnItsWay()) {
+			GovernorWithdrawOrders(Id(), given.order.unitId);
+		}
+		given.dGunShot = {};
+	}
+
+	/* Gives again what a D-gun shot cleared from the queue. The first command
+	 * goes without shift: a commander left idle near an enemy attacks it by
+	 * itself, and a queued order would wait for that. */
+	void GiveAgain(CCircuitUnit* unit, Given& given, int frame)
+	{
+		if (given.order.command == Command::WAIT || given.queue.interrupted) {
+			return;
+		}
+		if (given.queue.playerMove) {
+			if (PriorityOrder(given.order, given.batch) >= 0) {
+				Interrupted(given, given.queue.ReplacedByMove(), frame);
+			}
+			return;
+		}
+		given.queue = {};
+		given.recovery = {};
+		const springai::AIFloat3& position = unit->GetPos(frame);
+		LeaveOutShot(given.order, given.dGunShot, frame, position.x, position.z);
+		CommandsGiven(given.order, given.order.commandId);
+		bool anySent = false;
+		for (std::size_t at = given.dGunShot.FirstLeft(); at <= given.batch.size(); ++at) {
+			OwnOrder& order = at == 0 ? given.order : given.batch[at - 1];
+			if (IsLeftToDo(order)) {
+				anySent |= Send(unit, order, anySent ? SHIFT_OPTION : 0, false);
+			}
+		}
+		given.order.arrived = !anySent;  // with nothing left, Watch ends the order
+		if (anySent) {
+			// the shot's end was an idle event; no decision follows it to say the commander works again
+			Busy(given.order.unitId, frame);
+			UnitOf(Event(events::Kind::given_again, frame), given.order.unitId);
+		}
+	}
+
+	/* The engine builds on at a structure under construction when it is ordered
+	 * again at its place. One destroyed since is not started a second time. */
+	bool IsLeftToDo(const OwnOrder& order)
+	{
+		if (order.finished) {
+			return false;
+		}
+		if (!order.IsBuild()) {
+			return IsJobLeft(order.command, ReadJobTarget(order));
+		}
+		if (order.startedUnit >= 0) {
+			return Engine()->Unit_getDef(Id(), order.startedUnit) >= 0
+				&& Engine()->Unit_isBeingBuilt(Id(), order.startedUnit);
+		}
+		return EndForAnAlly(order) != End::DONE;
+	}
+
+	JobTarget ReadJobTarget(const OwnOrder& order) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int id = order.targetId;
+		JobTarget target;
+		if (id < 0) {
+			return target;
+		}
+		if (order.command == Command::RECLAIM || order.command == Command::RESURRECT) {
+			target.exists = engine->Feature_getDef(Id(), id) >= 0;  // -1 for one out of sight too
+			target.resurrectable = target.exists && circuit->GetCallback()->Feature_IsResurrectable(id);
+			return target;
+		}
+		const float health = engine->Unit_getHealth(Id(), id);
+		target.exists = circuit->GetFriendlyUnit(id) != nullptr
+			&& IsAliveFriendly(id, circuit->GetLastFrame(), health, dyingUnits);
+		target.ofTeam = engine->Unit_getTeam(Id(), id) == circuit->GetTeamId();
+		target.beingBuilt = engine->Unit_isBeingBuilt(Id(), id);
+		target.damaged = health < engine->Unit_getMaxHealth(Id(), id);
+		return target;
+	}
+
 	/* Continue following construction after arrival. A MOVE can replace the
 	 * rest of a Shift batch long after its first structure finished. */
 	void FollowCommands(int frame)
 	{
 		for (auto& [unitId, given] : orders) {
-			if (given.order.command == Command::WAIT || given.queue.interrupted) {
+			if (given.dGunShot.Active()) {
+				CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+				if (unit != nullptr && unit->GetTask() == given.task) {
+					FollowDGunShot(unit, given, frame);
+				}
+			}
+			if (given.order.command == Command::WAIT || given.queue.interrupted || given.dGunShot.ClearedQueue()) {
 				continue;
 			}
 			const bool builds = PriorityOrder(given.order, given.batch) >= 0;
@@ -3250,6 +3412,21 @@ private:
 		FreeClaims(unitId);  // leave the move alone until idle, never replay the batch
 	}
 
+	std::vector<QueuedCommand> ReadQueue(int unitId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int size = engine->Unit_getCurrentCommands(Id(), unitId);
+		std::vector<QueuedCommand> queued;
+		for (int index = 0; index < size; ++index) {
+			QueuedCommand command;
+			command.id = engine->Unit_CurrentCommand_getId(Id(), unitId, index);
+			command.parameterCount = engine->Unit_CurrentCommand_getParams(Id(), unitId, index,
+				command.parameters.data(), static_cast<int>(command.parameters.size()));
+			queued.push_back(command);
+		}
+		return queued;
+	}
+
 	/* The ids of the first commands `unitId` has. */
 	std::vector<int> QueuedCommands(int unitId) const
 	{
@@ -3281,10 +3458,10 @@ private:
 		}
 	}
 
-	/* Once a second: guards and waits that have lasted, builders stuck, and
-	 * orders whose builder has nothing to do although no idle event said so
-	 * (the engine dropped the command, or the game denied it and it never
-	 * showed: IsLost). */
+	/* Once a second: a commander's D-gun, guards and waits that have lasted,
+	 * builders stuck, and orders whose builder has nothing to do although no
+	 * idle event said so (the engine dropped the command, or the game denied it
+	 * and it never showed: IsLost). */
 	void Watch(int frame)
 	{
 		for (IUnitTask* task : released) {
@@ -3304,6 +3481,9 @@ private:
 			}
 			if (ShouldRetreat(unit)) {
 				retreating.emplace_back(unit, given.task);
+				continue;
+			}
+			if (given.dGunShot.Suspends(given.order)) {
 				continue;
 			}
 			OwnOrder& order = given.order;
@@ -3359,12 +3539,22 @@ private:
 		}
 		for (auto& [unit, end] : ending) {
 			const auto ended = orders.find(unit->GetId());
-			const bool waits = ended != orders.end() && ended->second.order.command == Command::WAIT;
-			const int finished = end == End::STUCK && ended != orders.end() ? Progress(ended->second).finished : 0;
+			if (ended == orders.end()) {
+				continue;
+			}
+			const bool waits = ended->second.order.command == Command::WAIT;
+			const int finished = end == End::STUCK ? Progress(ended->second).finished : 0;
 			if (!waits && (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED)) {
+				WithdrawShot(ended->second);  // before the stop: what is held after it is the stop
 				unit->GetUnit()->Stop(0, INT_MAX);  // a wait has no command to stop
 			}
 			EndOrder(unit, end, finished);
+		}
+		for (auto& [unitId, given] : orders) {
+			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			if (unit != nullptr && unit->GetTask() == given.task) {
+				LookForDGunTarget(unit, given);
+			}
 		}
 	}
 	/* The choice from the last decision's answers, without what the builder can
@@ -3691,8 +3881,8 @@ private:
 	void Busy(int unitId, int frame)
 	{
 		const auto unit = idle.find(unitId);
-		if (unit != idle.end() && unit->second.busyFrom < 0) {
-			unit->second.busyFrom = frame;
+		if (unit != idle.end()) {
+			unit->second.Ordered(frame);
 		}
 	}
 
@@ -3716,8 +3906,7 @@ private:
 	bool IdleBefore(int unitId, int frame) const
 	{
 		const auto unit = idle.find(unitId);
-		return unit != idle.end() && unit->second.since < frame
-			&& (unit->second.busyFrom < 0 || unit->second.busyFrom >= frame);
+		return unit != idle.end() && unit->second.CountsAt(frame);
 	}
 
 	/* The answer an order of BARb's gives, as the decision table names it: the unit it
@@ -4586,11 +4775,6 @@ private:
 		CCircuitDef* built = circuit->GetCircuitDef(answer.c_str());
 		return built != nullptr && def->CanBuild(built) && CanStandOnMap(built);
 	}
-
-	struct Idle {
-		int since;      // the frame of its idle event
-		int busyFrom;   // the frame of the first order since, -1 for none
-	};
 
 	CCircuitAI* circuit;
 	bool on = false;

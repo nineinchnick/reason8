@@ -1,4 +1,5 @@
-/* Tests of Choice.h, LiveEntities.h, OrderBook.h and ModelInputs.h without the engine.
+/* Tests of Choice.h, LiveEntities.h, OrderBook.h, ModelInputs.h and the D-gun
+ * shots of NextOrder.h without the engine.
  * ai/native/test.sh compiles and runs it (with jsoncpp's include path) before building
  * the library.
  *
@@ -7,6 +8,7 @@
 #include "Choice.h"
 #include "LiveEntities.h"
 #include "ModelInputs.h"
+#include "NextOrder.h"
 #include "OrderBook.h"
 
 #include <algorithm>
@@ -16,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -742,6 +745,299 @@ void GlobalAwarenessScalarsMatchPython()
 	EXPECT(std::abs(NumberOf(filled, "ally_combat_metal") - 5039.9) < 1e-6);
 }
 
+using reason8::Command;
+using reason8::DGunReach;
+using reason8::DGunShot;
+using reason8::JobTarget;
+using reason8::OwnOrder;
+using reason8::QueuedCommand;
+using Step = DGunShot::Step;
+
+constexpr int UNIT_LIMIT = 32000;
+constexpr int SOLAR = -7;
+constexpr QueuedCommand D_GUN_QUEUED{.id = reason8::MANUAL_FIRE_COMMAND_ID, .parameterCount = 1, .parameters = {900.f}};
+
+OwnOrder Structure(float x, float z)
+{
+	OwnOrder order;
+	order.command = Command::BUILD;
+	order.pick = reason8::Pick::SITE;
+	order.commandId = SOLAR;
+	order.x = order.siteX = x;
+	order.z = order.siteZ = z;
+	return order;
+}
+
+OwnOrder Job(Command command, int targetId)
+{
+	OwnOrder order;
+	order.command = command;
+	order.commandId = reason8::EngineCommandId(command, 0);
+	order.targetId = targetId;
+	return order;
+}
+
+QueuedCommand QueuedBuild(float x, float z) { return {.id = SOLAR, .parameterCount = 3, .parameters = {x, 0.f, z}}; }
+
+QueuedCommand QueuedJob(int id, float target) { return {.id = id, .parameterCount = 1, .parameters = {target}}; }
+
+void OnlyACommanderWithADGunFires()
+{
+	EXPECT(reason8::FiresDGun(true, true));
+	EXPECT(!reason8::FiresDGun(true, false));
+	EXPECT(!reason8::FiresDGun(false, true));  // a decoy commander
+	EXPECT(!reason8::FiresDGun(false, false));
+}
+
+void QueuedCommandsAreMatchedByTargetAndSite()
+{
+	const OwnOrder site = Structure(100.f, 200.f);
+	EXPECT(reason8::IsQueuedAs(site, QueuedBuild(100.f, 200.f), UNIT_LIMIT));
+	EXPECT(!reason8::IsQueuedAs(site, QueuedBuild(100.f, 216.f), UNIT_LIMIT));
+	EXPECT(!reason8::IsQueuedAs(site, D_GUN_QUEUED, UNIT_LIMIT));
+
+	for (const Command command : {Command::REPAIR, Command::HELP_BUILD, Command::RECLAIM_UNIT, Command::GUARD}) {
+		const OwnOrder job = Job(command, 12);
+		EXPECT(reason8::IsQueuedAs(job, QueuedJob(job.commandId, 12.f), UNIT_LIMIT));
+		EXPECT(!reason8::IsQueuedAs(job, QueuedJob(job.commandId, 13.f), UNIT_LIMIT));
+	}
+	for (const Command command : {Command::RECLAIM, Command::RESURRECT}) {  // the queue has features after all unit ids
+		const OwnOrder job = Job(command, 12);
+		EXPECT(reason8::IsQueuedAs(job, QueuedJob(job.commandId, UNIT_LIMIT + 12.f), UNIT_LIMIT));
+		EXPECT(!reason8::IsQueuedAs(job, QueuedJob(job.commandId, 12.f), UNIT_LIMIT));
+	}
+	EXPECT(!reason8::IsQueuedAs(Job(Command::WAIT, -1), QueuedCommand{}, UNIT_LIMIT));
+}
+
+void AShotWaitsForTheOrdersOwnCommands()
+{
+	OwnOrder order = Structure(100.f, 200.f);
+	EXPECT(!reason8::MayDGun(order, 0, false, false));  // still on their way
+	order.arrived = true;
+	EXPECT(reason8::MayDGun(order, 0, false, false));
+	EXPECT(!reason8::MayDGun(order, 0, false, true));  // the governor holds the rest of the batch
+	EXPECT(!reason8::MayDGun(order, 0, true, false));  // the last shot is not over
+	EXPECT(!reason8::MayDGun(order, std::nullopt, false, false));  // about to end, or a move replaced it
+
+	const OwnOrder wait = Job(Command::WAIT, -1);
+	EXPECT(reason8::MayDGun(wait, std::nullopt, false, false));
+	EXPECT(!reason8::MayDGun(wait, std::nullopt, true, false));
+	EXPECT(!reason8::MayDGun(wait, std::nullopt, false, true));
+}
+
+void AShotGivesTheRestOfTheBatchAgainOnce()
+{
+	const OwnOrder first = Job(Command::REPAIR, 12);
+	const std::vector<OwnOrder> batch = {Structure(100.f, 200.f), Structure(148.f, 200.f)};
+	const auto firstQueued = [&](const std::vector<QueuedCommand>& queued) {
+		return reason8::FirstOrderQueued(first, batch, queued, UNIT_LIMIT);
+	};
+	const std::vector<QueuedCommand> whole = {
+		QueuedJob(first.commandId, 12.f), QueuedBuild(100.f, 200.f), QueuedBuild(148.f, 200.f)};
+	const std::vector<QueuedCommand> repaired(whole.begin() + 1, whole.end());
+	EXPECT(firstQueued(whole) == 0);
+	EXPECT(firstQueued(repaired) == 1);
+	EXPECT(!firstQueued({D_GUN_QUEUED}).has_value());
+
+	DGunShot shot;
+	EXPECT(!shot.Active());
+	shot.Fired(1000, *firstQueued(whole));
+	EXPECT(shot.Active());
+	EXPECT(shot.Follow({.frame = 1001, .held = true, .firstQueued = firstQueued(whole)}) == Step::NOTHING);
+	EXPECT(shot.Follow({.frame = 1020, .firstQueued = firstQueued(repaired)}) == Step::NOTHING);
+	EXPECT(!shot.ClearedQueue());  // an idle unit has finished its order until the shot arrives
+	for (int frame = 1030; frame < 1200; ++frame) {
+		EXPECT(shot.Follow({.frame = frame, .queued = true}) == Step::NOTHING);
+		EXPECT(shot.ClearedQueue());
+	}
+	EXPECT(shot.Follow({.frame = 1200}) == Step::GIVE_AGAIN);
+	EXPECT(shot.ClearedFrame() == 1030);
+	EXPECT(shot.FirstLeft() == 1);  // not the repair, which was done before the shot arrived
+	EXPECT(!shot.Active() && !shot.ClearedQueue());
+}
+
+void AShotOverWithinAFrameIsSeenByItsEnd()
+{
+	DGunShot shot;
+	shot.Fired(1000, 0);
+	EXPECT(shot.Follow({.frame = 1001, .firstQueued = 0}) == Step::NOTHING);
+	shot.Finished(1002);
+	EXPECT(shot.ClearedQueue());  // the idle event of the same frame is not the order's end
+	EXPECT(shot.Follow({.frame = 1002, .reloading = true}) == Step::GIVE_AGAIN);
+	EXPECT(shot.WentOff());
+
+	DGunShot none;  // the shot of BARb's retreat task before the order
+	none.Finished(1002);
+	EXPECT(!none.Active() && !none.ClearedQueue());
+}
+
+void ARefusedShotLeavesTheOrderAlone()
+{
+	DGunShot shot;
+	shot.Fired(1000, 0);
+	EXPECT(shot.Follow({.frame = 1001, .held = true, .firstQueued = 0}) == Step::NOTHING);
+	const int letGo = 1050;
+	for (int frame = letGo; frame < letGo + reason8::LOST_FRAMES; ++frame) {
+		EXPECT(shot.Follow({.frame = frame, .firstQueued = 0}) == Step::NOTHING);
+		EXPECT(shot.Active());
+	}
+	EXPECT(shot.Follow({.frame = letGo + reason8::LOST_FRAMES, .firstQueued = 0}) == Step::NOTHING);
+	EXPECT(!shot.Active() && !shot.ClearedQueue());
+}
+
+void AShotHeldUntilItExpiresIsWithdrawn()
+{
+	const int expires = 1000 + reason8::D_GUN_EXPIRES_FRAMES;
+	DGunShot shot;
+	shot.Fired(1000, 0);
+	EXPECT(shot.Follow({.frame = expires - 1, .held = true, .firstQueued = 0}) == Step::NOTHING);
+	EXPECT(shot.Follow({.frame = expires, .held = true, .firstQueued = 0}) == Step::WITHDRAW);
+	EXPECT(shot.OnItsWay());  // the governor still has it to take back
+}
+
+/* A commander with a wait or an order, driven frame by frame through a shot as
+ * NextOrder.cpp drives it. Returns the frame from which the order may end. */
+int FrameOrderMayEnd(const OwnOrder& order, int arrives, int over, int letGo)
+{
+	DGunShot shot;
+	shot.Fired(1000, 0);
+	int frame = 1000;
+	while (shot.Suspends(order)) {
+		++frame;
+		const Step step = shot.Follow({
+			.frame = frame,
+			.held = frame < letGo,
+			.queued = frame >= arrives && frame < over,
+			.reloading = frame == over,
+		});
+		if (step == Step::WITHDRAW) {
+			shot = {};
+		}
+	}
+	return frame;
+}
+
+void AWaitLastsUntilItsShotIsOver()
+{
+	const OwnOrder wait = Job(Command::WAIT, -1);
+	const int never = 1000000;
+	EXPECT(FrameOrderMayEnd(wait, 1030, 1060, 1010) == 1060);
+	EXPECT(FrameOrderMayEnd(wait, never, never, 1010) == 1010 + reason8::LOST_FRAMES);  // refused
+	EXPECT(FrameOrderMayEnd(wait, never, never, never) == 1000 + reason8::D_GUN_EXPIRES_FRAMES);  // held
+
+	DGunShot shot;
+	shot.Fired(1000, 0);
+	EXPECT(!shot.Suspends(Structure(100.f, 200.f)));  // until the shot arrives, the order can end
+	shot.Finished(1030);
+	EXPECT(shot.Suspends(Structure(100.f, 200.f)));
+	EXPECT(shot.Suspends(wait));
+	EXPECT(!DGunShot().Suspends(wait));
+}
+
+void AnEnemyOutOfReachInterruptsAnOrderTwiceAtMost()
+{
+	OwnOrder order = Structure(100.f, 200.f);
+	order.progressFrame = 1000;
+	int frame = 1000;
+	int shots = 0;
+	for (DGunReach reach = DGunReach::SIGHT; reach != DGunReach::NONE && shots < 10; ++shots) {
+		frame += 120;  // back at work, without progress
+		DGunShot shot;
+		shot.Fired(frame, 0);
+		for (int left = reason8::D_GUN_EXPIRES_FRAMES; left > 0; --left) {
+			EXPECT(shot.Follow({.frame = ++frame, .queued = true}) == Step::NOTHING);
+		}
+		EXPECT(shot.Follow({.frame = ++frame}) == Step::GIVE_AGAIN);
+		EXPECT(!shot.WentOff());
+		// it walked 300 after the enemy: not on the way to its site
+		reason8::LeaveOutShot(order, shot, frame, 300.f * (shots + 1), 0.f);
+		EXPECT(!reason8::Stuck(order, frame, order.lastX, order.lastZ, false));
+		reach = reason8::ReachAfterShot(reach, shot.WentOff());
+	}
+	EXPECT(shots == 2);
+
+	// the 2 x 120 frames before the shots count, the shots do not: 1 frame each to arrive
+	const int stuck = frame + reason8::STUCK_FRAMES - 2 * 121;
+	EXPECT(!reason8::Stuck(order, stuck - 1, order.lastX, order.lastZ, false));
+	EXPECT(reason8::Stuck(order, stuck, order.lastX, order.lastZ, false));
+}
+
+void AShotThatWentOffKeepsTheReach()
+{
+	EXPECT(reason8::ReachAfterShot(DGunReach::SIGHT, true) == DGunReach::SIGHT);
+	EXPECT(reason8::ReachAfterShot(DGunReach::SIGHT, false) == DGunReach::WEAPON);
+	EXPECT(reason8::ReachAfterShot(DGunReach::WEAPON, true) == DGunReach::SIGHT);
+	EXPECT(reason8::ReachAfterShot(DGunReach::WEAPON, false) == DGunReach::NONE);
+
+	DGunShot shot;
+	shot.Fired(1000, 0);
+	EXPECT(shot.Follow({.frame = 1030, .queued = true}) == Step::NOTHING);
+	EXPECT(shot.Follow({.frame = 1040, .queued = true, .reloading = true}) == Step::NOTHING);
+	EXPECT(shot.Follow({.frame = 1100}) == Step::GIVE_AGAIN);  // loaded again by the end of a salvo
+	EXPECT(shot.WentOff());
+	shot.Fired(1200, 0);
+	EXPECT(!shot.WentOff());  // the next shot is judged by itself
+}
+
+void JobsWhoseTargetNeedsNothingAreLeftOut()
+{
+	const JobTarget gone{};
+	const JobTarget healthy{.exists = true, .ofTeam = true};
+	const JobTarget damaged{.exists = true, .ofTeam = true, .damaged = true};
+	const JobTarget frame{.exists = true, .ofTeam = true, .beingBuilt = true, .damaged = true};
+	const JobTarget ofAnAlly{.exists = true, .beingBuilt = true};
+	const JobTarget wreck{.exists = true, .resurrectable = true};
+	for (const Command job : {Command::HELP_BUILD, Command::REPAIR, Command::RECLAIM_UNIT, Command::GUARD,
+			Command::RECLAIM, Command::RESURRECT}) {
+		EXPECT(!reason8::IsJobLeft(job, gone));
+	}
+	EXPECT(reason8::IsJobLeft(Command::REPAIR, damaged));
+	EXPECT(!reason8::IsJobLeft(Command::REPAIR, healthy));
+	EXPECT(!reason8::IsJobLeft(Command::REPAIR, frame));
+	EXPECT(reason8::IsJobLeft(Command::HELP_BUILD, frame));
+	EXPECT(reason8::IsJobLeft(Command::HELP_BUILD, ofAnAlly));
+	EXPECT(!reason8::IsJobLeft(Command::HELP_BUILD, healthy));  // finished meanwhile
+	for (const Command job : {Command::RECLAIM_UNIT, Command::GUARD}) {
+		EXPECT(reason8::IsJobLeft(job, healthy));
+		EXPECT(!reason8::IsJobLeft(job, ofAnAlly));  // given away meanwhile
+	}
+	EXPECT(reason8::IsJobLeft(Command::RECLAIM, wreck));
+	EXPECT(reason8::IsJobLeft(Command::RESURRECT, wreck));
+	EXPECT(!reason8::IsJobLeft(Command::RESURRECT, JobTarget{.exists = true}));
+}
+
+void AnOrderGivenAgainIsNotIdle()
+{
+	OwnOrder order = Structure(100.f, 200.f);
+	order.arrived = true;
+	order.letGoFrame = 500;
+	const std::vector<OwnOrder> batch;
+	const int over = 1200;
+	EXPECT(reason8::IsLost(order, over));  // before the shot an empty queue meant the end
+
+	reason8::CommandsGiven(order, order.commandId);
+	reason8::FollowCommands(order, batch, over + 1, false, {});
+	EXPECT(!reason8::IsLost(order, over + 1));  // on its way to the engine
+	reason8::FollowCommands(order, batch, over + 30, false, {SOLAR});
+	EXPECT(order.arrived);
+	EXPECT(reason8::MayDGun(order, 0, false, false));  // and the commander may fire again
+}
+
+/* The cases of tests/bot/test_model_inputs.py, for the checker's side. */
+void ACommanderGivenItsOrderAgainIsBusy()
+{
+	reason8::Idle idle{.since = 150, .busyFrom = -1};  // the event at the end of the shot
+	EXPECT(!idle.CountsAt(150));
+	EXPECT(idle.CountsAt(200));  // until an order
+
+	idle.Ordered(151);
+	EXPECT(idle.CountsAt(151));  // the state before the frame of the order
+	EXPECT(!idle.CountsAt(152));
+	EXPECT(!idle.CountsAt(200));
+	idle.Ordered(190);
+	EXPECT(!idle.CountsAt(180));  // busy from the first order on
+}
+
 }  // namespace
 
 int main()
@@ -773,6 +1069,19 @@ int main()
 	NeutralMapContactsFollowOwnershipUntilDestruction();
 	NeutralUnitsOfTheEnemyAreKeptByTheirAllyTeam();
 	GlobalAwarenessScalarsMatchPython();
+	OnlyACommanderWithADGunFires();
+	QueuedCommandsAreMatchedByTargetAndSite();
+	AShotWaitsForTheOrdersOwnCommands();
+	AShotGivesTheRestOfTheBatchAgainOnce();
+	AShotOverWithinAFrameIsSeenByItsEnd();
+	ARefusedShotLeavesTheOrderAlone();
+	AShotHeldUntilItExpiresIsWithdrawn();
+	AWaitLastsUntilItsShotIsOver();
+	AnEnemyOutOfReachInterruptsAnOrderTwiceAtMost();
+	AShotThatWentOffKeepsTheReach();
+	JobsWhoseTargetNeedsNothingAreLeftOut();
+	AnOrderGivenAgainIsNotIdle();
+	ACommanderGivenItsOrderAgainIsBusy();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

@@ -1,6 +1,8 @@
 import math
 
-from reason8.bot import model_inputs
+import pytest
+
+from reason8.bot import events, model_inputs
 from reason8.context import inputs_and_answers
 from reason8.game import maps
 
@@ -173,3 +175,47 @@ def test_compare_finds_what_differs():
     assert result["rows_equal"] == 0 and result["inputs_differing"] == {"own_building_mex": 1}
     assert result["largest_difference"] == {"own_building_mex": 1.0}
     assert math.isclose(result["examples"]["own_building_mex"][0]["expected"], 1.0)
+
+
+COMMANDER = {"unit": 100, "unit_def": "armcom", "builder_kind": "commander"}
+
+
+def event(kind: str, frame: int, **fields) -> events.Event:
+    return events.make(kind, frame, team=0, **fields)
+
+
+@pytest.mark.parametrize(
+    ("given_again", "decided", "idle_power"),
+    [
+        (None, 200, 300.0),  # the shot's idle line alone: idle until the next order
+        (151, 200, 0.0),
+        (151, 151, 300.0),  # busy only after the frame, as in the library
+    ],
+)
+def test_a_commander_whose_order_is_given_again_is_busy(given_again, decided, idle_power):
+    """A D-gun shot ends in an idle line in the middle of an order. The library gives the
+    order again without a new decision."""
+    records = [
+        {"t": "header", "unitdefs": {"1": "armcom", "2": "armlab"}},
+        {"t": "created", "f": 0, "u": 100, "d": 1, "team": 0, "x": 10, "z": 10},
+        {"t": "finished", "f": 0, "u": 100, "d": 1, "team": 0},
+        {"t": "idle", "f": 5, "u": 100, "d": 1, "team": 0},
+        {"t": "idle", "f": 150, "u": 100, "d": 1, "team": 0},
+    ]
+    chose = {"outcome": "model_chose", "again": False}
+    lab = {"unit": 101, "unit_def": "armlab", "builder_kind": "factory"}
+    log = [
+        event("decision", 31, **COMMANDER, answer="armmex", **chose),
+        event("carried_out", 61, **COMMANDER, answer="armmex", chosen_frame=31),
+        event("decision", decided, **lab, answer="armck", **chose),
+        event("inputs", decided, **lab, inputs={"idle_build_power": idle_power}),
+    ]
+    if given_again is not None:
+        log.insert(2, event("given_again", given_again, **COMMANDER))
+
+    (decision,) = model_inputs.logged_decisions(log)
+    history = decision["history"].inputs(100, TYPES)
+    assert history["decision_index"] == 1 and history["ordered_mex"] == 1
+
+    result = model_inputs.compare(log, records, 0, small_definition())
+    assert "idle_build_power" not in result["inputs_differing"]
