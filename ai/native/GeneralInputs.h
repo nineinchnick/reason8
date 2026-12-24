@@ -15,8 +15,9 @@
  * The general gives a map for each class it places (PLACED_CLASS_NAMES). The
  * matching is a stopgap standing in for the officer, the model that is to
  * place the army's units from the general's maps (ADR 0006): each class's units are shared out over the
- * cells by the class's map and matched to those places with the least total
- * travel, so that every unit has a place.
+ * cells by the class's map and matched to those places, so that every unit has
+ * a place: a unit keeps its cell while the cell has a place for it, and the
+ * others get the places left with the least total travel.
  *
  * Nothing here needs the engine: GeneralController.cpp reads the game and
  * test_army_general.cpp tests the rest. */
@@ -1467,12 +1468,12 @@ inline float TravelInto(const Layout& layout, int cell, float x, float z)
 	return std::hypot(outX, outZ);
 }
 
-/* A unit's cell at the last decision wins over another cell of the same travel
- * by this many map units. */
-constexpr float KEEP_PLACE = 1e-3f;
-
 /* The cell of each of `units` (in their order): every unit gets one of the
- * places, and the units' travel into their cells adds up to the least it can.
+ * places, as many units as the places allow keep their cell of the last
+ * decision, and of the ways to do that the units' travel into their cells adds
+ * up to the least. Travel alone would not hold a unit: it ends at a cell's
+ * border, so that a column of units each moving one cell up costs less than
+ * its last unit walking to the front, and every new unit would move the column.
  * Successive shortest paths, the Hungarian method with all places of a cell as
  * one column: each unit joins by the cheapest chain of moves of units placed
  * before it, found by Dijkstra's method over the K cells with places. A unit
@@ -1499,18 +1500,33 @@ inline std::vector<int> Match(const std::vector<const ArmyUnit*>& units, const P
 	const auto at = [columns](int unit, int column) {
 		return static_cast<std::size_t>(unit) * static_cast<std::size_t>(columns) + static_cast<std::size_t>(column);
 	};
-	// travel from every unit into every cell with places, read many times below
-	std::vector<double> travel(static_cast<std::size_t>(count) * static_cast<std::size_t>(columns));
+	// Every unit's cost of every cell with places, read many times below: its
+	// travel into the cell, less `keepReward` for the cell it had. The reward is
+	// more than the longest travel of all the units together, so no saving of
+	// travel outweighs a unit kept.
+	std::vector<double> costs(static_cast<std::size_t>(count) * static_cast<std::size_t>(columns));
+	double keepReward = 1.;
 	for (int unit = 0; unit < count; ++unit) {
 		const ArmyUnit& placed = *units[static_cast<std::size_t>(unit)];
-		const auto found = previous.find(placed.id);
-		const int previousCell = found == previous.end() ? -1 : found->second;
+		double longest = 0.;
 		for (int column = 0; column < columns; ++column) {
-			const int cell = cellOf[static_cast<std::size_t>(column)];
-			travel[at(unit, column)] = TravelInto(layout, cell, placed.x, placed.z) - (cell == previousCell ? KEEP_PLACE : 0.f);
+			const double travel = TravelInto(layout, cellOf[static_cast<std::size_t>(column)], placed.x, placed.z);
+			costs[at(unit, column)] = travel;
+			longest = std::max(longest, travel);
+		}
+		keepReward += longest;
+	}
+	for (int unit = 0; unit < count; ++unit) {
+		const auto held = previous.find(units[static_cast<std::size_t>(unit)]->id);
+		if (held == previous.end()) {
+			continue;
+		}
+		const auto column = std::ranges::lower_bound(cellOf, held->second);
+		if (column != cellOf.end() && *column == held->second) {
+			costs[at(unit, static_cast<int>(column - cellOf.begin()))] -= keepReward;
 		}
 	}
-	// A unit's reduced cost for a cell is its travel less the cell's potential;
+	// A unit's reduced cost for a cell is its cost less the cell's potential;
 	// every placed unit stands in a cell of its least reduced cost, so the
 	// moves between cells cost no less than 0 and Dijkstra's method holds.
 	std::vector<double> potential(static_cast<std::size_t>(columns), 0.);
@@ -1530,9 +1546,9 @@ inline std::vector<int> Match(const std::vector<const ArmyUnit*>& units, const P
 		const std::size_t row = static_cast<std::size_t>(column) * static_cast<std::size_t>(columns);
 		std::fill_n(exitCost.begin() + static_cast<std::ptrdiff_t>(row), columns, std::numeric_limits<double>::infinity());
 		for (int moved : members[static_cast<std::size_t>(column)]) {
-			const double leave = travel[at(moved, column)];
+			const double leave = costs[at(moved, column)];
 			for (int other = 0; other < columns; ++other) {
-				const double cost = travel[at(moved, other)] - leave;
+				const double cost = costs[at(moved, other)] - leave;
 				if (cost < exitCost[row + static_cast<std::size_t>(other)]) {
 					exitCost[row + static_cast<std::size_t>(other)] = cost;
 					exitUnit[row + static_cast<std::size_t>(other)] = moved;
@@ -1543,7 +1559,7 @@ inline std::vector<int> Match(const std::vector<const ArmyUnit*>& units, const P
 	};
 	for (int unit = 0; unit < count; ++unit) {
 		for (int column = 0; column < columns; ++column) {
-			distance[static_cast<std::size_t>(column)] = travel[at(unit, column)] - potential[static_cast<std::size_t>(column)];
+			distance[static_cast<std::size_t>(column)] = costs[at(unit, column)] - potential[static_cast<std::size_t>(column)];
 			fromColumn[static_cast<std::size_t>(column)] = -1;
 			byUnit[static_cast<std::size_t>(column)] = unit;
 			settled[static_cast<std::size_t>(column)] = false;
@@ -1604,7 +1620,8 @@ inline std::vector<int> Match(const std::vector<const ArmyUnit*>& units, const P
 }
 
 /* Every unit's cell: each class's units shared out over the cells by its map
- * (`shares`, one per class; PlacesOf) and matched to those places (Match).
+ * (`shares`, one per class; PlacesOf) and matched to those places (Match). A
+ * unit of no such class or without a finite position gets none.
  * `previous` holds the units' cells at the last decision. */
 inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
 	std::span<const std::array<float, CELLS>> shares, const std::unordered_map<int, int>& previous,
@@ -1615,6 +1632,9 @@ inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
 	for (const ArmyUnit& unit : units) {
 		if (unit.armyClass < 0 || unit.armyClass >= std::ssize(shares)) {
 			continue;
+		}
+		if (!std::isfinite(unit.x) || !std::isfinite(unit.z)) {
+			continue;  // its endless travel would outweigh every other unit's
 		}
 		byClass[static_cast<std::size_t>(unit.armyClass)].push_back(&unit);
 		const auto found = previous.find(unit.id);

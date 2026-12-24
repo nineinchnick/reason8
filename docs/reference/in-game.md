@@ -1432,10 +1432,11 @@ inputs and the combined army score. The retreat trees do not rate scouts.
 #### From shares to orders
 
 The controller rounds each class's shares to whole units by largest remainder.
-It uses the Hungarian algorithm, a method for the cheapest one-to-one
-matching, to assign units to those places with the least total travel. It
-leaves units already in place and units still following their order to the
-same cell alone. The rest get one group of attack-moves to cell centres
+A unit keeps its current cell while those counts have a place for it. The
+Hungarian algorithm, a method for the cheapest one-to-one matching, assigns
+the remaining units to the places left with the least total travel. The
+controller leaves units already in place and units still following their order
+to the same cell alone. The rest get one group of attack-moves to cell centres
 through the command governor.
 
 Every half second the retreat trees rate ground and naval units hit in the
