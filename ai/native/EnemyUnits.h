@@ -83,24 +83,43 @@ inline bool InSight(const SSkirmishAICallback* engine, int ai, int unitId)
 	return engine->Unit_getTeam(ai, unitId) >= 0;
 }
 
+/* What the engine shows of a unit, the team's, an ally's or an enemy's in
+ * sight, that tells whether it was destroyed. */
+struct Shown {
+	float health = 0.f;
+	bool flies = false;
+	bool neutral = false;
+};
+
+/* Whether a unit is shown destroyed: at no health, and no aircraft that
+ * falls. The engine's interface for AIs does not say that a unit is dead,
+ * and the engine lists a destroyed one until it deletes it. A unit listed at
+ * no health is in its death sequence. Only a shot-down aircraft lives there
+ * while it falls: BAR makes it neutral, and its neutral walls and closed
+ * turrets do not fly. An aircraft that hit the ground stays neutral through
+ * its own death sequence: the interface tells neither its fall nor its death
+ * apart. */
+constexpr bool ShownDestroyed(const Shown& shown)
+{
+	return shown.health <= 0.f && !(shown.flies && shown.neutral);
+}
+
 /* Whether the general counts a friendly unit of type `defId` the engine lists: a
- * finished one that is alive, or a shot-down aircraft while it falls. BAR makes
- * a falling aircraft neutral, and the training counts it until its destroyed
- * event, for about three seconds at no health. Any other unit listed at no
- * health is in its death sequence, which the training no longer counts; BAR's
- * neutral walls and closed turrets among them do not fly. An aircraft that hit
- * the ground stays neutral through its own death sequence, so the general may
- * count it for those few frames after the training stopped: the engine's
- * interface for AIs tells neither its fall nor its death apart. */
+ * finished one that is not ShownDestroyed. The training counts a falling
+ * aircraft until its destroyed event, for about three seconds at no health,
+ * and no other unit in its death sequence. The general may count an aircraft
+ * that hit the ground for the few frames of its death sequence, after the
+ * training stopped. */
 inline bool CountsAsFriendly(const SSkirmishAICallback* engine, int ai, int unitId, int defId)
 {
 	if (defId < 0 || engine->Unit_isBeingBuilt(ai, unitId)) {
 		return false;
 	}
-	if (engine->Unit_getHealth(ai, unitId) > 0.f) {
-		return true;
-	}
-	return engine->UnitDef_isAbleToFly(ai, defId) && engine->Unit_isNeutral(ai, unitId);
+	return !ShownDestroyed({
+		.health = engine->Unit_getHealth(ai, unitId),
+		.flies = engine->UnitDef_isAbleToFly(ai, defId),
+		.neutral = engine->Unit_isNeutral(ai, unitId),
+	});
 }
 
 /* Whether a unit the team has in sight is Gaia's: a critter, a ruin. On radar
