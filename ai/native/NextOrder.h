@@ -12,8 +12,11 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <optional>
 #include <span>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 class asIScriptEngine;
@@ -221,6 +224,360 @@ bool WorksOnCurrentOrder(const OwnOrder& first, const std::vector<OwnOrder>& bat
 	}
 	return works(first) || std::ranges::any_of(batch, works);
 }
+
+/* A builder this far from where it got stuck is out of what held it: as far as
+ * a unit has to get from its factory (FactoryExit.h), about 400 map units. */
+constexpr float OUT_DISTANCE = SQUARES_OUT * EXIT_SQUARE_SIZE;
+/* A place a builder got stuck on, and that it got stuck on the way at all, is
+ * forgotten after this long, 4 min of game time: what was in its way may be
+ * gone. One that is still walled in then costs one order of STUCK_FRAMES to
+ * find out again. */
+constexpr int STUCK_MEMORY_FRAMES = 8 * REFUSED_FRAMES;
+/* Orders this close to each other are for the same place: one square of the
+ * build grid. */
+constexpr float SAME_PLACE_DISTANCE = 16.f;
+/* A builder is walled in when the engine finds it no way to OUT_DISTANCE from
+ * where it stands towards any of this many points around it. The first way out
+ * ends the search. */
+constexpr int WAYS_OUT_TRIED = 8;
+/* Those points are twice as far away as it has to get: a nearer one could
+ * itself lie behind the wall that is in the way. */
+constexpr float WAY_OUT_GOAL_DISTANCE = 2.f * OUT_DISTANCE;
+/* The most of those paths looked for in one frame, by all of a player's
+ * builders together: half of one builder's, so that no frame does more however
+ * many are walled in. A builder whose search is cut short waits a second for
+ * the rest, against the 5 s between two decisions of one with nothing to do. */
+constexpr int PATHS_PER_FRAME = WAYS_OUT_TRIED / 2;
+/* A search goes on where it was cut short for this long: structures come and
+ * go, and so do the ways between them. */
+constexpr int WAY_OUT_SEARCH_FRAMES = NOTHING_WAIT_FRAMES;
+
+/* How long a builder is taken for walled in after it got stuck on the way to
+ * its work for the `times`-th time at one spot, though the engine finds it a
+ * way out: not after the first time, when other work may do, then for
+ * REFUSED_FRAMES, twice as long each time. */
+inline int WalledInFrames(int times)
+{
+	if (times < 2) {
+		return 0;
+	}
+	int frames = REFUSED_FRAMES;
+	for (int time = 2; time < times && frames < STUCK_MEMORY_FRAMES; ++time) {
+		frames *= 2;
+	}
+	return std::min(frames, STUCK_MEMORY_FRAMES);
+}
+
+/* A place on the map. */
+struct MapPoint {
+	float x = 0.f;
+	float z = 0.f;
+
+	bool IsWithin(float distance, const MapPoint& other) const
+	{
+		const float dx = x - other.x;
+		const float dz = z - other.z;
+		return dx * dx + dz * dz < distance * distance;
+	}
+};
+
+/* A path to look for from a builder that got stuck: to within `radius` of
+ * `goal`. */
+struct WayOut {
+	MapPoint goal;
+	float radius = 0.f;
+};
+using WaysOut = std::array<WayOut, WAYS_OUT_TRIED>;
+
+/* The ways out of `from`, in the order to try them. `onMap(point)` is the
+ * nearest point on the map; `groundLeadsTo(way)` tells whether the ground alone,
+ * without the structures on it, lets the builder take that way.
+ *
+ * The engine sets no limit to how many nodes a search for an AI goes through,
+ * and one path took up to 145 ms. The radius lets the search end once it is
+ * near enough to the goal, and a path that ends there is OUT_DISTANCE away. That
+ * makes searches cheaper (16 ms at most over the same 4,966 queries) but bounds
+ * neither where they end nor what they cost: one that never gets within the
+ * radius still goes through all the ground the builder can get to. So the ways
+ * that the ground keeps from getting that far come last: a builder that is not
+ * walled in seldom needs them, and for one that is there is little ground to go
+ * through. */
+template <typename OnMap, typename GroundLeadsTo>
+WaysOut WaysOutFrom(const MapPoint& from, OnMap&& onMap, GroundLeadsTo&& groundLeadsTo)
+{
+	WaysOut ways;
+	for (int way = 0; way < WAYS_OUT_TRIED; ++way) {
+		const float angle = 6.2831853f * static_cast<float>(way) / WAYS_OUT_TRIED;
+		const MapPoint goal = onMap(MapPoint{from.x + WAY_OUT_GOAL_DISTANCE * std::cos(angle),
+			from.z + WAY_OUT_GOAL_DISTANCE * std::sin(angle)});
+		// one square less than what is left: the end must not fall short of OUT_DISTANCE
+		const float left = std::hypot(goal.x - from.x, goal.z - from.z) - OUT_DISTANCE - EXIT_SQUARE_SIZE;
+		ways[way] = {.goal = goal, .radius = std::max(left, 0.f)};
+	}
+	std::ranges::stable_partition(ways, [&](const WayOut& way) { return way.radius > 0.f && groundLeadsTo(way); });
+	return ways;
+}
+
+/* Where a builder can be given work: anywhere, unless it got stuck. */
+struct WorkArea {
+	std::vector<MapPoint> refused{};   // it got stuck on orders there
+	float refusedRadius = 0.f;
+	std::vector<MapPoint> standing{};  // the places it can get to, when it is walled in
+	float buildDistance = 0.f;
+	/* False when the paths of the frame ran out before it was clear whether the
+	 * builder is walled in: not to be given work until it is. */
+	bool isKnown = true;
+
+	bool IsLimited() const { return !refused.empty(); }
+	bool IsWalledIn() const { return !standing.empty(); }
+
+	/* Whether it gets near enough to `place` to work on something of `radius`. */
+	bool Reaches(const MapPoint& place, float radius) const
+	{
+		return !IsWalledIn() || std::ranges::any_of(standing, [&](const MapPoint& from) {
+			return WithinWorkReach(from.x, from.z, place.x, place.z, buildDistance, radius, 0.f);
+		});
+	}
+
+	/* Whether it can be given work on something of `radius` at `place`. */
+	bool Allows(const MapPoint& place, float radius) const
+	{
+		return Reaches(place, radius) && std::ranges::none_of(refused, [&](const MapPoint& stuckOn) {
+			return place.IsWithin(refusedRadius, stuckOn);
+		});
+	}
+};
+
+/* Whether a builder at `at` helps build the structure of `radius` under
+ * construction at `frame`, which it does from up to `helpDistance` away. */
+inline bool HelpsBuild(const WorkArea& area, const MapPoint& at, const MapPoint& frame, float radius,
+	float helpDistance)
+{
+	return !(helpDistance < std::hypot(at.x - frame.x, at.z - frame.z)) && area.Allows(frame, radius);
+}
+
+/* A place whose build the engine refused, or that a builder got stuck on, is not
+ * tried again within this. */
+constexpr float REFUSED_PLACE_RADIUS = 48.f;
+/* How far from the centre of a cell the site found in it can be: BARb's site
+ * finder looks one square of 16 map units further than the one the centre is
+ * in, along each axis. */
+constexpr float CELL_SITE_EXTENT = 2.f * 16.f * 1.4142135f;
+
+/* Whether `order` for a structure of `radius` can be given at `site`: not near
+ * a place refused for it, and where its builder can be given work. */
+inline bool AllowsSite(const OwnOrder& order, const WorkArea& area, const MapPoint& site, float radius)
+{
+	return !RefusedNear(order, site.x, site.z, REFUSED_PLACE_RADIUS) && area.Allows(site, radius);
+}
+
+/* How a search of an order's ranked cells went. */
+struct CellSearch {
+	std::optional<std::size_t> found{};  // the rank of the cell a site was found in
+	int failed = 0;                      // the cells searched without finding one
+};
+
+/* The first of the order's ranked cells where `findSite(cell)` finds a site for
+ * a structure of `radius`, among the `limit` best that its builder reaches. A
+ * cell near a refused place is searched too: it can hold a site far enough from
+ * that place, which AllowsSite tells. */
+template <typename FindSite>
+CellSearch SearchRankedCells(const OwnOrder& order, const WorkArea& area, float radius, int limit,
+	FindSite&& findSite)
+{
+	CellSearch search;
+	for (std::size_t rank = 0; rank < order.ranked.size() && search.failed < limit; ++rank) {
+		const RankedPlace& cell = order.ranked[rank];
+		if (!area.Reaches({cell.x, cell.z}, radius + CELL_SITE_EXTENT)) {
+			continue;
+		}
+		if (findSite(cell)) {
+			search.found = rank;
+			return search;
+		}
+		++search.failed;
+	}
+	return search;
+}
+
+/* The builders whose orders ended stuck, each until it gets OUT_DISTANCE away
+ * from the spot. BARb's terrain knows no structures, so a builder behind a row
+ * of them is offered the same places again and again. */
+class StuckBuilders {
+public:
+	/* A builder that is to be given work. */
+	struct Builder {
+		int unitId = -1;
+		MapPoint at;
+		float buildDistance = 0.f;
+		bool flies = false;  // nothing walls it in
+	};
+
+	explicit StuckBuilders(float refusedRadius) : refusedRadius(refusedRadius) {}
+
+	/* The builder at `at` got stuck on an order to work at `work`, `arrived`
+	 * when it had come within reach of it: then nothing was in its way. */
+	void GotStuck(int unitId, const MapPoint& at, const MapPoint& work, bool arrived, int frame)
+	{
+		Stay* known = Find(unitId, at, frame);
+		if (known == nullptr) {
+			known = &stays[unitId];
+			known->spot = at;
+		}
+		Stay& stay = *known;
+		stay.areaFrame.reset();
+		stay.search = {};
+		std::erase_if(stay.failures, [&](const Failure& failure) {
+			return failure.work.IsWithin(SAME_PLACE_DISTANCE, work);
+		});
+		stay.failures.push_back({.work = work, .until = frame + STUCK_MEMORY_FRAMES});
+		if (arrived) {
+			return;
+		}
+		++stay.timesOnTheWay;
+		stay.onTheWayUntil = frame + STUCK_MEMORY_FRAMES;
+		stay.walledInUntil = frame + WalledInFrames(stay.timesOnTheWay);
+	}
+
+	/* The builder is gone, or its id is another unit's: what was known of it goes
+	 * with it, the area worked out this frame too. */
+	void Forget(int unitId) { stays.erase(unitId); }
+
+	/* Where the builder can be given work, when it takes no search: it did not
+	 * get stuck, or it was worked out this frame. Null otherwise. */
+	const WorkArea* KnownArea(int unitId, int frame) const
+	{
+		const auto found = stays.find(unitId);
+		if (found == stays.end()) {
+			return &anywhere;
+		}
+		return found->second.areaFrame == frame ? &found->second.area : nullptr;
+	}
+
+	/* Where the builder can be given work. `endOfWay(from, way)` gives the end
+	 * of the engine's path from `from` towards the `way`th point around it, none
+	 * when there is no path. Valid until the builder is forgotten or gets stuck
+	 * again, or the next frame. */
+	template <typename EndOfWay>
+	const WorkArea& AreaOf(const Builder& builder, int frame, EndOfWay&& endOfWay)
+	{
+		Stay* stay = Find(builder.unitId, builder.at, frame);
+		if (stay == nullptr) {
+			return anywhere;
+		}
+		WorkArea& area = stay->area;
+		if (stay->areaFrame == frame) {
+			return area;
+		}
+		stay->areaFrame = frame;
+		area = {.refusedRadius = refusedRadius, .buildDistance = builder.buildDistance};
+		std::ranges::transform(stay->failures, std::back_inserter(area.refused), &Failure::work);
+		if (builder.flies) {
+			return area;
+		}
+		if (frame < stay->walledInUntil) {
+			area.standing.assign(1, builder.at);
+			return area;
+		}
+		area.isKnown = SearchWayOut(stay->search, builder.at, frame, endOfWay);
+		if (area.isKnown) {
+			area.standing = std::move(stay->search.places);
+			stay->search = {};
+		}
+		return area;
+	}
+
+private:
+	struct Failure {
+		MapPoint work;  // the place of an order it got stuck on
+		int until = 0;  // when it is forgotten
+	};
+
+	/* The search for a way out, over as many frames as it takes. */
+	struct WayOutSearch {
+		MapPoint from;
+		int began = 0;
+		int tried = 0;
+		std::vector<MapPoint> places{};  // it gets to these; none left once there is a way out
+	};
+
+	struct Stay {
+		MapPoint spot;  // where it first got stuck
+		std::vector<Failure> failures{};
+		int timesOnTheWay = 0;  // it got stuck out of reach of its work
+		int onTheWayUntil = 0;  // when they are forgotten
+		int walledInUntil = 0;  // taken for walled in whatever the engine's paths say
+		WayOutSearch search;
+		WorkArea area;  // worked out at `areaFrame`
+		std::optional<int> areaFrame;
+	};
+
+	/* What is known of the builder, now at `at`; null when it did not get stuck
+	 * here lately. */
+	Stay* Find(int unitId, const MapPoint& at, int frame)
+	{
+		const auto found = stays.find(unitId);
+		if (found == stays.end()) {
+			return nullptr;
+		}
+		Stay& stay = found->second;
+		std::erase_if(stay.failures, [&](const Failure& failure) { return frame >= failure.until; });
+		if (frame >= stay.onTheWayUntil) {
+			stay.timesOnTheWay = 0;
+		}
+		if (stay.failures.empty() || !at.IsWithin(OUT_DISTANCE, stay.spot)) {
+			stays.erase(found);
+			return nullptr;
+		}
+		return &stay;
+	}
+
+	/* Goes on with the search; false when the paths of this frame run out before
+	 * it is over. A search that is over leaves in `places` those a walled in
+	 * builder gets to, its own among them, and none when there is a way out. */
+	template <typename EndOfWay>
+	bool SearchWayOut(WayOutSearch& search, const MapPoint& at, int frame, EndOfWay&& endOfWay)
+	{
+		if (search.tried == 0 || !at.IsWithin(STUCK_DISTANCE, search.from) || frame - search.began > WAY_OUT_SEARCH_FRAMES) {
+			search = {.from = at, .began = frame, .places = {at}};
+		}
+		while (search.tried < WAYS_OUT_TRIED) {
+			if (!TakePath(frame)) {
+				return false;
+			}
+			const std::optional<MapPoint> end = endOfWay(search.from, search.tried);
+			++search.tried;
+			if (!end.has_value()) {
+				continue;
+			}
+			if (!end->IsWithin(OUT_DISTANCE, search.from)) {
+				search.places.clear();
+				return true;
+			}
+			search.places.push_back(*end);
+		}
+		return true;
+	}
+
+	bool TakePath(int frame)
+	{
+		if (frame != pathsFrame) {
+			pathsFrame = frame;
+			paths = 0;
+		}
+		if (paths == PATHS_PER_FRAME) {
+			return false;
+		}
+		++paths;
+		return true;
+	}
+
+	float refusedRadius;
+	std::unordered_map<int, Stay> stays;  // by builder
+	WorkArea anywhere;
+	int pathsFrame = -1;
+	int paths = 0;  // looked for in that frame, for all builders
+};
 
 /* Whether a commander on `order` may look for a D-gun target. A shot replaces
  * the commands the governor still holds for the unit and those on their way,
