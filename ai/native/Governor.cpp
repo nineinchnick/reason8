@@ -207,12 +207,35 @@ bool Copy(int topic, const void* data, HeldCommand& held)
 	}
 }
 
-/* The kind of order of a unit command (Budget.h): its topic and options, the
- * unit def of a build and the command id of a custom command, and for an
- * INSERT the inserted command's id and options, as the replay's commands are
- * told apart in reason8.analysis.apm.order_kind. */
+static_assert(REMOVE_COMMAND == CMD_REMOVE && FIGHT_COMMAND == CMD_FIGHT);
+static_assert(FIGHT_ON_OPTION == META_KEY && INTERNAL_OPTION == UNIT_COMMAND_OPTION_INTERNAL_ORDER);
+
+/* Whether a unit command is upkeep (Budget.h). */
+bool IsUpkeepCommand(int topic, const void* data)
+{
+	const int options = static_cast<const SStopUnitCommand*>(data)->options;
+	if (topic == COMMAND_UNIT_FIGHT) {
+		return IsUpkeep(CMD_FIGHT, options);
+	}
+	if (topic != COMMAND_UNIT_CUSTOM) {
+		return (options & INTERNAL_OPTION) != 0;
+	}
+	const auto* custom = static_cast<const SCustomUnitCommand*>(data);
+	if (custom->cmdId == CMD_INSERT && custom->params != nullptr && custom->params_size >= 3) {
+		return IsUpkeep(static_cast<int>(custom->params[1]), options | static_cast<int>(custom->params[2]));
+	}
+	return IsUpkeep(custom->cmdId, options);
+}
+
+/* The kind of order of a unit command (Budget.h): UPKEEP, or its topic and
+ * options, the unit def of a build and the command id of a custom command, and
+ * for an INSERT the inserted command's id and options, as the replay's commands
+ * are told apart in reason8.analysis.apm.order_kind. */
 Kind KindOf(int topic, const void* data)
 {
+	if (IsUpkeepCommand(topic, data)) {
+		return UPKEEP;
+	}
 	const auto* common = static_cast<const SStopUnitCommand*>(data);
 	std::int64_t parts[4] = {topic, common->options, 0, 0};
 	if (topic == COMMAND_UNIT_BUILD) {
@@ -414,9 +437,9 @@ bool IsBeingBuilt(const Governor& governor, int unitId)
 	return engine->Unit_isBeingBuilt && engine->Unit_isBeingBuilt(governor.skirmishAIId, unitId);
 }
 
-/* BARb gives a unit its fire and move state when its construction starts. A
- * new unit's settings are free only in the frame it is finished (ADR 0004), so
- * keep the last of each until then. False when the command has to go now. */
+/* BARb gives a unit its fire and move state when its construction starts. It
+ * has no use for them until it is finished, so keep the last of each until
+ * then. False when the command has to go now. */
 bool KeepUntilFinished(Governor& governor, int unitId, HeldCommand& command)
 {
 	if (command.topic != COMMAND_UNIT_SET_FIRE_STATE && command.topic != COMMAND_UNIT_SET_MOVE_STATE) {
@@ -756,7 +779,8 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	static const char* MODES[] = {"off", "count", "defer"};
 	events::Event(skirmishAIId, governor->teamId, frame, events::Kind::governor_mode)
 		.Str("mode", MODES[static_cast<int>(governor->mode)])
-		.Str("band", "30-40");
+		.Str("band", "30-40")
+		.Int("revision", BUDGET_REVISION);
 	std::memcpy(&governor->governed, inner, sizeof(SSkirmishAICallback));
 	governor->governed.Engine_handleCommand = GovernedHandleCommand;
 	if (governor->mode == Mode::OFF) {
@@ -767,7 +791,8 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 		windows = Band30To40();
 	}
 	governor->throttle = std::make_unique<Throttle<HeldCommand>>(
-		ActionCounter(windows), [governor](HeldCommand& held) {
+		ActionCounter(windows, [governor](int unitId) { return IsBeingBuilt(*governor, unitId); }),
+		[governor](HeldCommand& held) {
 			void* data = held.Data();
 			const int result = governor->inner->Engine_handleCommand(
 				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, data);

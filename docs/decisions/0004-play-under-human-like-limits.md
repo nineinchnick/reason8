@@ -35,28 +35,53 @@ every model, including the ones improved by playing.
 it builds and its options, to any number of units or places. A click to a
 selection, a dragged line of buildings and a formation move are one action
 each. As in BAR's own APM gadget, a command counts only if at least one of its
-units got no command in the 7 frames before, and the settings a new unit gets
-in the frame it is finished don't count
-([`apm.md`](../research/apm.md#what-counts-as-an-action)). Every command the
-bot sends counts, so the human figure to compare with includes widget
-commands.
+units got no command in the 7 frames before, and orders to a unit that is
+still being built, or in the frame it is finished, don't count
+([`apm.md`](../research/apm.md#what-counts-as-an-action)).
+
+**Upkeep is no action, for people and for the bot.** People leave some
+commands to widgets that run on their own. These spend no budget and leave no
+mark on their unit:
+
+- `REMOVE`: queue clean-up;
+- `PRIORITY`: BAR's build priority of a builder;
+- `FIGHT` with the meta option: it keeps an idle construction turret working;
+- any order with the engine's internal option: idle builders' repairs, factory
+  quotas.
+
+An order inside an `INSERT` is judged by its own command and the options of
+both. The list is closed, and the command alone decides, never who sent it or
+to which unit. So one rule fits a player's replay and the bot
+([the evidence](../research/apm.md#upkeep-that-widgets-do)). Every other
+command counts, also when a widget sends it: a formation move follows a drag
+of the player, and people click settings such as repeat and fire state too.
 
 **Budget.** The bot plays at a chosen skill band, by default 30-40, a strong
 player, and its actions stay within every window of that band's row at all
 times:
 
-| skill band | any 1 s | any 10 s | any 60 s | any 60 s, first 2 min | game average |
-| ---------- | ------: | -------: | -------: | --------------------: | -----------: |
-| below 10   |      11 |       40 |       50 |                    25 |           25 |
-| 10-20      |      12 |       50 |       65 |                    30 |           30 |
-| 20-30      |      13 |       60 |       80 |                    35 |           40 |
-| 30-40      |      14 |       60 |       90 |                    40 |           50 |
-| 40 and up  |      14 |       60 |      100 |                    45 |           55 |
+| skill band | any 1 s | any 10 s | any 60 s | any 60 s, first 2 min | any 5 min |
+| ---------- | ------: | -------: | -------: | --------------------: | --------: |
+| below 10   |       3 |       12 |       18 |                     8 |        78 |
+| 10-20      |       6 |       28 |       45 |                    19 |       205 |
+| 20-30      |       6 |       32 |       58 |                    22 |       273 |
+| 30-40      |       8 |       33 |       68 |                    27 |       318 |
+| 40 and up  |       9 |       38 |       79 |                    29 |       371 |
 
-The 1 s and 10 s caps are the p90 of the most actions a player takes in that
-window of a game; the 60 s caps the p90 of actions per minute over the game
-and over its first two minutes; the game average is the median of a player's
-average, kept over any 5 minutes as a running budget.
+Each cap covers nine in ten of the players' own values (the p90), rounded
+down. For 1 s and 10 s the value is the most actions in that window of a game.
+For 60 s it is the actions of each minute, over the game and over its first
+two minutes. For 5 min it is the actions of every running 5 minutes. The caps
+come from 180 clean 8v8 games, counted by exactly the bot's rule
+([`apm.md`](../research/apm.md#the-caps-of-the-budget)). The lowest band has 8
+player-games and is a rough guide.
+
+A cap on 5 minutes is not a target for the whole game: 318 is 64 a minute,
+while the busiest tenth of these players average 57 or more over a game.
+Compare the bot's game average with that figure as well.
+
+`BARbLimited` plays under the same budget and the same counting as Reason8, so
+a change of the caps changes both sides of a matched game.
 
 **Attention**, modelled in steps, each measured from human games first:
 
@@ -81,9 +106,13 @@ is not confounded with speed handicaps or governor bugs.
 **Enforcing it.** The command governor in our build of BARb's library holds
 commands over budget until an action fits
 ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md),
-[`command-governor.md`](../research/command-governor.md)). Builder and factory
-orders take priority over BARb's frequent army orders so the economy can keep
-working. Discarding an order usually leaves BARb believing it was given.
+[`command-governor.md`](../research/command-governor.md)). It also paces them:
+after a rest at most 6 actions go in a second and 15 in 10 seconds, well under
+the caps of 8 and 33
+([what the pacing lets through](../research/command-governor.md#the-bursts-the-pacing-lets-through)).
+Builder and factory orders take priority over BARb's frequent army orders so
+the economy can keep working. Discarding an order usually leaves BARb
+believing it was given.
 
 In `defer` mode, discard a direct move without Shift to a mobile army unit
 once its deadline is past. Recoil would replace the unit's current route and
@@ -110,11 +139,14 @@ opening before the next sharing check
   actions the same way as a player's.
 - A model predicts one step, a drag or a click; how many orders it holds is
   learned with the budget.
-- Commands BARb sends that a person leaves to widgets (formation moves, queue
-  clean-up) count against the budget, as widget commands count in the human
-  figure.
-- Under the limits stock BARb loses about 12% of its built metal at 4:00, so
-  the fair opponent with the limits on is BARb under the same limits
+- The list of upkeep and the counting are written twice, in `Budget.h` and in
+  `reason8/analysis/apm.py`. A test runs one table of commands through both. A
+  new kind of upkeep needs a new count of people's actions and new caps.
+- A replay does not say when a unit was still being built, so a count from the
+  replay alone is a little higher than the governor's.
+- Games against `BARbLimited` compare only with games of the same caps.
+- Limits cost stock BARb built metal, so the fair opponent with the limits on
+  is BARb under the same limits
   ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
 - Revisit the numbers if the counting changes (BAR's gadget or the parser), or
   if the bot turns out unable to play within its band's budget.

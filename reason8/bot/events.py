@@ -81,7 +81,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     ),
     "factory_counts": ("file", "unit_types"),
     "start_position": ("map", "x", "z", "position", "role", "usual_spots", "distance", "reach"),
-    "governor_mode": ("mode", "band"),
+    "governor_mode": ("mode", "band", "revision"),
     "governor_minute": (
         "minute",
         "part",

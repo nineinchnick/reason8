@@ -93,9 +93,9 @@ const SSkirmishAICallback* EngineCallback(int skirmishAIId);
  * `cheating`, which shows the AI every unit of the map. Only `reason8 bot build
  * --limits-only` installs it: BARbLimited keeps BARb's option. Reason8 sees only
  * what its team sees (ADR 0004), and so does any folder without the file or
- * with one that cannot be read. BARbLimited's needless commands also spend
- * actions as before; the governor spares Reason8's. Read once, when the
- * governor is installed. */
+ * with one that cannot be read. Both play under the same budget, but the
+ * governor spares only Reason8 the commands of BARb's that buy nothing. Read
+ * once, when the governor is installed. */
 inline constexpr const char* CHEATING_MARKER = "reason8/honours_cheating";
 
 /* Whether the AI plays with the engine's cheats when its option `cheating`

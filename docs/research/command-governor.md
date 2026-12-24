@@ -14,12 +14,20 @@ and a team's longest wait is 7 to 9 s at the median (under 2 s when a frame
 was one action). In paired games of the bot of the time, this cost nothing at
 4:00 and about 4 to 6% of built metal by 9:00, in 6 seeds: not settled.
 
-What to use from here: the governor's log, not the replay, as the measure of
-the budget ([The replay as a check](#the-replay-as-a-check)); the evidence
-that one action is one kind of order
-([What one action holds](#what-one-action-holds)); pacing as the way to spend
-a window ([Holding without pacing](#holding-without-pacing)); and the live
-state as the game's own values ([The live state](#the-live-state)).
+Most measurements here were made under an earlier budget, which counted upkeep
+and allowed only 250 actions in any 5 minutes. That cap caused nearly all the
+waiting. Today's budget leaves out upkeep and allows 318. In simulation, 12.1%
+of the orders then wait for more than 3 s, against 21.6% before
+([Under today's budget](#under-todays-budget)). No game has confirmed it yet.
+
+What to use from here: the bursts the pacing lets through, which are well
+under the short caps ([The bursts](#the-bursts-the-pacing-lets-through)); the
+governor's log, not the replay, as the measure of the budget
+([The replay as a check](#the-replay-as-a-check)); the evidence that one
+action is one kind of order ([What one action holds](#what-one-action-holds));
+pacing as the way to spend a window
+([Holding without pacing](#holding-without-pacing)); and the live state as the
+game's own values ([The live state](#the-live-state)).
 
 ## Context
 
@@ -45,11 +53,12 @@ Library
   `Beyond All Reason test-32018-ad135b9`, Supreme Isthmus v2.1.
 
 Budget
-: The 30-40 band of ADR 0004: at most 14 actions in any second, 60 in any 10
-  s, 40 in any minute of the first two and 90 in any later minute, and 250 in
-  any 5 minutes, each kind of order in a frame one action. Sections measured
-  before ADR 0004 counted by kind say so: they counted at most one action a
-  frame, with caps of 11 in a second and 50 in 10 s.
+: Unless a section says otherwise, the 30-40 band as it was before upkeep
+  became free: at most 14 actions in any second, 60 in any 10 s, 40 in any
+  minute of the first two and 90 in any later minute, and 250 in any 5
+  minutes, each kind of order in a frame one action. The earliest sections
+  counted at most one action a frame, with caps of 11 in a second and 50 in 10
+  s, and say so. ADR 0004 has the caps of today.
 
 What is counted
 : The governor logs, per team and minute, the commands the AI gave (`seen`),
@@ -80,12 +89,40 @@ Of 9,000 commands in each run.
   first two minutes) and then had to wait out the rest of the window; once the
   5-minute budget was spent it waited over a minute at a time, the queue
   filled and the oldest commands were dropped.
-- **Pacing fixes it.** Each window also has a bucket of a quarter of its cap
+- **Pacing fixes it.** Each window also got a bucket of a quarter of its cap
   that refills at the rate that spends the rest evenly over the window, and an
-  action needs a token from every bucket. Under the same load the governor
-  then acts every second or two, holds at most 29 commands and none for more
-  than 2 s. It takes fewer actions (43 a minute against the 50 the 5-minute
-  window allows on average) and is never stopped by a full window.
+  action needs a token from every bucket. The buckets are smaller now
+  ([The bursts](#the-bursts-the-pacing-lets-through)). Under the same load the
+  governor then acts every second or two, holds at most 29 commands and none
+  for more than 2 s. It takes fewer actions (43 a minute against the 50 the
+  5-minute window allows on average) and is never stopped by a full window.
+
+## The bursts the pacing lets through
+
+**The bot cannot use the caps of the short windows.** A bucket holds a quarter
+of its window's cap, but never more than 5 actions, and an action needs one
+from every bucket. The longer windows' buckets so limit the short bursts too.
+The most the governor sends after a rest, later than the first two minutes:
+
+| window         | cap | most sent |
+| -------------- | --: | --------: |
+| the same frame |   - |         2 |
+| any 1 s        |   8 |         6 |
+| any 10 s       |  33 |        15 |
+| any 60 s       |  68 |        67 |
+| any 5 min      | 318 |       317 |
+
+After such a burst the bot acts about once a second, 63 a minute. In the first
+two minutes it is once in 2.7 s, 22 a minute, after an opening burst of 5.
+
+- **Why at most 5.** The rest of the cap is spent evenly, so the smaller the
+  bucket, the faster the steady rate: 98% of the 5-minute cap at 5 actions,
+  75% at a quarter of the cap.
+- **What it costs.** Nine in ten people stay within 33 actions in their
+  busiest 10 seconds. The bot never passes 15, also when it is attacked.
+  Without the buckets it could, but in simulation its longest waits double,
+  and as many orders wait for more than 3 s
+  ([Under today's budget](#under-todays-budget)).
 
 ## In team games
 
@@ -376,14 +413,13 @@ action is 2.1 to 18.4 (2.1, 2.5, 6.3, 6.6 and 8.7 in the first game; 10.8,
 
 ## Under the count by kind of order
 
-ADR 0004 counts each kind of order in a frame as an action, and leaves out the
-commands a unit gets in the frame it is finished, as BAR's gadget does; its
-bands are rounded from players' actions counted the same way
-([`apm.md`](apm.md#the-count-by-kind-of-order)). The governor counts this way:
-when one action fits, it sends the held commands of that kind, and every other
-kind waits for an action of its own. Every command the library gives, the
-bot's own orders to builders and factories and BARb's to the army, goes
-through it.
+ADR 0004 counts each kind of order in a frame as an action. These games also
+left out the commands a unit gets in the frame it is finished, but still
+counted upkeep and orders to unfinished units, and held the bot to 250 actions
+in any 5 minutes. The governor counts by kind: when one action fits, it sends
+the held commands of that kind, and every other kind waits for an action of
+its own. Every command the library gives, the bot's own orders to builders and
+factories and BARb's to the army, goes through it.
 
 One game, to see that it works: 8v8 on Supreme Isthmus, seed 1, 10 game
 minutes, headless at 5.3 times real time, eight Reason8 teams against eight
@@ -457,6 +493,49 @@ Both versions kept every window and dropped nothing.
   larger ones in units. The intervals at 7:00 and 9:00 only just exclude 100%,
   and several measures were looked at; the steady fall makes chance less
   likely, and 30 seeds would settle it.
+
+## Under today's budget
+
+**In simulation the budget of ADR 0004 holds orders for less time than the one
+before it, and the busiest team stays just within what people do.** The bot
+acts a little more often, and none of its game averages passes the p90 of the
+30-40 band.
+
+The simulation plays the orders of 96 recorded team-games, 41 minutes long on
+average, through the governor's own code (`Budget.h`). The orders are those
+the bot asked for, less the commands the governor no longer spends actions on
+([`in-game.md`](../reference/in-game.md#our-barb-library)). The first column
+has the budget before: upkeep counted, 14 / 60 / 90 / 40 / 250.
+
+| 96 team-games                           |      before |      today | today, no pacing |
+| --------------------------------------- | ----------: | ---------: | ---------------: |
+| orders held at all                      |       47.2% |      38.5% |            30.4% |
+| held for more than 1 s                  |       34.3% |      23.4% |            21.6% |
+| held for more than 3 s                  |       21.6% |      12.1% |            12.0% |
+| held for more than 10 s                 |        2.7% |       0.5% |             1.0% |
+| mean wait                               |       1.7 s |      0.9 s |            0.9 s |
+| a team's longest wait, median (p90)     | 11 s (19 s) | 7 s (14 s) |      15 s (22 s) |
+| builders' orders held for more than 3 s |       19.4% |       7.4% |            10.0% |
+| actions a minute, median team           |        35.5 |       37.9 |             40.2 |
+| actions a minute, p90 of the teams      |        42.1 |       50.1 |             51.6 |
+| actions a minute, busiest team          |        45.9 |       56.4 |             58.3 |
+
+People of the 30-40 band average 35.6 actions a minute over a game at the
+median and 56.6 at the p90, counted the same way
+([`apm.md`](apm.md#the-caps-of-the-budget)).
+
+- **The margin is thin.** The busiest team is 0.2 actions a minute below the
+  people's p90. A bot that asks for more orders could pass it, since 318 in 5
+  minutes allows 64 a minute.
+- **The gain comes from the 5-minute cap.** With 250 in 5 minutes and today's
+  counting, 19.6% of the orders would still wait for more than 3 s. Upkeep is
+  only 1.9% of the bot's commands, so leaving it out frees little by itself.
+- **The first two minutes cost nothing here.** No order waited for more than a
+  second in them, though the cap is 27 instead of 40.
+- **What the simulation leaves out.** The recorded bot does not react to its
+  orders going out sooner, and the simulation overstates holding: with the old
+  budget it holds 47% of the orders, real games 20 to 38%. Use it to compare
+  budgets, not to forecast games.
 
 ## Not measured
 

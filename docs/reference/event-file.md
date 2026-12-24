@@ -218,7 +218,10 @@ The command governor
 ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)):
 
 `governor_mode`
-: `mode` (`defer`, `count`, `off`), `band`.
+: `mode` (`defer`, `count`, `off`), `band` and `revision`, which caps and
+  counting of the budget the library plays under. Older files have no
+  `revision`: they are of the first, and the reader checks them against its
+  caps.
 
 `governor_minute`
 : A game minute: `minute` (from 1), `part` (the last one, cut short), the

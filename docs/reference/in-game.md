@@ -260,14 +260,19 @@ The command governor
   On every frame, before the AI's own commands, it sends what fits, oldest
   first. Once an action of one kind of order fits, every held command of that
   kind goes in the same frame, which by the counting rule is the same action.
-  Each other kind needs an action of its own. Commands to a unit in the frame
-  it was finished (the settings BARb gives a new unit) take no action, as in
-  BAR's own APM gadget.
+  Each other kind needs an action of its own.
+
+  Two groups of commands take no action and go out at once, unless their unit
+  has an earlier order waiting: the upkeep that people leave to widgets, a
+  closed list in ADR 0004, and commands to a unit that is still being built or
+  was finished in this frame.
 
   Spending is paced. Besides its cap, each window of the budget has a small
   allowance of at most 5 actions (a quarter of the cap when that is smaller)
-  that refills evenly. So a busy AI acts every second or two instead of
-  spending a window's cap at once and then waiting.
+  that refills evenly. So a busy AI acts about once a second instead of
+  spending a window's cap at once and then waiting. It also never reaches the
+  caps of the short windows
+  ([the bursts](../research/command-governor.md#the-bursts-the-pacing-lets-through)).
 
 What happens to a held command
 
@@ -291,14 +296,14 @@ What happens to a held command
 
 What it keeps from costing actions
 
-: BARb's code gives some commands that change nothing, or that would be free a
-  little later. In `defer` mode the governor handles three kinds itself:
+: BARb's code gives some commands that change nothing. In `defer` mode the
+  governor handles three kinds itself:
 
   - it keeps a new unit's fire and move state from the start of its
-    construction until the frame it is finished, where settings take no
-    action. Only the last of each is sent, and none if the unit is lost first.
-    When an earlier order to the unit is still held at the finish, the setting
-    waits behind it and can miss the free frame;
+    construction until the frame it is finished. Only the last of each is
+    sent, and none if the unit is lost first. When an earlier order to the
+    unit is still held at the finish, the setting waits behind it and can miss
+    the free frame;
   - it drops the removal of a wait from a factory, a turret or another
     building whose queue holds none;
   - it drops a request for more missiles while at least five are still to be
@@ -309,8 +314,9 @@ What it keeps from costing actions
   They count a kept one from the finish of its unit, when it is submitted like
   any other command, even if it then has to wait.
 
-  BARbLimited gets none of this, so it stays the opponent earlier results were
-  measured against. For both, the governor drops the removal of a wait from a
+  BARbLimited gets none of this: it plays as BARb does, under the same budget
+  and counting as Reason8. Results against it compare only between builds with
+  the same budget. For both, the governor drops the removal of a wait from a
   mobile unit whose queue is empty.
 
 What it reports
@@ -1927,7 +1933,8 @@ the `log`. Per team it reports:
 `governor_by_team`
 : Whether the library ran in the engine it was built for, whether every
   command the AI gave is accounted for (none dropped), whether the minutes add
-  up, and whether the logged actions kept every window of the budget.
+  up, and whether the logged actions kept every window of the budget. A game
+  of an earlier budget is checked against the caps it was played under.
 
 `reaction_waits_by_team`
 : How often each team's idle factories and builders waited out a reaction
@@ -1936,7 +1943,8 @@ the `log`. Per team it reports:
 
 `replay_budget`
 : The team's commands in the replay counted as actions, and the most in each
-  window. This is a
+  window. It counts orders to units still being built, which the replay cannot
+  tell. This is a
   [cross-check](../research/command-governor.md#the-replay-as-a-check) and not
   part of the verdict.
 

@@ -36,22 +36,51 @@ constexpr int SPAM_FRAMES = 7;
  * in a frame is one action, however many units or places it goes to. */
 using Kind = std::uint64_t;
 
+/* The kind of every upkeep command: never an action, and no mark on its unit. */
+constexpr Kind UPKEEP = 0;
+
+/* The engine's command ids, BAR's id for a builder's priority and the option
+ * bits that tell upkeep. Governor.cpp checks them against the engine's own. */
+constexpr int REMOVE_COMMAND = 2;
+constexpr int FIGHT_COMMAND = 16;
+constexpr int BUILD_PRIORITY_COMMAND = 34571;
+constexpr int FIGHT_ON_OPTION = 4;  // the engine's META_KEY
+constexpr int INTERNAL_OPTION = 8;
+
+/* Whether a command is the upkeep that players leave to widgets, by the same
+ * closed set as reason8.analysis.apm.is_upkeep: queue clean-up, a builder's
+ * priority, the fight that keeps an idle construction turret working, and any
+ * order flagged internal. The command alone tells, never its sender or unit,
+ * so that a player's replay and the bot are counted alike. For an INSERT,
+ * give the inserted command's id and both commands' options. */
+constexpr bool IsUpkeep(int commandId, int options)
+{
+	return commandId == REMOVE_COMMAND || commandId == BUILD_PRIORITY_COMMAND
+		|| (commandId == FIGHT_COMMAND && (options & FIGHT_ON_OPTION) != 0)
+		|| (options & INTERNAL_OPTION) != 0;
+}
+
 struct Window {
 	int frames;      // length of the window
 	int cap;         // most actions in any window of that length
 	int untilFrame;  // the window applies while it ends before this frame; 0 = always
 };
 
-/* ADR 0004, skill band 30-40: any 1 s, any 10 s, any 60 s (40 in the first two
- * minutes, 90 after) and the game average of 50 a minute over any 5 minutes. */
+/* Which caps and counting the governor plays under, logged with its mode.
+ * Raise it when either changes: reason8/bot/budget.py keeps the caps of the
+ * earlier ones, so that saved games are still checked against their own. */
+constexpr int BUDGET_REVISION = 2;
+
+/* ADR 0004, skill band 30-40: any 1 s, any 10 s, any 60 s (27 in the first two
+ * minutes, 68 after) and any 5 minutes. BARbLimited plays under the same. */
 inline std::vector<Window> Band30To40()
 {
 	return {
-		{1 * FRAMES_PER_SECOND, 14, 0},
-		{10 * FRAMES_PER_SECOND, 60, 0},
-		{FRAMES_PER_MINUTE, 40, 2 * FRAMES_PER_MINUTE},
-		{FRAMES_PER_MINUTE, 90, 0},
-		{5 * FRAMES_PER_MINUTE, 250, 0},
+		{1 * FRAMES_PER_SECOND, 8, 0},
+		{10 * FRAMES_PER_SECOND, 33, 0},
+		{FRAMES_PER_MINUTE, 27, 2 * FRAMES_PER_MINUTE},
+		{FRAMES_PER_MINUTE, 68, 0},
+		{5 * FRAMES_PER_MINUTE, 318, 0},
 	};
 }
 
@@ -61,20 +90,24 @@ inline std::vector<Window> Band30To40()
  * and one of its units got no command in the 7 frames before that frame;
  * commands of the same frame mark their units from the next frame on, so a
  * move and a shift-queued move to one unit in one frame are two actions, as
- * the two clicks they take. As in BAR's gadget, commands to a unit in the
- * frame it was finished (`Finished`) do not count: the settings an AI gives a
- * new unit at once.
+ * the two clicks they take. As in BAR's gadget, commands to a unit still being
+ * built (`isBeingBuilt`) or in the frame it was finished (`Finished`) do not
+ * count: the settings an AI gives a new unit at once. Nor does UPKEEP.
  *
  * Every window is kept exactly, and spending is paced too: each window also
  * has a small burst bucket (up to 5 tokens, or a quarter of its cap when
  * smaller) and refills at `(cap - size) / frames`. Keeping `size + refill ==
  * cap` guarantees the bucket can never overspend a sliding window (avoiding
  * minute-long stalls under saturation) while capping `size` at 5 keeps
- * sustained throughput at 98% of the 5-minute cap (49 of 50 APM). An action
- * needs a whole token in every bucket. Paced, it acts every second or two. */
+ * sustained throughput at 98% of the 5-minute cap. An action needs a whole
+ * token in every bucket. So bursts stay well under the short windows' caps:
+ * docs/research/command-governor.md lists them. */
 class ActionCounter {
 public:
-	explicit ActionCounter(std::vector<Window> windows) : windows(std::move(windows))
+	using IsBeingBuilt = std::function<bool(int unitId)>;
+
+	explicit ActionCounter(std::vector<Window> windows, IsBeingBuilt isBeingBuilt = {})
+		: windows(std::move(windows)), isBeingBuilt(std::move(isBeingBuilt))
 	{
 		for (const Window& window : this->windows) {
 			longest = std::max(longest, window.frames);
@@ -91,13 +124,13 @@ public:
 	 * an action. */
 	bool Counts(int unitId, int frame, Kind kind) const
 	{
-		if (frame == currentFrame && countedKinds.contains(kind)) {
+		if (kind == UPKEEP || (frame == currentFrame && countedKinds.contains(kind))) {
 			return false;
 		}
 		if (frame == finishedFrame && finishedThisFrame.contains(unitId)) {
 			return false;
 		}
-		return IgnoredUntil(unitId, frame) <= frame;
+		return IgnoredUntil(unitId, frame) <= frame && !(isBeingBuilt && isBeingBuilt(unitId));
 	}
 
 	/* `unitId` was finished at `frame`: its commands in that frame are free. */
@@ -130,6 +163,9 @@ public:
 	 * was an action. */
 	bool Record(int unitId, int frame, Kind kind)
 	{
+		if (kind == UPKEEP) {
+			return false;
+		}
 		Advance(frame);
 		const bool counted = Counts(unitId, frame, kind);
 		markedThisFrame.insert(unitId);
@@ -199,6 +235,7 @@ private:
 	}
 
 	std::vector<Window> windows;
+	IsBeingBuilt isBeingBuilt;
 	std::vector<Bucket> buckets;  // by window
 	int longest = 0;
 	std::unordered_map<int, int> ignoredUntil;  // unit -> first frame a command counts again

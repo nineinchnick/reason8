@@ -104,7 +104,7 @@ void CheckAssignment(const SSkirmishAICallback& engine, bool keep, SCustomUnitCo
 	build.groupId = -1;
 	build.toBuildUnitDefId = 162;
 	Send(COMMAND_UNIT_BUILD, &build);
-	assert(total.seen == (keep ? 2 : 1) && total.actions == total.seen && total.sentAtOnce == total.seen);
+	assert(total.seen == (keep ? 2 : 1) && total.actions == 1 && total.sentAtOnce == total.seen);
 	assert(sent.size() == size_t(total.seen) && (!keep || sent.front() == COMMAND_UNIT_CUSTOM));
 	assert(sent == observed && sent.back() == COMMAND_UNIT_BUILD);
 	ReleaseGovernor(AI);
@@ -120,7 +120,7 @@ void SpendBudget(const Tally& total)
 		build.toBuildUnitDefId = index + 1;
 		Send(COMMAND_UNIT_BUILD, &build);
 	}
-	while (frame < 6) {
+	while (frame < 15) {
 		UpdateGovernor(AI, ++frame);
 	}
 	assert(total.actions == 5);
@@ -349,7 +349,7 @@ int main()
 		Send(COMMAND_UNIT_CUSTOM, &custom);
 		cleanup = Cleanup();
 		Send(COMMAND_UNIT_CUSTOM, &cleanup);
-		assert(sent.size() == 2 && total.actions == 2);
+		assert(sent.size() == 2 && total.actions == 1);
 		ReleaseGovernor(AI);
 	}
 }

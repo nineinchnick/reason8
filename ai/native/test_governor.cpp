@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <tuple>
 
 namespace {
@@ -23,6 +24,14 @@ constexpr int AI = 3;
 constexpr int TEAM = 8;
 constexpr int LOST = 6;
 constexpr int LIVE = 7;
+
+// Five distinct orders at frame 0 are the whole opening burst: the one-second
+// window paces the last three. Then the minute window spaces out the actions.
+const std::vector<int> BURST = {0, 0, 5, 10, 15};
+constexpr int BURST_SPENT = 15;
+constexpr int SIXTH_ACTION = 82;
+constexpr int SEVENTH_ACTION = 164;
+constexpr int EIGHTH_ACTION = 246;
 
 int frame;
 int rejection;
@@ -78,6 +87,14 @@ void AdvanceTo(int end)
 	}
 }
 
+/* The action frames of the opening burst and of `later` actions. */
+std::vector<int> BurstAnd(std::initializer_list<int> later)
+{
+	std::vector<int> frames = BURST;
+	frames.insert(frames.end(), later);
+	return frames;
+}
+
 void CheckLoss(int topic, const void* event, int error = 0)
 {
 	frame = 0;
@@ -98,15 +115,13 @@ void CheckLoss(int topic, const void* event, int error = 0)
 		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &command);
 	};
 
-	// Five distinct orders exhaust the opening burst. The one-second
-	// window paces the last two, then the minute window sets frames 52 and 103.
 	stop(1);
 	stop(2, UNIT_COMMAND_OPTION_SHIFT_KEY);
 	stop(3, UNIT_COMMAND_OPTION_ALT_KEY);
 	stop(4, UNIT_COMMAND_OPTION_CONTROL_KEY);
 	stop(5, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY);
-	AdvanceTo(6);
-	assert((total.actionFrames == std::vector<int>{0, 0, 0, 2, 5}));
+	AdvanceTo(BURST_SPENT);
+	assert(total.actionFrames == BURST);
 	SWaitUnitCommand wait{};
 	wait.unitId = LOST;
 	wait.groupId = -1;
@@ -146,24 +161,24 @@ void CheckLoss(int topic, const void* event, int error = 0)
 	GovernorUnitEvent(AI, EVENT_UNIT_CAPTURED, &otherTeam);
 	assert(GovernorHolds(AI, LOST) && GovernorHolds(AI, LIVE));
 
-	AdvanceTo(103);
+	AdvanceTo(SEVENTH_ACTION);
 	assert(sent == observed && sent.size() == 7);
-	assert((total.actionFrames == std::vector<int>{0, 0, 0, 2, 5, 52, 103}));
+	assert(total.actionFrames == BurstAnd({SIXTH_ACTION, SEVENTH_ACTION}));
 	assert(!GovernorHolds(AI, LOST) && !GovernorHolds(AI, LIVE));
 	assert(total.dropped == 0 && total.collapsed == 0);
 	assert(total.seen == total.sentAtOnce + total.sentLater + total.withdrawn);
 	if (event != nullptr) {
-		assert(sent[5] == Delivery(52, LIVE, COMMAND_UNIT_STOP));
-		assert(sent[6] == Delivery(103, LOST, COMMAND_UNIT_STOP));
+		assert(sent[5] == Delivery(SIXTH_ACTION, LIVE, COMMAND_UNIT_STOP));
+		assert(sent[6] == Delivery(SEVENTH_ACTION, LOST, COMMAND_UNIT_STOP));
 		assert(total.withdrawn == (topic == EVENT_UNIT_CREATED ? 2 : 3) && total.failed == 0);
 	} else {
 		// With no loss notification, even a rejected dispatch stays charged.
-		assert(sent[5] == Delivery(52, LOST, COMMAND_UNIT_WAIT));
-		assert(sent[6] == Delivery(103, LIVE, COMMAND_UNIT_STOP));
+		assert(sent[5] == Delivery(SIXTH_ACTION, LOST, COMMAND_UNIT_WAIT));
+		assert(sent[6] == Delivery(SEVENTH_ACTION, LIVE, COMMAND_UNIT_STOP));
 		assert(total.withdrawn == 0 && total.failed == 1);
 	}
 	// With room to spend, a cleanup must still never reach the engine.
-	AdvanceTo(160);
+	AdvanceTo(EIGHTH_ACTION);
 	const SUnitDestroyedEvent death{LIVE, -1, -1};
 	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &death);
 	const long withdrawn = total.withdrawn;
@@ -173,7 +188,7 @@ void CheckLoss(int topic, const void* event, int error = 0)
 	const SUnitCapturedEvent returned{LIVE, 2, TEAM};
 	GovernorUnitEvent(AI, EVENT_UNIT_CAPTURED, &returned);
 	stop(LIVE);
-	assert(total.actions == 8 && sent.back() == Delivery(160, LIVE, COMMAND_UNIT_STOP));
+	assert(total.actions == 8 && sent.back() == Delivery(EIGHTH_ACTION, LIVE, COMMAND_UNIT_STOP));
 	ReleaseGovernor(AI);
 }
 
@@ -200,13 +215,13 @@ void CheckArmyMoveExpiry()
 		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, topic);
 	});
 	const auto& total = governors.at(AI)->throttle->Total();
-	auto move = [&](int unit, int deadline, float x) {
+	auto move = [&](int unit, int lastFrame, float x) {
 		float target[] = {x, 0, 0};
-		SMoveUnitCommand command{unit, -1, 0, deadline, target};
+		SMoveUnitCommand command{unit, -1, 0, lastFrame, target};
 		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &command);
 	};
 	move(LIVE, INT_MAX, 100);
-	// Spend the rest of the opening burst. The next action fits at frame 52.
+	// Spend the rest of the opening burst.
 	for (int unit = 1; unit <= 4; ++unit) {
 		SBuildUnitCommand build{};
 		build.unitId = unit;
@@ -214,28 +229,29 @@ void CheckArmyMoveExpiry()
 		build.toBuildUnitDefId = unit;
 		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_BUILD, &build);
 	}
-	AdvanceTo(7);
-	move(LIVE, 37, 200);
-	move(LOST, 37, 300);
-	move(8, 52, 400);
+	AdvanceTo(BURST_SPENT);
+	constexpr int deadline = BURST_SPENT + 30;
+	move(LIVE, deadline, 200);
+	move(LOST, deadline, 300);
+	move(8, SIXTH_ACTION, 400);
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &death);
-	AdvanceTo(37);
+	AdvanceTo(deadline);
 	assert(GovernorHolds(AI, LIVE) && total.expired == 0 && total.withdrawn == 1);
-	AdvanceTo(38);
+	AdvanceTo(deadline + 1);
 	assert(!GovernorHolds(AI, LIVE) && total.expired == 1 && total.actions == 5);
-	AdvanceTo(52);
-	assert(sent.size() == 6 && sent.back() == Delivery(52, 8, COMMAND_UNIT_MOVE));
+	AdvanceTo(SIXTH_ACTION);
+	assert(sent.size() == 6 && sent.back() == Delivery(SIXTH_ACTION, 8, COMMAND_UNIT_MOVE));
 	assert(route == 100 && sent == observed && total.seen == 8);
 	assert(total.expired == 1 && total.withdrawn == 1 && total.collapsed == 0);
 	assert(total.sentAtOnce + total.sentLater == 6 && total.failed == 0 && total.dropped == 0);
-	assert((total.actionFrames == std::vector<int>{0, 0, 0, 2, 5, 52}));
-	AdvanceTo(53);
+	assert(total.actionFrames == BurstAnd({SIXTH_ACTION}));
+	AdvanceTo(SIXTH_ACTION + 1);
 	int rejected = -1;
 	SetCommandObserver(AI,
 		[](int, int, const void*, bool) { assert(false); },
 		[&rejected](int when, int topic, const void* data) {
-			assert(when > 53 && topic == COMMAND_UNIT_MOVE);
+			assert(when > SIXTH_ACTION + 1 && topic == COMMAND_UNIT_MOVE);
 			rejected = static_cast<const SMoveUnitCommand*>(data)->unitId;
 		});
 	const SUnitCreatedEvent reused{LOST, LIVE};
@@ -244,7 +260,7 @@ void CheckArmyMoveExpiry()
 	move(LOST, INT_MAX, 500);
 	MarkCommands(AI, false);
 	assert(GovernorHolds(AI, LOST) && rejected == -1);
-	AdvanceTo(103);
+	AdvanceTo(SEVENTH_ACTION);
 	assert(!GovernorHolds(AI, LOST) && rejected == LOST && total.failed == 1);
 	ReleaseGovernor(AI);
 }
@@ -279,6 +295,7 @@ void CheckMoveScope()
 			callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &move);
 			assert(sent.back() == Delivery(frame, unit, COMMAND_UNIT_MOVE));
 		}
+		AdvanceTo(frame + SPAM_FRAMES);  // the one-second window allows two actions at once
 		SFightUnitCommand fight{LIVE, -1, 0, frame - 1, target};
 		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_FIGHT, &fight);
 		assert(sent.back() == Delivery(frame, LIVE, COMMAND_UNIT_FIGHT));
@@ -330,45 +347,46 @@ void CheckBuildRecovery()
 	for (int unit = 1; unit <= 5; ++unit) {
 		build(unit, unit, 0);
 	}
-	AdvanceTo(6);
+	AdvanceTo(BURST_SPENT);
 	build(LIVE, 101, UNIT_COMMAND_OPTION_SHIFT_KEY);
 	build(LIVE, 101, UNIT_COMMAND_OPTION_SHIFT_KEY);
-	BuildRecovery expired{head, 36, 10, 20, 30, -101};
-	BuildRecovery waiting{head, 36, 10, 20, 30, -101};
-	for (int when = 6; when <= 37; ++when) {
+	constexpr int deadline = BURST_SPENT + 30;
+	BuildRecovery expired{head, deadline, 10, 20, 30, -101};
+	BuildRecovery waiting{head, deadline, 10, 20, 30, -101};
+	for (int when = BURST_SPENT; when <= deadline + 1; ++when) {
 		AdvanceTo(when);
 		expired.TrySend(AI, LIVE);
 		waiting.TrySend(AI, 99);  // no held builds, but no available action
 	}
 	assert(!expired.tag && !waiting.tag && governor.throttle->Held() == 2);
 	assert(total.actions == 5 && total.collapsed == 0 && total.seen == 7);
-	AdvanceTo(52);
+	AdvanceTo(SIXTH_ACTION);
 	assert(total.actions == 6 && sent.size() == 7 && !GovernorHolds(AI, LIVE));
-	assert(sent[5] == Delivery(52, LIVE, COMMAND_UNIT_BUILD) && sent[6] == sent[5]);
+	assert(sent[5] == Delivery(SIXTH_ACTION, LIVE, COMMAND_UNIT_BUILD) && sent[6] == sent[5]);
 
 	assert(!expired.Covers(head));  // a fresh failure of this same build can retry
-	AdvanceTo(80);
-	BuildRecovery current{head, 110, 10, 20, 30, -101};
+	AdvanceTo(SIXTH_ACTION + 28);
+	BuildRecovery current{head, SEVENTH_ACTION + 7, 10, 20, 30, -101};
 	current.TrySend(AI, LIVE);
 	assert(current.Covers(head) && current.tag == head);
-	AdvanceTo(103);
+	AdvanceTo(SEVENTH_ACTION);
 	current.TrySend(AI, LIVE);
 	assert(current.Covers(head) && !current.tag && sent.size() == 8);
-	assert(sent.back() == Delivery(103, LIVE, COMMAND_UNIT_CUSTOM));
-	assert(sent == observed && total.actions == 7 && total.actionFrames.back() == 103);
+	assert(sent.back() == Delivery(SEVENTH_ACTION, LIVE, COMMAND_UNIT_CUSTOM));
+	assert(sent == observed && total.actions == 7 && total.actionFrames.back() == SEVENTH_ACTION);
 	assert(!governor.possibleWait.contains(LIVE));
 
-	AdvanceTo(130);
-	BuildRecovery replaced{head, 160, 10, 20, 30, -101};
+	AdvanceTo(SEVENTH_ACTION + 27);
+	BuildRecovery replaced{head, EIGHTH_ACTION + 7, 10, 20, 30, -101};
 	replaced.TrySend(AI, LIVE);
 	assert(replaced.tag == head && !GovernorHolds(AI, LIVE));
 	++head;
-	AdvanceTo(155);
+	AdvanceTo(EIGHTH_ACTION + 1);
 	replaced.TrySend(AI, LIVE);
 	assert(!replaced.tag && sent.size() == 8);
 	const SUnitDestroyedEvent death{LIVE, -1, -1};
 	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &death);
-	BuildRecovery lost{head, 160, 10, 20, 30, -101};
+	BuildRecovery lost{head, EIGHTH_ACTION + 7, 10, 20, 30, -101};
 	lost.TrySend(AI, LIVE);
 	assert(!lost.tag && sent.size() == 8 && total.actions == 7);
 	ReleaseGovernor(AI);
@@ -397,7 +415,7 @@ void CheckTransferPriority()
 	for (int unit = 1; unit <= 5; ++unit) {
 		build(unit);
 	}
-	AdvanceTo(6);
+	AdvanceTo(BURST_SPENT);
 	assert(total.actions == 5 && !TransferFits(AI, LIVE, frame));
 	build(LIVE);
 	constexpr int backlog = 2048;  // twice the former eviction threshold
@@ -413,16 +431,16 @@ void CheckTransferPriority()
 			pending = false;
 		}
 	});
-	AdvanceTo(51);
+	AdvanceTo(SIXTH_ACTION - 1);
 	assert(pending && sent.size() == 5);
-	AdvanceTo(52);
-	assert(!pending && sent.size() == 6 && sent.back() == Delivery(52, LIVE, COMMAND_SEND_UNITS));
-	assert(observed.size() == 6 && observed.back() == Delivery(52, LIVE, COMMAND_UNIT_STOP));
-	assert(total.actions == 6 && total.actionFrames.back() == 52 && governor.topics.at(COMMAND_UNIT_STOP) == 1);
+	AdvanceTo(SIXTH_ACTION);
+	assert(!pending && sent.size() == 6 && sent.back() == Delivery(SIXTH_ACTION, LIVE, COMMAND_SEND_UNITS));
+	assert(observed.size() == 6 && observed.back() == Delivery(SIXTH_ACTION, LIVE, COMMAND_UNIT_STOP));
+	assert(total.actions == 6 && total.actionFrames.back() == SIXTH_ACTION && governor.topics.at(COMMAND_UNIT_STOP) == 1);
 	assert(total.collapsed == 1 && !GovernorHolds(AI, LIVE) && total.dropped == 0);
 	assert(governor.throttle->Held() == backlog - 1);
-	AdvanceTo(103);
-	assert(sent.size() == 7 && sent.back() == Delivery(103, 101, COMMAND_UNIT_BUILD));
+	AdvanceTo(SEVENTH_ACTION);
+	assert(sent.size() == 7 && sent.back() == Delivery(SEVENTH_ACTION, 101, COMMAND_UNIT_BUILD));
 	ReleaseGovernor(AI);
 }
 
@@ -639,7 +657,7 @@ void Finish(int unit)
 	GovernorUnitEvent(AI, EVENT_UNIT_FINISHED, &finished);
 }
 
-/* Spends the opening burst on other units: the next action fits at frame 52. */
+/* Spends the opening burst on other units: the next action fits at SIXTH_ACTION. */
 void SpendBudget()
 {
 	for (int unit = 101; unit <= 105; ++unit) {
@@ -649,7 +667,7 @@ void SpendBudget()
 		build.toBuildUnitDefId = unit;
 		Give(COMMAND_UNIT_BUILD, build);
 	}
-	AdvanceTo(6);
+	AdvanceTo(BURST_SPENT);
 	assert(governors.at(AI)->throttle->Total().actions == 5 && sent.size() == 5);
 }
 
@@ -690,8 +708,8 @@ void CheckSettingsKeptUntilFinished()
 	assert(total.actions == 5 && total.seen == 8 && total.sentAtOnce + total.sentLater == 8);
 	assert(governors.at(AI)->topics.at(COMMAND_UNIT_SET_FIRE_STATE) == 1);
 
-	// A finished unit's later settings are ordinary commands, also when it
-	// turns into a frame again as it is reclaimed.
+	// A finished unit's later settings are not kept, also when it turns into
+	// a frame again as it is reclaimed.
 	beingBuilt = true;
 	SetFireState(LIVE, 1);
 	Finish(LIVE);
@@ -701,7 +719,7 @@ void CheckSettingsKeptUntilFinished()
 }
 
 /* BARbLimited and the modes that hold nothing back send them as BARb gives
- * them. Under BARbLimited's budget they block the finished unit's settings. */
+ * them. They are no actions there either, before the finish or at it. */
 void CheckSettingsSentAsGiven()
 {
 	{
@@ -711,14 +729,11 @@ void CheckSettingsSentAsGiven()
 		SpendBudget();
 		GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
 		SetFireState(LIVE, 0);
-		assert(GovernorHolds(AI, LIVE));
+		assert((settings == std::vector<Setting>{{BURST_SPENT, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 0}}));
 		Finish(LIVE);
 		Give(COMMAND_UNIT_SET_ON_OFF, SSetOnOffUnitCommand{LIVE, -1, 0, INT_MAX, true});
-		assert(settings.empty() && governors.at(AI)->throttle->Held() == 2);
-		AdvanceTo(53);
-		assert((settings == std::vector<Setting>{{52, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 0}}));
-		assert(sent.back() == Delivery(53, LIVE, COMMAND_UNIT_SET_ON_OFF));
-		assert(governors.at(AI)->throttle->Total().actions == 6);
+		assert(sent.back() == Delivery(BURST_SPENT, LIVE, COMMAND_UNIT_SET_ON_OFF));
+		assert(governors.at(AI)->throttle->Total().actions == 5);
 		ReleaseGovernor(AI);
 	}
 	for (const char* mode : {"off", "count"}) {
@@ -788,7 +803,7 @@ void CheckSettingsOfReceivedUnits()
 			SetFireState(LIVE, 0);
 			assert(settings.empty() == (ours && unfinished));
 			Finish(LIVE);
-			assert(settings.size() == 1 && governors.at(AI)->throttle->Total().actions == (ours && unfinished ? 0 : 1));
+			assert(settings.size() == 1 && governors.at(AI)->throttle->Total().actions == (unfinished ? 0 : 1));
 			ReleaseGovernor(AI);
 		}
 	}
@@ -823,11 +838,12 @@ void CheckSettingsThatCannotWait()
 	SpendBudget();
 	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
 	SetFireState(LIVE, 0);
+	beingBuilt = false;
 	Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, UNIT_COMMAND_OPTION_SHIFT_KEY, INT_MAX});
 	SetFireState(LIVE, 1);  // behind the held order
 	assert(governors.at(AI)->throttle->Held() == 2);
 	Finish(LIVE);
-	AdvanceTo(160);
+	AdvanceTo(EIGHTH_ACTION);
 	assert(settings.size() == 1 && std::get<3>(settings.front()) == 1);
 	ReleaseGovernor(AI);
 
@@ -841,7 +857,8 @@ void CheckSettingsThatCannotWait()
 }
 
 /* A kept setting joins the orders held for its unit, in turn. It can so miss
- * the finish frame, in which it would have been free. */
+ * the finish frame, in which it would have been free. Only an order given
+ * between the finish and its event is held: to an unfinished unit it is free. */
 void CheckKeptSettingBehindHeldOrder()
 {
 	const auto engine = ConstructionEngine();
@@ -850,15 +867,16 @@ void CheckKeptSettingBehindHeldOrder()
 	SpendBudget();
 	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &CREATED);
 	SetFireState(LIVE, 0);
+	beingBuilt = false;
 	Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, 0, INT_MAX});
 	assert(throttle.Held() == 1 && throttle.Total().seen == 6);  // the kept setting is not in the queue yet
 	AdvanceTo(30);
 	Finish(LIVE);
 	assert(settings.empty() && throttle.Held() == 2 && throttle.Total().seen == 7);
-	AdvanceTo(52);
-	assert(settings.empty() && sent.back() == Delivery(52, LIVE, COMMAND_UNIT_STOP));
-	AdvanceTo(53);
-	assert((settings == std::vector<Setting>{{53, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 0}}));
+	AdvanceTo(SIXTH_ACTION);
+	assert(settings.empty() && sent.back() == Delivery(SIXTH_ACTION, LIVE, COMMAND_UNIT_STOP));
+	AdvanceTo(SIXTH_ACTION + 1);
+	assert((settings == std::vector<Setting>{{SIXTH_ACTION + 1, LIVE, COMMAND_UNIT_SET_FIRE_STATE, 0}}));
 	assert(sent.size() == 7 && throttle.Held() == 0 && throttle.Total().actions == 6);
 	ReleaseGovernor(AI);
 }
@@ -867,6 +885,7 @@ void CheckKeptSettingBehindHeldOrder()
 bool StockpileSent(const SSkirmishAICallback& engine, int queued, short options = UNIT_COMMAND_OPTION_SHIFT_KEY)
 {
 	missilesQueued = queued;
+	beingBuilt = false;
 	frame = 0;
 	sent.clear();
 	InstallGovernor(AI, &engine);
@@ -905,6 +924,7 @@ void CheckStockpile()
 	// A request behind a held command, or to a lost unit, takes the usual way.
 	engine = ConstructionEngine();
 	missilesQueued = 100;
+	beingBuilt = false;
 	InstallGovernor(AI, &engine);
 	const auto& total = governors.at(AI)->throttle->Total();
 	SpendBudget();
@@ -916,6 +936,118 @@ void CheckStockpile()
 	Give(COMMAND_UNIT_STOCKPILE, SStockpileUnitCommand{LIVE, -1, 0, INT_MAX});
 	assert(total.withdrawn == 3 && total.seen == 8);
 	ReleaseGovernor(AI);
+}
+
+/* Gives `unit` a custom command with the given id, options and parameters. */
+void GiveCustom(int unit, int commandId, short options, std::vector<float> parameters)
+{
+	Give(COMMAND_UNIT_CUSTOM,
+		SCustomUnitCommand{unit, -1, options, INT_MAX, commandId, parameters.data(), int(parameters.size())});
+}
+
+/* With the budget spent, upkeep still goes out at once and leaves no mark on
+ * its unit: the like command a player clicks, a frame later, is held. */
+void CheckUpkeepIsFree()
+{
+	constexpr short meta = META_KEY;
+	constexpr short internal = UNIT_COMMAND_OPTION_INTERNAL_ORDER;
+	constexpr short shift = UNIT_COMMAND_OPTION_SHIFT_KEY;
+	constexpr int repeat = CMD_REPEAT;
+	static float place[] = {10, 0, 10};
+	const auto fight = [](int unit, short options) {
+		Give(COMMAND_UNIT_FIGHT, SFightUnitCommand{unit, -1, options, INT_MAX, place});
+	};
+	const auto move = [](int unit, short options) {
+		Give(COMMAND_UNIT_MOVE, SMoveUnitCommand{unit, -1, options, INT_MAX, place});
+	};
+	const auto insert = [](int unit, short options, int insertedId, int insertedOptions) {
+		GiveCustom(unit, CMD_INSERT, options, {0, float(insertedId), float(insertedOptions), 10, 0, 10});
+	};
+	struct Pair {
+		std::function<void(int unit)> upkeep;
+		std::function<void(int unit)> action;
+	};
+	const std::vector<Pair> pairs = {
+		{[](int unit) { GiveCustom(unit, CMD_REMOVE, 0, {CMD_MOVE}); }, [](int unit) { GiveCustom(unit, repeat, 0, {1}); }},
+		{[](int unit) { GiveCustom(unit, BUILD_PRIORITY_COMMAND, 0, {1}); }, [](int unit) { GiveCustom(unit, repeat, 0, {0}); }},
+		{[&](int unit) { fight(unit, meta); }, [&](int unit) { fight(unit, 0); }},
+		{[&](int unit) { fight(unit, meta | shift); }, [&](int unit) { fight(unit, shift); }},
+		{[&](int unit) { move(unit, internal); }, [&](int unit) { move(unit, meta); }},
+		{[&](int unit) { insert(unit, 0, CMD_FIGHT, meta); }, [&](int unit) { insert(unit, 0, CMD_FIGHT, 0); }},
+		{[&](int unit) { insert(unit, 0, CMD_MOVE, internal); }, [&](int unit) { insert(unit, 0, CMD_MOVE, 0); }},
+		{[&](int unit) { insert(unit, internal, CMD_MOVE, 0); }, [&](int unit) { insert(unit, meta, CMD_MOVE, 0); }},
+		{[&](int unit) { insert(unit, 0, CMD_REMOVE, 0); }, [&](int unit) { insert(unit, 0, CMD_REPAIR, meta); }},
+	};
+	const auto check = [&pairs](const SSkirmishAICallback& engine) {
+		for (const auto& [upkeep, action] : pairs) {
+			frame = 0;
+			sent.clear();
+			InstallGovernor(AI, &engine);
+			const auto& total = governors.at(AI)->throttle->Total();
+			SpendBudget();
+			upkeep(LIVE);
+			assert(sent.size() == 6 && std::get<1>(sent.back()) == LIVE && total.actions == 5);
+			AdvanceTo(frame + 1);
+			action(LIVE);
+			assert(GovernorHolds(AI, LIVE) && sent.size() == 6);
+			ReleaseGovernor(AI);
+		}
+	};
+	check(Engine());
+	const LimitsOnlyFolder limited;
+	check(Engine());
+}
+
+/* With the budget spent, any order to a unit still being built goes out at
+ * once. The same order counts again after the finish frame. */
+void CheckOrdersToUnfinishedUnits()
+{
+	const auto check = [] {
+		const auto engine = ConstructionEngine();
+		InstallGovernor(AI, &engine);
+		const auto& total = governors.at(AI)->throttle->Total();
+		SpendBudget();
+		Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, 0, INT_MAX});
+		assert(sent.back() == Delivery(BURST_SPENT, LIVE, COMMAND_UNIT_STOP) && total.actions == 5);
+		AdvanceTo(30);
+		Finish(LIVE);
+		Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, 0, INT_MAX});
+		assert(sent.back() == Delivery(30, LIVE, COMMAND_UNIT_STOP) && total.actions == 5);
+		AdvanceTo(30 + SPAM_FRAMES);
+		Give(COMMAND_UNIT_STOP, SStopUnitCommand{LIVE, -1, 0, INT_MAX});
+		assert(GovernorHolds(AI, LIVE));
+		ReleaseGovernor(AI);
+	};
+	check();
+	const LimitsOnlyFolder limited;
+	check();
+}
+
+/* The event file says which budget a game was played under, in both folders:
+ * reason8/bot/budget.py checks the game against that one's caps. */
+void CheckModeNamesTheBudget()
+{
+	namespace fs = std::filesystem;
+	std::string pattern = (fs::temp_directory_path() / "reason8_test_mode_XXXXXX").string();
+	const fs::path root = ::mkdtemp(pattern.data());
+	const auto check = [&root] {
+		const fs::path file = root / "events.jsonl";
+		frame = 0;
+		const auto engine = Engine();
+		assert(events::OpenForTest(file.string(), 1 << 20));
+		InstallGovernor(AI, &engine);
+		events::CloseForTest();
+		ReleaseGovernor(AI);
+		std::ifstream lines(file);
+		const std::string text{std::istreambuf_iterator<char>(lines), {}};
+		assert(text.find(R"("kind":"governor_mode","mode":"defer","band":"30-40","revision":2})") != std::string::npos);
+	};
+	check();
+	{
+		const LimitsOnlyFolder limited;
+		check();
+	}
+	fs::remove_all(root);
 }
 
 /* BARb sets its flag from CheatingOn alone: only a folder with the marker of
@@ -985,6 +1117,9 @@ int main()
 	CheckSettingsThatCannotWait();
 	CheckKeptSettingBehindHeldOrder();
 	CheckStockpile();
+	CheckUpkeepIsFree();
+	CheckOrdersToUnfinishedUnits();
+	CheckModeNamesTheBudget();
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	const SUnitCapturedEvent capture{LOST, TEAM, 2};
 	const SUnitGivenEvent gift{LOST, TEAM, 2};
