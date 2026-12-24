@@ -26,7 +26,7 @@ says, from the commands a player's units receive, on the rules of BAR's own APM 
   tells when a unit was finished only by its first command.
 
 A ``COMMAND`` packet goes to the player's current selection (the last ``select`` event), an
-``AICOMMAND``/``AICOMMANDS`` packet to the units it lists. Four counts are kept per player:
+``AICOMMAND``/``AICOMMANDS`` packet to the units it lists. Five counts are kept per player:
 
 ``clicked``
     ``COMMAND`` packets: what the player clicked or typed.
@@ -35,7 +35,10 @@ A ``COMMAND`` packet goes to the player's current selection (the last ``select``
     Some follow a click (a formation move is sent this way), others run on their own
     (queue clean-up, priorities, idle modes).
 ``all``
-    Both together: what BAR shows in game as a player's APM.
+    Both together.
+``budget``
+    ``all`` without the upkeep widgets do on their own (`is_upkeep`): what ADR 0004's action
+    budget is measured in, for people and for the bot.
 ``clicked_raw``
     ``COMMAND`` packets, one per frame, without the 7-frame rule: closest to counting clicks.
 
@@ -50,8 +53,9 @@ The output, in ``<data dir>/apm/``:
     One row per player of every game used: skill, minutes played, actions of each kind and
     the most actions in any 1, 5, 10 and 60 seconds.
 ``minutes.parquet``
-    One row per player and whole minute: actions of each kind, and the most ``clicked`` and
-    ``all`` actions in any 1 and 10 seconds that start in that minute.
+    One row per player and whole minute: actions of each kind, the most ``clicked`` and
+    ``all`` actions in any 1 and 10 seconds that start in that minute, and the ``budget``
+    actions of the 5 minutes that end with it (none before the fifth minute).
 """
 
 from __future__ import annotations
@@ -64,6 +68,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cache
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -81,12 +86,24 @@ SPAM_FRAMES = 7
 WIDGET_AI = 255
 FRAMES_PER_MINUTE = 60 * GAME_SPEED
 
-KINDS = ("clicked", "widget", "all", "clicked_raw")
+#: Engine command ids, BAR's id for a builder's priority, and the bits of a command's options.
+REMOVE_COMMAND = 2
+FIGHT_COMMAND = 16
+BUILD_PRIORITY_COMMAND = 34571
+META_OPTION = 4
+INTERNAL_OPTION = 8
+#: The commands that are upkeep whatever their options, as `order_kind` writes them.
+UPKEEP_COMMANDS = frozenset({str(REMOVE_COMMAND), str(BUILD_PRIORITY_COMMAND)})
+
+KINDS = ("clicked", "widget", "all", "budget", "clicked_raw")
 #: Burst windows, in seconds, measured over each player's whole game.
 BURST_SECONDS = (1, 5, 10, 60)
 #: Burst windows, in seconds, measured within each minute.
 MINUTE_BURST_SECONDS = (1, 10)
 MINUTE_BURST_KINDS = ("clicked", "all")
+#: The minutes a running budget covers, and its column in the minutes table.
+RUNNING_MINUTES = 5
+RUNNING_BUDGET = f"budget_last_{RUNNING_MINUTES}min"
 
 INCLUDED = "included"
 WITH_BOTS = "bots in the game"
@@ -112,6 +129,28 @@ SKILL_BANDS = (
     ("40 and up", 40, math.inf),
 )
 QUANTILES = (0.25, 0.5, 0.75, 0.9, 0.99)
+#: The share of players' values that a cap of the action budget covers (ADR 0004), and the
+#: opening minutes that have a cap of their own.
+CAP_QUANTILE = 0.9
+FIRST_MINUTES = 2
+
+
+@cache
+def is_upkeep(kind: str | None) -> bool:
+    """Whether orders of a kind (`order_kind`) are the upkeep that players leave to widgets.
+
+    Four kinds of command, told apart by the command alone so that people and the bot are
+    counted alike: a REMOVE (queue clean-up), a builder's PRIORITY, a FIGHT with the meta
+    option (it keeps an idle construction turret working) and any order flagged internal
+    (idle builders' repairs, factory quotas). `ai/native/Budget.h` has the same rule.
+    """
+    if kind is None:
+        return False
+    command_id, _, options, insert_options = kind.split(":")
+    option_bits = int(options or 0) | int(insert_options or 0)
+    if option_bits & INTERNAL_OPTION or command_id in UPKEEP_COMMANDS:
+        return True
+    return command_id == str(FIGHT_COMMAND) and bool(option_bits & META_OPTION)
 
 
 class ActionCounter:
@@ -124,14 +163,17 @@ class ActionCounter:
     (None) is of one kind with every other one: at most one action a frame, as in BAR's
     gadget. `ai/native/Budget.h` counts the bot's commands the same way.
 
-    BAR's gadget also leaves out the commands a unit gets in the frame it is finished (the
-    settings a widget or an AI gives a new unit at once). A replay does not say when a unit
-    was finished, so `new_units` takes the frame of a unit's first command for it, and a
-    command's `free` units do not make it count.
+    BAR's gadget also leaves out the commands to a unit still being built and those a unit
+    gets in the frame it is finished (the settings a widget or an AI gives a new unit at
+    once). A replay says neither, so `new_units` takes the frame of a unit's first command
+    for the finish, and a command's `free` units do not make it count.
+
+    Upkeep (`is_upkeep`) neither counts nor marks its units, unless `count_upkeep`.
     """
 
-    def __init__(self, spam_frames: int = SPAM_FRAMES) -> None:
+    def __init__(self, spam_frames: int = SPAM_FRAMES, *, count_upkeep: bool = False) -> None:
         self.spam_frames = spam_frames
+        self.count_upkeep = count_upkeep
         self.ignored_until: dict[int, int] = {}
         self.frame: int | None = None
         self.kinds: set[Any] = set()  # counted in `frame`
@@ -152,6 +194,8 @@ class ActionCounter:
         """Record a command of `kind` to `units` at `frame`; True when it counts as an
         action. `free` units (`new_units`) do not make it count. Frames are given in
         order."""
+        if not self.count_upkeep and is_upkeep(kind):
+            return False
         if frame != self.frame:
             for unit in self.marked:
                 self.ignored_until[unit] = self.frame + self.spam_frames
@@ -276,16 +320,17 @@ def end_frames(replay: Replay, events: Sequence[EventRow] | None = None) -> dict
 def player_actions(
     replay: Replay, events: Sequence[EventRow] | None = None
 ) -> dict[int, dict[str, list[int]]]:
-    """Player id -> count (``clicked``, ``widget``, ``all``, ``clicked_raw``) -> the frames
-    of that player's actions (see the module docs); a frame is there once per action.
+    """Player id -> count (`KINDS`) -> the frames of that player's actions (see the module
+    docs); a frame is there once per action.
 
     `events` as for `end_frames`.
     """
     counters = {
         player["playerId"]: {
-            "clicked": ActionCounter(),
-            "widget": ActionCounter(),
-            "all": ActionCounter(),
+            "clicked": ActionCounter(count_upkeep=True),
+            "widget": ActionCounter(count_upkeep=True),
+            "all": ActionCounter(count_upkeep=True),
+            "budget": ActionCounter(),
             "clicked_raw": FrameCounter(),
         }
         for player in replay.players
@@ -316,6 +361,7 @@ def player_actions(
         else:
             continue
         counter["all"].command(frame, units, kind, free)
+        counter["budget"].command(frame, units, kind, free)
     return {
         player: {kind: counter.frames for kind, counter in kinds.items()}
         for player, kinds in counters.items()
@@ -405,6 +451,7 @@ def game_apm(replay: Replay, replay_name: str, events: Sequence[EventRow] | None
                 for kind in MINUTE_BURST_KINDS
                 for seconds in MINUTE_BURST_SECONDS
             ),
+            RUNNING_BUDGET,
         )
     }
     for player in replay.players:
@@ -436,6 +483,10 @@ def game_apm(replay: Replay, replay_name: str, events: Sequence[EventRow] | None
             minute_columns["minute"].append(minute)
             for kind in KINDS:
                 minute_columns[kind].append(counts[kind][minute])
+            running = counts["budget"][max(0, minute + 1 - RUNNING_MINUTES) : minute + 1]
+            minute_columns[RUNNING_BUDGET].append(
+                sum(running) if len(running) == RUNNING_MINUTES else None
+            )
             start = minute * FRAMES_PER_MINUTE
             for kind in MINUTE_BURST_KINDS:
                 for seconds in MINUTE_BURST_SECONDS:
@@ -543,6 +594,7 @@ MINUTE_SCHEMA = {
         for kind in MINUTE_BURST_KINDS
         for seconds in MINUTE_BURST_SECONDS
     },
+    RUNNING_BUDGET: pl.Int16,
 }
 
 
@@ -683,6 +735,33 @@ def _with_all(frame: pl.DataFrame, group: str, label: str = "all") -> pl.DataFra
     return pl.concat([frame, frame.with_columns(pl.lit(label).alias(group))])
 
 
+def budget_caps(players: pl.DataFrame, minutes: pl.DataFrame) -> pl.DataFrame:
+    """Per skill band, the caps of ADR 0004: the p90 of the players' values in `budget`
+    actions, interpolated between values and rounded down. `players` and `minutes` are
+    `measure()`'s tables with `skill_band`."""
+
+    def cap(column: str, name: str) -> pl.Expr:
+        found = pl.col(column).quantile(CAP_QUANTILE, interpolation="linear")
+        # interpolating a whole number can land just below it
+        return found.round(6).floor().cast(pl.Int32).alias(name)
+
+    first_minutes = minutes.filter(pl.col("minute") < FIRST_MINUTES)
+    peaks = players.filter(pl.col("minutes") > 0)
+    return (
+        peaks.group_by("skill_band")
+        .agg(cap("budget_max_1s", "any 1 s"), cap("budget_max_10s", "any 10 s"))
+        .join(minutes.group_by("skill_band").agg(cap("budget", "any 60 s")), on="skill_band")
+        .join(
+            first_minutes.group_by("skill_band").agg(cap("budget", "any 60 s, first 2 min")),
+            on="skill_band",
+        )
+        .join(
+            minutes.group_by("skill_band").agg(cap(RUNNING_BUDGET, "any 5 min")),
+            on="skill_band",
+        )
+    )
+
+
 def report(out_dir: Path) -> str:
     """The tables of docs/research/apm.md from the output of `measure()`."""
     games = pl.read_parquet(out_dir / "games.parquet")
@@ -729,6 +808,14 @@ def report(out_dir: Path) -> str:
             ]
             for name, _, _ in SKILL_BANDS
         ],
+    )
+
+    caps = budget_caps(players, minutes)
+    found_caps = {row[0]: row[1:] for row in caps.iter_rows()}
+    lines += ["", "## Caps of the action budget, by skill band", ""]
+    lines += markdown.table(
+        caps.columns,
+        [[band, *map(str, found_caps[band])] for band, _, _ in SKILL_BANDS if band in found_caps],
     )
 
     minute_header = _quantile_header("phase")
