@@ -283,6 +283,19 @@ gone only `unit`:
   (all); `top` (the five most likely possible, `[answer, p]`); `held_back`
   (answers it could not carry out lately).
 
+`factory_check`
+: A look at a running factory on repeat
+  ([when](in-game.md#factories-on-repeat)): its place `x`, `z`; `p` (the
+  policy's probability that the player changes its queue) and `changes` (what
+  was drawn). A `decision` follows only when it changes.
+
+`factory_queue`
+: What a look does with a factory's queue besides its orders, for a policy
+  that answers this: `running` (it had units in its queue), `answers` (the
+  units ordered); `p_replace`, `replaces` and `taken_out` (units taken out of
+  the queue); `p_repeat`, `repeat` (the state the look leaves) and
+  `was_repeat`.
+
 `batch_choice`
 : A later order of a batch: `position` (2 for the second), `outcome`,
   `answer`, `p`.
@@ -342,12 +355,13 @@ gone only `unit`:
 
 `order_ended`
 : `answer`, `end` (`done`, `unfinished`, `interrupted`, `nothing_started`,
-  `stuck`, `timed_out`, `not_needed`, `retreated`, `destroyed`, `given`),
-  `lasted` (frames). For a builder's construction batch, `done` requires all
-  its sites to finish. A move that replaced remaining sites ends the batch as
-  `interrupted` when the builder goes idle. A builder handed to BARb to
-  retreat ends as `retreated`. A builder given away or captured ends as
-  `given`.
+  `stuck`, `timed_out`, `not_needed`, `retreated`, `destroyed`, `given`,
+  `looked_again`), `lasted` (frames). For a builder's construction batch,
+  `done` requires all its sites to finish. A move that replaced remaining
+  sites ends the batch as `interrupted` when the builder goes idle. A builder
+  handed to BARb to retreat ends as `retreated`. A builder given away or
+  captured ends as `given`. A factory's order ends as `looked_again` when the
+  player comes back with new ones while it is running.
 
 `placed_again`
 : A build that started nothing, at another place: `answer`, `attempt`,

@@ -8,6 +8,7 @@
 #include "Budget.h"
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
+#include "FactoryLooks.h"
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "SiteSearch.h"
@@ -231,10 +232,44 @@ void ACommandFromBeforeIsNotTheOrders()
 	reason8::CommandFinished(order, {}, guard);
 	EXPECT(!order.arrived);
 	reason8::FollowCommands(order, {}, 120, false, {});
-	EXPECT(!order.arrived && !order.olderCommand);
+	EXPECT(!order.arrived && order.olderCommands == 0);
 	// its own
 	reason8::FollowCommands(order, {}, 130, false, {guard});
 	EXPECT(order.arrived);
+}
+
+/* A factory on repeat puts what it built back into its queue, so an order for a
+ * type it builds already never sees the older ones go. */
+void MoreOfATypeOnRepeatArrives()
+{
+	const int build = reason8::EngineCommandId(reason8::Command::BUILD, 170);
+	const auto givenTo = [build](const std::vector<int>& queue, bool onRepeat) {
+		OwnOrder order;
+		order.command = reason8::Command::BUILD;
+		reason8::CommandsGiven(order, build);
+		reason8::CommandsOnTheirWay(order, {}, queue, onRepeat);
+		return order;
+	};
+	OwnOrder added = givenTo({build, -5, build}, true);
+	reason8::FollowCommands(added, {}, 101, false, {build, -5, build});
+	reason8::FollowCommands(added, {}, 110, false, {-5, build, build});  // one built and put back
+	reason8::CommandFinished(added, {}, reason8::ANY_BUILD);  // an older one, as far as anyone knows
+	EXPECT(!added.arrived);
+	reason8::FollowCommands(added, {}, 130, false, {-5, build, build, build});
+	EXPECT(added.arrived);
+	// in place of the older ones there are no more than before
+	OwnOrder replacing = givenTo({build, build}, true);
+	reason8::FollowCommands(replacing, {}, 101, true, {build, build});
+	reason8::FollowCommands(replacing, {}, 200, false, {build, build});
+	reason8::FollowCommands(replacing, {}, 200 + reason8::LOST_FRAMES - 1, false, {build});
+	EXPECT(!replacing.arrived);
+	reason8::FollowCommands(replacing, {}, 200 + reason8::LOST_FRAMES, false, {build});
+	EXPECT(replacing.arrived);
+	// without repeat the older ones get done, and the order waits for that
+	OwnOrder waiting = givenTo({build}, false);
+	reason8::FollowCommands(waiting, {}, 101, false, {build, build});
+	reason8::FollowCommands(waiting, {}, 101 + 2 * reason8::LOST_FRAMES, false, {build});
+	EXPECT(!waiting.arrived);
 }
 
 void AFinishedCommandWasWithTheUnit()
@@ -959,6 +994,69 @@ void UnitsAreQueuedAsAPlayerClicksThem()
 		== std::vector<short>({reason8::FACTORY_BY_TWENTY, reason8::FACTORY_BY_FIVE, 0, 0}));
 }
 
+void AFewClicksEmptyAFactorysQueue()
+{
+	using reason8::ClicksToTakeOut;
+	EXPECT(reason8::FACTORY_TAKE_HUNDRED == 112);  // the engine's options: right mouse 16, shift 32, ctrl 64
+	EXPECT(ClicksToTakeOut(0) == 0);
+	EXPECT(ClicksToTakeOut(1) == 1);
+	EXPECT(ClicksToTakeOut(100) == 1);
+	EXPECT(ClicksToTakeOut(101) == 2);
+}
+
+const auto NOTHING_HELD = [](int) { return false; };
+
+void ARunningFactoryIsLookedAtWhenThePolicyLearnedTo()
+{
+	reason8::FactoryLooks looks;
+	looks.Visited(7, 100);
+	std::vector<int> frames;
+	for (int frame = 101; frame <= 3000; ++frame) {
+		looks.Follow(frame, NOTHING_HELD);
+		if (!looks.Due(frame).empty()) {
+			frames.push_back(frame);
+		}
+	}
+	EXPECT((frames == std::vector<int>{550, 1450, 2350}));  // 15 s after the visit, then every 30 s
+}
+
+void AVisitStartsTheLooksAgain()
+{
+	reason8::FactoryLooks looks;
+	looks.Visited(7, 100);
+	EXPECT((looks.Due(550) == std::vector<int>{7}));
+	looks.Visited(7, 550);  // the look changed the queue
+	EXPECT(looks.Due(999).empty());
+	EXPECT((looks.Due(1000) == std::vector<int>{7}));
+	looks.Forget(7);
+	EXPECT(looks.Due(100000).empty());
+}
+
+void FactoriesDueTogetherComeByTheirIds()
+{
+	reason8::FactoryLooks looks;
+	for (int factory : {31, 7, 20000, 12}) {
+		looks.Visited(factory, 0);
+	}
+	EXPECT((looks.Due(450) == std::vector<int>{7, 12, 31, 20000}));
+	EXPECT(looks.Due(450).empty());
+}
+
+void AVisitCountsFromTheFrameItsCommandsReachTheFactory()
+{
+	reason8::FactoryLooks looks;
+	looks.Visited(7, 100);
+	looks.Visited(8, 100);
+	for (int frame = 101; frame <= 700; ++frame) {
+		looks.Follow(frame, [&](int factory) { return factory == 7 && frame < 300; });
+	}
+	EXPECT((looks.Due(749) == std::vector<int>{8}));
+	EXPECT((looks.Due(750) == std::vector<int>{7}));
+	// commands held after they reached it are another order's
+	looks.Follow(751, [](int) { return true; });
+	EXPECT((looks.Due(1650) == std::vector<int>{7, 8}));
+}
+
 void AFactoryIsHelpedOnlyWhenItIsTheBottleneck()
 {
 	using reason8::Buildee;
@@ -1182,6 +1280,7 @@ int main()
 	ABuilderThatNeitherMovesNorWorksIsStuck();
 	AnIdleUnitEndsNoOrderWhoseCommandHasNotArrived();
 	ACommandFromBeforeIsNotTheOrders();
+	MoreOfATypeOnRepeatArrives();
 	AFinishedCommandWasWithTheUnit();
 	ACommandOfTheBatchIsTheOrdersToo();
 	ConstructionNeedsEverySiteToFinish();
@@ -1211,6 +1310,11 @@ int main()
 	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
+	AFewClicksEmptyAFactorysQueue();
+	ARunningFactoryIsLookedAtWhenThePolicyLearnedTo();
+	AVisitStartsTheLooksAgain();
+	FactoriesDueTogetherComeByTheirIds();
+	AVisitCountsFromTheFrameItsCommandsReachTheFactory();
 	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
 	AnIdleRezbotWaitsLongerEachTime();
 	ABuilderGivenAwayIsGoneButNotDestroyed();

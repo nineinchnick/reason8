@@ -936,6 +936,44 @@ flowchart TD
     history -->|"idle, stuck, timed out"| idle
 ```
 
+#### Factories on repeat
+
+A factory on repeat builds its queue over and over and never goes idle, so the
+player has to come back to it. The shipped policy cannot say when and leaves
+every factory's repeat switch as it is. A policy whose file has the
+[answers about a factory's queue](policy-file.md#answers-about-a-factorys-queue)
+plays as follows.
+
+When the player looks
+: 15 s after the player last ordered something there, then every 30 s, as long
+  as the factory is on repeat with units in its queue. These are the moments
+  the policy learned from. A look that is due while the governor still holds
+  commands to the factory waits for them.
+
+Leave it alone or change it
+: The policy first says how likely the player is to change the queue now, and
+  the bot draws yes or no with that chance. The 5% floor of the other answers
+  does not apply. After a no, nothing is sent and the order history stays as
+  it is. After a yes, the bot draws the units as for an idle factory, but
+  `stay_idle` is no longer among the answers. If the factory can make none of
+  the units drawn, its queue stays.
+
+Add to the queue or replace it
+: The last order of the look also says whether the new units replace the
+  queue. If they do, the player first takes the old units out with right
+  clicks, and the unit under construction goes with them. If they do not, the
+  new units go behind the old ones. An empty queue has nothing to replace.
+
+Keep repeating or not
+: The same order says whether the look leaves the factory on repeat. The bot
+  uses the switch only when that differs from the factory's present state.
+  This holds for looks at idle factories too, which is how a factory gets on
+  repeat in the first place. `stay_idle` switches nothing.
+
+Players can also order a unit that a repeating factory builds only once, with
+Alt. The engine does not put such a unit back into the queue. The policy has
+no answer for this, so the bot never orders one.
+
 #### Construction turrets and the rest
 
 Construction turrets

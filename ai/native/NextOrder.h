@@ -843,6 +843,11 @@ std::span<const int> NextOrderFriendlyFrames(int skirmishAIId);
 /* Whether that last list has the unit, for BARb's influence map to leave out. */
 bool NextOrderAddedFrame(int skirmishAIId, int unitId);
 
+/* Called on every frame after the AI has handled it, when the orders the
+ * player gives count for this frame: looks again at the factories that build
+ * their queue over and over. */
+void NextOrderLookAtFactories(int skirmishAIId, int frame);
+
 }  // namespace reason8
 
 #endif  // REASON8_NEXT_ORDER_H

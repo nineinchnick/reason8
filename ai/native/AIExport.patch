@@ -32,7 +32,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +85,66 @@
+@@ -77,6 +85,68 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -97,5 +97,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +			&& reason8::ArmyControlMoveFailed(skirmishAIId, static_cast<const SUnitMoveFailedEvent*>(data)->unit))
 +			return 0;
  		ret = myAIs[skirmishAIId]->HandleEvent(topic, data);
++		if (topic == EVENT_UPDATE)  // Reason8: the player looks again at running factories
++			reason8::NextOrderLookAtFactories(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
  	} CATCH_CPP_AI_EXCEPTION(ret);
  
