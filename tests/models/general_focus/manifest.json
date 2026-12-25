@@ -1,0 +1,56 @@
+{
+ "classes": [
+  "raider",
+  "assault"
+ ],
+ "channels": {
+  "cells": [
+   "own_army",
+   "ally_army",
+   "enemy_army",
+   "enemy_remembered_army",
+   "ally_extractors"
+  ],
+  "static": [
+   "enemy_starts_uncleared"
+  ],
+  "global": [
+   "minute"
+  ]
+ },
+ "focus": {
+  "file": "focus.onnx",
+  "sha256": "8aa0991fb08fe907f141f5e1d4d070f84ef453b1a2b35aac304c635ab2b46016",
+  "inputs": [
+   "inputs",
+   "on_map",
+   "last_target"
+  ],
+  "outputs": [
+   "log_chances",
+   "shifts"
+  ],
+  "cut": 0.92,
+  "vectors": {
+   "file": "focus_vectors.json",
+   "sha256": "53e9ac2bba5d5ebe7886c9c520ccf98a21fb3a1e0c0bb345230fc8110228cc88",
+   "tolerance": 0.0001
+  },
+  "provenance": {}
+ },
+ "unnormalized": {
+  "file": "unnormalized.onnx",
+  "sha256": "79c9f322f8ae3f67b1c4485b4f0e06dd5325b1553d2db3cabbec46a04dfe281a",
+  "inputs": [
+   "inputs",
+   "on_map",
+   "last_target"
+  ],
+  "outputs": [
+   "log_chances",
+   "shifts"
+  ],
+  "cut": 0.5,
+  "channels": 1
+ }
+}
