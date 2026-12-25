@@ -150,14 +150,8 @@ class Replay:
                 break
             if team is not None and event.get("team") != team:
                 continue
-            if event["cmd"] == "INSERT":
-                inner = event.get("inner") or {}
-                if inner.get("cmd") != "BUILD":
-                    continue
-                order = _build_order(event, inner, inserted=True)
-            else:
-                order = _build_order(event, event, inserted=False)
-            orders.append(order)
+            if (order := build_order_of(event)) is not None:
+                orders.append(order)
         return orders
 
 
@@ -170,6 +164,17 @@ def units_of_click(options: Collection[str]) -> int:
     if "ctrl" in options:
         count *= CTRL_MULTIPLIER
     return -count if "right" in options else count
+
+
+def build_order_of(event: dict[str, Any]) -> BuildOrder | None:
+    """The order of one command event, also one nested in INSERT, or None when it builds
+    nothing."""
+    if event["cmd"] == "BUILD":
+        return _build_order(event, event, inserted=False)
+    inner = event.get("inner") or {}
+    if event["cmd"] != "INSERT" or inner.get("cmd") != "BUILD":
+        return None
+    return _build_order(event, inner, inserted=True)
 
 
 def _build_order(event: dict[str, Any], command: dict[str, Any], *, inserted: bool) -> BuildOrder:
