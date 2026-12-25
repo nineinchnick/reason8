@@ -585,7 +585,7 @@ The bot's own control of the whole army, with the AI option
   (`across_team` with the script's starts, `across_spot` with the map's spots,
   -1 otherwise), time clamp and input logging settings. `retreat_cut` gives
   the effective cut at startup. `retreat_cut_source` is `option`, `manifest`
-  or `off` (cut zero).
+  or `off` (cut zero). A general that decides pushes adds its `push_cut`.
 
 `general_explore`
 : Only with `general_explore=blocks`, once at the start: the `mode`, the
@@ -605,6 +605,11 @@ The bot's own control of the whole army, with the AI option
   control block). Where the draw shifts a class's shares, `classes[].planned`
   holds the general's own and `classes[].acted` the shifted ones the player
   acts on.
+: A general that decides pushes adds the chance (`push_chance`), the start it
+  was told the player pushed at the last tick (`push_last`) and the one it
+  pushes at now (`push_target`), as cells of the player's own grid, -1 for
+  none. In a push, `push_x` and `push_z` give the centre of the start's cell
+  on the map, which teammates pushing at one start share.
 
 `general_gesture_resolved`
 : How many orders the governor eventually sent, replaced or lost with their

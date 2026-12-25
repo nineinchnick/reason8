@@ -1455,6 +1455,18 @@ dispatch, the controller retries once at base. If the engine rejects a
 deferred order or the retry fails, the unit rejoins matching immediately. It
 stays eligible for placement for 30 seconds before another retreat can start.
 
+#### Pushing at an enemy start
+
+A general can also decide when the player pushes and at which enemy start
+([`army-general-file.md`](army-general-file.md#a-general-that-decides-pushes)).
+Then the same network answers both questions, and in a push its shares put the
+army at that start. The controller turns them into orders as it does any
+others.
+
+At each decision the player remembers the start it pushed at the last
+30-second tick. Teammates send each other nothing about a push. They agree
+because each network judges by what the whole side knows.
+
 #### Trying other plans
 
 The AI option `general_explore=blocks` is for collecting games that compare

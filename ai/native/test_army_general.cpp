@@ -1,10 +1,11 @@
 /* Tests of the army's general (tools/export_army_general.py,
- * tools/export_army_orders.py, docs/reference/army-general-file.md): its
- * networks against the test vectors through ONNX Runtime (OnnxModel.h,
- * ArmyOrders.h), and its inputs, moments and matching (GeneralInputs.h).
- * ai/native/test.sh compiles and runs it on tests/models/army_general and
- * tests/models/army_orders, small random networks of formats 3 and 4; give it
- * the folder of a real export to check that one too:
+ * tools/export_army_general_push.py, tools/export_army_orders.py,
+ * docs/reference/army-general-file.md): its networks against the test vectors
+ * through ONNX Runtime (OnnxModel.h, GeneralNetwork.h, ArmyOrders.h), and its
+ * inputs, moments and matching (GeneralInputs.h). ai/native/test.sh compiles
+ * and runs it on tests/models/army_general, army_general_push and army_orders,
+ * small random networks: a plain and a pushing one of format 3 and one of
+ * format 4; give it the folder of a real export to check that one too:
  *
  *   ./test_army_general tests/models/army_general <data dir>/models/army_general_v4
  *
@@ -17,6 +18,7 @@
 #include "ArmyOrders.h"
 #include "ArmyState.h"
 #include "GeneralInputs.h"
+#include "GeneralNetwork.h"
 #include "GeneralPings.h"
 #include "SightMap.h"
 #include "TeamNews.h"
@@ -33,26 +35,31 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <span>
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+using reason8::GeneralNetwork;
 using reason8::OnnxModel;
+using reason8::PushMemory;
 using namespace reason8::general;
 
 namespace {
 
 int failures = 0;
+bool quiet = false;
 
 void Fail(const std::string& what)
 {
-	if (failures < 20) {
+	if (failures < 20 && !quiet) {
 		std::fprintf(stderr, "test_army_general: %s\n", what.c_str());
 	}
 	++failures;
@@ -564,6 +571,340 @@ void TestOrdersCalls(const std::string& folder, const Json::Value& manifest, con
 	EXPECT(!network.Destinations(none, {}, {}, logShares, error));
 }
 
+/* One moment of vectors.json, as the controller gives it to the network. */
+struct GeneralMoment {
+	Grid inputs;
+	std::vector<std::uint8_t> onMap;
+	int lastTarget = PushMemory::NONE;
+	std::vector<float> logShares;
+	std::vector<float> pingLogits;
+	std::optional<GeneralNetwork::Push> push;
+};
+
+/* The moments of every row of the vectors, plain or pushing. */
+std::vector<GeneralMoment> GeneralMoments(const Json::Value& vectors)
+{
+	std::vector<GeneralMoment> moments;
+	for (const Json::Value& item : vectors["general"]) {
+		const bool pushing = item.isMember("push_chance");
+		const std::vector<float> inputs = Values(item["inputs"]);
+		const std::vector<std::uint8_t> onMap = Mask(item["on_map"]);
+		std::vector<float> logShares = Values(item[pushing ? "shares" : "log_shares"]);
+		const std::vector<float> pings = item.isMember("ping_logits") ? Values(item["ping_logits"]) : std::vector<float>{};
+		if (pushing) {
+			std::ranges::transform(logShares, logShares.begin(), [](float share) { return std::log(share); });
+		}
+		const std::size_t batch = onMap.size() / CELLS;
+		const auto row = [batch](const auto& values, std::size_t index) {
+			const std::size_t size = values.size() / batch;
+			return std::remove_cvref_t<decltype(values)>(values.begin() + index * size, values.begin() + (index + 1) * size);
+		};
+		for (std::size_t index = 0; index < batch; ++index) {
+			GeneralMoment& moment = moments.emplace_back();
+			moment.inputs = row(inputs, index);
+			moment.onMap = row(onMap, index);
+			moment.logShares = row(logShares, index);
+			moment.pingLogits = row(pings, index);
+			if (pushing) {
+				const auto at = static_cast<Json::ArrayIndex>(index);
+				moment.lastTarget = item["last_target"]["values"][at].asInt();
+				moment.push = GeneralNetwork::Push{
+					.target = item["push_target"]["values"][at].asInt(),
+					.chance = item["push_chance"]["values"][at].asFloat(),
+				};
+			}
+		}
+	}
+	return moments;
+}
+
+/* The network as the controller runs it, one moment at a time, against the vectors. */
+void TestGeneralNetwork(const std::string& folder, const Json::Value& manifest, const std::vector<GeneralMoment>& moments)
+{
+	GeneralNetwork network;
+	std::string error;
+	if (!network.Load(folder, manifest, error)) {
+		Fail(folder + ": cannot load the general: " + error);
+		return;
+	}
+	EXPECT(network.Pushes() == manifest.isMember("push"));
+	EXPECT(!moments.empty());
+	const double tolerance = manifest["vectors"]["tolerance"].asDouble();
+	double shares = 0., chances = 0., pings = 0., slowest = 0., total = 0.;
+	int pushed = 0;
+	for (const GeneralMoment& moment : moments) {
+		GeneralNetwork::Answer answer;
+		const auto started = std::chrono::steady_clock::now();
+		if (!network.Run(moment.inputs, moment.onMap, moment.lastTarget, answer, error)) {
+			Fail(folder + ": the general did not run: " + error);
+			continue;
+		}
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+		slowest = std::max(slowest, ms);
+		total += ms;
+		EXPECT(answer.logShares.size() == moment.logShares.size());
+		for (std::size_t index = 0; index < std::min(answer.logShares.size(), moment.logShares.size()); ++index) {
+			const float expected = moment.logShares[index];
+			shares = std::max(shares,
+				std::fabs(std::exp(double(answer.logShares[index])) - (std::isnan(expected) ? 0. : std::exp(double(expected)))));
+		}
+		EXPECT(answer.pingsValid == manifest.isMember("pings"));
+		if (answer.pingsValid) {
+			bool valid = true;
+			pings = std::max(pings, Difference(answer.pingLogits, moment.pingLogits, valid));
+			EXPECT(valid);
+		}
+		EXPECT(answer.push.has_value() == moment.push.has_value());
+		if (answer.push && moment.push) {
+			EXPECT(answer.push->target == moment.push->target);
+			chances = std::max(chances, std::fabs(double(answer.push->chance) - moment.push->chance));
+			pushed += answer.push->target != PushMemory::NONE;
+		}
+	}
+	if (!(std::max({shares, chances, pings}) <= tolerance)) {
+		Fail(folder + ": the general's answers differ from PyTorch's");
+	}
+	std::printf("test_army_general: %s: as the controller runs it, %zu moments, %d pushes: largest differences shares %.2g, "
+				"push chance %.2g, pings %.2g; mean %.2f ms, slowest %.2f ms\n",
+		folder.c_str(), moments.size(), pushed, shares, chances, pings, total / static_cast<double>(moments.size()), slowest);
+}
+
+/* The random networks of tests/models were made for these tests: their vectors and
+ * weights are chosen to show certain answers, which nothing promises of a trained one. */
+bool Synthetic(const Json::Value& manifest)
+{
+	return !manifest["general"].isMember("source");
+}
+
+/* A map with no unit on it, on which the controller tries the network at the start of a
+ * game, makes every number a number, and the synthetic network holds on it. */
+void TestEmptyMap(const std::string& folder, const Json::Value& manifest)
+{
+	GeneralNetwork network;
+	std::string error;
+	EXPECT(network.Load(folder, manifest, error));
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 1, 5000.f, 9000.f}};
+	const Grid every = Inputs(View{}, layout, MapInputs(layout, starts, &starts[0], 1, {}));
+	std::vector<int> channels;
+	for (const char* group : {"cells", "static", "global"}) {
+		for (const Json::Value& name : manifest["channels"][group]) {
+			const auto find = [&](const auto& names, int offset) {
+				const auto at = std::ranges::find(names, name.asString());
+				if (at != names.end()) {
+					channels.push_back(offset + static_cast<int>(at - names.begin()));
+				}
+			};
+			find(CELL_CHANNEL_NAMES, 0);
+			find(STATIC_NAMES, CELL_CHANNELS);
+			find(GLOBAL_NAMES, CELL_CHANNELS + STATIC_CHANNELS);
+		}
+	}
+	std::vector<std::uint8_t> onMap(CELLS);
+	for (int cell = 0; cell < CELLS; ++cell) {
+		onMap[cell] = layout.OnMap(cell);
+	}
+	GeneralNetwork::Answer answer;
+	if (!network.Run(Selected(every, channels), onMap, PushMemory::NONE, answer, error)) {
+		Fail(folder + ": the general does not answer an empty map: " + error);
+	}
+	EXPECT(!Synthetic(manifest) || !answer.push || answer.push->target == PushMemory::NONE);
+}
+
+/* A file and a manifest of two kinds are refused when loaded, both ways round: played as
+ * what the manifest says, the general would never push, or stop at its first decision. */
+void TestGeneralRefusals(const std::string& folder, const Json::Value& manifest)
+{
+	const auto refusal = [&](const auto& change) {
+		Json::Value changed = manifest;
+		change(changed);
+		GeneralNetwork network;
+		std::string error;
+		return network.Load(folder, changed, error) ? std::string() : error;
+	};
+	EXPECT(refusal([](Json::Value&) {}).empty());
+	EXPECT(!refusal([](Json::Value& changed) { changed["general"]["file"] = "none.onnx"; }).empty());
+	EXPECT(!refusal([](Json::Value& changed) { changed["classes"].append("shield"); }).empty());
+	EXPECT(!refusal([](Json::Value& changed) { changed["channels"]["global"].append("weather"); }).empty());
+	if (!manifest.isMember("push")) {
+		EXPECT(!refusal([](Json::Value& changed) {
+			changed["push"]["cut"] = 0.8;
+			changed["general"]["inputs"].append("last_target");
+			Json::Value outputs(Json::arrayValue);
+			for (const char* name : {"shares", "push_chance", "push_target", "ping_logits"}) {
+				outputs.append(name);
+			}
+			changed["general"]["outputs"] = outputs;
+		}).empty());
+		return;
+	}
+	EXPECT(!refusal([](Json::Value& changed) { changed.removeMember("push"); }).empty());
+	EXPECT(!refusal([](Json::Value& changed) {
+		changed.removeMember("push");
+		changed["general"]["inputs"].resize(2);
+	}).empty());
+	EXPECT(!refusal([](Json::Value& changed) { changed.removeMember("pings"); }).empty());
+	EXPECT(!refusal([](Json::Value& changed) { changed["push"] = true; }).empty());
+	EXPECT(!refusal([](Json::Value& changed) { changed["push"] = Json::Value(Json::objectValue); }).empty());
+	for (const Json::Value& cut : {Json::Value(true), Json::Value("0.8"), Json::Value(0), Json::Value(1), Json::Value(-0.5),
+			 Json::Value(1.5), Json::Value(Json::nullValue)}) {
+		EXPECT(!refusal([&cut](Json::Value& changed) { changed["push"]["cut"] = cut; }).empty());
+	}
+	for (const char* list : {"inputs", "outputs"}) {
+		EXPECT(!refusal([list](Json::Value& changed) { changed["general"][list][0] = "grid"; }).empty());
+		EXPECT(!refusal([list](Json::Value& changed) { changed["general"][list].append("extra"); }).empty());
+		EXPECT(!refusal([list](Json::Value& changed) { changed["general"].removeMember(list); }).empty());
+	}
+	EXPECT(!refusal([](Json::Value& changed) {
+		for (Json::Value& name : changed["channels"]["cells"]) {
+			if (name.asString() == "enemy_starts_uncleared") {
+				name = "unknown";
+			}
+		}
+	}).empty());
+}
+
+bool Refused(const GeneralNetwork& network, const Grid& inputs, const std::vector<std::uint8_t>& onMap, int lastTarget,
+	std::string& error)
+{
+	error.clear();
+	GeneralNetwork::Answer answer;
+	return !network.Run(inputs, onMap, lastTarget, answer, error) && !error.empty() && !answer.push && answer.logShares.empty();
+}
+
+/* What is no moment is refused before any network reads it. */
+void TestMomentRefusals(const std::string& folder, const Json::Value& manifest, const GeneralMoment& moment)
+{
+	GeneralNetwork network;
+	std::string error;
+	EXPECT(network.Load(folder, manifest, error));
+	EXPECT(!Refused(network, moment.inputs, moment.onMap, moment.lastTarget, error));
+	EXPECT(Refused(network, Grid(moment.inputs.begin(), moment.inputs.end() - 1), moment.onMap, PushMemory::NONE, error));
+	EXPECT(Refused(network, moment.inputs, std::vector<std::uint8_t>(CELLS - 1, 1), PushMemory::NONE, error));
+	if (network.Pushes()) {
+		EXPECT(Refused(network, moment.inputs, moment.onMap, -2, error));
+		EXPECT(Refused(network, moment.inputs, moment.onMap, CELLS, error));
+	}
+}
+
+/* What the synthetic network answers is refused when it is no answer, and nothing is
+ * left of it. */
+void TestAnswerRefusals(const std::string& folder, const Json::Value& manifest, const std::vector<GeneralMoment>& moments)
+{
+	GeneralNetwork network;
+	std::string error;
+	EXPECT(network.Load(folder, manifest, error));
+	const GeneralMoment& moment = moments.front();
+	Grid broken = moment.inputs;
+	std::fill(broken.begin(), broken.begin() + CELLS, std::numeric_limits<float>::quiet_NaN());
+	EXPECT(Refused(network, broken, moment.onMap, PushMemory::NONE, error));
+	// without the map's channel the chance is no number, which the graph itself reads as "hold"
+	EXPECT(Refused(network, Grid(moment.inputs.size(), 0.f), moment.onMap, PushMemory::NONE, error));
+	EXPECT(error.find("chance") != std::string::npos);
+
+	// a manifest with another cut than the graph's shows at the first chance between the two
+	const auto between = std::ranges::find_if(moments, [&manifest](const GeneralMoment& candidate) {
+		return candidate.push && candidate.push->target == PushMemory::NONE && candidate.push->chance > 0.01f
+			&& candidate.push->chance < manifest["push"]["cut"].asFloat()
+			&& std::ranges::any_of(std::span(candidate.inputs).subspan(ENEMY_STARTS_UNCLEARED * CELLS, CELLS),
+				[](float open) { return open > 0.f; });
+	});
+	if (between == moments.end()) {
+		Fail(folder + ": no vector holds with a start open");
+		return;
+	}
+	Json::Value lower = manifest;
+	lower["push"]["cut"] = between->push->chance / 2.f;
+	GeneralNetwork mistaken;
+	EXPECT(mistaken.Load(folder, lower, error));
+	EXPECT(Refused(mistaken, between->inputs, between->onMap, between->lastTarget, error));
+	EXPECT(error.find("cut") != std::string::npos);
+}
+
+/* The synthetic vectors hold one moment twice, before and after the player pushed: only
+ * a library that passes on the last tick's target answers both. */
+void TestLastTargetIsRead(const std::string& folder, const Json::Value& manifest, const std::vector<GeneralMoment>& moments)
+{
+	GeneralNetwork network;
+	std::string error;
+	EXPECT(network.Load(folder, manifest, error));
+	int told = 0;
+	for (const GeneralMoment& moment : moments) {
+		if (moment.lastTarget == PushMemory::NONE) {
+			continue;
+		}
+		GeneralNetwork::Answer with, without;
+		const bool ran = network.Run(moment.inputs, moment.onMap, moment.lastTarget, with, error)
+			&& network.Run(moment.inputs, moment.onMap, PushMemory::NONE, without, error);
+		if (!ran || !with.push || !without.push) {
+			Fail(folder + ": the general did not decide a push: " + error);
+			continue;
+		}
+		told += with.push->chance != without.push->chance;
+	}
+	EXPECT(told > 0);
+}
+
+void TestPushMemory()
+{
+	PushMemory memory;
+	EXPECT(memory.Last() == PushMemory::NONE);
+	memory.Answered(false, 40);  // before the first tick
+	EXPECT(memory.Last() == PushMemory::NONE);
+	memory.Answered(true, 40);
+	EXPECT(memory.Last() == 40);
+	memory.Answered(false, 77);
+	memory.Answered(false, PushMemory::NONE);
+	EXPECT(memory.Last() == 40);
+	memory.Answered(true, 77);
+	EXPECT(memory.Last() == 77);
+	memory.Answered(true, PushMemory::NONE);  // the player holds: the push is over
+	EXPECT(memory.Last() == PushMemory::NONE);
+}
+
+void TestGeneral(const std::string& folder, const Json::Value& manifest, const Json::Value& vectors)
+{
+	const std::vector<GeneralMoment> moments = GeneralMoments(vectors);
+	if (moments.empty()) {
+		Fail(folder + ": no vectors to check the general against");
+		return;
+	}
+	TestGeneralNetwork(folder, manifest, moments);
+	TestEmptyMap(folder, manifest);
+	TestGeneralRefusals(folder, manifest);
+	TestMomentRefusals(folder, manifest, moments.front());
+	if (manifest.isMember("push") && Synthetic(manifest)) {
+		TestAnswerRefusals(folder, manifest, moments);
+		TestLastTargetIsRead(folder, manifest, moments);
+	}
+}
+
+/* A trained general need not hold with a start open, nor be told of a push, in any of its
+ * vectors; one without vectors is a failure and nothing worse. */
+void TestAnyVectorsWillDo(const std::string& folder, Json::Value manifest, const Json::Value& vectors)
+{
+	manifest["general"]["source"]["name"] = "trained.onnx";
+	const auto failuresWith = [&](const auto& wanted) {
+		Json::Value chosen;
+		chosen["general"] = Json::Value(Json::arrayValue);
+		for (const Json::Value& moment : vectors["general"]) {
+			if (wanted(moment)) {
+				chosen["general"].append(moment);
+			}
+		}
+		const int before = std::exchange(failures, 0);
+		quiet = true;
+		TestGeneral(folder, manifest, chosen);
+		quiet = false;
+		return std::exchange(failures, before);
+	};
+	const auto value = [](const Json::Value& moment, const char* name) { return moment[name]["values"][0].asInt(); };
+	EXPECT(failuresWith([&value](const Json::Value& moment) {
+		return value(moment, "last_target") == PushMemory::NONE && value(moment, "push_target") != PushMemory::NONE;
+	}) == 0);
+	EXPECT(failuresWith([](const Json::Value&) { return false; }) == 1);
+}
+
 void TestFolder(const std::string& folder)
 {
 	Json::Value manifest, vectors;
@@ -571,7 +912,13 @@ void TestFolder(const std::string& folder)
 		return;
 	}
 	if (manifest["format"].asString() != reason8::ArmyOrders::FORMAT) {
-		TestExport(folder);
+		if (!manifest.isMember("push")) {
+			TestExport(folder);
+		}
+		TestGeneral(folder, manifest, vectors);
+		if (manifest.isMember("push") && Synthetic(manifest)) {
+			TestAnyVectorsWillDo(folder, manifest, vectors);
+		}
 		return;
 	}
 	TestOrdersRefusals(folder, manifest);
@@ -1992,6 +2339,7 @@ int main(int argc, char** argv)
 	TestGuards();
 	TestMoveThreat();
 	TestGeneralPings();
+	TestPushMemory();
 	for (int index = 1; index < argc; ++index) {
 		TestFolder(argv[index]);
 	}

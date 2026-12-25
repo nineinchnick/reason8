@@ -79,6 +79,23 @@ between two ticks, after a sighting or a loss, is told the same target and
 does not change it. A tick without an army makes no decision and changes
 nothing.
 
+The library refuses such a general at the start of the game when:
+
+- the manifest has a `push` and the network does not decide pushes, or the
+  other way round;
+- the cut is not a number between 0 and 1;
+- an input or output has another name, type or shape than the table's;
+- it does not answer this map without units on it.
+
+During the game the general stops with a `general_failed` notice, which
+`reason8 bot check` reports as an error, when an answer is not valid:
+
+- a share is negative, not a number or off the map, or a class's shares do not
+  add up to one;
+- the chance is not a number from 0 to 1;
+- the push does not follow from the chance and the manifest's cut;
+- the target is not a start still uncleared.
+
 `tools.export_army_general_push` makes the folder from the network, the
 answers PyTorch gave for some moments and the plain general it was trained on
 top of. It takes that general's tables, retreat and ping settings, and checks
