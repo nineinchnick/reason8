@@ -94,6 +94,36 @@ struct SessionDeleter {
 };
 using UniqueSession = std::unique_ptr<OrtSession, SessionDeleter>;
 
+enum class Side { Inputs, Outputs };
+
+/* The names of a graph's inputs or outputs, in its order; empty when they cannot be read. */
+inline std::vector<std::string> SessionNames(const OrtApi* api, const OrtSession* session, Side side)
+{
+	OrtAllocator* allocator = nullptr;
+	std::size_t count = 0;
+	std::string ignored;
+	if (!CheckStatus(api, api->GetAllocatorWithDefaultOptions(&allocator), "GetAllocator", ignored)) {
+		return {};
+	}
+	const bool inputs = side == Side::Inputs;
+	OrtStatus* counted = inputs ? api->SessionGetInputCount(session, &count) : api->SessionGetOutputCount(session, &count);
+	if (!CheckStatus(api, counted, "SessionGetCount", ignored)) {
+		return {};
+	}
+	std::vector<std::string> names;
+	for (std::size_t index = 0; index < count; ++index) {
+		char* name = nullptr;
+		OrtStatus* named = inputs ? api->SessionGetInputName(session, index, allocator, &name)
+								  : api->SessionGetOutputName(session, index, allocator, &name);
+		if (!CheckStatus(api, named, "SessionGetName", ignored)) {
+			return {};
+		}
+		names.emplace_back(name);
+		CheckStatus(api, api->AllocatorFree(allocator, name), "AllocatorFree", ignored);
+	}
+	return names;
+}
+
 struct SessionOptionsDeleter {
 	const OrtApi* api = nullptr;
 	void operator()(OrtSessionOptions* options) const
