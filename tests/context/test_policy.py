@@ -94,6 +94,9 @@ def write_replay_tables(directory):
         select(50, 0, [20]),
         command(60, 0, "BUILD", [], "armpw"),
         command(61, 0, "BUILD", [], "armpw", ["right"]),
+        command(65, 0, "REPEAT", [1.0]),
+        select(70, 0, [20, 1]),
+        command(75, 0, "REPEAT", [0.0]),
         select(80, 0, [1]),
         command(90, 0, "RECLAIM", [500.0, 0.0, 500.0, 200.0]),
         command(100, 0, "REPAIR", [11.0]),
@@ -289,6 +292,17 @@ def test_places_spots_and_targets(built):
     late = by_frame[121]
     assert (late["builder_x"], late["builder_z"], late["builder_place_age"]) == (400, 100, 30)
     assert by_frame[0]["builder_place_age"] == 0
+
+
+def test_repeat_switches_go_to_every_selected_unit(built):
+    tmp_path, _ = built
+    found = pl.read_parquet(tmp_path / "policy" / "timelines" / policy.REPEATS / "train.parquet")
+    assert found.schema == pl.Schema(policy.REPEAT_SCHEMA)
+    assert found.rows() == [
+        (7, 20, 65, 9, True),
+        (7, 20, 75, 11, False),
+        (7, 1, 75, 11, False),
+    ]
 
 
 def test_strategies(built):

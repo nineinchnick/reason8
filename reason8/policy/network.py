@@ -33,7 +33,10 @@ with the previous order of the batch (its answer and where it was) and gives:
     for any other structure, a pointer at an anchor (the builder, the previous order, a
     unit of the team or its allies, a spot), a cell of the grid around it and a facing;
 ``stop``
-    whether this is the last order of the batch.
+    whether this is the last order of the batch;
+``repeat``
+    with `Shape.factory_repeat`, for the last order of a look at a factory, whether the
+    player leaves the factory on repeat, whatever it was before.
 
 The heads after ``what`` are given the answer (in training the player's, in the game the
 one drawn), and ``cell`` the anchor.
@@ -94,6 +97,7 @@ class Shape:
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     scaled_pointers: bool = False
+    factory_repeat: bool = False  # whether a factory is left on repeat is an answer too
 
     def to_json(self) -> dict:
         document = asdict(self)
@@ -104,6 +108,8 @@ class Shape:
             del document["attention_nearest"]
         if self.attention_spots == 0:
             del document["attention_spots"]
+        if not self.factory_repeat:
+            del document["factory_repeat"]
         return document
 
     def widened(self, width: float) -> Shape:
@@ -313,6 +319,8 @@ class Policy(nn.Module):
                 nn.ReLU(),
                 nn.Linear(shape.cell_hidden, samples.GRID * samples.GRID),
             )
+        if shape.factory_repeat:
+            self.repeat = nn.Linear(shape.torso, 1)
 
     def set_normalisation(self, mean: torch.Tensor, scale: torch.Tensor) -> None:
         self.numeric_mean.copy_(mean)
@@ -448,6 +456,8 @@ class Policy(nn.Module):
             "stop": self.stop(given).squeeze(-1),
             "facing": self.facing(given),
         }
+        if self.shape.factory_repeat:
+            out["repeat"] = self.repeat(given).squeeze(-1)
         if not self.shape.use_entities:
             return out
         units_key = self.unit_key(entities["units"])

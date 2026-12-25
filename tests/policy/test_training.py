@@ -51,6 +51,7 @@ def synthetic_part(count: int, match_id: int, generator: np.random.Generator) ->
     arrays["orders_kind"][:, 2] = samples.RECLAIM_FEATURE
     arrays["orders_target"][:, 2] = samples.MAX_UNITS + generator.integers(0, 30, count)
     arrays["orders_stop"][:, :3] = [0, 0, 1]
+    arrays["orders_repeat"][:, 2] = generator.integers(-1, 2, count)
     arrays["orders_baseline"][:, [0, 2]] = generator.integers(0, 2, (count, 2))
     arrays["match_id"] = np.full(count, match_id, np.int64)
     arrays["player_slot"] = generator.integers(0, 3, count).astype(np.int16)
@@ -100,10 +101,19 @@ def test_a_wider_policy_trains_and_keeps_its_shape(directory, tmp_path):
     network.Policy(shape).load_state_dict(document["state"])
 
 
-def test_every_loss_is_finite(directory):
+def with_repeat(directory):
+    """`directory` with the settings of samples that tell a factory's repeat."""
     manifest = json.loads((directory / "manifest.json").read_text())
+    manifest["settings"] = {"factory_repeat": {"look_frames": 60}}
+    manifest["inputs"]["numeric"][-1] = "factory_repeat"
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    return manifest
+
+
+def test_every_loss_is_finite(directory):
+    manifest = with_repeat(directory)
     model = training.make_model(manifest, training.Config())
-    names = training.array_names(True, True)
+    names = training.array_names(True, True, factory_repeat=True)
     batch = next(
         training.batches(
             training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
@@ -128,6 +138,94 @@ def test_train_and_score(directory, tmp_path, entities):
     assert "tiny, strategy of another player" in text
     assert ("### Places of structures" in text) == entities
     assert "top-1 vs tiny" in text  # paired against the first policy scored
+
+
+def test_a_policy_learns_to_leave_a_factory_on_repeat(directory, tmp_path):
+    with_repeat(directory)
+    for part in directory.glob("*/part-*"):
+        arrays = np.load(part / "orders_repeat.npy")
+        wanted = np.load(part / "numeric.npy")[:, 0] > 0.5
+        arrays[:, 2] = wanted
+        np.save(part / "orders_repeat.npy", arrays)
+    config = training.Config(name="repeat", epochs=60, batch=40, warmup_steps=2, use_entities=False)
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    history = torch.load(path, weights_only=False)["training"]["history"]
+    assert history[-1]["validation"]["repeat"] < 0.4 < history[0]["validation"]["repeat"]
+    text = scoring.score(directory, [path], "validation", rounds=20)
+    assert "### Factories on repeat" in text
+
+
+def test_the_repeat_counts_only_where_it_is_labelled(directory):
+    manifest = with_repeat(directory)
+    model = training.make_model(manifest, training.Config(use_entities=False))
+    masks = training.mask_table(manifest, torch.device("cpu"))
+    names = training.array_names(False, True, factory_repeat=True)
+    parts = training.parts_of(directory, "train")[:1]
+    batch = next(training.batches(parts, names, 40, np.random.default_rng(0), 1, shuffle=False))
+    batch = training.with_strategy_kept(batch, 1.0, 1.0)
+    found = training.losses(model, batch, masks)["repeat"]
+    labelled = batch["orders_repeat"] >= 0
+    assert found.count == labelled.sum() < labelled.shape[0]
+    logits = model(batch)["repeat"][labelled]
+    expected = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits, batch["orders_repeat"][labelled].float()
+    )
+    torch.testing.assert_close(found.mean, expected)
+
+
+def test_policies_without_the_repeat_stay_as_they_were(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    model = training.make_model(manifest, training.Config())
+    assert "factory_repeat" not in model.shape.to_json()
+    assert not any(name.startswith("repeat") for name in model.state_dict())
+    assert "orders_repeat" not in training.array_names(True, True)
+
+
+def test_export_refuses_a_policy_the_library_cannot_play(directory, tmp_path):
+    from reason8.policy import export
+
+    manifest = with_repeat(directory)
+    model = training.make_model(manifest, training.Config(use_strategy=False))
+    with pytest.raises(ValueError, match="cannot switch a factory's repeat"):
+        export.write_file(tmp_path / "policy.r8onnx", model, manifest["inputs"], {})
+
+
+def test_precision_recall_and_f1():
+    wanted = np.array([True, True, True, False, False])
+    given = np.array([True, False, False, True, False])
+    precision, recall, f1 = scoring.precision_recall_f1(wanted, given)
+    assert (precision, recall) == (1 / 2, 1 / 3)
+    assert f1 == pytest.approx(0.4)
+    nothing = np.zeros(5, bool)
+    assert scoring.precision_recall_f1(nothing, nothing) == (0.0, 0.0, 0.0)
+
+
+def look_arrays(looks):
+    """The samples of looks at factories, given as (player, orders, first sample's order)."""
+    rows = [(p, n, n - k) for p, n, start in looks for k in range(start, n)]
+    held = np.array([left for _, _, left in rows])
+    return {
+        "match_id": np.ones(len(rows), np.int64),
+        "player_slot": np.array([p for p, _, _ in rows]),
+        "batch_size": np.array([n for _, n, _ in rows]),
+        "orders_what": np.where(np.arange(samples.SEQUENCE) < held[:, None], 3, -1),
+    }
+
+
+def test_a_look_starts_once_however_many_orders_it_has():
+    long = samples.SEQUENCE + 4
+    arrays = look_arrays([(0, 3, 0), (0, 3, 0), (1, 3, 1), (1, long, 0), (1, 1, 0), (1, 1, 0)])
+    started = np.flatnonzero(scoring.looks_started(arrays))
+    assert started.tolist() == [0, 3, 6, 8, 8 + long, 9 + long]
+
+
+def test_the_repeat_report_counts_looks_and_not_orders():
+    arrays = look_arrays([(0, 3, 0), (0, 1, 0)])
+    label = np.full((4, samples.SEQUENCE), -1)
+    label[[0, 1, 2, 3], [2, 1, 0, 0]] = [1, 1, 1, 0]
+    found = {"orders_repeat": label, "repeat_probability": np.full(label.shape, 0.9)}
+    report = scoring.repeat_report(found, np.zeros(4, bool), scoring.looks_started(arrays))
+    assert "2 looks at a factory: players leave it on repeat after 50.0%" in "\n".join(report)
 
 
 def test_training_resumes_from_its_checkpoint(directory, tmp_path):

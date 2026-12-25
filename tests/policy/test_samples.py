@@ -10,6 +10,8 @@ from reason8.context.table import state_stem
 from reason8.headless import tables
 from reason8.policy import sample_scalars_sql, samples
 
+NO_ORDERS = pl.DataFrame(schema=sample_scalars_sql.FACTORY_ORDER_SCHEMA)
+
 
 def test_a_place_is_labelled_with_its_nearest_anchor_and_cell():
     anchors_x = np.array([0.0, 1000.0, 300.0])
@@ -330,6 +332,8 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         team_frames={0: [1000]},
         team_counts={0: [(0, 1)]},
         idle_intervals=[],
+        repeat_frames={10: [1200]},
+        repeat_states={10: [True]},
     )
     checkpoint = factory_state.IdleCheckpoint(
         team=0, unit_id=10, unit_def="armlab", builder_unit="armlab", frame=1800, x=100.0, z=100.0
@@ -373,6 +377,7 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
                     "builder_id": [10],
                     "builder_x": [100.0],
                     "builder_z": [100.0],
+                    "batch_index": [None],
                     "step_income": [None],
                 }
             ),
@@ -381,6 +386,7 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
             ),
             timeline,
             resources,
+            NO_ORDERS,
         )
     second_game_steps = game_steps.with_columns(match_id=2, faction=pl.lit("Cortex"), skill=40.0)
     for idle_offset, steps in enumerate((game_steps, second_game_steps)):
@@ -437,6 +443,8 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
     assert float(idle_numeric[0, num_idx["idle_factories"]]) == float(
         samples.signed_log(np.array(1.0, dtype=np.float32)).astype(np.float16)
     )
+    assert idle_numeric[0, num_idx["factory_repeat"]] > 0
+    assert (arrays["orders_repeat"] == -1).all()
     assert idle_numeric[0, num_idx["metal_income"]] == np.float16(np.log1p(25))
     assert idle_numeric[0, num_idx["unfinished_metal_seconds"]] == np.float16(np.log1p(3950 / 25))
     assert idle_categorical[0, list(built_inputs.categorical).index("previous_1")] == 1  # "armmex"
@@ -627,13 +635,19 @@ def test_sample_scalars_match_the_single_moment_loaders():
     moments = tiny.team_moments()
     builder = (310.0, 1250.0)
     rows = pl.DataFrame(moments, schema=["state_frame", "team"], orient="row").with_columns(
-        builder_id=1, builder_x=builder[0], builder_z=builder[1], step_income=2.5
+        builder_id=1, builder_x=builder[0], builder_z=builder[1], batch_index=0, step_income=2.5
     )
     with tiny.loaded(tables) as connection:
         tiny.loaded(tiny.other_timelines(), match_id=2, connection=connection)
         team_views_sql.run_queries(connection)
         result = sample_scalars_sql.game_scalars(
-            connection, 1, rows, traits, factory_state.FactoryTimeline({}, {}, []), None
+            connection,
+            1,
+            rows,
+            traits,
+            factory_state.FactoryTimeline({}, {}, []),
+            None,
+            NO_ORDERS,
         )
     expected = []
     for frame, team in moments:
@@ -647,6 +661,7 @@ def test_sample_scalars_match_the_single_moment_loaders():
                     units, moves, costs, can_fly, armed, enemy_types
                 ),
                 *global_awareness.strike_air_scalars(units, builder, strike_air, enemy_types),
+                0,
             )
         )
     np.testing.assert_array_equal(result.select(samples.VIEW_NUMERIC).to_numpy(), expected)
@@ -668,11 +683,17 @@ def test_samples_place_an_enemy_where_the_team_first_saw_it():
     frames = [9, 10, 89, 90]
     rows = pl.DataFrame(
         {"state_frame": frames, "team": 0, "builder_id": 1, "builder_x": 0.0, "builder_z": 900.0}
-    ).with_columns(step_income=0.0)
+    ).with_columns(step_income=0.0, batch_index=None)
     with tiny.loaded(tables) as connection:
         team_views_sql.run_queries(connection)
         scalars = sample_scalars_sql.game_scalars(
-            connection, 1, rows, traits, factory_state.FactoryTimeline({}, {}, []), None
+            connection,
+            1,
+            rows,
+            traits,
+            factory_state.FactoryTimeline({}, {}, []),
+            None,
+            NO_ORDERS,
         )
         game = team_views_sql.GameViews(connection, 1)
     unseen = global_awareness.NO_STRIKE_AIR_DISTANCE
@@ -701,7 +722,7 @@ def test_same_view_different_builders_and_income_sources():
             "builder_id": [1, 1, None, 2, 2],
             "step_income": [5.0, None, float("inf"), None, None],
         }
-    ).with_columns(builder_x=0.0, builder_z=0.0)
+    ).with_columns(builder_x=0.0, builder_z=0.0, batch_index=None)
     readings = pl.DataFrame(
         {"team": [0, 1, 0], "frame": [10, 10, 21], "metal_income": [25.0, 15.0, 35.0]}
     )
@@ -724,7 +745,9 @@ def test_same_view_different_builders_and_income_sources():
     )
     with views_sql.connect() as connection:
         views_sql.table_of(connection, "view_units", units)
-        result = sample_scalars_sql.game_scalars(connection, 1, rows, traits, timeline, readings)
+        result = sample_scalars_sql.game_scalars(
+            connection, 1, rows, traits, timeline, readings, NO_ORDERS
+        )
 
     assert result.select("busy_factories", "idle_factories").rows() == [
         timeline.counts_at(team, frame, exclude_unit_id=builder)
@@ -741,6 +764,76 @@ def test_same_view_different_builders_and_income_sources():
     assert got["enemy_radar_count"] == 1
     assert got["ally_mobile_light"] == 1
     assert got["ally_combat_metal"] == 48
+
+
+def looks_at_a_factory(
+    looks: list[list[int]], switches: list[tuple[int, bool]]
+) -> list[tuple[int, int]]:
+    """The repeat read before and left after each look, given the frames of its orders."""
+    orders = pl.DataFrame(
+        [(1, 0, batch, frame) for batch, frames in enumerate(looks) for frame in frames],
+        schema=sample_scalars_sql.FACTORY_ORDER_SCHEMA,
+        orient="row",
+    )
+    rows = pl.DataFrame(
+        {
+            "team": [0] * len(looks),
+            "state_frame": [frames[0] - 1 for frames in looks],
+            "builder_id": [1] * len(looks),
+            "batch_index": list(range(len(looks))),
+        }
+    ).with_columns(builder_x=None, builder_z=None, step_income=1.0)
+    timeline = factory_state.FactoryTimeline(
+        {},
+        {},
+        [],
+        repeat_frames={1: [f for f, _ in switches]},
+        repeat_states={1: [s for _, s in switches]},
+    )
+    none = np.zeros(1, bool)
+    traits = sample_scalars_sql.unit_traits(none, np.zeros(1), none, none, none, np.arange(1))
+    units = pl.DataFrame(
+        schema={name: pl.Int32 for name in ("match_id", "unit_id", "team", "frame", "type", "side")}
+        | {name: pl.Float32 for name in ("x", "z", "build")}
+        | {name: pl.Boolean for name in ("finished", "in_sight")}
+    )
+    with views_sql.connect() as connection:
+        views_sql.table_of(connection, "view_units", units)
+        found = sample_scalars_sql.game_scalars(connection, 1, rows, traits, timeline, None, orders)
+    return found.select("factory_repeat", sample_scalars_sql.REPEAT_AFTER).rows()
+
+
+@pytest.mark.parametrize(
+    ("switch", "expected"),
+    [
+        (939, [(1, 1), (1, 1)]),  # long before the look: what the player found
+        (940, [(0, 1), (1, 1)]),  # right before the clicks: part of the look
+        (1060, [(0, 1), (1, 1)]),  # right after the last of them
+        (1061, [(0, 0), (1, 1)]),  # between the looks: found by the later one
+        (1940, [(0, 0), (0, 1)]),
+        (2061, [(0, 0), (0, 0)]),  # long after both
+    ],
+)
+def test_a_switch_belongs_to_the_look_it_is_next_to(switch, expected):
+    assert looks_at_a_factory([[1000], [2000]], [(switch, True)]) == expected
+
+
+@pytest.mark.parametrize("switch", range(990, 1175, 7))
+def test_a_switch_between_two_close_looks_counts_once(switch):
+    (_, left), (found, _) = looks_at_a_factory([[1000, 1010], [1110]], [(switch, True)])
+    assert left == found == (switch <= 1070)
+
+
+def test_the_repeat_is_a_label_of_the_last_order_kept():
+    arrays = samples._empty(4)
+    arrays["orders_what"][0, :3] = 5
+    arrays["orders_what"][1, :] = 5
+    arrays["orders_what"][2, :1] = 5
+    samples.label_repeat(arrays, 0, np.array([1, 0, -1, 1]))
+    expected = np.full((4, samples.SEQUENCE), -1)
+    expected[0, 2] = 1
+    expected[1, -1] = 0
+    np.testing.assert_array_equal(arrays["orders_repeat"], expected)
 
 
 def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):

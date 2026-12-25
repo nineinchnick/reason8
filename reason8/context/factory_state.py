@@ -18,10 +18,11 @@ input checks (`reason8.bot.policy_inputs`) match the C++ library with zero drift
 
 Factory queues are played back using the engine's finish-based rule: a queued unit stays
 in the factory's queue while under construction and is removed when finished (not when
-started). Idle intervals of finished factories emit ``stay_idle`` checkpoints every 30 s
-(900 frames) starting 15 s (450 frames) after the factory goes idle, whenever no build
-order or destruction arrives within the next 30 s, deterministically subsampled 1-in-5
-with sample weight 5.0.
+started). A factory on repeat puts it back at the end of its queue instead, so it stays
+busy; ``factory_repeat`` is that state of the deciding factory itself. Idle intervals of
+finished factories emit ``stay_idle`` checkpoints every 30 s (900 frames) starting 15 s
+(450 frames) after the factory goes idle, whenever no build order or destruction arrives
+within the next 30 s, deterministically subsampled 1-in-5 with sample weight 5.0.
 """
 
 from __future__ import annotations
@@ -55,6 +56,9 @@ IDLE_START_OFFSET = 15 * 30  # 450 frames (15 s)
 IDLE_INTERVAL = 30 * 30  # 900 frames (30 s)
 IDLE_SUBSAMPLE_MOD = 5
 IDLE_SAMPLE_WEIGHT = 5.0
+
+#: Whether the deciding factory is on repeat: 1 or 0, and 0 for every other builder.
+FACTORY_REPEAT = "factory_repeat"
 
 # The state codes read by reason8/policy/sql/sample_scalars.sql.
 _NOT_COUNTED = 0
@@ -106,6 +110,9 @@ class FactoryTimeline:
     idle_intervals: list[IdleInterval]
     factory_frames: dict[int, list[int]] = field(default_factory=dict)
     factory_states: dict[int, list[tuple[int, int]]] = field(default_factory=dict)
+    #: Per factory, the frames its repeat changed and what it was from then on.
+    repeat_frames: dict[int, list[int]] = field(default_factory=dict)
+    repeat_states: dict[int, list[bool]] = field(default_factory=dict)
 
     def counts_at(
         self, team: int, state_frame: int, *, exclude_unit_id: int | None = None
@@ -243,6 +250,8 @@ def play_back_factories(
     ``count``; negative ``count`` removes queued units).
     `factory_defs` names the factory unit definitions (raw or current names).
     `repeats`, if given, holds ``REPEAT`` commands (``frame``, ``factory``, ``on``).
+    Orders and switches of one frame are played in the order of their ``seq``, the replay's
+    stream; without it the orders come first.
     """
     factory_def_set = set(factory_defs) | {current_unit_name(name) for name in factory_defs}
     timeline_events = _collect_factory_events(events, factory_orders, factory_def_set, repeats)
@@ -255,6 +264,8 @@ def play_back_factories(
     factory_frames: dict[int, list[int]] = {}
     factory_states: dict[int, list[tuple[int, int]]] = {}
     idle_intervals: list[IdleInterval] = []
+    repeat_frames: dict[int, list[int]] = {}
+    repeat_states: dict[int, list[bool]] = {}
 
     def record_team(team: int, frame: int) -> None:
         counts = (team_busy[team], team_idle[team])
@@ -279,6 +290,17 @@ def play_back_factories(
             return
         frames.append(frame)
         values.append(entry)
+
+    def record_repeat(unit_id: int, frame: int, on: bool) -> None:
+        frames = repeat_frames.setdefault(unit_id, [])
+        states = repeat_states.setdefault(unit_id, [])
+        if frames and frames[-1] == frame:
+            states[-1] = on
+            return
+        if on == (states[-1] if states else False):
+            return
+        frames.append(frame)
+        states.append(on)
 
     def close_idle(factory: _FactoryState, end_frame: int) -> None:
         if factory.idle_since is None:
@@ -318,6 +340,7 @@ def play_back_factories(
                 close_idle(factory, frame)
                 record_team(factory.team, frame)
                 record_factory(factory_id, frame, owner=-1, state=_NOT_COUNTED)
+                record_repeat(factory_id, frame, on=False)
             factories[factory_id] = _FactoryState(
                 unit_id=factory_id,
                 team=team,
@@ -345,6 +368,7 @@ def play_back_factories(
                 factory.queue.clear()
                 factory.active_builds.clear()
                 factory.repeat = False
+                record_repeat(factory_id, frame, on=False)
             factory.team = team
             if factory.finished and not factory.is_busy():
                 factory.idle_since = frame
@@ -352,6 +376,8 @@ def play_back_factories(
             close_idle(factory, frame)
             _remove_counts(factory, team_busy, team_idle)
             del factories[factory_id]
+            # ids are used again: what has this one next does not inherit the repeat
+            record_repeat(factory_id, frame, on=False)
             record_team(old_team, frame)
             record_factory(factory_id, frame, owner=-1, state=_NOT_COUNTED)
             continue
@@ -365,6 +391,7 @@ def play_back_factories(
                     factory.idle_since = frame
         elif kind == "repeat":
             factory.repeat = count > 0
+            record_repeat(factory_id, frame, on=factory.repeat)
         elif kind == "started":
             close_idle(factory, frame)
             factory.active_builds.add(child_id)
@@ -380,8 +407,8 @@ def play_back_factories(
                 factory.idle_since = frame
         elif kind == "idle":
             if not factory.active_builds:
+                # the switch outlives the queue: what is ordered next repeats as well
                 factory.queue.clear()
-                factory.repeat = False
                 if factory.finished and factory.idle_since is None:
                     factory.idle_since = frame
 
@@ -416,6 +443,8 @@ def play_back_factories(
         idle_intervals=idle_intervals,
         factory_frames=factory_frames,
         factory_states=factory_states,
+        repeat_frames=repeat_frames,
+        repeat_states=repeat_states,
     )
 
 
@@ -485,15 +514,19 @@ def _cached_metal_costs(content_dir: str, game_version: str) -> dict[str, float]
     return costs
 
 
+#: ``(frame, rank, kind, factory_id, team, unit_def, unit_type, count, child_id, x, z)``
+type _FactoryEvent = tuple[int, int, str, int, int, str, str, int, int, float, float]
+
+
 def _collect_factory_events(
     events: pl.DataFrame,
     factory_orders: pl.DataFrame,
     factory_def_set: set[str],
     repeats: pl.DataFrame | None,
-) -> list[tuple[int, int, str, int, int, str, str, int, int, float, float]]:
-    """Merge factory life, orders, unit builds, idle lines, and repeats into sorted tuples:
-    ``(frame, rank, kind, factory_id, team, unit_def, unit_type, count, child_id, x, z)``."""
-    collected: list[tuple[int, int, str, int, int, str, str, int, int, float, float]] = []
+) -> list[_FactoryEvent]:
+    """Merge factory life, orders, unit builds, idle lines, and repeats into sorted
+    tuples."""
+    collected: list[_FactoryEvent] = []
     live_factory_ids: set[int] = set()
     all_factory_ids: set[int] = set()
 
@@ -638,53 +671,69 @@ def _collect_factory_events(
                         (frame, _RANK_IDLE, "idle", unit_id, team, unit_def, "", 0, -1, 0.0, 0.0)
                     )
 
+    #: The player's commands, each after its place in the replay's stream.
+    commands: list[tuple[int, _FactoryEvent]] = []
     if factory_orders.height > 0 and all_factory_ids:
-        for frame, builder_id, unit, count in factory_orders.select(
-            "frame", "builder_id", "unit", "count"
+        for frame, builder_id, unit, count, sequence in factory_orders.select(
+            "frame", "builder_id", "unit", "count", _sequence_of(factory_orders)
         ).iter_rows():
             if builder_id is None or unit is None or count is None:
                 continue
             fid = int(builder_id)
             if fid not in all_factory_ids:
                 continue
-            collected.append(
+            commands.append(
                 (
-                    int(frame),
-                    _RANK_ORDER,
-                    "order",
-                    fid,
-                    -1,
-                    "",
-                    _type_of(str(unit)),
-                    int(count),
-                    -1,
-                    0.0,
-                    0.0,
+                    sequence,
+                    (
+                        int(frame),
+                        _RANK_ORDER,
+                        "order",
+                        fid,
+                        -1,
+                        "",
+                        _type_of(str(unit)),
+                        int(count),
+                        -1,
+                        0.0,
+                        0.0,
+                    ),
                 )
             )
 
     if repeats is not None and repeats.height > 0 and all_factory_ids:
-        for frame, factory_id, on in repeats.select("frame", "factory", "on").iter_rows():
+        for frame, factory_id, on, sequence in repeats.select(
+            "frame", "factory", "on", _sequence_of(repeats)
+        ).iter_rows():
             if factory_id is None:
                 continue
             fid = int(factory_id)
             if fid not in all_factory_ids:
                 continue
-            collected.append(
+            commands.append(
                 (
-                    int(frame),
-                    _RANK_ORDER,
-                    "repeat",
-                    fid,
-                    -1,
-                    "",
-                    "",
-                    1 if on else 0,
-                    -1,
-                    0.0,
-                    0.0,
+                    sequence,
+                    (
+                        int(frame),
+                        _RANK_ORDER,
+                        "repeat",
+                        fid,
+                        -1,
+                        "",
+                        "",
+                        1 if on else 0,
+                        -1,
+                        0.0,
+                        0.0,
+                    ),
                 )
             )
 
+    commands.sort(key=lambda item: item[0])
+    collected.extend(event for _, event in commands)
     collected.sort(key=lambda item: (item[0], item[1]))
     return collected
+
+
+def _sequence_of(commands: pl.DataFrame) -> pl.Expr:
+    return pl.col("seq") if "seq" in commands.columns else pl.lit(0).alias("seq")

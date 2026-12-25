@@ -16,7 +16,11 @@ places
     how far the cell's centre is from the place and whether the place is in it, against
     building at the builder's place;
 facing and the stop answer
-    against the most common facing and the stop rate of each kind of order.
+    against the most common facing and the stop rate of each kind of order;
+a factory's repeat
+    for policies that answer it: how often players and the policy leave a factory on repeat
+    after a look at it, and how well the policy finds the looks in which they switch it,
+    against leaving it as it was.
 
 Intervals are 95% from resampling whole games (`reason8.models.evaluate`).
 """
@@ -32,6 +36,7 @@ import numpy as np
 import torch
 
 from reason8 import markdown
+from reason8.context.factory_state import FACTORY_REPEAT
 from reason8.models.evaluate import (
     MINUTE_BUCKETS,
     Scores,
@@ -52,6 +57,8 @@ META = [
     "clicked",
     "orders_baseline",
 ]
+#: What `looks_started` reads.
+LOOK_ARRAYS = ("match_id", "player_slot", "batch_size", "orders_what")
 TARGET_KINDS = (
     samples.ASSIST_BUILD,
     samples.GUARD,
@@ -87,7 +94,9 @@ def predict(
     """What `model` gives on every sample of `parts`, in their order; with `strategies`
     (arrays of the strategy for every sample, `drawn_strategies`) in place of the
     samples' own."""
-    names = training.array_names(model.shape.use_entities, model.shape.use_strategy)
+    names = training.array_names(
+        model.shape.use_entities, model.shape.use_strategy, model.shape.factory_repeat
+    )
     names = list(dict.fromkeys([*names, "what"]))
     found: dict[str, list[np.ndarray]] = {}
 
@@ -123,6 +132,9 @@ def predict(
             all_logits = training.masked_what(out["what"].float(), data, masks)
             keep("orders_what_top", all_logits.argmax(-1))
             keep("stop_probability", torch.sigmoid(out["stop"].float()))
+            if model.shape.factory_repeat:
+                keep("repeat_probability", torch.sigmoid(out["repeat"].float()))
+                keep("orders_repeat", data["orders_repeat"])
             keep("facing_top", out["facing"].float().argmax(-1))
             keep("orders_what_true", what)
             for name in ("orders_kind", "orders_stop", "orders_facing", "orders_dx", "orders_dz"):
@@ -354,6 +366,13 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     )
     for name, entry in models.items():
         lines += order_report(name, entry, meta, rounds)
+        if entry["model"].factory_repeat:
+            column = manifest["inputs"]["numeric"].index(FACTORY_REPEAT)
+            before = np.concatenate(
+                [np.load(part / "numeric.npy", mmap_mode="r")[:, column] > 0 for part in parts]
+            )
+            order_ids = training.load_parts(parts, LOOK_ARRAYS)
+            lines += repeat_report(entry["found"], before, looks_started(order_ids))
     lines += ["", "## The files", ""]
     rows = []
     for name, entry in models.items():
@@ -384,6 +403,64 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
         rows,
     )
     return "\n".join(lines)
+
+
+def looks_started(arrays: Mapping[str, np.ndarray]) -> np.ndarray:
+    """Which samples (`LOOK_ARRAYS`) are the first of their batch. Every order of a batch has
+    a sample, of the orders from it on, so those that follow it hold fewer; in a batch longer
+    than `samples.SEQUENCE` they may hold as many."""
+    size = arrays["batch_size"]
+    held = (arrays["orders_what"] >= 0).sum(axis=1)
+    cut = (held == samples.SEQUENCE) & (size > samples.SEQUENCE)
+    same = np.ones(max(len(size) - 1, 0), dtype=bool)
+    for name in ("match_id", "player_slot", "batch_size"):
+        same &= arrays[name][1:] == arrays[name][:-1]
+    follows = same & ((held[1:] < held[:-1]) | (cut[1:] & cut[:-1]))
+    return np.concatenate([np.ones(min(len(size), 1), dtype=bool), ~follows])
+
+
+def repeat_report(
+    found: Mapping[str, np.ndarray], before: np.ndarray, started: np.ndarray
+) -> list[str]:
+    """How often factories are left on repeat, and precision, recall and F1 of the policy's
+    likelier answer: for leaving a factory on, and for the looks that switch it on or off.
+    `before` says which samples' factories were on repeat already, and `started` which are
+    the first of their look: each look counts once, however many orders it has."""
+    looks, orders = np.nonzero((found["orders_repeat"] >= 0) & started[:, None])
+    truth = found["orders_repeat"][looks, orders] > 0
+    chosen = found["repeat_probability"][looks, orders] > 0.5
+    before = before[looks]
+    rows = []
+    for label, wanted, given in (
+        ("left on repeat", truth, chosen),
+        ("switched on", truth & ~before, chosen & ~before),
+        ("switched off", ~truth & before, ~chosen & before),
+    ):
+        precision, recall, f1 = precision_recall_f1(wanted, given)
+        rows.append(
+            [label, int(wanted.sum()), int(given.sum()), *map(_percent, (precision, recall, f1))]
+        )
+    lines = [
+        "",
+        "### Factories on repeat",
+        "",
+        f"{looks.size} looks at a factory: players leave it on repeat after "
+        f"{_percent(truth.mean() if looks.size else 0.0)}, the policy after "
+        f"{_percent(chosen.mean() if looks.size else 0.0)}. Right: policy "
+        f"{_percent((chosen == truth).mean() if looks.size else 0.0)}, leaving it as it was "
+        f"{_percent((before == truth).mean() if looks.size else 0.0)}.",
+        "",
+    ]
+    return lines + markdown.table(["looks", "players", "policy", "precision", "recall", "F1"], rows)
+
+
+def precision_recall_f1(wanted: np.ndarray, given: np.ndarray) -> tuple[float, float, float]:
+    """Of the answers `given`, the share that was `wanted`; of those wanted, the share that
+    was given; and their harmonic mean. Zero where there is nothing to divide by."""
+    hits = float((wanted & given).sum())
+    precision = hits / max(float(given.sum()), 1.0)
+    recall = hits / max(float(wanted.sum()), 1.0)
+    return precision, recall, 2 * precision * recall / max(precision + recall, FLOOR)
 
 
 def order_report(

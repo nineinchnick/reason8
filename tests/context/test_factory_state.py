@@ -184,3 +184,80 @@ def test_factory_playback_handles_repeat_removal_and_destruction():
     assert timeline.counts_at(0, 650) == (1, 0)
     assert timeline.counts_at(0, 650, exclude_unit_id=10) == (0, 0)
     assert timeline.counts_at(0, 650, exclude_unit_id=11) == (1, 0)
+
+
+def _repeats(rows: list[tuple[int, int, bool]]) -> pl.DataFrame:
+    return pl.DataFrame(
+        rows, schema={"frame": pl.Int32, "factory": pl.Int32, "on": pl.Boolean}, orient="row"
+    )
+
+
+def test_switches_of_one_frame_follow_the_stream():
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+        ]
+    )
+    switches = _repeats([(300, 10, False), (300, 10, True), (400, 10, True), (400, 10, False)])
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders([]),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=1000,
+        repeats=switches.with_columns(seq=pl.Series([5, 6, 8, 7])),
+    )
+    assert timeline.repeat_frames[10] == [300, 400]
+    assert timeline.repeat_states[10] == [True, True]
+
+
+@pytest.mark.parametrize("next_unit", ["armlab", "armck"])
+def test_repeat_outlives_an_empty_queue_but_not_the_factory(next_unit):
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "idle", 10, "armlab", 0, None, 0.0, 0.0),
+            (310, "created", 301, "armpw", 0, 10, 0.0, 0.0),
+            (400, "finished", 301, "armpw", 0, None, 0.0, 0.0),
+            (600, "destroyed", 10, "armlab", 0, None, 0.0, 0.0),
+            (700, "created", 10, next_unit, 1, None, 0.0, 0.0),
+            (800, "finished", 10, next_unit, 1, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders([(300, 10, "armpw", 1)]),
+        factory_defs={"armlab"},
+        ally_teams={0: 0, 1: 0},
+        until_frame=1000,
+        repeats=_repeats([(150, 10, True), (160, 10, True)]),
+    )
+    # switched on before it was finished and idle since, it still repeats what is ordered
+    assert timeline.counts_at(0, 250) == (0, 1)
+    assert timeline.counts_at(0, 450) == (1, 0)
+    # what has the id next, a factory or a constructor, starts without repeat
+    assert timeline.repeat_frames[10] == [150, 600]
+    assert timeline.repeat_states[10] == [True, False]
+
+
+def test_an_enemy_takes_a_factory_without_its_repeat():
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+            (300, "given", 10, "armlab", 1, None, 0.0, 0.0),
+            (400, "given", 10, "armlab", 2, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders([]),
+        factory_defs={"armlab"},
+        ally_teams={0: 0, 1: 0, 2: 1},
+        until_frame=1000,
+        repeats=_repeats([(250, 10, True)]),
+    )
+    assert timeline.repeat_frames[10] == [250, 400]
+    assert timeline.repeat_states[10] == [True, False]

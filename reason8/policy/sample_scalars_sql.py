@@ -17,6 +17,7 @@ from reason8.context.global_awareness import (
     STRIKE_AIR_FAR,
     STRIKE_AIR_NEAR,
 )
+from reason8.context.policy import FACTORY_LOOK_FRAMES
 from reason8.context.table import RESOURCES
 from reason8.context.views_sql import table_of
 
@@ -26,7 +27,17 @@ BUILDER_SCHEMA = {
     "builder_id": pl.Int32,
     "builder_x": pl.Float32,  # null where its place is not known
     "builder_z": pl.Float32,
+    "batch_index": pl.Int32,  # null for an idle factory, which has no order
 }
+FACTORY_ORDER_SCHEMA = {
+    "builder_id": pl.Int32,
+    "player_slot": pl.Int32,
+    "batch_index": pl.Int32,
+    "frame": pl.Int32,
+}
+#: The repeat a look at a factory left, 0 or 1: what the policy learns to choose. -1 for
+#: samples without such a look.
+REPEAT_AFTER = "factory_repeat_after"
 
 
 def unit_traits(
@@ -75,8 +86,18 @@ def factory_tables(connection: duckdb.DuckDBPyConnection, timeline: FactoryTimel
         schema={"unit_id": pl.Int32, "frame": pl.Int32, "owner": pl.Int32, "state": pl.Int8},
         orient="row",
     )
+    repeats = pl.DataFrame(
+        (
+            (unit_id, frame, on)
+            for unit_id, frames in timeline.repeat_frames.items()
+            for frame, on in zip(frames, timeline.repeat_states[unit_id], strict=True)
+        ),
+        schema={"unit_id": pl.Int32, "frame": pl.Int32, "repeating": pl.Boolean},
+        orient="row",
+    )
     table_of(connection, "factory_counts", counts)
     table_of(connection, "factory_states", states)
+    table_of(connection, "factory_repeats", repeats)
 
 
 def game_scalars(
@@ -86,10 +107,12 @@ def game_scalars(
     traits: pl.DataFrame,
     timeline: FactoryTimeline,
     resources: pl.DataFrame | None,
+    factory_orders: pl.DataFrame,
 ) -> pl.DataFrame:
     """One row per sample, in input order. Normal steps supply their own metal income.
     Idle checkpoints take their economy from the last reading up to the state frame.
-    The team's full view is shared by all builders at that moment.
+    The team's full view is shared by all builders at that moment. `factory_orders`
+    (`FACTORY_ORDER_SCHEMA`) are all the game's, also those that start no sample.
     """
     for name, value in {
         "own": OWN,
@@ -101,6 +124,7 @@ def game_scalars(
         "strike_air_near": STRIKE_AIR_NEAR,
         "strike_air_far": STRIKE_AIR_FAR,
         "no_strike_air": NO_STRIKE_AIR_DISTANCE,
+        "look_frames": FACTORY_LOOK_FRAMES,
     }.items():
         connection.execute(f"set variable {name} = ?", [value])
     table_of(connection, "sample_rows", samples.with_row_index("sample_index"))
@@ -111,7 +135,9 @@ def game_scalars(
             schema={"team": pl.Int16, "frame": pl.Int32, **dict.fromkeys(RESOURCES, pl.Float32)}
         )
     table_of(connection, "resource_readings", resources)
+    table_of(connection, "factory_orders", factory_orders.select(list(FACTORY_ORDER_SCHEMA)))
     connection.execute((SQL_DIRECTORY / "view_totals.sql").read_text(), [match_id])
     connection.execute((SQL_DIRECTORY / "strike_air.sql").read_text(), {"match_id": match_id})
+    connection.execute((SQL_DIRECTORY / "factory_looks.sql").read_text())
     result = connection.sql((SQL_DIRECTORY / "sample_scalars.sql").read_text())
     return result.pl().fill_null(0)

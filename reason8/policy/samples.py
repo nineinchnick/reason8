@@ -23,7 +23,8 @@ the orders
     the orders of the batch the step starts, from it to the batch's end, at most
     `SEQUENCE` of them: each one's answer, what its target is among the entities, its
     metal spot, its anchor and grid cell and facing, where it is, and whether another
-    order of the batch follows. The nearest-candidate baselines of
+    order of the batch follows; for a look at a factory also whether the player left it on
+    repeat, with its last order. The nearest-candidate baselines of
     docs/research/policy-table.md are computed here on the full entity set, so that the
     policy and the baselines are scored on the same orders.
 
@@ -71,6 +72,7 @@ from reason8.context.entities import (
     entry_rows,
 )
 from reason8.context.factory_state import (
+    FACTORY_REPEAT,
     IDLE_SAMPLE_WEIGHT,
     STAY_IDLE,
     V5_NUMERIC,
@@ -87,6 +89,7 @@ from reason8.context.global_awareness import (
     visible_enemy_types,
 )
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
+from reason8.context.policy import FACTORY_LOOK_FRAMES, REPEATS
 from reason8.context.policy_loader import PolicyDataset
 from reason8.context.rebuild_cache import (
     MARKER,
@@ -182,7 +185,7 @@ UPGRADE_EXTRACTOR_MARKS = ("moho", "mexp", "shockwave")
 BUILDER_KINDS = (*builders.BUILDER_KINDS, "none")
 #: The numbers computed from a team's full view and its factories' queues, which the
 #: definition of the inputs does not have, in the order they follow its own.
-VIEW_NUMERIC = (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC, *STRIKE_AIR_NUMERIC)
+VIEW_NUMERIC = (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC, *STRIKE_AIR_NUMERIC, FACTORY_REPEAT)
 
 # anchors: the builder, the previous order of the batch, the units, the spots
 ANCHOR_BUILDER = 0
@@ -509,6 +512,7 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_dz": np.zeros(sequence, np.int16),
         "orders_has_place": np.zeros(sequence, np.uint8),
         "orders_stop": np.full(sequence, -1, np.int8),
+        "orders_repeat": np.full(sequence, -1, np.int8),
         "orders_baseline": np.full(sequence, -1, np.int8),
         "batch_size": np.zeros(count, np.int16),
         "sample_weight": np.ones(count, np.float32),
@@ -748,6 +752,15 @@ def game_samples(
                 baseline = int(found >= 0 and features["feature_id"][found] == target)
             arrays["orders_baseline"][sample, step] = baseline
             previous = where
+
+
+def label_repeat(arrays: dict[str, np.ndarray], first: int, after: np.ndarray) -> None:
+    """Give the last order kept of each sample from row `first` on the repeat its look at a
+    factory left (`after`: 0 or 1, -1 for a sample without one)."""
+    what = arrays["orders_what"][first : first + after.size]
+    rows = np.flatnonzero((after >= 0) & (what[:, 0] >= 0))
+    last = (what[rows] >= 0).sum(axis=1) - 1
+    arrays["orders_repeat"][first + rows, last] = after[rows]
 
 
 @dataclass(kw_only=True)
@@ -1157,7 +1170,10 @@ def part_samples(
     orders = policy_scan.filter(pl.col("builder_index") == 0).select(POLICY_COLUMNS).collect()
     factory_orders = (
         policy_scan.filter(pl.col("kind") == "factory")
-        .select("match_id", "player_slot", "frame", "builder_id", "unit", "count")
+        .select(
+            *("match_id", "player_slot", "frame", "seq", "builder_id", "unit", "count"),
+            "batch_index",
+        )
         .collect()
     )
     game_meta = {
@@ -1178,6 +1194,13 @@ def part_samples(
         if b_kind == builders.FACTORY:
             factory_defs_by_game.setdefault(game_ver, set()).add(unit_def)
             factory_defs_by_game[game_ver].add(builder_unit)
+
+    repeats = (
+        pl.scan_parquet(policy_dir / "timelines" / REPEATS / f"{split}.parquet")
+        .filter(pl.col("match_id").is_in(games))
+        .rename({"unit_id": "factory"})
+        .collect()
+    )
 
     # Play back factory queues and extract subsampled idle-factory checkpoints per game.
     timelines: dict[int, FactoryTimeline] = {}
@@ -1213,6 +1236,7 @@ def part_samples(
             factory_defs_by_game.get(game_ver, ()),
             ally_teams,
             until_frame,
+            repeats.filter(pl.col("match_id") == match_id),
         )
         timelines[match_id] = timeline
         human_players = players_by_game.get(match_id, set())
@@ -1335,8 +1359,10 @@ def part_samples(
             ),
             timelines[mid],
             resources_by_game.get(mid),
+            factory_orders.filter(pl.col("match_id") == mid),
         )
-        step_scalars.append(scalars.head(game_steps.height).select(VIEW_NUMERIC))
+        own_scalars = scalars.head(game_steps.height)
+        step_scalars.append(own_scalars.select(VIEW_NUMERIC))
         game_samples(
             game_steps,
             orders.filter(pl.col("match_id") == mid),
@@ -1346,6 +1372,7 @@ def part_samples(
             arrays,
             offset,
         )
+        label_repeat(arrays, offset, own_scalars[sample_scalars_sql.REPEAT_AFTER].to_numpy())
         offset += game_steps.height
         checkpoints = idle_by_game[mid]
         if checkpoints:
@@ -1621,6 +1648,7 @@ def prepare(
             "enemy_disguises": True,
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "strike_air_numeric": list(STRIKE_AIR_NUMERIC),
+            "factory_repeat": {"look_frames": FACTORY_LOOK_FRAMES},
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
                 "interval_frames": factory_state.IDLE_INTERVAL,
