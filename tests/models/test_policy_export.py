@@ -168,3 +168,27 @@ def test_vectors_without_an_answer_of_their_file_do_not_hold(tmp_path):
     model_file = export.FACTORY_VECTORS.with_suffix(export.SUFFIX)
     (tmp_path / model_file.name).write_bytes(model_file.read_bytes())
     assert not export.check_vectors(copied)
+
+
+def test_a_policy_that_never_looks_at_a_factory_on_repeat_again_is_not_written(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(export, "_onnx_subgraphs", lambda _model: {})
+    model, inputs = export.synthetic_model(factory=True)
+    model.shape = replace(model.shape, factory_change=False)
+    with pytest.raises(ValueError, match="without factory_change"):
+        export.write_file(
+            tmp_path / "policy.r8onnx", model, inputs, {"name": "test", "skill_quantiles": {}}
+        )
+
+
+def test_a_file_that_never_looks_at_a_factory_on_repeat_again_is_not_read(tmp_path, monkeypatch):
+    model, inputs = export.synthetic_model(factory=True)
+    model.shape = replace(model.shape, factory_change=False)
+    path = tmp_path / "policy.r8onnx"
+    with monkeypatch.context() as unchecked:
+        unchecked.setattr(export, "_check_repeat_is_revisited", lambda _shape: None)
+        export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
+        export.OnnxPolicy.load(path)  # its shape, graphs and format agree
+    with pytest.raises(ValueError, match="without factory_change"):
+        export.OnnxPolicy.load(path)

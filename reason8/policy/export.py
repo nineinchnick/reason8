@@ -102,9 +102,11 @@ def _header(
     extra: Mapping[str, Any],
     entities_format: int | None = None,
 ) -> dict[str, Any]:
+    shape = model.shape.to_json()
+    _check_repeat_is_revisited(shape)
     header: dict[str, Any] = {
         "format": file_format(model.shape),
-        "shape": model.shape.to_json(),
+        "shape": shape,
         "inputs": {
             "answers": list(inputs["answers"]),
             "numeric": list(inputs["numeric"]),
@@ -876,11 +878,20 @@ def check_factory_answers(
             f"the policy file's shape has the factory answers {sorted(named)}, "
             f"its graphs give {sorted(given)}"
         )
+    _check_repeat_is_revisited(header["shape"])
     expected = FACTORY_FORMAT if named else FORMAT
     if header["format"] != expected:
         raise ValueError(
             f"a policy file with the factory answers {sorted(named)} has the format "
             f"{expected}, not {header['format']}"
+        )
+
+
+def _check_repeat_is_revisited(shape: Mapping[str, Any]) -> None:
+    if shape.get("factory_repeat", False) and not shape.get("factory_change", False):
+        raise ValueError(
+            "the policy leaves factories on repeat but does not say when to change their queue "
+            "(factory_repeat without factory_change): the bot would never look at them again"
         )
 
 

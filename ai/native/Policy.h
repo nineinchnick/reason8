@@ -605,6 +605,11 @@ private:
 			answersChange = shape.get("factory_change", false).asBool();
 			answersReplace = shape.get("factory_replace", false).asBool();
 			answersRepeat = shape.get("factory_repeat", false).asBool();
+			if (answersRepeat && !answersChange) {
+				error = "the policy leaves factories on repeat but does not say when to change their queue "
+					"(factory_repeat without factory_change)";
+				return false;
+			}
 			const Json::Value& settings = header["settings"];
 			if (settings["max_units"].asInt() != policy::MAX_UNITS || settings["max_features"].asInt() != policy::MAX_FEATURES
 				|| settings["max_spots"].asInt() != policy::MAX_SPOTS || settings["grid"].asInt() != policy::GRID

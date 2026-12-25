@@ -375,6 +375,13 @@ void TestMalformedFiles(const std::string& path)
 	const auto eachSecond = PolicyNetwork::FromBytes(
 		Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 8; }), error);
 	EXPECT(eachSecond != nullptr && eachSecond->StateFormat() == 8 && eachSecond->EachSecond());
+	// it would leave a factory building the same units for the rest of the game
+	error.clear();
+	const auto neverLooksAgain = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
+		header["shape"]["factory_repeat"] = true;
+		header["shape"]["factory_change"] = false;
+	}), error);
+	EXPECT(neverLooksAgain == nullptr && error.find("factory_change") != std::string::npos);
 	if (plain == nullptr || plain->AttentionLayers() == 0) {
 		return;
 	}
