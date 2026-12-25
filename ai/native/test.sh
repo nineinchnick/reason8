@@ -2,9 +2,9 @@
 # Compile and run the tests of the parts of the library that need no engine:
 # the command budget, the choice, the bot's own orders, the event file, the
 # army's state and pings, the sharing of builders, the learned retreat's
-# inputs, and the neural policy, army model and general against their
-# test vectors (tests/models). build.sh runs it with the compiler of the
-# library before every build, CI with the system's compiler.
+# inputs, the runner of ONNX graphs, and the neural policy, army model and
+# general against their test vectors (tests/models). build.sh runs it with the
+# compiler of the library before every build, CI with the system's compiler.
 #
 #   ai/native/test.sh [--windows] <work dir> <json lib> <compiler> [option ...]
 #

@@ -62,6 +62,21 @@ add_native_test(test_army USES_JSON ARGS "${FIXTURE_ROOT}/army_vectors.json")
 add_native_test(test_army_models USES_JSON)
 add_native_test(test_retreat_inputs)
 add_native_test(
+	test_onnx_model
+	SOURCES "${NATIVE_DIR}/OnnxPolicy.cpp"
+	ARGS "${FIXTURE_ROOT}/onnx_outputs.onnx"
+)
+# A graph without the outputs it reads has to fail its checks and not crash it.
+add_test(
+	NAME test_onnx_model_on_another_graph
+	COMMAND test_onnx_model "${FIXTURE_ROOT}/army_general/general.onnx"
+	WORKING_DIRECTORY "${OUTPUT_DIR}"
+)
+set_tests_properties(
+	test_onnx_model_on_another_graph
+	PROPERTIES PASS_REGULAR_EXPRESSION "test_onnx_model: [0-9]+ checks failed"
+)
+add_native_test(
 	test_army_general
 	USES_JSON
 	SOURCES "${NATIVE_DIR}/OnnxPolicy.cpp"
@@ -90,6 +105,6 @@ endif()
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
 set_tests_properties(
-	test_policy test_army_general
+	test_policy test_onnx_model test_onnx_model_on_another_graph test_army_general
 	PROPERTIES ENVIRONMENT "ASAN_OPTIONS=${TEST_POLICY_ASAN_OPTIONS}"
 )
