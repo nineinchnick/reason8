@@ -55,7 +55,7 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -885,23 +885,20 @@ class IdleRows:
     idle_offset: int
 
 
+def own_unit_roles(inputs: Inputs) -> set[str]:
+    """The unit types with an input of their own among those that count a team's units."""
+    prefix = "own_done_"
+    return {name.removeprefix(prefix) for name in inputs.numeric if name.startswith(prefix)}
+
+
 class OwnUnitInputs:
     """The inputs that count a team's own units and their build power, from its view: what the
     library has at that frame. The library counts every type without an input of its own as
-    `OTHER`. `uncounted` are the types the decision table counts in columns the inputs do not
-    include instead: a sample that stands next to its rows leaves them out as they do."""
+    `OTHER`."""
 
-    def __init__(
-        self,
-        inputs: Inputs,
-        builder_info: Mapping[str, tuple[str, float]],
-        uncounted: Collection[str] = (),
-    ) -> None:
+    def __init__(self, inputs: Inputs, builder_info: Mapping[str, tuple[str, float]]) -> None:
         columns = {name: position for position, name in enumerate(inputs.numeric)}
-        prefix = "own_done_"
-        self.roles = {
-            name.removeprefix(prefix) for name in inputs.numeric if name.startswith(prefix)
-        }
+        self.roles = own_unit_roles(inputs)
         types = len(inputs.unit_types)
         self.done_column = np.full(types, -1, dtype=np.int32)
         self.building_column = np.full(types, -1, dtype=np.int32)
@@ -910,10 +907,9 @@ class OwnUnitInputs:
         self.team_power_column = columns.get("team_build_power", -1)
         for type_index, unit_name in enumerate(inputs.unit_types):
             role = unit_role(unit_name)
-            if role not in uncounted:
-                role = role if role in self.roles else OTHER
-                self.done_column[type_index] = columns.get(f"own_done_{role}", -1)
-                self.building_column[type_index] = columns.get(f"own_building_{role}", -1)
+            role = role if role in self.roles else OTHER
+            self.done_column[type_index] = columns.get(f"own_done_{role}", -1)
+            self.building_column[type_index] = columns.get(f"own_building_{role}", -1)
             kind, power = builder_info.get(unit_name, ("", 0.0))
             if power > 0.0:
                 self.power[type_index] = power
@@ -1241,6 +1237,42 @@ def meta_arrays(steps: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
 _DATASETS: dict[str, PolicyDataset] = {}
 
 
+def read_steps(part: Path, inputs: Inputs) -> pl.DataFrame:
+    """The steps in the file `part`, in each player's order, with the columns samples need.
+
+    The decision table has columns for more unit types than the inputs name. Own units and
+    earlier orders of the types without an input are added to `OTHER`, where the library
+    counts them. Jobs without an input stay out, as they do there."""
+    available = pl.scan_parquet(part).collect_schema().names()
+    named = own_unit_roles(inputs) | set(builders.JOBS)
+    unnamed = {
+        f"{prefix}{OTHER}": [
+            name
+            for name in available
+            if name.startswith(prefix) and name.removeprefix(prefix) not in named
+        ]
+        for prefix in ("own_done_", "own_building_", "ordered_")
+        if f"{prefix}{OTHER}" in inputs.numeric
+    }
+    needed = dict.fromkeys(
+        [
+            *STEP_COLUMNS,
+            *inputs.numeric,
+            *inputs.categorical,
+            *itertools.chain.from_iterable(unnamed.values()),
+        ]
+    )
+    return (
+        pl.read_parquet(part, columns=[name for name in needed if name in available])
+        .filter(pl.col("step_idx").is_not_null())
+        .sort(*PLAYER, "step_idx")
+        .with_columns(
+            pl.sum_horizontal(other, *names).alias(other) for other, names in unnamed.items()
+        )
+        .drop(itertools.chain.from_iterable(unnamed.values()))
+    )
+
+
 def kept_steps(steps: pl.DataFrame, late_share: float) -> pl.DataFrame:
     """`steps` of the training split with those after `LATE_FRAME` kept at `late_share`,
     drawn by a hash of the step so that the same are kept each time; other splits whole."""
@@ -1304,23 +1336,7 @@ def part_samples(
     states = states or state_dir()
     content = content_dir or (data_dir() / "bar")
     started = time.monotonic()
-    part_schema = pl.scan_parquet(part).collect_schema().names()
-    columns = [
-        name
-        for name in dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical])
-        if name in part_schema
-    ]
-    counted = "own_done_"
-    uncounted = {
-        name.removeprefix(counted)
-        for name in part_schema
-        if name.startswith(counted) and name not in inputs.numeric
-    }
-    raw_steps = (
-        pl.read_parquet(part, columns=columns)
-        .filter(pl.col("step_idx").is_not_null())
-        .sort(*PLAYER, "step_idx")
-    )
+    raw_steps = read_steps(part, inputs)
     steps = kept_steps(raw_steps, late_share)
     split = steps["split"][0]
     if split not in _DATASETS:
@@ -1552,7 +1568,7 @@ def part_samples(
                 own_scalars[earlier],
                 game,
                 inputs,
-                OwnUnitInputs(inputs, builder_info_by_game.get(game_ver, {}), uncounted),
+                OwnUnitInputs(inputs, builder_info_by_game.get(game_ver, {})),
             )
             earlier_states.append((offset + earlier.to_numpy(), values))
         looks = game_rows.head(game_steps.height).select("team", "batch_index")
@@ -1610,7 +1626,7 @@ def part_samples(
         arrays |= base_vector
         arrays |= base_meta
         arrays |= strategy_arrays(steps, strategies, inputs.roles)
-    write_part(out, arrays, {ENEMY_DISGUISES: "1\n"})
+    write_part(out, arrays, dict.fromkeys(CORRECTIONS, "1\n"))
     return {
         "part": out.name,
         "samples": total_count,
@@ -1663,17 +1679,29 @@ def complete(directory: Path) -> bool:
     return not directory.name.endswith(WRITING) and (directory / f"{LAST_ARRAY}.npy").is_file()
 
 
-# Stored with each chunk, including interrupted builds without a manifest.
-ENEMY_DISGUISES = "enemy_disguises"
+#: Changes to the values in the samples that left `FORMAT` as it was. A file of each name is
+#: stored with each chunk, including interrupted builds without a manifest, and the
+#: manifest's settings have the names too. Older samples lack them.
+CORRECTIONS = {
+    "enemy_disguises": "enemy disguises in map inputs",
+    "rare_units": "rare units counted as other units",
+}
 
 
-def check_map_inputs(out: Path) -> None:
-    """Never mix older omniscient enemy counts into a resumed build."""
+def missing_corrections(held: Container[str]) -> list[str]:
+    """What the samples predate that have only the names `held` of `CORRECTIONS`."""
+    return [change for name, change in CORRECTIONS.items() if name not in held]
+
+
+def check_corrections(out: Path) -> None:
+    """Never mix chunks with older values into a resumed build."""
     for split in ("train", "validation", "test"):
-        for directory in (out / split).glob("*"):
-            if complete(directory) and not (directory / ENEMY_DISGUISES).is_file():
+        for directory in sorted((out / split).glob("*")):
+            if not complete(directory):
+                continue
+            if missing := missing_corrections({path.name for path in directory.iterdir()}):
                 raise ValueError(
-                    f"{directory} predates enemy disguises in map inputs. "
+                    f"{directory} predates {' and '.join(missing)}. "
                     "Prepare samples in a fresh output directory."
                 )
 
@@ -1730,7 +1758,7 @@ def prepare(
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
     its `steps_dir`. The saved steps must match the record written after the last file.
     A verified rebuild can keep complete chunks with their original masks."""
-    check_map_inputs(out)
+    check_corrections(out)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
     inputs = make_inputs(definition, policy_dir)
@@ -1829,7 +1857,7 @@ def prepare(
             "late_share": late_share,
             "friendly_build_progress": True,
             "v5_numeric": list(V5_NUMERIC),
-            "enemy_disguises": True,
+            **dict.fromkeys(CORRECTIONS, True),
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "strike_air_numeric": list(STRIKE_AIR_NUMERIC),
             "factory_repeat": {"look_frames": FACTORY_LOOK_FRAMES},

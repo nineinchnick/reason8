@@ -166,6 +166,22 @@ void HistoryCountsStepsAndOrders()
 	EXPECT(NameOf(other, "builder_previous") == "assist");
 }
 
+void HistoryCountsRareUnitsAsOther()
+{
+	const std::set<std::string> types = {"lab", "com", "other"};
+	reason8::OrderHistory history;
+	int frame = 0;
+	for (const char* answer :
+		{"armlab", "armshltx", "corgant", "repair", "armbanth", "corjugg", "armsilo", "corsilo"}) {
+		history.Record(7, answer, frame += 300);
+	}
+	reason8::Inputs inputs;
+	history.Fill(inputs, 7, types);
+	EXPECT(NumberOf(inputs, "ordered_lab") == 1);
+	EXPECT(NumberOf(inputs, "ordered_other") == 6);  // the repair is a job, not another unit
+	EXPECT(NumberOf(inputs, "ordered_repair") == 1);
+}
+
 void HistoryChainsRuns()
 {
 	// each order is compared with the one directly before it, so a run chains
@@ -191,6 +207,9 @@ void TypesAndFactions()
 	EXPECT(reason8::UnitType("corlab") == "lab" && reason8::UnitType("legcom") == "com");
 	EXPECT(reason8::UnitType("dbg_sphere") == "dbg_sphere");
 	EXPECT(reason8::TypeOf("armlab", types) == "lab" && reason8::TypeOf("armvp", types) == "other");
+	for (const char* rare : {"armshltx", "corgant", "armbanth", "corjugg", "armsilo", "corsilo"}) {
+		EXPECT(reason8::TypeOf(rare, types) == "other");
+	}
 	EXPECT(reason8::FactionOf("legcom") == "Legion" && reason8::FactionOf("armcom") == "Armada");
 	EXPECT(reason8::FactionOf("xyz").empty());
 }
@@ -1544,6 +1563,7 @@ int main()
 	TheMaskComesBeforeTheThreshold();
 	JobsAreKnown();
 	HistoryCountsStepsAndOrders();
+	HistoryCountsRareUnitsAsOther();
 	HistoryChainsRuns();
 	UnitDefIdsRunFromOneToTheCount();
 	TypesAndFactions();

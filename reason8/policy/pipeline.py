@@ -151,7 +151,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     choice.add_argument(
         "--keep-samples",
         action="store_true",
-        help="use the samples even when their format or tables are out of date",
+        help="use the samples even when they are out of date",
     )
     source.add_argument("--table", type=Path, default=None, help="the decision table to build from")
     source.add_argument("--policy-table", type=Path, default=None)
@@ -399,7 +399,12 @@ def prechecks(
     checks = [_run_folder(plan, steps, waiting, record, resume=resume), *_disks(plan)]
     refused = [check for step in waiting if (check := _refused_command(plan, step)) is not None]
     checks += refused or [Check("commands", None, "every option is known")]
-    checks += _samples_to_build(plan) if building else [_samples_to_reuse(plan)]
+    if building:
+        step = next(step for step in waiting if step.name == SAMPLES)
+        built = _built_before(plan, step, _entry(record, SAMPLES))
+        checks += _samples_to_build(plan, built or step.built or plan.samples)
+    else:
+        checks.append(_samples_to_reuse(plan))
     if TRAIN in names:
         gpu = "on the GPU" if torch.cuda.is_available() else "on the CPU: no GPU found, very slow"
         checks.append(Check("training", None, gpu))
@@ -469,8 +474,13 @@ def _refused_command(plan: Plan, step: Step) -> Check | None:
     return None
 
 
-def _samples_to_build(plan: Plan) -> list[Check]:
+def _samples_to_build(plan: Plan, directory: Path) -> list[Check]:
+    """`directory` is where the samples are built, with the chunks a stopped run left there."""
     checks = []
+    try:
+        samples.check_corrections(directory)
+    except ValueError as error:
+        checks.append(Check("samples", str(error)))
     folders = [plan.samples, staged(plan.samples)]
     if any((folder / MARKER).is_file() for folder in folders):
         problem = f"`reason8 context rebuild` keeps the record of {plan.samples}: rebuild it there"
@@ -502,6 +512,10 @@ def _samples_to_reuse(plan: Plan) -> Check:
         return Check("samples", f"{plan.samples} has no finished chunk of {', '.join(empty)}")
     detail = f"{plan.samples}, built {manifest['built_at']}"
     outdated = _outdated(plan, manifest)
+    try:
+        samples.check_corrections(plan.samples)
+    except ValueError as error:
+        outdated.append(str(error).removesuffix("."))
     if outdated and not plan.keep_samples:
         return Check(
             "samples",
@@ -520,6 +534,8 @@ def _outdated(plan: Plan, manifest: dict[str, Any]) -> list[str]:
     reasons = []
     if manifest.get("format") != samples.FORMAT:
         reasons.append(f"format {manifest.get('format')}, this code writes {samples.FORMAT}")
+    if missing := samples.missing_corrections(manifest.get("settings", {})):
+        reasons.append(f"built before {' and '.join(missing)}")
     for kind, asked in (("decision_table", plan.table), ("policy_table", plan.policy_table)):
         name = manifest.get(kind)
         if name is None:

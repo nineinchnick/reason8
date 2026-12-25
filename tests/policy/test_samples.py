@@ -970,25 +970,157 @@ def test_a_look_seen_as_before_counts_the_unit_it_cancels():
     assert after["own_building_pw"] == 0
 
 
-def test_a_rewound_look_leaves_out_the_types_other_rows_leave_out():
-    """Counted as other units, a gantry would tell the look from the rows of the table."""
+def test_an_order_counts_rare_units_as_the_checks_and_the_library_do(tmp_path):
+    """The table has columns for some types the inputs do not name (`gant`) and none for others
+    (`shltx`). Both are other units in a game, so they have to be in every kind of sample."""
     from types import SimpleNamespace
 
+    from reason8.bot import model_inputs
     from reason8.context import entities
 
+    table_roles = ["lab", "gant", "banth", "silo", "other"]
+    names = ["armlab", "armlab", "armshltx", "corgant", "armbanth", "corjugg", "armsilo"]
+    names += ["corsilo", "corgant", "armbanth", "corsilo", "armlab"]
+    finished = [True] * 8 + [False] * 4
+    counts = {f"own_{state}_{role}": 0 for role in table_roles for state in ("done", "building")}
+    for name, done in zip(names, finished, strict=True):
+        role = samples.unit_role(name)
+        role = role if role in table_roles else "other"
+        counts[f"own_{'done' if done else 'building'}_{role}"] += 1
+    assert counts["own_done_other"] == 2  # the gantry and the juggernaut without a column
+    player = {"match_id": 1, "player_slot": 0, "faction": "Armada"}
+    rows = [player | counts | {"step_idx": step} for step in (1, None, 0)]
+    pl.DataFrame(rows).write_parquet(tmp_path / "part.parquet")
+
+    numeric = ["own_done_lab", "own_done_other", "own_building_lab", "own_building_other"]
+    unit_types = sorted(set(names))
     inputs = SimpleNamespace(
-        numeric=["own_done_lab", "own_done_other"], unit_types=["armlab", "armgant", "armsonar"]
+        numeric=numeric, categorical={"faction": ["Armada"]}, unit_types=unit_types
     )
-    units = {
-        "type": np.array([0, 1, 2]),
-        "side": np.full(3, entities.OWN, np.int8),
-        "finished": np.ones(3, bool),
+    steps = samples.read_steps(tmp_path / "part.parquet", inputs)
+    assert steps["step_idx"].to_list() == [0, 1]
+    assert set(steps.columns) == {"match_id", "player_slot", "step_idx", "faction", *numeric}
+    order = steps.select(numeric).row(0)
+    assert order == (2, 6, 1, 3)
+    np.testing.assert_array_equal(
+        samples.vector_arrays(steps, inputs)["numeric"],
+        np.tile(samples.signed_log(np.array(order, np.float32)).astype(np.float16), (2, 1)),
+    )
+
+    check = np.zeros(len(numeric), np.float32)
+    view = {
+        "type": np.array([unit_types.index(name) for name in names]),
+        "side": np.full(len(names), entities.OWN, np.int8),
+        "finished": np.array(finished),
     }
-    live, as_the_table = np.zeros(2), np.zeros(2)
-    samples.OwnUnitInputs(inputs, {}).count_into(live, units)
-    samples.OwnUnitInputs(inputs, {}, uncounted={"gant"}).count_into(as_the_table, units)
-    assert live.tolist() == [1, 2]
-    assert as_the_table.tolist() == [1, 1]
+    samples.OwnUnitInputs(inputs, {}).count_into(check, view)
+    assert tuple(check) == order
+
+    records = [{"t": "header", "unitdefs": {str(k): name for k, name in enumerate(unit_types)}}]
+    for unit, (name, done) in enumerate(zip(names, finished, strict=True)):
+        record = {"f": 0, "u": unit, "d": unit_types.index(name), "team": 0}
+        records += [record | {"t": kind} for kind in ("created", "finished")[: 1 + done]]
+    decision = {"frame": 1, "history": None, "unit": "armlab", "unit_id": 0, "kind": "factory"}
+    expected = model_inputs.expected_inputs(
+        decision,
+        model_inputs.GameState(records, team=0),
+        SimpleNamespace(builders={}),
+        ["lab", "other"],
+        {},
+    )
+    assert tuple(expected[name] for name in numeric) == order
+
+
+def test_earlier_orders_of_rare_units_count_as_the_library_counts_them(tmp_path):
+    """At every order, at a check between two orders and at one after the last of them."""
+    from types import SimpleNamespace
+
+    from reason8.bot import model_inputs
+
+    table_roles = ["lab", "gant", "banth", "silo", "other"]
+    answers = ["armlab", "corgant", "armshltx", "repair", "armbanth", "corjugg", "armsilo"]
+    answers += ["armlab", "corsilo"]
+    frames = [300 * (order + 1) for order in range(len(answers))]
+    history = model_inputs.History()
+    before, rows = [], []
+    counts = {f"ordered_{name}": 0 for name in (*table_roles, "repair")}
+    # the inputs own_done_<type> say which types are counted by name, also among the orders
+    no_units = {"own_done_lab": 0, "own_done_other": 0}
+    for order, (answer, frame) in enumerate(zip(answers, frames, strict=True)):
+        before.append(history.inputs(10, ["lab", "other"]))
+        player = {"match_id": 1, "player_slot": 0, "faction": "Armada", "skill": 30.0}
+        given = {"step_idx": order, "frame": frame, "unit": answer, "previous_1": None}
+        rows.append(player | given | counts | no_units)
+        history.record(10, answer, frame)
+        role = samples.unit_role(answer)
+        counts[f"ordered_{role if role in (*table_roles, 'repair') else 'other'}"] += 1
+    before.append(history.inputs(10, ["lab", "other"]))
+    pl.DataFrame(rows).write_parquet(tmp_path / "part.parquet")
+
+    numeric = ["ordered_lab", "ordered_other"]
+    inputs = SimpleNamespace(
+        answers=[samples.STAY_IDLE],
+        numeric=[*numeric, *no_units, "metal_income"],
+        categorical={"faction": ["Armada"]},
+        unit_types=["armlab"],
+        mask_index={},
+        maps=[],
+    )
+    steps = samples.read_steps(tmp_path / "part.parquet", inputs)
+    library = [tuple(history[name] for name in numeric) for history in before]
+    assert library[-1] == (2, 6)  # the repair is a job, not another unit
+    assert steps.select(numeric).rows() == library[:-1]
+
+    view = SimpleNamespace(
+        units=dict.fromkeys(
+            ("unit_id", "type", "side", "task", "x", "z", "health", "build", "place_age"),
+            np.zeros(0, np.int32),
+        )
+        | dict.fromkeys(("finished", "in_sight"), np.zeros(0, bool)),
+        features=dict.fromkeys(
+            ("feature_id", "x", "z", "metal", "energy", "wreck_of"), np.zeros(0, np.int32)
+        ),
+        spots=dict.fromkeys(("spot", "x", "z", "metal", "state"), np.zeros(0, np.int32)),
+    )
+    checks = {frames[7] - 100: library[7], frames[-1] + 100: library[-1]}
+    metadata = ("match_id", "player_slot", "step_idx", "frame", "what", "mask", "builder_kind")
+    metadata += ("map", "in_opening", "clicked")
+    idle = samples.IdleRows(
+        numeric=np.zeros((len(checks), len(inputs.numeric)), np.float16),
+        categorical=np.zeros((len(checks), 1), np.int16),
+        metadata={name: np.zeros(len(checks), np.int64) for name in metadata},
+        idle_offset=0,
+    )
+    samples.idle_checkpoint_samples(
+        [
+            factory_state.IdleCheckpoint(
+                team=0,
+                unit_id=10,
+                unit_def="armlab",
+                builder_unit="armlab",
+                frame=frame,
+                x=0.0,
+                z=0.0,
+            )
+            for frame in checks
+        ],
+        match_id=1,
+        game_version="g1",
+        game_steps=steps,
+        factory_orders=pl.DataFrame(),
+        scalars=pl.DataFrame({"metal_income": [0.0] * len(checks)}),
+        builder_info={},
+        game=SimpleNamespace(at=lambda _frame, _team: view),
+        inputs=inputs,
+        type_moves=np.zeros(1, bool),
+        arrays=samples._empty(len(checks)),
+        sample_offset=0,
+        idle=idle,
+    )
+    np.testing.assert_array_equal(
+        idle.numeric[:, : len(numeric)],
+        samples.signed_log(np.array(list(checks.values()), np.float32)).astype(np.float16),
+    )
 
 
 def test_what_a_look_left_is_a_label_of_the_last_order_kept():
@@ -1050,14 +1182,28 @@ def test_only_looks_at_factories_are_weighed():
     assert weight.tolist() == [1] * 7
 
 
-def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
-    part = tmp_path / "train" / "part-train-000000"
+@pytest.mark.parametrize(
+    ("held", "missing"),
+    [
+        ([], "enemy disguises in map inputs and rare units counted as other units"),
+        (["enemy_disguises"], "rare units counted as other units"),
+        (["rare_units"], "enemy disguises in map inputs"),
+    ],
+)
+def test_prepare_refuses_to_resume_chunks_with_older_values(tmp_path, held, missing):
+    def prepare():
+        samples.prepare(tmp_path / "table", tmp_path / "policy", None, tmp_path / "out", 1)
+
+    first, second = (tmp_path / "out" / "train" / f"part-train-{k:06d}" for k in (0, 25))
     arrays = {samples.LAST_ARRAY: np.arange(2)}
-    samples.write_part(part, arrays)
-    with pytest.raises(ValueError, match="fresh output directory"):
-        samples.check_map_inputs(tmp_path)
-    samples.write_part(part, arrays, {samples.ENEMY_DISGUISES: "1\n"})
-    samples.check_map_inputs(tmp_path)
+    current = dict.fromkeys(samples.CORRECTIONS, "1\n")
+    samples.write_part(first, arrays, current)
+    samples.write_part(second, arrays, dict.fromkeys(held, "1\n"))
+    with pytest.raises(ValueError, match=f"{second.name} predates {missing}. Prepare .* fresh"):
+        prepare()
+    samples.write_part(second, arrays, current)
+    with pytest.raises(FileNotFoundError):  # past the check, to the tables this test lacks
+        prepare()
 
 
 @pytest.mark.parametrize("part", ["part-train-000000.parquet", "train/part-train-000000"])

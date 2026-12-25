@@ -547,7 +547,8 @@ and whether that is exactly what the models were trained on.
 `ordered_<type>`, one per unit type of the table (`mex`, `win`, … `other`)
 : *Table:* how many earlier orders of the player added units of that type (the
   unit name without the faction prefix; types not listed count as `other`); a
-  drag counts each building, a factory order counts once.
+  drag counts each building, a factory order counts once. The policy samples
+  also add the table's types without an input to `other`, as the library does.
 : *Library:* the number of the bot's earlier build decisions per type.
 : *Exact:* yes for the bot's own decisions.
 
@@ -617,7 +618,11 @@ and whether that is exactly what the models were trained on.
 : *Table:* the team's units of each type (as `ordered_<type>`, with `com` for
   the commander), finished and under construction: 161 types and `other` in
   the definition. The library takes the types from the policy file's
-  `own_done_<type>` inputs, which are the definition's.
+  `own_done_<type>` inputs, which are the definition's. A decision table built
+  from more games can have columns for further types. The policy samples add
+  those to `other`, as the library does. Samples without `settings.rare_units`
+  in their manifest left them out: `policy prepare` does not resume those, and
+  `policy retrain` uses them only with `--keep-samples`.
 : *Library:* `getTeamUnits`, `Unit_getDef`, `UnitDef_getName` and
   `Unit_isBeingBuilt`, as the live state's `Reason8Standing` does, counting
   the units being built too.
