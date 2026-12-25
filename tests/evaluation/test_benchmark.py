@@ -32,7 +32,8 @@ def test_each_seed_balances_all_maps_slots_and_faction_orders():
         benchmark.starts("1,1", "all", "BARb")
 
 
-def installed():
+def installed(general=()):
+    """What `installed_content` finds; `general` adds to the army general's files."""
     return {
         "engine_sha256": "a" * 64,
         "game_package_sha256": "b" * 64,
@@ -45,6 +46,8 @@ def installed():
                     "libSkirmishAI.so": "e" * 64,
                     "reason8/policy.r8onnx": "f" * 64,
                     "reason8/army_general/general.onnx": "1" * 64,
+                    "reason8/army_general/manifest.json": "2" * 64,
+                    **{f"reason8/army_general/{name}": value for name, value in general},
                 }
             },
         },
@@ -94,6 +97,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
         "library": "e" * 64,
         "policy": "f" * 64,
         "general": "1" * 64,
+        "general_manifest": "2" * 64,
     }
     assert len(plan["jobs"]) == len(plan["starts"]) == 4
     assert plan["options"]["general_retreat_cut"] == "0.65"
@@ -230,7 +234,12 @@ def test_every_team_must_load_the_installed_models(tmp_path):
     path = events / "test_Reason8.jsonl"
     records = [
         {"team": 2, "kind": "model", "role": "policy", "sha256": "f" * 64},
-        {"team": 2, "kind": "general_models", "general_sha256": "1" * 64},
+        {
+            "team": 2,
+            "kind": "general_models",
+            "general_sha256": "1" * 64,
+            "manifest_sha256": "2" * 64,
+        },
         {"team": 2, "kind": "decision_times", "final": True, "max_ms": 8},
         {"team": 2, "kind": "decision", "outcome": "model_chose", "answer": "armshltx"},
         {"team": 2, "kind": "order", "answer": "armshltx"},
@@ -242,9 +251,44 @@ def test_every_team_must_load_the_installed_models(tmp_path):
     assert orders == {"gantry_chosen": 1, "gantry_placed": 1}
     with pytest.raises(ValueError, match="missing policy"):
         score.read_events(tmp_path, {2, 3}, hashes, options={})
-    for role in ("policy", "general"):
+    for role in ("policy", "general", "general_manifest", "general_focus"):
         with pytest.raises(ValueError, match=f"{role} SHA-256"):
             score.read_events(tmp_path, {2}, {**hashes, role: "wrong"}, options={})
+
+
+def test_a_focus_changes_a_builds_hashes_and_has_to_be_played(tmp_path):
+    plain = installed()
+    focused = installed([("manifest.json", "3" * 64), ("focus.onnx", "4" * 64)])
+    hashes = benchmark.build_hashes(focused)
+    assert hashes["general"] == benchmark.build_hashes(plain)["general"]
+    assert (hashes["general_manifest"], hashes["general_focus"]) == ("3" * 64, "4" * 64)
+    assert "general_focus" not in benchmark.build_hashes(plain)
+    assert benchmark.fingerprint(plain) != benchmark.fingerprint(focused)
+
+    events = tmp_path / "run/reason8/events"
+    events.mkdir(parents=True)
+    (tmp_path / "run/infolog.txt").touch()
+    general = {
+        "team": 2,
+        "kind": "general_models",
+        "general_sha256": "1" * 64,
+        "manifest_sha256": "3" * 64,
+        "focus_sha256": "4" * 64,
+    }
+    records = [
+        {"team": 2, "kind": "model", "role": "policy", "sha256": "f" * 64},
+        {"team": 2, "kind": "decision_times", "final": True, "max_ms": 8},
+        general,
+    ]
+    path = events / "test_Reason8.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    assert len(score.read_events(tmp_path, {2}, hashes, options={})[0]) == 1
+    with pytest.raises(ValueError, match="general_manifest SHA-256"):
+        score.read_events(tmp_path, {2}, benchmark.build_hashes(plain), options={})
+    del general["focus_sha256"]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    with pytest.raises(ValueError, match="general_focus SHA-256"):
+        score.read_events(tmp_path, {2}, hashes, options={})
 
 
 def test_the_general_must_load_only_where_it_commands_the_army(tmp_path):

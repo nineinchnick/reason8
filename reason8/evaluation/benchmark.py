@@ -194,16 +194,22 @@ def start_key(spec: games.GameSpec) -> list:
 
 
 def build_hashes(content: dict) -> dict:
+    """The files that tell two builds apart. Generals that differ only in their focus or
+    its cut share `general.onnx`: their manifest differs."""
     files = content["bots"]["Reason8"]["files_sha256"]
     library = next((name for name in games.library.LIBRARY_NAMES.values() if name in files), None)
     if library is None:
         raise KeyError("Reason8 library")
-    return {
+    hashes = {
         "engine": content["engine_sha256"],
         "library": files[library],
         "policy": files["reason8/policy.r8onnx"],
         "general": files["reason8/army_general/general.onnx"],
+        "general_manifest": files["reason8/army_general/manifest.json"],
     }
+    if focus := files.get("reason8/army_general/focus.onnx"):
+        hashes["general_focus"] = focus
+    return hashes
 
 
 def fingerprint(content: dict) -> str:

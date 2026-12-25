@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 from reason8.data.matches import DEFAULT_MAPS
-from reason8.evaluation import breakdown, openings
+from reason8.evaluation import benchmark, breakdown, openings
 from reason8.evaluation import fights as evaluation_fights
 from reason8.evaluation import games as evaluation_games
 from reason8.evaluation.games import (
@@ -971,6 +971,38 @@ def test_installed_files_rechecked_even_with_unchanged_manifest(
     with pytest.raises(SystemExit, match="Changed inputs"):
         evaluation_games.run(args)
     assert len(launches) == 2
+
+
+def test_a_general_with_a_focus_resumes_no_game_of_the_plain_one(
+    tmp_path, installed_engine, launches
+):
+    general = installed_engine / "AI/Skirmish/Reason8/0.1/reason8/army_general"
+    general.mkdir()
+    (general / "general.onnx").write_bytes(b"the same network")
+    manifest = general / "manifest.json"
+    manifest.write_text("{}")
+    args = suite_args(tmp_path)
+
+    def content() -> dict:
+        ais = ("Reason8", "BARb")
+        return evaluation_games.installed_content(
+            installed_engine, tmp_path, "BAR", DEFAULT_MAPS[0], ais
+        )
+
+    contents = [content()]
+    assert evaluation_games.run(args) == 0
+    (general / "focus.onnx").write_bytes(b"focus")
+    for cut in (0.5, 0.6):
+        manifest.write_text(json.dumps({"focus": {"cut": cut}}))
+        contents.append(content())
+        with pytest.raises(SystemExit, match="Changed inputs"):
+            evaluation_games.run(args)
+    assert len(launches) == 2
+
+    assert len({benchmark.fingerprint(found) for found in contents}) == 3
+    hashes = [benchmark.build_hashes(found) for found in contents]
+    assert len({found["general"] for found in hashes}) == 1
+    assert len({found["general_manifest"] for found in hashes}) == 3
 
 
 @pytest.mark.parametrize("compare", [False, True])

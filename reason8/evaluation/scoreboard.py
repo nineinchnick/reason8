@@ -266,6 +266,12 @@ def read_events(
                         role = "policy"
                     case {"kind": "general_models", "general_sha256": digest}:
                         role = "general"
+                        for part, logged in (
+                            ("general_manifest", event.get("manifest_sha256")),
+                            ("general_focus", event.get("focus_sha256")),
+                        ):
+                            if logged != hashes.get(part):
+                                raise ValueError(f"{path}: team {team} {part} SHA-256 mismatch")
                         if (
                             options.get("general_retreat") == "learned"
                             and "general_retreat_cut" in options

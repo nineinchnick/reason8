@@ -481,7 +481,14 @@ def _benchmark_stage(report: Path, checked: CandidateCheck) -> Stage:
         opponent = scores["opponent"]
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{report}: not a report of `eval scoreboard --json`") from error
-    if not {digest for _, digest in checked.files.values()} & set(hashes.values()):
+    if checked.kind == ARMY_GENERAL_KIND and "general_manifest" in hashes:
+        # generals that differ only in their focus share every other file
+        same_model = hashes["general_manifest"] == checked.identity.sha256
+    else:
+        same_model = not {digest for _, digest in checked.files.values()}.isdisjoint(
+            hashes.values()
+        )
+    if not same_model:
         raise ValueError(f"{report}: its games were played with another {checked.kind}")
     # by role, not by file name: the same games can be added again to the renamed policy
     played = [Artifact(name=role, sha256=digest) for role, digest in hashes.items()]

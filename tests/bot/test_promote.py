@@ -483,6 +483,24 @@ def test_promote_adds_a_benchmark_to_an_installed_model(tmp_path, monkeypatch):
     assert installed.names(_sha256((general / "manifest.json").read_bytes()))
 
 
+def test_promote_refuses_a_benchmark_of_the_general_with_another_manifest(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    general = _make_army_general_dir(tmp_path / "data" / "models" / "army_general_v5")
+    network = _sha256((general / "general.onnx").read_bytes())
+    manifest = _sha256((general / "manifest.json").read_bytes())
+    scores = tmp_path / "scores.json"
+
+    other = _write_benchmark(scores, general=network, general_manifest="0" * 64)
+    with pytest.raises(ValueError, match="another army_general"):
+        promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=other)
+    assert not provenance.companion(general).exists()
+
+    own = _write_benchmark(scores, general=network, general_manifest=manifest)
+    result = promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=own)
+    (stage,) = provenance.load(provenance.companion(result.destination)).stages
+    assert Artifact(name="general_manifest", sha256=manifest) in stage.inputs
+
+
 def test_promote_army_general_carries_its_record(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     general = _make_army_general_dir(tmp_path / "army_general_v5")
