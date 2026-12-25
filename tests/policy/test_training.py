@@ -231,17 +231,6 @@ def test_policies_without_the_repeat_stay_as_they_were(directory):
     )
 
 
-@pytest.mark.parametrize("answer", ["factory_repeat", "factory_replace", "factory_change"])
-def test_export_refuses_a_policy_the_library_cannot_play(directory, tmp_path, answer):
-    from reason8.policy import export
-
-    manifest = with_repeat(directory)
-    manifest["settings"] = {answer: {"look_frames": 60}}
-    model = training.make_model(manifest, training.Config(use_strategy=False))
-    with pytest.raises(ValueError, match="cannot switch a factory's repeat"):
-        export.write_file(tmp_path / "policy.r8onnx", model, manifest["inputs"], {})
-
-
 def test_precision_recall_and_f1():
     wanted = np.array([True, True, True, False, False])
     given = np.array([True, False, False, True, False])

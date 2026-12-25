@@ -17,13 +17,15 @@ uv run reason8 policy export data/models/neural_policy_v4_attention_stage2_opt1_
 # the test vectors every build of the library checks (tests/models/)
 uv run reason8 policy vectors
 uv run reason8 policy vectors --attention
+uv run reason8 policy vectors --factory
 # the same for the trained policy, on 64 validation steps, next to its file
 uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
 ```
 
 ## The ONNX Runtime bundle (`.r8onnx`)
 
-`reason8.neural-policy-onnx/1`, one binary file:
+`reason8.neural-policy-onnx/1`, or `/2` for a policy that also answers about a
+[factory's queue](#answers-about-a-factorys-queue), one binary file:
 
 1. the 8 bytes `R8ONNX01`;
 2. the length of the header in bytes, a little-endian 32-bit number;
@@ -37,7 +39,7 @@ The graphs carry none of the exporter's debug text (`doc_string`,
 The header holds:
 
 `format`, `name`
-: The format (`reason8.neural-policy-onnx/1`) and the model's name.
+: The format and the model's name.
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
@@ -48,7 +50,9 @@ The header holds:
   without attention leaves these out. The library refuses a policy with
   attention but without `attention_nearest` (or with one as large as all 544
   entity slots): every entity attending would take many times the 5 ms a
-  decision may take.
+  decision may take. `factory_change`, `factory_replace` and `factory_repeat`
+  say which answers about a factory's queue the policy has. A file of format
+  `/1` leaves them out.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the 561
@@ -98,6 +102,30 @@ Splitting the policy into four subgraphs preserves the bot's decision flow:
 4. `cell` runs per tried anchor (`given` + chosen anchor encoding → 24 × 24
    grid logits).
 
+### Answers about a factory's queue
+
+A policy with these answers has the format `/2`, so that a library that cannot
+carry them out refuses the file. The flags of the header's `shape` name the
+answers the file has. The library and the exporter's checks refuse a file
+whose format, flags and graphs do not agree. Each answer is one more output, a
+logit that a sigmoid turns into the probability of a yes:
+
+`change`, from `encode`
+: Whether the player changes the queue of the factory now. Asked only about a
+  factory that runs on repeat.
+
+`replace`, from `heads`
+: Whether the look's orders replace the queue instead of joining it.
+
+`repeat`, from `heads`
+: Whether the look leaves the factory on repeat.
+
+`replace` and `repeat` are read for the last order of a look at the factory.
+When the bot asks each of them is in
+[`in-game.md`](in-game.md#factories-on-repeat).
+
+### In the library
+
 `ai/native/OnnxPolicy.cpp` loads ONNX Runtime's pure C API (`OrtGetApiBase()`)
 dynamically via `dlopen` (`libonnxruntime.so.1` on Linux) or `LoadLibraryW`
 (`onnxruntime.dll` on Windows) from the directory of `libSkirmishAI.so` /
@@ -125,7 +153,8 @@ places. `policy_attention_vectors.json` holds the same for a network whose
 entities attend in two layers, the 24 nearest with the 6 nearest metal spots
 among them: fewer than the inputs have, so that the choice is checked, with 3
 more decisions where it is hard (ties at the cut, fewer entities than attend,
-every entity on the builder). Each decision has:
+every entity on the builder). `policy_factory_vectors.json` holds 4 decisions
+of a network that also answers about a factory's queue. Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.policy.samples` stores them, the entity
@@ -135,7 +164,11 @@ every entity on the builder). Each decision has:
 : For each order of the batch, given the orders before it: its `answer` and
   place (`dx`, `dz`, `has_place`), and the logits of `what`, `stop`, `facing`,
   `target`, `spot` and `anchors`, and of `cell` around the `anchor` the
-  network finds most likely.
+  network finds most likely. A policy with the answers `repeat` and `replace`
+  has their logits too.
+
+`change`
+: The logit of a policy with this answer.
 
 The library must reproduce every logit within `tolerance` (2 × 10⁻⁴ of the
 value, at least of 1). `ai/native/test_policy.cpp` checks them on every build

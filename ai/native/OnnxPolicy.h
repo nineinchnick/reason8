@@ -25,15 +25,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace reason8 {
 
 inline const char* const POLICY_ONNX_FORMAT = "reason8.neural-policy-onnx/1";
+/* The format of a policy that also answers about a factory's queue: a library
+ * that cannot carry those answers out refuses it. */
+inline const char* const POLICY_FACTORY_ONNX_FORMAT = "reason8.neural-policy-onnx/2";
 inline const char* const POLICY_ONNX_MAGIC = "R8ONNX01";
 
 namespace onnx_runtime {
@@ -266,6 +271,17 @@ inline bool CopyFloatsTo(const OrtApi* api, OrtValue* value, float* destination,
 	}
 	std::memcpy(destination, data, count * sizeof(float));
 	return true;
+}
+
+/* One finite logit; none when the output is not there, so that a failed
+ * evaluation is not taken for an answer. */
+inline std::optional<float> ReadLogit(const OrtApi* api, OrtValue* value)
+{
+	float logit = 0.f;
+	if (!CopyFloatsTo(api, value, &logit, 1) || !std::isfinite(logit)) {
+		return std::nullopt;
+	}
+	return logit;
 }
 
 inline bool CopyBools(const OrtApi* api, OrtValue* value, std::uint8_t* destination, std::size_t count)

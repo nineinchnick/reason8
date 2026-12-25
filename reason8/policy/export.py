@@ -2,7 +2,9 @@
 
 The library evaluates the network via ONNX Runtime (``ai/native/Policy.h``), without PyTorch.
 `export` writes a trained network (`reason8.policy.training`) to a single ``.r8onnx`` bundle
-(format ``reason8.neural-policy-onnx/1``, ``docs/reference/policy-file.md``):
+(format ``reason8.neural-policy-onnx/1``, ``docs/reference/policy-file.md``; ``/2`` for a
+policy with answers about a factory's queue, which a library that cannot carry them out must
+refuse):
 
 - the magic bytes ``R8ONNX01``, then the length of the header as a little-endian 32-bit
   number;
@@ -19,9 +21,9 @@ The library evaluates the network via ONNX Runtime (``ai/native/Policy.h``), wit
 `reason8.policy.samples` stores a sample, and every head's logits as the network computes
 them in PyTorch. Without a model it makes a small network with random weights and random
 inputs, written to ``tests/models/`` and checked by every build of the library
-(``ai/native/test_policy.cpp``): one without attention, and one whose nearest entities
-attend to each other, some of them metal spots; with a model, steps of the validation
-samples, written next to the model file.
+(``ai/native/test_policy.cpp``): one without attention, one whose nearest entities attend to
+each other, some of them metal spots, and one with the answers about a factory's queue; with
+a model, steps of the validation samples, written next to the model file.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from __future__ import annotations
 import json
 import struct
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -47,6 +49,9 @@ from reason8.paths import data_dir
 from reason8.policy import network, samples, training
 
 FORMAT = "reason8.neural-policy-onnx/1"
+#: The format of a policy that also answers whether to change the queue of a factory on repeat,
+#: whether to replace it and whether to leave the factory on repeat.
+FACTORY_FORMAT = "reason8.neural-policy-onnx/2"
 MAGIC = b"R8ONNX01"
 SUFFIX = ".r8onnx"
 ONNX_OPSET = 18
@@ -54,6 +59,12 @@ SAMPLE_ARRAYS = samples.ENCODER_INPUTS
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "policy_vectors.json"
 #: The same for a small network whose entities attend to each other.
 ATTENTION_VECTORS = VECTORS.with_name("policy_attention_vectors.json")
+#: The same for a small network that answers about a factory's queue as well.
+FACTORY_VECTORS = VECTORS.with_name("policy_factory_vectors.json")
+#: The weights of that network. The random weights of seed 1 nearly cancel in some anchor logits:
+#: the rounding of a 32-bit number moves those by as much as `TOLERANCE`, which would test the
+#: processor and not the library. This seed's logits move a tenth of that.
+FACTORY_SEED = 5
 #: Logits are written with this many significant digits, and compared within this much.
 DIGITS = 7
 TOLERANCE = 2e-4
@@ -71,6 +82,20 @@ def table_state_format(table: str) -> int:
     return state_format(directory)
 
 
+def _factory_order_heads(shape: network.Shape) -> tuple[str, ...]:
+    """The heads about a factory's queue that a policy reads from the last order of a look."""
+    return tuple(
+        name
+        for name, answered in (("repeat", shape.factory_repeat), ("replace", shape.factory_replace))
+        if answered
+    )
+
+
+def file_format(shape: network.Shape) -> str:
+    """The format of the file of a policy of `shape`."""
+    return FACTORY_FORMAT if shape.factory_change or _factory_order_heads(shape) else FORMAT
+
+
 def _header(
     model: network.Policy,
     inputs: Mapping[str, Any],
@@ -78,7 +103,7 @@ def _header(
     entities_format: int | None = None,
 ) -> dict[str, Any]:
     header: dict[str, Any] = {
-        "format": FORMAT,
+        "format": file_format(model.shape),
         "shape": model.shape.to_json(),
         "inputs": {
             "answers": list(inputs["answers"]),
@@ -140,7 +165,7 @@ class _EncodeGraph(nn.Module):
             ],
             dim=1,
         )
-        return (
+        encoded = (
             torso,
             anchor_entities,
             target_keys,
@@ -151,6 +176,9 @@ class _EncodeGraph(nn.Module):
             anchor_static_valid,
             target_offsets,
         )
+        if not self.policy.shape.factory_change:
+            return encoded
+        return (*encoded, self.policy.change(torso).squeeze(-1))
 
 
 class _OrderGraph(nn.Module):
@@ -185,7 +213,8 @@ class _OrderGraph(nn.Module):
 
 
 class _HeadsGraph(nn.Module):
-    """Subgraph 3: compute given state and stop/facing/target/spot/anchor logits for one answer."""
+    """Subgraph 3: compute given state and stop/facing/target/spot/anchor logits for one answer,
+    and the logits about a factory's queue if this is the last order of the look at it."""
 
     def __init__(self, policy: network.Policy) -> None:
         super().__init__()
@@ -234,7 +263,11 @@ class _HeadsGraph(nn.Module):
             dim=1,
         )
         anchor = anchor.masked_fill(~anchor_valid, network.NEGATIVE)
-        return given, stop, facing, target, spot, anchor
+        factory = tuple(
+            getattr(self.policy, head)(given).squeeze(-1)
+            for head in _factory_order_heads(self.policy.shape)
+        )
+        return given, stop, facing, target, spot, anchor, *factory
 
 
 class _CellGraph(nn.Module):
@@ -283,11 +316,6 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
     shape = model.shape
     if shape.use_strategy or not shape.use_entities:
         raise ValueError("ONNX export supports policies with entities and without strategy only")
-    if shape.factory_repeat or shape.factory_replace or shape.factory_change:
-        raise ValueError(
-            "The library cannot switch a factory's repeat or replace its queue yet, nor does it "
-            "compute the inputs of a policy that does. Export a policy without these answers."
-        )
     model = model.cpu().eval()
     empty = samples._empty(1)
     example = {name: torch.from_numpy(empty[name].copy()) for name in samples.ENTITY_ARRAYS}
@@ -306,6 +334,7 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
         "spot_present",
         "anchor_static_valid",
         "target_offsets",
+        *(("change",) if shape.factory_change else ()),
     )
     targets = samples.MAX_UNITS + samples.MAX_FEATURES
     anchors = 2 + samples.MAX_UNITS + samples.MAX_SPOTS
@@ -362,7 +391,7 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
             "previous_dz",
             "previous_has_place",
         ),
-        ("given", "stop", "facing", "target", "spot", "anchor"),
+        ("given", "stop", "facing", "target", "spot", "anchor", *_factory_order_heads(shape)),
     )
     cell_bytes = _export_subgraph(
         _CellGraph(model),
@@ -612,18 +641,26 @@ def decision_vectors(
                     "spot": _rounded(out["spot"][sample, order].numpy()),
                     "anchors": _rounded(out["anchor"][sample, order].numpy()),
                     "cell": _rounded(cells[sample, order].numpy()),
+                    **{
+                        head: _rounded(out[head][sample, order].numpy())
+                        for head in _factory_order_heads(model.shape)
+                    },
                 }
             )
-        found.append({"inputs": inputs, "orders": decisions})
+        decision = {"inputs": inputs, "orders": decisions}
+        if model.shape.factory_change:
+            decision["change"] = _rounded(out["change"][sample].numpy())
+        found.append(decision)
     return found
 
 
 def synthetic_model(
-    seed: int = 1, attention: bool = False
+    seed: int = 1, attention: bool = False, factory: bool = False
 ) -> tuple[network.Policy, dict[str, Any]]:
     """A small network with random weights, and inputs named to go with it; with
     `attention`, two layers of it between the 24 entities nearest to the builder, the 6
-    nearest metal spots among them (fewer than the random inputs have of each kind)."""
+    nearest metal spots among them (fewer than the random inputs have of each kind); with
+    `factory`, the answers about a factory's queue."""
     generator = torch.Generator().manual_seed(seed)
     categorical = {"faction": ["Armada", "Cortex"], "builder_kind": ["commander", "factory"]}
     inputs = {
@@ -655,6 +692,8 @@ def synthetic_model(
         shape = replace(
             shape, attention_layers=2, attention_heads=2, attention_nearest=24, attention_spots=6
         )
+    if factory:
+        shape = replace(shape, factory_repeat=True, factory_change=True, factory_replace=True)
     torch.manual_seed(seed)
     model = network.Policy(shape)
     with torch.no_grad():
@@ -751,20 +790,25 @@ def write_vectors(
     inputs_file: Path | None = None,
     count: int | None = None,
     attention: bool = False,
+    factory: bool = False,
 ) -> dict[str, Any]:
     """Test vectors at `out`: with `model_path`, its decisions on the first steps of the
     validation samples, the model exported next to it (`export`); without, a small random
-    network on random inputs (with `attention`, one whose entities attend), its file next
-    to the vectors."""
+    network on random inputs (with `attention`, one whose entities attend; with `factory`,
+    one that answers about a factory's queue), its file next to the vectors."""
     started = time.monotonic()
     if model_path is None:
-        model, inputs = synthetic_model(attention=attention)
+        model, inputs = synthetic_model(
+            FACTORY_SEED if factory else 1, attention=attention, factory=factory
+        )
         batch = synthetic_batch(inputs, count or 4)
         if attention:
             edges = synthetic_edge_batch(inputs)
             batch = {name: np.concatenate([batch[name], edges[name]]) for name in batch}
         model_file = out.with_suffix(SUFFIX)
         name = "synthetic with attention" if attention else "synthetic"
+        if factory:
+            name += " with a factory's queue"
         write_file(model_file, model, inputs, {"name": name, "skill_quantiles": {}})
     else:
         model, document = training.load(model_path, torch.device("cpu"))
@@ -793,17 +837,51 @@ def check_vectors(path: Path) -> bool:
     policy = OnnxPolicy.load(path.parent / document["model_file"])
     batch = batch_of(document["decisions"])
     for sample, written in enumerate(document["decisions"]):
-        found = policy.evaluate_decision(
-            {name: batch[name][sample : sample + 1] for name in SAMPLE_ARRAYS},
-            written["orders"],
-        )
+        inputs = {name: batch[name][sample : sample + 1] for name in SAMPLE_ARRAYS}
+        change = policy.encode(inputs).get("change")
+        if (change is None) != ("change" not in written):
+            return False
+        if change is not None and not np.allclose(written["change"], change, rtol=1e-3, atol=1e-3):
+            return False
+        found = policy.evaluate_decision(inputs, written["orders"])
         for first, second in zip(written["orders"], found, strict=True):
-            for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
+            # besides its logits an order holds its answer and place; a missing logit shows
+            if not second.keys() <= first.keys() or not (first.keys() - second.keys()).isdisjoint(
+                ("repeat", "replace")
+            ):
+                return False
+            for head in second:
                 # Loose enough for another processor's arithmetic: the same file gives
                 # logits that differ in the fifth digit between machines.
                 if not np.allclose(first[head], second[head], rtol=1e-3, atol=1e-3):
                     return False
     return True
+
+
+def check_factory_answers(
+    header: Mapping[str, Any], encode_outputs: Collection[str], heads_outputs: Collection[str]
+) -> None:
+    """Raise unless a file's format, its shape and its graphs agree on the answers about a
+    factory's queue. The library refuses such a file as well: a lost answer would look like a
+    bad policy."""
+    answers = {
+        "change": encode_outputs,
+        "replace": heads_outputs,
+        "repeat": heads_outputs,
+    }
+    named = {answer for answer in answers if header["shape"].get(f"factory_{answer}", False)}
+    given = {answer for answer, outputs in answers.items() if answer in outputs}
+    if named != given:
+        raise ValueError(
+            f"the policy file's shape has the factory answers {sorted(named)}, "
+            f"its graphs give {sorted(given)}"
+        )
+    expected = FACTORY_FORMAT if named else FORMAT
+    if header["format"] != expected:
+        raise ValueError(
+            f"a policy file with the factory answers {sorted(named)} has the format "
+            f"{expected}, not {header['format']}"
+        )
 
 
 def read_header(path: Path) -> dict[str, Any]:
@@ -865,6 +943,9 @@ class OnnxPolicy:
                 for inp in proto.graph.input
             }
             evaluators[name] = ReferenceEvaluator(proto, new_ops=[GatherElements])
+        check_factory_answers(
+            header, evaluators["encode"].output_names, evaluators["heads"].output_names
+        )
         return cls(header, evaluators, input_dtypes)
 
     def _run(self, subgraph: str, feeds: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -935,6 +1016,11 @@ class OnnxPolicy:
                     "spot": heads_out["spot"][0],
                     "anchors": heads_out["anchor"][0],
                     "cell": cell_out["cell"][0],
+                    **{
+                        head: heads_out[head][0]
+                        for head in ("repeat", "replace")
+                        if head in heads_out
+                    },
                 }
             )
             previous_answer = answer

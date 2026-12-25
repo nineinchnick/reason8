@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import numpy as np
 import onnx
@@ -12,24 +13,32 @@ def test_vectors_hold_for_their_file():
 
 
 @pytest.mark.parametrize(
-    ("attention", "skill_quantiles"),
-    [(False, {"0.9": 45.5}), (True, {})],
-    ids=["plain", "attention"],
+    ("attention", "factory", "skill_quantiles"),
+    [(False, False, {"0.9": 45.5}), (True, False, {}), (True, True, {})],
+    ids=["plain", "attention", "factory"],
 )
-def test_file_evaluates_to_the_same_logits(tmp_path, attention, skill_quantiles):
-    model, inputs = export.synthetic_model(seed=3, attention=attention)
+def test_file_evaluates_to_the_same_logits(tmp_path, attention, factory, skill_quantiles):
+    model, inputs = export.synthetic_model(seed=3, attention=attention, factory=factory)
     path = tmp_path / "policy.r8onnx"
     export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": skill_quantiles})
     policy = export.OnnxPolicy.load(path)
     batch = export.synthetic_batch(inputs, 3, seed=4)
     expected = export.decision_vectors(model, batch, orders=2)
+    order_heads = ["what", "stop", "facing", "target", "spot", "anchors", "cell"]
+    if factory:
+        order_heads += ["repeat", "replace"]
     for sample, written in enumerate(expected):
-        got = policy.evaluate_decision(
-            {name: batch[name][sample : sample + 1] for name in export.SAMPLE_ARRAYS},
-            written["orders"],
-        )
+        sample_inputs = {name: batch[name][sample : sample + 1] for name in export.SAMPLE_ARRAYS}
+        encoded = policy.encode(sample_inputs)
+        assert ("change" in encoded) == ("change" in written) == factory
+        if factory:
+            np.testing.assert_allclose(
+                encoded["change"], written["change"], rtol=1e-3, atol=1e-3, equal_nan=False
+            )
+        got = policy.evaluate_decision(sample_inputs, written["orders"])
         for expected_order, actual_order in zip(written["orders"], got, strict=True):
-            for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
+            assert sorted(actual_order) == sorted(order_heads)
+            for head in order_heads:
                 np.testing.assert_allclose(
                     actual_order[head],
                     expected_order[head],
@@ -85,3 +94,77 @@ def test_attention_vectors_hold_for_their_file():
         "attention_layers"
     ]
     assert export.check_vectors(export.ATTENTION_VECTORS)
+
+
+def test_a_policy_that_answers_about_queues_has_a_format_older_libraries_refuse():
+    plain, _ = export.synthetic_model(attention=True)
+    factory, _ = export.synthetic_model(factory=True)
+    assert export.file_format(plain.shape) == export.FORMAT
+    assert export.file_format(factory.shape) == export.FACTORY_FORMAT != export.FORMAT
+    for answer in ("factory_change", "factory_repeat", "factory_replace"):
+        assert export.file_format(replace(plain.shape, **{answer: True})) == export.FACTORY_FORMAT
+
+
+def test_factory_vectors_hold_for_their_file():
+    header = export.read_header(export.FACTORY_VECTORS.with_suffix(export.SUFFIX))
+    assert header["format"] == export.FACTORY_FORMAT
+    assert export.check_vectors(export.FACTORY_VECTORS)
+
+
+def _with_header(source, target, change):
+    data = source.read_bytes()
+    start = len(export.MAGIC) + 4
+    length = int.from_bytes(data[len(export.MAGIC) : start], "little")
+    header = json.loads(data[start : start + length])
+    change(header)
+    text = json.dumps(header).encode()
+    payload = data[start + length :]
+    target.write_bytes(export.MAGIC + len(text).to_bytes(4, "little") + text + payload)
+    return target
+
+
+@pytest.mark.parametrize("vectors", [export.VECTORS, export.FACTORY_VECTORS])
+@pytest.mark.parametrize("answer", ["factory_change", "factory_replace", "factory_repeat"])
+def test_a_file_whose_shape_and_graphs_differ_is_refused(tmp_path, vectors, answer):
+    def change(header):
+        header["format"] = export.FACTORY_FORMAT
+        header["shape"][answer] = not header["shape"].get(answer, False)
+
+    path = _with_header(vectors.with_suffix(export.SUFFIX), tmp_path / "p.r8onnx", change)
+    with pytest.raises(ValueError, match="its graphs give"):
+        export.OnnxPolicy.load(path)
+
+
+@pytest.mark.parametrize(
+    ("vectors", "wrong"),
+    [(export.VECTORS, export.FACTORY_FORMAT), (export.FACTORY_VECTORS, export.FORMAT)],
+)
+def test_a_file_of_the_other_format_is_refused(tmp_path, vectors, wrong):
+    path = _with_header(
+        vectors.with_suffix(export.SUFFIX),
+        tmp_path / "p.r8onnx",
+        lambda header: header.update(format=wrong),
+    )
+    with pytest.raises(ValueError, match="has the format"):
+        export.OnnxPolicy.load(path)
+
+
+def test_vectors_with_an_answer_their_file_lacks_do_not_hold(tmp_path):
+    document = json.loads(export.VECTORS.read_text())
+    document["decisions"][0]["orders"][0]["replace"] = 0.5
+    copied = tmp_path / export.VECTORS.name
+    copied.write_text(json.dumps(document))
+    model_file = export.VECTORS.with_suffix(export.SUFFIX)
+    (tmp_path / model_file.name).write_bytes(model_file.read_bytes())
+    assert not export.check_vectors(copied)
+
+
+def test_vectors_without_an_answer_of_their_file_do_not_hold(tmp_path):
+    document = json.loads(export.FACTORY_VECTORS.read_text())
+    for order in document["decisions"][0]["orders"]:
+        del order["replace"]
+    copied = tmp_path / export.FACTORY_VECTORS.name
+    copied.write_text(json.dumps(document))
+    model_file = export.FACTORY_VECTORS.with_suffix(export.SUFFIX)
+    (tmp_path / model_file.name).write_bytes(model_file.read_bytes())
+    assert not export.check_vectors(copied)

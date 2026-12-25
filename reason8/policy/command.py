@@ -9,6 +9,7 @@ Usage::
     uv run reason8 policy export data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
     uv run reason8 policy vectors                 # tests/models/policy_vectors.json
     uv run reason8 policy vectors --attention     # tests/models/policy_attention_vectors.json
+    uv run reason8 policy vectors --factory       # tests/models/policy_factory_vectors.json
     uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
     uv run reason8 policy rollout data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
     uv run reason8 policy draws data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
@@ -224,6 +225,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="without --model: a small network whose entities attend to each other",
     )
+    vectors.add_argument(
+        "--factory",
+        action="store_true",
+        help="without --model: a small network that also answers about a factory's queue",
+    )
 
     roller = commands.add_parser("rollout", help="batches from the policy's own orders")
     roller.add_argument("model", type=Path)
@@ -359,11 +365,18 @@ def run(args: argparse.Namespace) -> int:
             )
             return 0
         if args.model is None:
-            out = args.out or (export.ATTENTION_VECTORS if args.attention else export.VECTORS)
+            example = export.ATTENTION_VECTORS if args.attention else export.VECTORS
+            out = args.out or (export.FACTORY_VECTORS if args.factory else example)
         else:
             out = args.out or args.model.with_suffix(".vectors.json")
         found = export.write_vectors(
-            out, args.model, args.samples, args.inputs, args.decisions, args.attention
+            out,
+            args.model,
+            args.samples,
+            args.inputs,
+            args.decisions,
+            args.attention,
+            args.factory,
         )
         print(json.dumps(found, indent=1))
         return 0 if export.check_vectors(out) else 1

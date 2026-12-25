@@ -1,6 +1,7 @@
 /* Tests of Policy.h against the test vectors of the neural policy
- * (tests/models/policy_vectors.json, and policy_attention_vectors.json of a
- * network whose entities attend to each other; docs/reference/policy-file.md): for
+ * (tests/models/policy_vectors.json, policy_attention_vectors.json of a
+ * network whose entities attend to each other, and policy_factory_vectors.json
+ * of one that answers about a factory's queue; docs/reference/policy-file.md): for
  * every decision and every order of it, the logits of every head as PyTorch
  * computed them; and of the encoding of the live entities (LiveEntities.h)
  * as reason8.policy.samples encodes them. ai/native/build.sh compiles and
@@ -8,7 +9,8 @@
  *
  *   g++ -std=c++20 -O2 -I ai/native -I <BARb>/src/lib ai/native/test_policy.cpp \
  *       <BARb>/src/lib/json/jsoncpp.cpp -o test_policy
- *   ./test_policy tests/models/policy_vectors.json tests/models/policy_attention_vectors.json
+ *   ./test_policy tests/models/policy_vectors.json tests/models/policy_attention_vectors.json \
+ *       tests/models/policy_factory_vectors.json
  *
  * The vectors name the policy file, read from their folder. The test also
  * reports what loading it and deciding take: a decision is the encoding of
@@ -26,6 +28,7 @@
 #include <functional>
 #include <sstream>
 #include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -258,6 +261,16 @@ void Compare(const std::string& what, const std::vector<float>& found, const Jso
 	}
 }
 
+/* An answer about a factory's queue: there exactly where the vectors have it. */
+void CompareFactoryAnswer(const std::string& what, const std::optional<float>& found, const Json::Value& expected,
+	double tolerance)
+{
+	Expect(found.has_value() == !expected.isNull(), what + " is there only in a file that has it", __LINE__);
+	if (found.has_value() && !expected.isNull()) {
+		Compare(what, {*found}, expected, tolerance);
+	}
+}
+
 /* Every head of one order, compared with the vectors' `order`; the order it
  * makes the previous one of the next. */
 PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Encoded& encoded, int position,
@@ -273,6 +286,8 @@ PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Enco
 	Compare(where + " spot", heads.spots, order["spot"], tolerance);
 	Compare(where + " anchors", heads.anchors, order["anchors"], tolerance);
 	Compare(where + " cell", network.Cells(encoded, heads.given, order["anchor"].asInt()), order["cell"], tolerance);
+	CompareFactoryAnswer(where + " repeat", heads.repeat, order["repeat"], tolerance);
+	CompareFactoryAnswer(where + " replace", heads.replace, order["replace"], tolerance);
 	PreviousOrder next;
 	next.answer = answer;
 	next.dx = static_cast<std::int16_t>(order["dx"].asInt());
@@ -357,6 +372,33 @@ void TestMalformedFiles(const std::string& path)
 	}
 }
 
+/* A policy file whose format, shape and graphs do not agree on the answers about a
+ * factory's queue is refused: a lost answer would look like a bad policy. */
+void TestFactoryAnswersAgree(const std::string& path)
+{
+	std::string error;
+	const auto valid = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
+	EXPECT(valid != nullptr);
+	if (valid == nullptr) {
+		return;
+	}
+	const bool answersQueues = valid->AnswersChange() || valid->AnswersReplace() || valid->AnswersRepeat();
+	for (const char* const answer : {"factory_change", "factory_replace", "factory_repeat"}) {
+		error.clear();
+		const auto changed = PolicyNetwork::FromBytes(Changed(path, [&](Json::Value& header) {
+			header["shape"][answer] = !header["shape"].get(answer, false).asBool();
+			header["format"] = reason8::POLICY_FACTORY_ONNX_FORMAT;
+		}), error);
+		Expect(changed == nullptr && error.find(answer) != std::string::npos,
+			std::string("a policy file whose graphs and shape differ in ") + answer + " is refused", __LINE__);
+	}
+	error.clear();
+	const auto otherFormat = PolicyNetwork::FromBytes(Changed(path, [&](Json::Value& header) {
+		header["format"] = answersQueues ? reason8::POLICY_ONNX_FORMAT : reason8::POLICY_FACTORY_ONNX_FORMAT;
+	}), error);
+	Expect(otherFormat == nullptr && !error.empty(), "a policy file of the other format is refused", __LINE__);
+}
+
 /* Checks the policy of the vectors at `vectorsPath` against them, and reports
  * what loading it and deciding take; false when it cannot be read. */
 bool CheckVectors(const std::string& vectorsPath)
@@ -381,6 +423,12 @@ bool CheckVectors(const std::string& vectorsPath)
 		return false;
 	}
 	TestMalformedFiles(path);
+	TestFactoryAnswersAgree(path);
+	// a policy says that it answers exactly where its file has the answer
+	const Json::Value& decided = vectors["decisions"][0];
+	EXPECT(network->AnswersChange() == decided.isMember("change"));
+	EXPECT(network->AnswersRepeat() == decided["orders"][0].isMember("repeat"));
+	EXPECT(network->AnswersReplace() == decided["orders"][0].isMember("replace"));
 	const int failuresBefore = failures;
 	const double tolerance = vectors["tolerance"].asDouble();
 	const Json::Value& decisions = vectors["decisions"];
@@ -388,6 +436,8 @@ bool CheckVectors(const std::string& vectorsPath)
 	for (Json::ArrayIndex number = 0; number < decisions.size(); ++number) {
 		const PolicyInputs inputs = ReadInputs(decisions[number]["inputs"]);
 		const PolicyNetwork::Encoded encoded = network->Encode(inputs);
+		CompareFactoryAnswer(network->Name() + ": decision " + std::to_string(number) + " change", encoded.change,
+			decisions[number]["change"], tolerance);
 		PreviousOrder previous;
 		const Json::Value& given = decisions[number]["orders"];
 		for (Json::ArrayIndex position = 0; position < given.size(); ++position) {
