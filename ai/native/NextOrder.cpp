@@ -257,17 +257,31 @@ public:
 
 	Answers Predict(const IdleBuilder& builder) override
 	{
+		Encode(builder);
+		return First();
+	}
+
+	/* Reads the situation of the builder: what every answer of the decision
+	 * is worked out from. */
+	void Encode(const IdleBuilder& builder)
+	{
 		const auto start = std::chrono::steady_clock::now();
 		decision = Decision();
 		decision.builder = builder;
 		gather(builder, decision.vector, decision.inputs, decision.slots);
 		const auto gathered = std::chrono::steady_clock::now();
 		decision.encoded = network->Encode(decision.inputs);
-		Answers answers = Next(0, PreviousOrder(), builder.x, builder.z);
-		const auto end = std::chrono::steady_clock::now();
 		gatherSeconds += std::chrono::duration<double>(gathered - start).count();
-		networkSeconds += std::chrono::duration<double>(end - gathered).count();
+		networkSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - gathered).count();
 		++decisions;
+	}
+
+	/* The answers of the first order for the builder read last. */
+	Answers First()
+	{
+		const auto start = std::chrono::steady_clock::now();
+		Answers answers = Next(0, PreviousOrder(), decision.builder.x, decision.builder.z);
+		networkSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		return answers;
 	}
 
@@ -555,6 +569,19 @@ public:
 		if (!on || unit == nullptr || !model) {  // `on` only once the policy is read
 			return "";
 		}
+		const IdleBuilder builder = BuilderOf(unit);
+		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
+			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
+		}
+
+		last = {builder, model->Predict(builder)};
+		const std::string chosen = Choose(unit->GetCircuitDef(), "");
+		LogDecision(builder);
+		return chosen;
+	}
+
+	IdleBuilder BuilderOf(CCircuitUnit* unit) const
+	{
 		CCircuitDef* def = unit->GetCircuitDef();
 		IdleBuilder builder;
 		builder.skirmishAIId = Id();
@@ -567,13 +594,12 @@ public:
 		const springai::AIFloat3& position = unit->GetPos(builder.frame);
 		builder.x = position.x;
 		builder.z = position.z;
+		return builder;
+	}
 
-		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
-			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
-		}
-
-		last = {builder, model->Predict(builder)};
-		const std::string chosen = Choose(def, "");
+	/* What the policy read for a decision, of every few decisions. */
+	void LogDecision(const IdleBuilder& builder)
+	{
 		if (logInputs && policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
 		}
@@ -588,7 +614,6 @@ public:
 				.Int("decisions", policyModel->Decisions());
 		}
 		++decisions;
-		return chosen;
 	}
 
 	/* How many units count towards the reaction delay (reaction.as): only
@@ -719,20 +744,28 @@ public:
 		if (!on || unit == nullptr) {
 			return nullptr;
 		}
+		IUnitTask* task = nullptr;
+		TimeDecision(unit, [&] { task = DecideAndGive(unit); });
+		return task;
+	}
+
+	/* Runs one decision for `unit` and keeps the time it took. */
+	template <typename Decision>
+	void TimeDecision(CCircuitUnit* unit, Decision decide)
+	{
 		const auto start = std::chrono::steady_clock::now();
 		phases = Phases();
 		phases.start = start;
 		phases.searchMilliseconds = searchMilliseconds;
 		phases.searchPlaces = siteSearches.Charged();
 		phases.writeMilliseconds = events::WriteMilliseconds();
-		IUnitTask* task = DecideAndGive(unit);
+		decide();
 		const double milliseconds
 			= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		Timed(milliseconds);
 		if (milliseconds >= SLOW_DECISION_MS) {
 			SlowDecision(unit, milliseconds);
 		}
-		return task;
 	}
 
 	/* Where the time of one decision went, by its steps, for a slow one. */
@@ -811,7 +844,40 @@ public:
 			return Give(unit, wait);
 		}
 		phases.ended = Since(phases);
-		std::string answer = Decide(unit);
+		std::optional<OwnOrder> order = FirstThatCanBeGiven(unit, Decide(unit));
+		if (!order) {
+			if (lastOutcome == Outcome::NO_ANSWERS) {
+				return nullptr;
+			}
+			OwnOrder wait = NewOrder(unit, "");
+			wait.command = Command::WAIT;
+			// a search the budget refused: the site may be searched for next frame
+			int frames = decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES;
+			if (!decisionSearchRefused && IsRezbot(unit->GetCircuitDef())) {
+				RezbotWait& waiting = rezbotWaits[unit->GetId()];
+				frames = RezbotWaitFrames(++waiting.times);
+				waiting.inReach = TargetsInReach(unit);
+				waiting.checked = circuit->GetLastFrame();
+			}
+			wait.untilFrame = wait.givenFrame + frames;
+			order = wait;
+		} else {
+			rezbotWaits.erase(unit->GetId());  // given work
+		}
+		std::vector<OwnOrder> batch;
+		if (policyModel != nullptr && order->command != Command::WAIT) {
+			batch = Batch(unit, *order);
+		}
+		phases.batched = Since(phases);
+		batchTaken = BatchTaken();
+		return Give(unit, *order, batch);
+	}
+
+	/* The order of `answer`, the decision's choice, or else of another of its
+	 * answers: drawn again while an order cannot be given, and at last the most
+	 * likely ones in turn (FallBack). None when nothing can be given. */
+	std::optional<OwnOrder> FirstThatCanBeGiven(CCircuitUnit* unit, std::string answer)
+	{
 		phases.decided = Since(phases);
 		phases.answer = answer;
 		std::optional<OwnOrder> order;
@@ -839,32 +905,7 @@ public:
 			order = FallBack(unit);
 		}
 		phases.fellBack = phases.batched = Since(phases);
-		if (!order) {
-			if (lastOutcome == Outcome::NO_ANSWERS) {
-				return nullptr;
-			}
-			OwnOrder wait = NewOrder(unit, "");
-			wait.command = Command::WAIT;
-			// a search the budget refused: the site may be searched for next frame
-			int frames = decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES;
-			if (!decisionSearchRefused && IsRezbot(unit->GetCircuitDef())) {
-				RezbotWait& waiting = rezbotWaits[unit->GetId()];
-				frames = RezbotWaitFrames(++waiting.times);
-				waiting.inReach = TargetsInReach(unit);
-				waiting.checked = circuit->GetLastFrame();
-			}
-			wait.untilFrame = wait.givenFrame + frames;
-			order = wait;
-		} else {
-			rezbotWaits.erase(unit->GetId());  // given work
-		}
-		std::vector<OwnOrder> batch;
-		if (policyModel != nullptr && order->command != Command::WAIT) {
-			batch = Batch(unit, *order);
-		}
-		phases.batched = Since(phases);
-		batchTaken = BatchTaken();
-		return Give(unit, *order, batch);
+		return order;
 	}
 
 	/* The targets of every job a rezbot can do that are in its reach now, as
