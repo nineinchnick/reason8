@@ -97,6 +97,19 @@ def test_history_follows_the_orders_the_library_records():
     assert model_inputs._orders(lines) == [(10, 1), (16, 1), (50, 1), (60, 1), (70, 1)]
 
 
+def test_the_history_at_a_check_of_a_running_factory_is_the_one_before_it():
+    records = [
+        events.make("decision", frame=10, unit=3, outcome="model_chose", answer="armpw"),
+        events.make("carried_out", frame=40, unit=3, answer="armpw"),
+        events.make("factory_check", frame=460, unit=3, changes=False),
+        events.make("inputs", frame=460, unit=3, inputs={}),
+        events.make("carried_out", frame=470, unit=8, answer="armmex"),
+    ]
+    (check,) = model_inputs.logged_decisions(records)
+    history = check["history"].inputs(3, TYPES)
+    assert (history["decision_index"], history["builder_previous"]) == (1, "armpw")
+
+
 def test_history_has_the_orders_carried_out_when_the_log_says_which():
     lines = [
         "frame 10: armcom 1 commander: model chose armmex 0.90; 1 of 2 possible",

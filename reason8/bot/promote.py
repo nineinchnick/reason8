@@ -52,6 +52,9 @@ ARMY_GENERAL_KIND = "army_general"
 
 POLICY_MAGIC = b"R8ONNX01"
 POLICY_FORMAT = "reason8.neural-policy-onnx/1"
+# a policy that also answers about a factory's queue
+POLICY_FACTORY_FORMAT = "reason8.neural-policy-onnx/2"
+POLICY_FORMATS = (POLICY_FORMAT, POLICY_FACTORY_FORMAT)
 POLICY_SUBGRAPHS = frozenset({"encode", "order", "heads", "cell"})
 
 CHECKPOINT_SUFFIX = ".pt"
@@ -515,8 +518,11 @@ def _validate_policy(
         raise ValueError(f"{source}: expected a {shipped_models.POLICY_SUFFIX} file for --policy")
     data = source.read_bytes()
     header, payload = _parse_binary_bundle(source, data, POLICY_MAGIC, "ONNX policy")
-    if header.get("format") != POLICY_FORMAT:
-        raise ValueError(f"{source}: expected format {POLICY_FORMAT}, got {header.get('format')!r}")
+    file_format = header.get("format")
+    if file_format not in POLICY_FORMATS:
+        raise ValueError(
+            f"{source}: expected format {' or '.join(POLICY_FORMATS)}, got {file_format!r}"
+        )
     for key in ("shape", "inputs", "settings", "models", "model_bytes"):
         if key not in header:
             raise ValueError(f"{source}: policy header missing '{key}'")
@@ -549,7 +555,7 @@ def _validate_policy(
         _check_exported_from(checkpoint_path, source, header)
     return CandidateCheck(
         kind=POLICY_KIND,
-        format=POLICY_FORMAT,
+        format=file_format,
         source=source,
         files={source.name: (len(data), _sha256(data))},
         vectors=vectors_path,

@@ -36,7 +36,7 @@ import numpy as np
 import polars as pl
 from sklearn.neighbors import KDTree
 
-from reason8.bot import engine_log
+from reason8.bot import engine_log, factory_looks
 from reason8.bot.events import Event
 from reason8.game.unitdefs import UnitDef, build_task, game_unit_defs
 from reason8.openings.dataset import (
@@ -384,7 +384,9 @@ def new_team() -> dict:
         "position": None,
         "role": None,
         "usual_spots": 0,
-        "idle_builders": 0,  # times an idle builder needed an order and the model was consulted
+        # times an idle builder needed an order and the model was consulted, and times it
+        # changed the queue of a running factory
+        "idle_builders": 0,
         "outcomes": dict.fromkeys(OUTCOMES, 0),
         "not_given": 0,  # chosen, but no task could be made for it
         "drawn_again": 0,  # choices drawn again after an order that could not be given
@@ -417,6 +419,8 @@ def new_team() -> dict:
         "towers_on_fight": 0,  # construction turrets put on fight (again after an empty queue)
         # the neural policy's: the batches, and how places and targets were chosen
         "policy": None,
+        # the looks at factories, for a policy that answers about their queues
+        "factory_looks": None,
         # decisions that took at least SLOW_DECISION_MS (50 ms) in NextOrder.cpp
         "slow_decisions": {"count": 0, "max_ms": None, "worst": None},
     }
@@ -439,6 +443,39 @@ def new_policy() -> dict:
         "network_ms": None,
         "timed_decisions": None,
     }
+
+
+def new_factory_looks() -> dict:
+    return {
+        "checks": 0,  # looks at a running factory on repeat, 15 s after a visit, then every 30 s
+        "left_alone": 0,
+        "added": 0,  # its orders went behind the queue
+        "replaced": 0,  # its orders took the queue's place
+        "units_taken_out": 0,
+        "repeat_turned_off": 0,  # at a check, among those added or replaced
+        "idle_looks": 0,  # looks at a factory with an empty queue that gave it orders
+        "idle_looks_left_on_repeat": 0,
+        "malformed": 0,  # records that do not say what they have to, counted nowhere else
+    }
+
+
+def count_factory_look(looks: dict, event: Event) -> None:
+    """One `factory_check` or `factory_queue` record. A check that would change the queue but
+    could give no order has no `factory_queue`."""
+    if factory_looks.record_error(event) is not None:
+        looks["malformed"] += 1
+        return
+    if event.kind == "factory_check":
+        looks["checks"] += 1
+        looks["left_alone"] += not event.changes
+        return
+    if not event.running:
+        looks["idle_looks"] += 1
+        looks["idle_looks_left_on_repeat"] += bool(event.repeat)
+        return
+    looks["replaced" if event.replaces else "added"] += 1
+    looks["units_taken_out"] += event.taken_out or 0
+    looks["repeat_turned_off"] += bool(event.was_repeat and event.repeat is False)
 
 
 def count_place(counts: dict, place: Mapping[str, Any]) -> None:
@@ -545,6 +582,9 @@ def count_event(teams: dict[int, dict], event: Event) -> None:
     elif kind == "entities":
         counts["policy"] = counts["policy"] or new_policy()
         counts["policy"]["entities_logged"] += 1
+    elif kind in ("factory_check", "factory_queue"):
+        counts["factory_looks"] = counts["factory_looks"] or new_factory_looks()
+        count_factory_look(counts["factory_looks"], event)
     elif kind == "policy_times":
         counts["policy"] = counts["policy"] or new_policy()
         counts["policy"]["gather_ms"] = event.gather_ms

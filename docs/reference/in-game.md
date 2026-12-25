@@ -936,6 +936,44 @@ flowchart TD
     history -->|"idle, stuck, timed out"| idle
 ```
 
+#### Factories on repeat
+
+A factory on repeat builds its queue over and over and never goes idle, so the
+player has to come back to it. The shipped policy cannot say when and leaves
+every factory's repeat switch as it is. A policy whose file has the
+[answers about a factory's queue](policy-file.md#answers-about-a-factorys-queue)
+plays as follows.
+
+When the player looks
+: 15 s after the player last ordered something there, then every 30 s, as long
+  as the factory is on repeat with units in its queue. These are the moments
+  the policy learned from. A look that is due while the governor still holds
+  commands to the factory waits for them.
+
+Leave it alone or change it
+: The policy first says how likely the player is to change the queue now, and
+  the bot draws yes or no with that chance. The 5% floor of the other answers
+  does not apply. After a no, nothing is sent and the order history stays as
+  it is. After a yes, the bot draws the units as for an idle factory, but
+  `stay_idle` is no longer among the answers. If the factory can make none of
+  the units drawn, its queue stays.
+
+Add to the queue or replace it
+: The last order of the look also says whether the new units replace the
+  queue. If they do, the player first takes the old units out with right
+  clicks, and the unit under construction goes with them. If they do not, the
+  new units go behind the old ones. An empty queue has nothing to replace.
+
+Keep repeating or not
+: The same order says whether the look leaves the factory on repeat. The bot
+  uses the switch only when that differs from the factory's present state.
+  This holds for looks at idle factories too, which is how a factory gets on
+  repeat in the first place. `stay_idle` switches nothing.
+
+Players can also order a unit that a repeating factory builds only once, with
+Alt. The engine does not put such a unit back into the queue. The policy has
+no answer for this, so the bot never orders one.
+
 #### Construction turrets and the rest
 
 Construction turrets
@@ -1084,6 +1122,16 @@ Units and build power
   from its idle event until the frame after its next order given, carried out
   or not, as the table reads the state of the frame before the order.
 
+Enemy bombers and gunships
+: For a policy that reads them, how far the nearest one in sight is from the
+  builder and how many are within 2,000 and 4,000 map units of it, anywhere on
+  the map. The entities below list only the units nearest to the builder. An
+  aircraft on radar only, or out of sight, does not count. One the game marks
+  neutral, such as a bomber on its pad, does. Fighters, scouts, transports and
+  a carrier's drones are other aircraft. An aircraft is where the team last
+  saw it when the export wrote its place, about once a second. One that came
+  into sight since then is where it did.
+
 Checked against training
 : `reason8 bot check` with `--infolog` and `--state`
   (`reason8/bot/model_inputs.py`) computes the inputs of every logged decision
@@ -1128,9 +1176,11 @@ By the model's state format
   file without a state format uses the snapshot-based view (format 7).
 : In format 8, a finished unit that moves is where the export's last position
   line saw it, with that line's health. The library takes the same positions
-  every 30 frames between the snapshots. A finished structure has the health
-  the export's health lines leave known, which the library reads every 30
-  frames.
+  every 30 frames between the snapshots. An enemy that came into sight since
+  the last line is where the engine has it now, at most a second's movement
+  from where it came in, which is its place in the samples. A finished
+  structure has the health the export's health lines leave known, which the
+  library reads every 30 frames.
 : A structure with no line yet has full health when it is the team's or an
   ally's, as the table has it from when it is finished. An enemy's that came
   into sight since has the health the engine tells.
@@ -1201,6 +1251,37 @@ order targets by this count. Radar alone gives no unit type. An enemy decoy
 contributes the type and cost Recoil shows to an opponent. Allies see the
 actual unit. When preparing training samples, use a fresh output directory if
 the existing chunks predate this disguise rule.
+
+When the policy reads how near enemy bombers and gunships are, the check
+compares those numbers as well (`strike_air_scalars`). Any difference fails
+the check, and so does a decision without them when the policy reads them. The
+policy file given with `--policy` says that, or else the library's line about
+the model. These differences pass:
+
+- A distance may be 16 map units off. The game tells an AI where an enemy's
+  middle is, and the export writes its base, which is a few units beside it
+  when the aircraft banks. An aircraft that close to 2,000 or 4,000 may be
+  counted on either side.
+- One shot down in the state frame or the frame before may still count
+  (`just_destroyed_decisions`).
+
+The check plays the factories' queues back from the orders and repeat switches
+in the replay, to count the busy and idle ones (`v5_scalars`). A factory given
+to an ally keeps what its owner before ordered. The team's policy, not the
+records at hand, says what else has to hold:
+
+- When it reads whether the deciding factory is on repeat, that is compared
+  with the replay (`factory_repeat`). Any difference fails the check.
+- When it says when to change a running factory's queue, each factory on
+  repeat has a check [when one is due](#factories-on-repeat), at most a second
+  late (`factory_checks`). A missing one fails the check. So does one that was
+  due before the factory's next orders, and a running factory's new orders
+  without a check in the same frame.
+- Each record of a look has to hold what the policy answers. The check names
+  the team, the frame and the factory of one that does not, and of a factory
+  that was given units with no record of its queue. This needs no `--state`.
+- When a team played another policy than `--policy` names, its answers are not
+  computed again. A note names such teams.
 
 ### Answering threats
 
@@ -1951,6 +2032,14 @@ the `log`. Per team it reports:
   pick, how often its first, and the nearest when it saw none of the
   candidates) and the time a decision took.
 
+`factory_looks` (within it)
+: For a policy that answers about its factories' queues, the
+  [looks at factories on repeat](#factories-on-repeat): how many checks there
+  were, how many left the queue alone, added to it or replaced it, and how
+  many turned repeat off. A check that changes the queue also counts among the
+  decisions of `idle_builders`. Records that lack a field count as `malformed`
+  only.
+
 `own_orders` and `guards` (within it)
 : The bot's own orders per game minute and per builder unit: given, carried
   out, refused, redrawn, ended at once, placed again, waits, and how they
@@ -1982,6 +2071,10 @@ the `log`. Per team it reports:
 `policy_stops_by_team`
 : With `--policy FILE`: whether each logged batch should have ended, computed
   again in PyTorch.
+
+`queue_answers_by_team`
+: With `--policy FILE`: the probabilities behind the answers about factories'
+  queues, computed again from the logged inputs.
 
 `log_size_by_team`
 : Each team's lines in the engine log, their bytes and the bytes per game

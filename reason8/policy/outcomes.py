@@ -19,6 +19,10 @@ turrets (where pure imitation overbuilds heavily), keep mobile constructors at b
 time-gate T1 factory boosting to early/mid recovery so late-game T1 factory spam is
 downweighted, and upweight high-leverage decisions: factory production, T2 metal
 extractors, defence structures, T2/T3 structures and factories, and combat units.
+
+The commander's first batch, given before anything is built, keeps `FIRST_BATCH_WEIGHT`:
+its orders compete with each other for the same few seconds, so weighting extractors above
+wind and solar there taught an opening of extractors alone, without a factory.
 """
 
 from __future__ import annotations
@@ -54,6 +58,10 @@ OUTCOME_PERFORMANCE_COEFFICIENT = 0.45
 OUTCOME_WEIGHT_BOUNDS = (0.2, 3.0)
 ACTION_WEIGHT_BOUNDS = (0.2, 3.8)
 COMBINED_WEIGHT_BOUNDS = (0.15, 4.5)
+
+#: The final weight of every order of a commander's first batch, whatever it is and however
+#: the player did: that of an average order.
+FIRST_BATCH_WEIGHT = 1.0
 
 #: Step-level multipliers from click status and builder kind.
 UNCLICKED_MULTIPLIER = 0.35
@@ -102,6 +110,7 @@ FALLBACK_UNIT_CLASSES: dict[str, tuple[str, int, bool]] = {
 
 _BUILDER_KIND_NONE = samples.BUILDER_KINDS.index("none")
 _BUILDER_KIND_FACTORY = samples.BUILDER_KINDS.index("factory")
+_BUILDER_KIND_COMMANDER = samples.BUILDER_KINDS.index("commander")
 _SLOT_BITS = 8
 _SLOT_MASK = (1 << _SLOT_BITS) - 1
 
@@ -405,6 +414,23 @@ def raw_action_weights(
     return np.where(valid, combined, np.float32(0.0)).astype(np.float32)
 
 
+def first_batch_steps(group: Mapping[str, np.ndarray]) -> np.ndarray:
+    """Which steps of whole games are orders of their player's first batch, given to the
+    commander: those in the frame of the player's first step."""
+    keys = _pack_keys(group["match_id"], group["player_slot"])
+    opens = np.flatnonzero(group["step_idx"] == 0)
+    opens = opens[np.lexsort((group["frame"][opens], keys[opens]))]
+    if opens.size == 0:
+        return np.zeros(len(keys), dtype=bool)
+    position = np.minimum(np.searchsorted(keys[opens], keys), opens.size - 1)
+    first = opens[position]
+    return (
+        (group["builder_kind"] == _BUILDER_KIND_COMMANDER)
+        & (keys[first] == keys)
+        & (group["frame"][first] == group["frame"])
+    )
+
+
 class SampleWeighter:
     """Compute normalised per-order training weights for each loaded chunk group.
 
@@ -458,11 +484,11 @@ class SampleWeighter:
 
     def required_arrays(self) -> list[str]:
         """Sample arrays needed in addition to the model inputs."""
-        needed: list[str] = []
-        if self.use_outcome_weights:
-            needed.extend(["match_id", "player_slot"])
+        if not self.enabled:
+            return []
+        needed = ["match_id", "player_slot", "step_idx", "builder_kind", "frame"]
         if self.use_action_weights:
-            needed.extend(["clicked", "builder_kind", "frame"])
+            needed.append("clicked")
         return needed
 
     def _raw_weights(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -488,18 +514,22 @@ class SampleWeighter:
         return np.where(valid, weights, np.float32(0.0)).astype(np.float32)
 
     def _calibrate(self, parts: Sequence[Path]) -> None:
+        arrays_needed = ["orders_what", *self.required_arrays()]
         if self.use_action_weights and self.answer_weights is not None:
             action_sum = 0.0
             order_count = 0
             for part in parts:
-                orders_what = np.load(part / "orders_what.npy")
-                frame_path = part / "frame.npy"
+                group = {name: np.load(part / f"{name}.npy") for name in arrays_needed}
+                # the first batches have the mean weight already, and what they hold must not
+                # move the scale the later orders are clipped at
+                scaled = ~first_batch_steps(group)
+                orders_what = group["orders_what"][scaled]
                 raw = raw_action_weights(
-                    np.load(part / "clicked.npy"),
-                    np.load(part / "builder_kind.npy"),
+                    group["clicked"][scaled],
+                    group["builder_kind"][scaled],
                     orders_what,
                     self.answer_weights,
-                    frame=np.load(frame_path) if frame_path.is_file() else None,
+                    frame=group["frame"][scaled],
                     unclicked_exempt_answers=self.unclicked_exempt_answers,
                     t1_factory_answers=self.t1_factory_answers,
                 )
@@ -509,17 +539,19 @@ class SampleWeighter:
 
         total_sum = 0.0
         total_count = 0
-        arrays_needed = ["orders_what", *self.required_arrays()]
         for part in parts:
             group = {name: np.load(part / f"{name}.npy") for name in arrays_needed}
-            raw = self._raw_weights(group)
+            scaled = ~first_batch_steps(group)
+            raw = self._raw_weights(group)[scaled]
             total_sum += float(raw.sum(dtype=np.float64))
-            total_count += int((group["orders_what"] >= 0).sum())
+            total_count += int((group["orders_what"][scaled] >= 0).sum())
         self.combined_scale = total_sum / max(total_count, 1) if total_count > 0 else 1.0
 
     def __call__(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
         """Return normalised per-order weights (float32, shape ``(N, SEQUENCE)``)."""
-        raw = self._raw_weights(group)
+        weights = self._raw_weights(group)
         if self.combined_scale > 0.0:
-            return (raw / np.float32(self.combined_scale)).astype(np.float32)
-        return raw
+            weights = (weights / np.float32(self.combined_scale)).astype(np.float32)
+        first = first_batch_steps(group)
+        weights[first] = np.where(group["orders_what"][first] >= 0, FIRST_BATCH_WEIGHT, 0.0)
+        return weights

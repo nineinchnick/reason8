@@ -51,6 +51,9 @@ def synthetic_part(count: int, match_id: int, generator: np.random.Generator) ->
     arrays["orders_kind"][:, 2] = samples.RECLAIM_FEATURE
     arrays["orders_target"][:, 2] = samples.MAX_UNITS + generator.integers(0, 30, count)
     arrays["orders_stop"][:, :3] = [0, 0, 1]
+    arrays["orders_repeat"][:, 2] = generator.integers(-1, 2, count)
+    arrays["orders_replace"][:, 2] = generator.integers(-1, 2, count)
+    arrays["queue_changed"] = generator.integers(-1, 2, count).astype(np.int8)
     arrays["orders_baseline"][:, [0, 2]] = generator.integers(0, 2, (count, 2))
     arrays["match_id"] = np.full(count, match_id, np.int64)
     arrays["player_slot"] = generator.integers(0, 3, count).astype(np.int16)
@@ -100,10 +103,23 @@ def test_a_wider_policy_trains_and_keeps_its_shape(directory, tmp_path):
     network.Policy(shape).load_state_dict(document["state"])
 
 
-def test_every_loss_is_finite(directory):
+def with_repeat(directory):
+    """`directory` with the settings of samples that tell what looks at factories left."""
     manifest = json.loads((directory / "manifest.json").read_text())
+    manifest["settings"] = {
+        "factory_repeat": {"look_frames": 60},
+        "factory_replace": {"look_frames": 60},
+        "factory_change": {"start_offset_frames": 450},
+    }
+    manifest["inputs"]["numeric"][-1] = "factory_repeat"
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    return manifest
+
+
+def test_every_loss_is_finite(directory):
+    manifest = with_repeat(directory)
     model = training.make_model(manifest, training.Config())
-    names = training.array_names(True, True)
+    names = training.array_names(True, True, True, True, True)
     batch = next(
         training.batches(
             training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
@@ -128,6 +144,140 @@ def test_train_and_score(directory, tmp_path, entities):
     assert "tiny, strategy of another player" in text
     assert ("### Places of structures" in text) == entities
     assert "top-1 vs tiny" in text  # paired against the first policy scored
+
+
+@pytest.mark.parametrize("answer", ["repeat", "replace"])
+def test_a_policy_learns_what_players_do_to_a_queue(directory, tmp_path, answer):
+    with_repeat(directory)
+    for part in directory.glob("*/part-*"):
+        arrays = np.load(part / f"orders_{answer}.npy")
+        wanted = np.load(part / "numeric.npy")[:, 0] > 0.5
+        arrays[:, 2] = wanted
+        np.save(part / f"orders_{answer}.npy", arrays)
+    config = training.Config(name=answer, epochs=60, batch=40, warmup_steps=2, use_entities=False)
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    history = torch.load(path, weights_only=False)["training"]["history"]
+    assert history[-1]["validation"][answer] < 0.4 < history[0]["validation"][answer]
+    text = scoring.score(directory, [path], "validation", rounds=20)
+    assert "replaced the queue" in text
+    assert "### Checks of running factories" in text
+
+
+@pytest.mark.parametrize("answer", ["repeat", "replace"])
+def test_what_a_look_left_counts_only_where_it_is_labelled(directory, answer):
+    manifest = with_repeat(directory)
+    model = training.make_model(manifest, training.Config(use_entities=False))
+    masks = training.mask_table(manifest, torch.device("cpu"))
+    names = training.array_names(False, True, factory_repeat=True, factory_replace=True)
+    names += ["queue_changed"]
+    parts = training.parts_of(directory, "train")[:1]
+    batch = next(training.batches(parts, names, 40, np.random.default_rng(0), 1, shuffle=False))
+    batch = training.with_strategy_kept(batch, 1.0, 1.0)
+    found = training.losses(model, batch, masks)[answer]
+    labelled = batch[f"orders_{answer}"] >= 0
+    assert found.count == labelled.sum() < labelled.shape[0]
+    logits = model(batch)[answer][labelled]
+    expected = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits, batch[f"orders_{answer}"][labelled].float()
+    )
+    torch.testing.assert_close(found.mean, expected)
+
+
+def test_a_check_left_alone_weighs_its_sample_and_teaches_no_order(directory):
+    manifest = with_repeat(directory)
+    model = training.make_model(manifest, training.Config(use_entities=False))
+    masks = training.mask_table(manifest, torch.device("cpu"))
+    names = [*training.array_names(False, True, True, True, True), "sample_weight"]
+    parts = training.parts_of(directory, "train")[:1]
+    batch = next(training.batches(parts, names, 40, np.random.default_rng(0), 1, shuffle=False))
+    batch = training.with_strategy_kept(batch, 1.0, 1.0)
+    batch["sample_weight"][:] = 5.0
+    left = batch["queue_changed"] == 0
+    batch["orders_what"][left] = -1
+    found = training.losses(model, batch, masks)
+    checked = batch["queue_changed"] >= 0
+    per_check = torch.nn.functional.binary_cross_entropy_with_logits(
+        model(batch)["change"][checked], batch["queue_changed"][checked].float(), reduction="none"
+    )
+    weights = torch.where(left[checked], 5.0, 1.0)
+    torch.testing.assert_close(found["change"].mean, (per_check * weights).sum() / weights.sum())
+    assert found["what"].count == 3 * (~left).sum()
+
+
+def test_the_scores_count_no_step_for_a_factory_left_alone(directory, tmp_path):
+    with_repeat(directory)
+    left = 0
+    for part in training.parts_of(directory, "validation"):
+        orders, changed = (
+            np.load(part / f"{name}.npy") for name in ("orders_what", "queue_changed")
+        )
+        orders[changed == 0] = -1
+        left += int((changed == 0).sum())
+        np.save(part / "orders_what.npy", orders)
+    config = training.Config(name="left", epochs=1, batch=16, warmup_steps=2)
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    text = scoring.score(directory, [path], "validation", rounds=5)
+    assert 0 < left < 80
+    assert f"2 games, {80 - left} steps" in text
+
+
+def test_policies_without_the_repeat_stay_as_they_were(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    model = training.make_model(manifest, training.Config())
+    assert not {"factory_repeat", "factory_replace", "factory_change"} & set(model.shape.to_json())
+    assert not any(name.startswith(("repeat", "replace", "change")) for name in model.state_dict())
+    assert not {"orders_repeat", "orders_replace", "queue_changed"} & set(
+        training.array_names(True, True)
+    )
+
+
+def test_precision_recall_and_f1():
+    wanted = np.array([True, True, True, False, False])
+    given = np.array([True, False, False, True, False])
+    precision, recall, f1 = scoring.precision_recall_f1(wanted, given)
+    assert (precision, recall) == (1 / 2, 1 / 3)
+    assert f1 == pytest.approx(0.4)
+    nothing = np.zeros(5, bool)
+    assert scoring.precision_recall_f1(nothing, nothing) == (0.0, 0.0, 0.0)
+
+
+def look_arrays(looks):
+    """The samples of looks at factories, given as (player, orders, first sample's order)."""
+    rows = [(p, n, n - k) for p, n, start in looks for k in range(start, n)]
+    held = np.array([left for _, _, left in rows])
+    return {
+        "match_id": np.ones(len(rows), np.int64),
+        "player_slot": np.array([p for p, _, _ in rows]),
+        "batch_size": np.array([n for _, n, _ in rows]),
+        "orders_what": np.where(np.arange(samples.SEQUENCE) < held[:, None], 3, -1),
+    }
+
+
+def test_a_look_starts_once_however_many_orders_it_has():
+    long = samples.SEQUENCE + 4
+    arrays = look_arrays([(0, 3, 0), (0, 3, 0), (1, 3, 1), (1, long, 0), (1, 1, 0), (1, 1, 0)])
+    started = np.flatnonzero(scoring.looks_started(arrays))
+    assert started.tolist() == [0, 3, 6, 8, 8 + long, 9 + long]
+
+
+def test_the_repeat_report_counts_looks_and_not_orders():
+    arrays = look_arrays([(0, 3, 0), (0, 1, 0)])
+    label = np.full((4, samples.SEQUENCE), -1)
+    label[[0, 1, 2, 3], [2, 1, 0, 0]] = [1, 1, 1, 0]
+    found = {"orders_repeat": label, "repeat_probability": np.full(label.shape, 0.9)}
+    report = scoring.repeat_report(found, np.zeros(4, bool), scoring.looks_started(arrays))
+    assert "2 looks at a factory: players leave it on repeat after 50.0%" in "\n".join(report)
+
+
+def test_the_check_report_counts_what_each_sample_stands_for():
+    checks = {
+        "queue_changed": np.array([1, 0, -1, 1]),
+        "sample_weight": np.array([0.5, 5.0, 1.0, 1.0]),
+    }
+    text = "\n".join(scoring.check_report(np.array([0.8, 0.2, 0.9, 0.4]), checks))
+    assert "7 checks" in text
+    assert "players change it at 28.6%, the policy at 31.4%" in text
+    assert "Players make 54.5% of the policy's changes too, and it makes 60.0% of theirs" in text
 
 
 def test_training_resumes_from_its_checkpoint(directory, tmp_path):

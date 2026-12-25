@@ -2,8 +2,10 @@ import numpy as np
 import polars as pl
 import pytest
 
-from reason8.bot import events, policy_inputs
-from reason8.context import entities
+from reason8.bot import events, factory_looks, policy_inputs
+from reason8.context import entities, factory_state
+from reason8.policy import export
+from reason8.replays.replay import Replay
 
 LINE = (
     "frame 31: armcom 7 commander: entities at 100 100; units 7:0:0:0:0:0:100:100:15:15 "
@@ -69,8 +71,6 @@ def test_compare_counts_what_differs():
 
 
 def test_compare_v5_scalars_verifies_all_five_with_parity():
-    from reason8.context import factory_state
-
     def frame(name, rows):
         schema = entities.TIMELINES[name]
         return (
@@ -373,3 +373,364 @@ def test_a_missing_input_fails_even_when_a_destroyed_unit_would_explain_the_rest
     live = _logged(**ALLY_AIRCRAFT) | {"enemy_seen_air": None}
     found = _map_differences([(5, "armhawk", 1, 0, 100)], [live])
     assert "enemy_seen_air" in found["first_mismatch"]
+
+
+STRIKE_TYPES = ["armcom", "armthund", "armfig"]
+
+
+def _strike_air_differences(units, live, sight=None, entries=(), written=0):
+    """What the check makes of decisions at frame 101 of a builder at (1000, 1000), against
+    the enemy `units` (id, type, x, z, last frame) with their places `written` then, all in
+    sight unless `sight` is given, and the `entries` (id, frame, x, z) into it."""
+
+    def frame(name, rows):
+        return pl.DataFrame(rows, schema=entities.TIMELINES[name], orient="row")
+
+    rows = [(0, 1, "armcom", 0, 1000, 1000, 0, 0, None, True)]
+    rows += [(0, unit, name, 2, x, z, 0, 0, end, True) for unit, name, x, z, end in units]
+    seen = sight or [(unit, "los", 0) for unit, *_ in units]
+    tables = {
+        "units": frame("units", rows),
+        "sight": frame("sight", [(0, unit, 0, kind, start, None) for unit, kind, start in seen]),
+        "places": frame(
+            "places", [(0, unit, written, x, z, None, None) for unit, _, x, z, _ in units]
+        ),
+        "entries": pl.DataFrame(
+            [(0, unit, 0, True, start, x, z) for unit, start, x, z in entries],
+            schema=entities.ENTRY_SCHEMA,
+            orient="row",
+        ),
+        **{name: frame(name, []) for name in ("features", "reclaim", "work")},
+    }
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    game = entities.GameEntities(tables, {0: 0, 2: 1}, spots, STRIKE_TYPES, [])
+    names = ("distance", "within_2000", "within_4000")
+    records = []
+    for unit, values in enumerate(live):
+        inputs = {
+            f"enemy_strike_air_{name}": value
+            for name, value in zip(names, values, strict=True)
+            if value != 0
+        }
+        records += [
+            events.make("decision", team=0, frame=101, unit=unit, x=1000.0, z=1000.0),
+            events.make("inputs", team=0, frame=101, unit=unit, inputs=inputs),
+        ]
+    return policy_inputs.compare_strike_air_scalars(
+        records, game, 0, np.array([False, True, False])
+    )
+
+
+def test_strike_aircraft_agree_with_the_export_but_for_their_middle():
+    units = [(5, "armthund", 1000, 2500, None), (6, "armfig", 1000, 1100, None)]
+    found = _strike_air_differences(units, [(1508.0, 1, 1), (1520.0, 1, 1), (1500.0, 0, 1)])
+    assert found["decisions"] == found["decisions_with_one_in_sight"] == 3
+    assert found["mismatches"] == 2
+    assert found["first_mismatch"]["replay"] == {5: 1500.0}
+
+
+def test_a_strike_aircraft_on_a_limit_may_be_on_either_side():
+    units = [(5, "armthund", 1000, 3000, None)]
+    found = _strike_air_differences(units, [(1999.6, 1, 1), (2000.4, 0, 1), (2000.4, 0, 0)])
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["unit"] == 2
+
+
+def test_strike_aircraft_on_radar_only_are_not_told():
+    units = [(5, "armthund", 1000, 2500, None)]
+    found = _strike_air_differences(units, [(20000.0, 0, 0), (1500.0, 1, 1)], [(5, "radar", 0)])
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["unit"] == 1
+
+
+def test_a_strike_aircraft_is_where_it_came_into_sight_until_its_next_place():
+    # the export has a place at frame 90, 1500 away, from before the team saw the aircraft
+    units = [(5, "armthund", 1000, 2500, None)]
+    entered = {"sight": [(5, "los", 95)], "entries": [(5, 95, 1000, 2000)]}
+    found = _strike_air_differences(units, [(1000.0, 1, 1), (1500.0, 1, 1)], written=90, **entered)
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["replay"] == {5: 1000.0}
+    # a place written since is one the team saw
+    found = _strike_air_differences(units, [(1000.0, 1, 1), (1500.0, 1, 1)], written=96, **entered)
+    assert found["first_mismatch"]["replay"] == {5: 1500.0}
+
+
+def test_strike_air_left_out_of_the_inputs_is_a_mismatch():
+    """The logger leaves zeros out, so a distance that is not there is a distance of 0."""
+    found = _strike_air_differences([], [(0, 0, 0), (20000.0, 0, 0)])
+    assert found["decisions"] == 2
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["live"]["enemy_strike_air_distance"] == 0
+
+
+@pytest.mark.parametrize(
+    "place", [None, {"x": 1000.0}, {"z": 1000.0}, {"x": [1000.0], "z": 1000.0}, {"x": 1, "z": "?"}]
+)
+@pytest.mark.parametrize("kind", ["decision", "factory_check"])
+def test_strike_air_without_the_place_of_its_builder_is_a_mismatch(kind, place):
+    records = [events.make("inputs", team=0, frame=101, unit=3, inputs={})]
+    if place is not None:
+        records.insert(0, events.make(kind, team=0, frame=101, unit=3, **place))
+    found = policy_inputs.compare_strike_air_scalars(records, None, 0, np.zeros(1, bool))
+    assert "no decision" in found["first_mismatch"]["replay"]
+
+
+def test_the_model_says_whether_strike_air_is_read_not_the_logged_inputs(tmp_path):
+    inputs = events.make("inputs", role="policy", inputs={"metal": 1.0})
+    says = {flag: events.make("model", role="policy", strike_air=flag) for flag in (True, False)}
+    assert policy_inputs.reads_strike_air([says[True], inputs])
+    assert not policy_inputs.reads_strike_air([says[False], inputs])
+    assert not policy_inputs.reads_strike_air([inputs])
+
+    model, definition = export.synthetic_model()
+    definition = {
+        **definition,
+        "numeric": [*definition["numeric"][1:], "enemy_strike_air_distance"],
+    }
+    path = tmp_path / "played.r8onnx"
+    export.write_file(path, model, definition, {"name": "test", "skill_quantiles": {}})
+    # the file counts even when the library did not see the input in it
+    assert policy_inputs.reads_strike_air([says[False], inputs], path)
+    # unless the team played another one
+    other = events.make("model", role="policy", strike_air=False, sha256="0" * 64)
+    assert not policy_inputs.reads_strike_air([other, inputs], path)
+
+
+@pytest.mark.parametrize(("destroyed", "mismatches"), [(99, 0), (100, 0), (98, 1)])
+def test_a_strike_aircraft_shot_down_as_the_team_was_read_may_still_count(destroyed, mismatches):
+    units = [(5, "armthund", 1000, 2500, destroyed), (6, "armthund", 1000, 4500, None)]
+    found = _strike_air_differences(units, [(3500.0, 0, 1), (1500.0, 1, 2)])
+    assert found["mismatches"] == mismatches
+    assert found["just_destroyed_decisions"] == 1 - mismatches
+
+
+def test_a_check_of_a_running_factory_tells_where_it_is():
+    check = events.make("factory_check", team=0, frame=101, unit=7, x=1000.0, z=1000.0)
+    inputs = {"enemy_strike_air_distance": 20000.0}
+    logged = events.make("inputs", team=0, frame=101, unit=7, inputs=inputs)
+    no_units = {
+        name: pl.DataFrame(schema=entities.TIMELINES[name])
+        for name in ("units", "sight", "places", "features", "reclaim", "work")
+    }
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    game = entities.GameEntities(no_units, {0: 0}, spots, STRIKE_TYPES, [])
+    strikes = np.array([False, True, False])
+    found = policy_inputs.compare_strike_air_scalars([check, logged], game, 0, strikes)
+    assert (found["decisions"], found["mismatches"]) == (1, 0)
+
+
+FACTORY = 10
+
+
+def _command(frame, name, *opts, team=0, **fields):
+    return {
+        "type": "cmd",
+        "frame": frame,
+        "team": team,
+        "player": 255,
+        "via": "AICOMMAND",
+        "cmd": name,
+        "units": [FACTORY],
+        "opts": list(opts),
+        **fields,
+    }
+
+
+def _factory_playback(commands, given=()):
+    """The playback of team 0's factory from the `commands` in a replay, finished at frame 5
+    and `given` to other teams, as (frame, team)."""
+    replay = Replay({"format": "test", "events": commands})
+    orders, repeats = policy_inputs._replayed_factory_orders(replay)
+    events_table = pl.DataFrame(
+        [
+            (0, "created", FACTORY, "armlab", 0, None, 0.0, 0.0),
+            (5, "finished", FACTORY, "armlab", 0, None, 0.0, 0.0),
+            *((frame, "given", FACTORY, "armlab", team, None, 0.0, 0.0) for frame, team in given),
+        ],
+        schema=["frame", "kind", "unit_id", "unit_def", "team", "builder", "x", "z"],
+        orient="row",
+    )
+    return factory_state.play_back_factories(
+        events_table, orders, {"armlab"}, {0: 0, 1: 0, 2: 1}, 5000, repeats
+    )
+
+
+def test_a_replays_clicks_fill_and_empty_the_queue():
+    place = [512.0, 0.0, 512.0, 0.0]  # the bot sends one with every click
+    timeline = _factory_playback(
+        [
+            _command(20, "BUILD", "shift", unit="armpw", params=place),
+            _command(30, "BUILD", "right", "shift", "ctrl", unit="armpw", params=place),
+        ]
+    )
+    assert [timeline.counts_at(0, frame) for frame in (10, 20, 30)] == [(0, 1), (1, 0), (0, 1)]
+
+
+@pytest.mark.parametrize(("receiver", "keeps"), [(1, True), (2, False)])
+def test_a_factory_given_to_an_ally_keeps_what_its_owner_before_ordered(receiver, keeps):
+    commands = [_command(20, "REPEAT", params=[1.0]), _command(30, "BUILD", "alt", unit="armpw")]
+    timeline = _factory_playback(commands, given=[(100, receiver)])
+    inputs = {"factory_repeat": 1} if keeps else {}
+    decision = events.make("inputs", team=receiver, frame=601, unit=FACTORY, inputs=inputs)
+    found = policy_inputs.compare_factory_repeat([decision], timeline)
+    assert (found["decisions_on_repeat"], found["mismatches"]) == (int(keeps), 0)
+    assert timeline.counts_at(receiver, 600) == ((1, 0) if keeps else (0, 1))
+
+
+def test_a_persons_clicks_go_to_what_the_person_has_selected():
+    """A factory a person fills and gives to the bot keeps its queue and its repeat. The
+    replay names no units with the person's clicks."""
+    person = {"player": 3, "via": "COMMAND", "units": None}
+
+    def select(player, *units, frame=10):
+        return {"type": "select", "frame": frame, "player": player, "units": list(units)}
+
+    def played(*events_before, given=((100, 1),)):
+        clicks = [
+            _command(20, "REPEAT", params=[1.0], **person),
+            _command(30, "BUILD", unit="armpw", **person),
+        ]
+        timeline = _factory_playback([*events_before, *clicks], given=given)
+        on = policy_inputs.compare_factory_repeat(
+            [events.make("inputs", team=1, frame=601, unit=FACTORY, inputs={"factory_repeat": 1})],
+            timeline,
+        )
+        return timeline.counts_at(1, 600), on["mismatches"]
+
+    filled, empty = ((1, 0), 0), ((0, 1), 1)
+    assert played(select(3, 99, FACTORY)) == filled
+    assert played(select(3, FACTORY), select(4, 99)) == filled  # another player's selection
+    assert played(select(3, FACTORY), select(3)) == empty
+    assert played(select(4, FACTORY)) == empty
+    assert played() == empty
+
+
+def test_clicks_and_switches_of_one_frame_are_played_in_the_order_of_the_stream():
+    switch, click = _command(20, "REPEAT", params=[1.0]), _command(20, "BUILD", "alt", unit="armpw")
+    placed = _command(20, "INSERT", inner={"cmd": "BUILD", "unit": "armpw", "opts": ["alt"]})
+
+    def in_stream(*commands):
+        replay = Replay({"format": "test", "events": list(commands)})
+        orders, switches = policy_inputs._replayed_factory_orders(replay)
+        return orders.select("seq", "alt", "inserted").rows(), switches["seq"].to_list()
+
+    assert in_stream(switch, click) == ([(1, True, False)], [0])
+    assert in_stream(click, switch, placed) == ([(0, True, False), (2, True, True)], [1])
+
+
+def test_the_repeat_the_policy_read_is_that_of_the_replay_before_the_decision():
+    timeline = _factory_playback(
+        [
+            _command(20, "REPEAT", params=[1.0]),
+            _command(50, "REPEAT", params=[0.0]),
+        ]
+    )
+
+    def compared(*decisions):
+        return policy_inputs.compare_factory_repeat(
+            [
+                events.make("inputs", team=0, frame=frame, unit=unit, inputs=inputs)
+                for frame, unit, inputs in decisions
+            ],
+            timeline,
+        )
+
+    on, off = {"factory_repeat": 1}, {}
+    found = compared((20, FACTORY, off), (21, FACTORY, on), (51, FACTORY, off), (30, 99, off))
+    assert found == {
+        "decisions": 4,
+        "decisions_on_repeat": 1,
+        "mismatches": 0,
+        "first_mismatch": None,
+    }
+    wrong = compared((21, FACTORY, off), (51, FACTORY, on), (30, 99, on))
+    assert wrong["mismatches"] == 3
+    assert wrong["first_mismatch"] == {"state_frame": 20, "unit": FACTORY, "live": 0, "replay": 1}
+    missing = compared((21, FACTORY, {"factory_repeat": None}))
+    assert missing["mismatches"] == 1
+
+
+def _look(frame, unit=FACTORY, **fields):
+    return events.make("factory_check", team=0, frame=frame, unit=unit, **fields)
+
+
+def test_every_check_of_a_factory_on_repeat_has_to_be_there():
+    timeline = _factory_playback(
+        [
+            _command(100, "REPEAT", params=[1.0]),
+            _command(100, "BUILD", unit="armpw"),
+            _command(3000, "BUILD", unit="armck"),  # a visit: the next check is 450 frames later
+        ]
+    )
+
+    def compared(*frames, team=0, last_frame=4000):
+        looks = [_look(frame) for frame in frames]
+        return factory_looks.compare_checks(looks, timeline, team, last_frame)
+
+    # due at 550, 1450 and 2350, then at 3450
+    on_time = compared(550, 1450, 2350, 3450)
+    assert on_time == {"due": 4, "missed": 0, "first_missed": None}
+    assert compared(540, 1440, 2340, 3450)["missed"] == 0  # the visit counted a little earlier
+    assert compared(550, 2350, 3450) == {
+        "due": 4,
+        "missed": 1,
+        "first_missed": {"frame": 1450, "unit": FACTORY},
+    }
+    none = compared()
+    assert (none["missed"], none["first_missed"]) == (4, {"frame": 550, "unit": FACTORY})
+    # nor does a check after the visit stand for the one before it
+    late = _factory_playback(
+        [
+            _command(100, "REPEAT", params=[1.0]),
+            _command(100, "BUILD", unit="armpw"),
+            _command(555, "BUILD", unit="armck"),
+        ]
+    )
+
+    def before_the_visit(*frames, last_frame=900):
+        looks = [_look(frame) for frame in frames]
+        return factory_looks.compare_checks(looks, late, 0, last_frame)
+
+    assert before_the_visit(550) == {"due": 1, "missed": 0, "first_missed": None}
+    assert before_the_visit(540)["missed"] == 0
+    for frames in ((), (560,)):
+        assert before_the_visit(*frames)["first_missed"] == {"frame": 550, "unit": FACTORY}
+    # the event file ends before the check had to come
+    assert before_the_visit(last_frame=555)["due"] == 0
+    # what the event file does not reach is not missing, nor is another team's factory
+    assert compared(550, last_frame=1460) == {"due": 1, "missed": 0, "first_missed": None}
+    assert compared(team=1)["due"] == 0
+
+
+def test_the_file_a_team_played_says_what_it_answers_about_queues(tmp_path):
+    everything = {"change", "replace", "repeat"}
+    says_all = events.make("model", role="policy", queue_answers=sorted(everything))
+    says_none = events.make("model", role="policy", queue_answers=[])
+    looks = [_look(31, p=0.5), events.make("factory_queue", frame=31, unit=FACTORY, p_repeat=0.5)]
+    # a library that writes no look does not pass for a policy without the answers
+    assert policy_inputs.queue_answers([says_all]) == everything
+    assert policy_inputs.queue_answers([says_none]) == set()
+    assert policy_inputs.queue_answers(looks) == {"change", "repeat"}  # an older log
+    assert policy_inputs.queue_answers([]) == set()
+
+    file = export.FACTORY_VECTORS.with_name("policy_factory_vectors.r8onnx")
+    assert policy_inputs.queue_answers([says_none], file) == everything
+    other = events.make("model", role="policy", queue_answers=[], sha256="0" * 64)
+    assert policy_inputs.queue_answers([other], file) == set()
+    assert policy_inputs.plays_another_policy([other], file)
+    assert not policy_inputs.plays_another_policy([says_none], file)
+
+
+def test_a_policy_that_reads_repeat_is_known_without_the_input_in_the_log():
+    says = {
+        reads: events.make("model", role="policy", factory_repeat=reads) for reads in (True, False)
+    }
+    inputs = events.make("inputs", frame=31, unit=FACTORY, inputs={"factory_repeat": 1})
+    assert policy_inputs.reads_factory_repeat([says[True]])
+    assert not policy_inputs.reads_factory_repeat([says[False], inputs])
+    assert policy_inputs.reads_factory_repeat([inputs])
+    assert not policy_inputs.reads_factory_repeat([])

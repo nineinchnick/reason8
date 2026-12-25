@@ -55,6 +55,22 @@ GLOBAL_AWARENESS_NUMERIC = (
     "ally_combat_metal",
 )
 
+#: Enemy bombers and gunships in sight anywhere on the map, as seen from the deciding
+#: builder: how far the nearest is, and how many are near. Players answer the aircraft
+#: that are near them now, and most of those are not among the units a sample lists.
+STRIKE_AIR_NUMERIC = (
+    "enemy_strike_air_distance",
+    "enemy_strike_air_within_2000",
+    "enemy_strike_air_within_4000",
+)
+STRIKE_AIR_NEAR = 2000.0
+STRIKE_AIR_FAR = 4000.0
+#: The distance when none is in sight, beyond the diagonal of the maps played.
+NO_STRIKE_AIR_DISTANCE = 20000.0
+#: BAR's unit groups of the aircraft that attack ground units and structures. Fighters
+#: are in ``aa``, scouts and transports in others; a carrier's drones are left out.
+STRIKE_AIR_GROUPS = frozenset({"weapon", "emp", "sub"})
+
 MOBILE_HEAVY_METAL_COST = 500.0
 MOBILE_T3_METAL_COST = 3000.0
 
@@ -162,6 +178,46 @@ def global_awareness_scalars(
     )
 
 
+def strike_air_scalars(
+    units: Mapping[str, np.ndarray],
+    builder: tuple[float, float],
+    type_strike_air: np.ndarray,
+    enemy_types_by_id: np.ndarray | None = None,
+) -> tuple[float, float, float]:
+    """The `STRIKE_AIR_NUMERIC` scalars of a builder at `builder` from its team's full
+    view."""
+    striking = strike_air_units(units, type_strike_air, enemy_types_by_id)
+    distance = np.hypot(
+        units["x"][striking].astype(np.float64) - builder[0],
+        units["z"][striking].astype(np.float64) - builder[1],
+    )
+    return (
+        float(distance.min(initial=NO_STRIKE_AIR_DISTANCE)),
+        float(np.sum(distance < STRIKE_AIR_NEAR)),
+        float(np.sum(distance < STRIKE_AIR_FAR)),
+    )
+
+
+def strike_air_units(
+    units: Mapping[str, np.ndarray],
+    type_strike_air: np.ndarray,
+    enemy_types_by_id: np.ndarray | None = None,
+) -> np.ndarray:
+    """Which of a team's `units` are enemy bombers or gunships in its sight."""
+    types = units["type"]
+    seen = (units["side"] == ENEMY) & units["in_sight"].astype(bool, copy=False)
+    seen &= (types >= 0) & (types < type_strike_air.size)
+    apparent = types[seen] if enemy_types_by_id is None else enemy_types_by_id[types[seen]]
+    seen[seen] = type_strike_air[apparent]
+    return seen
+
+
+def strike_air_types(content_dir: Path, game_version: str, unit_types: Sequence[str]) -> np.ndarray:
+    """Which of `unit_types` are bombers or gunships (`STRIKE_AIR_GROUPS`)."""
+    strike_air = _cached_strike_air(str(content_dir), game_version)
+    return np.array([name in strike_air for name in unit_types], dtype=bool)
+
+
 def unit_awareness_traits(
     content_dir: Path, game_version: str, unit_types: Sequence[str]
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -210,3 +266,13 @@ def _cached_awareness_traits(
             disguises[name] = disguise
             disguises[current] = current_unit_name(disguise)
     return can_fly, armed, disguises
+
+
+@lru_cache(maxsize=256)
+def _cached_strike_air(content_dir: str, game_version: str) -> frozenset[str]:
+    found: set[str] = set()
+    for name, unit in game_unit_defs(Path(content_dir), game_version).items():
+        group = (unit.fields.get("customparams") or {}).get("unitgroup")
+        if unit.fields.get("canfly") and group in STRIKE_AIR_GROUPS and "drone" not in name:
+            found |= {name, current_unit_name(name)}
+    return frozenset(found)

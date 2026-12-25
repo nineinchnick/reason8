@@ -1,5 +1,5 @@
 /* Reason8 neural policy: the network of ADR 0006, read from its ONNX Runtime
- * bundle (format reason8.neural-policy-onnx/1, docs/reference/policy-file.md)
+ * bundle (format reason8.neural-policy-onnx/1 or /2, docs/reference/policy-file.md)
  * and evaluated via ONNX Runtime's C API (OnnxPolicy.h). GPL-2.0-or-later.
  *
  * A decision has two parts:
@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -184,6 +185,9 @@ public:
 		std::array<std::uint8_t, policy::MAX_SPOTS> spotPresentBytes{};
 		std::array<std::uint8_t, policy::ANCHORS> anchorStaticValid{};
 		std::array<float, policy::TARGETS * 2> targetOffsets{};
+		// logit: the player changes the queue of this factory on repeat; none
+		// from a policy without the answer
+		std::optional<float> change;
 	};
 
 	/* Combined output of Order + What for one order of a batch. */
@@ -200,6 +204,10 @@ public:
 		std::vector<float> targets;
 		std::vector<float> spots;
 		std::vector<float> anchors;
+		// logits, if this is the last order of a look at a factory: the look leaves
+		// it on repeat, and it replaces the queue; none from a policy without them
+		std::optional<float> repeat;
+		std::optional<float> replace;
 	};
 
 	/* The policy of the file at `path`; null with `error` set when it is not one. */
@@ -275,6 +283,25 @@ public:
 		return found == codes.end() ? static_cast<int>(categorical[column].second.size()) : found->second;
 	}
 
+	/* Whether the policy decides when to change the queue of a factory on repeat,
+	 * whether to replace that queue, and whether to leave a factory on repeat. */
+	bool AnswersChange() const { return answersChange; }
+	bool AnswersReplace() const { return answersReplace; }
+	bool AnswersRepeat() const { return answersRepeat; }
+
+	/* Those of the three it answers, as the event file and the file's outputs name them. */
+	std::vector<std::string> QueueAnswers() const
+	{
+		std::vector<std::string> given;
+		for (const auto& [name, answers] : {std::pair("change", answersChange), std::pair("replace", answersReplace),
+				 std::pair("repeat", answersRepeat)}) {
+			if (answers) {
+				given.emplace_back(name);
+			}
+		}
+		return given;
+	}
+
 	/* The torso, and every entity's encoding and keys. */
 	Encoded Encode(const PolicyInputs& inputs) const
 	{
@@ -324,10 +351,11 @@ public:
 			"features_energy", "features_wreck", "features_present", "spots_dx", "spots_dz", "spots_metal",
 			"spots_state",
 		};
-		static const char* const outputNames[9] = {
+		static const char* const outputNames[10] = {
 			"torso", "anchor_entities", "target_keys", "spot_keys", "anchor_keys", "target_present", "spot_present",
-			"anchor_static_valid", "target_offsets",
+			"anchor_static_valid", "target_offsets", "change",
 		};
+		const std::size_t outputs = answersChange ? 10 : 9;
 		std::array<const OrtValue*, 21> rawInputs{};
 		for (std::size_t index = 0; index < inputValues.size(); ++index) {
 			if (!inputValues[index]) {
@@ -335,10 +363,10 @@ public:
 			}
 			rawInputs[index] = inputValues[index].get();
 		}
-		std::array<OrtValue*, 9> rawOutputs{};
+		std::array<OrtValue*, 10> rawOutputs{};
 		OrtStatus* status = api->Run(onnx->encodeSession.get(), nullptr, inputNames, rawInputs.data(),
-			rawInputs.size(), outputNames, rawOutputs.size(), rawOutputs.data());
-		std::array<onnx_runtime::UniqueValue, 9> outputValues;
+			rawInputs.size(), outputNames, outputs, rawOutputs.data());
+		std::array<onnx_runtime::UniqueValue, 10> outputValues;
 		for (std::size_t index = 0; index < rawOutputs.size(); ++index) {
 			outputValues[index] = onnx_runtime::UniqueValue(rawOutputs[index], onnx_runtime::ValueDeleter{api});
 		}
@@ -360,6 +388,9 @@ public:
 		onnx_runtime::CopyBools(api, outputValues[7].get(), encoded.anchorStaticValid.data(), policy::ANCHORS);
 		onnx_runtime::CopyFloatsTo(
 			api, outputValues[8].get(), encoded.targetOffsets.data(), encoded.targetOffsets.size());
+		if (answersChange) {
+			encoded.change = onnx_runtime::ReadLogit(api, outputValues[9].get());
+		}
 		return encoded;
 	}
 
@@ -460,7 +491,16 @@ public:
 			"state", "answer", "target_keys", "target_present", "target_offsets", "spot_keys", "spot_present",
 			"anchor_keys", "anchor_static_valid", "previous_dx", "previous_dz", "previous_has_place",
 		};
-		static const char* const outputNames[6] = {"given", "stop", "facing", "target", "spot", "anchor"};
+		std::array<const char*, 8> outputNames = {"given", "stop", "facing", "target", "spot", "anchor"};
+		std::size_t outputs = 6;
+		const std::size_t repeatAt = outputs;
+		if (answersRepeat) {
+			outputNames[outputs++] = "repeat";
+		}
+		const std::size_t replaceAt = outputs;
+		if (answersReplace) {
+			outputNames[outputs++] = "replace";
+		}
 		std::array<const OrtValue*, 12> rawInputs{};
 		for (std::size_t index = 0; index < inputValues.size(); ++index) {
 			if (!inputValues[index]) {
@@ -468,10 +508,10 @@ public:
 			}
 			rawInputs[index] = inputValues[index].get();
 		}
-		std::array<OrtValue*, 6> rawOutputs{};
+		std::array<OrtValue*, 8> rawOutputs{};
 		OrtStatus* status = api->Run(onnx->headsSession.get(), nullptr, inputNames, rawInputs.data(),
-			rawInputs.size(), outputNames, rawOutputs.size(), rawOutputs.data());
-		std::array<onnx_runtime::UniqueValue, 6> outputValues;
+			rawInputs.size(), outputNames.data(), outputs, rawOutputs.data());
+		std::array<onnx_runtime::UniqueValue, 8> outputValues;
 		for (std::size_t index = 0; index < rawOutputs.size(); ++index) {
 			outputValues[index] = onnx_runtime::UniqueValue(rawOutputs[index], onnx_runtime::ValueDeleter{api});
 		}
@@ -487,6 +527,12 @@ public:
 		onnx_runtime::CopyFloats(api, outputValues[3].get(), result.targets, policy::TARGETS);
 		onnx_runtime::CopyFloats(api, outputValues[4].get(), result.spots, policy::MAX_SPOTS);
 		onnx_runtime::CopyFloats(api, outputValues[5].get(), result.anchors, policy::ANCHORS);
+		if (answersRepeat) {
+			result.repeat = onnx_runtime::ReadLogit(api, outputValues[repeatAt].get());
+		}
+		if (answersReplace) {
+			result.replace = onnx_runtime::ReadLogit(api, outputValues[replaceAt].get());
+		}
 		return result;
 	}
 
@@ -567,6 +613,14 @@ private:
 				error = "the policy file lets every entity attend: the library evaluates attention only between the "
 					"entities nearest to the builder (attention_nearest below "
 					+ std::to_string(policy::ENTITIES) + ")";
+				return false;
+			}
+			answersChange = shape.get("factory_change", false).asBool();
+			answersReplace = shape.get("factory_replace", false).asBool();
+			answersRepeat = shape.get("factory_repeat", false).asBool();
+			if (answersRepeat && !answersChange) {
+				error = "the policy leaves factories on repeat but does not say when to change their queue "
+					"(factory_repeat without factory_change)";
 				return false;
 			}
 			const Json::Value& settings = header["settings"];
@@ -659,8 +713,10 @@ private:
 		std::array<SubgraphSlice, 4> slices{};
 		const char* const subgraphNames[4] = {"encode", "order", "heads", "cell"};
 		try {
-			if (header["format"].asString() != POLICY_ONNX_FORMAT) {
-				error = "an ONNX policy file of format " + header["format"].asString() + ", not " + POLICY_ONNX_FORMAT;
+			const std::string format = header["format"].asString();
+			if (format != POLICY_ONNX_FORMAT && format != POLICY_FACTORY_ONNX_FORMAT) {
+				error = "an ONNX policy file of format " + format + ", not " + POLICY_ONNX_FORMAT + " or "
+					+ POLICY_FACTORY_ONNX_FORMAT;
 				return false;
 			}
 			parsedStateFormat = header["settings"].get("state_format", network::SNAPSHOT_STATE_FORMAT).asInt();
@@ -671,6 +727,12 @@ private:
 				return false;
 			}
 			if (!ReadHeader(header, error)) {
+				return false;
+			}
+			const bool answersQueues = answersChange || answersReplace || answersRepeat;
+			if (answersQueues != (format == POLICY_FACTORY_ONNX_FORMAT)) {
+				error = "an ONNX policy file of format " + format + " whose shape has "
+					+ (answersQueues ? "answers" : "no answer") + " about a factory's queue";
 				return false;
 			}
 			const Json::Value& shape = header["shape"];
@@ -749,8 +811,41 @@ private:
 			}
 			*targets[index] = onnx_runtime::UniqueSession(rawSession, onnx_runtime::SessionDeleter{api});
 		}
+		if (!CheckFactoryAnswers(*backend, error)) {
+			return false;
+		}
 		onnx = std::move(backend);
 		SetFileMetadata(data.size(), parsedWeights, parsedStateFormat);
+		return true;
+	}
+
+	/* Whether the graphs give the answers about a factory's queue that the shape names, and
+	 * no others: an answer the library does not ask for would be lost without a word. */
+	bool CheckFactoryAnswers(const OnnxBackend& backend, std::string& error) const
+	{
+		const OrtApi* api = backend.runtime->Api();
+		const std::vector<std::string> encoded
+			= onnx_runtime::SessionNames(api, backend.encodeSession.get(), onnx_runtime::Side::Outputs);
+		const std::vector<std::string> heads
+			= onnx_runtime::SessionNames(api, backend.headsSession.get(), onnx_runtime::Side::Outputs);
+		struct Answer {
+			const char* output;
+			bool named;
+			const std::vector<std::string>& outputs;
+		};
+		const Answer factoryAnswers[] = {
+			{"change", answersChange, encoded},
+			{"replace", answersReplace, heads},
+			{"repeat", answersRepeat, heads},
+		};
+		for (const auto& [output, named, outputs] : factoryAnswers) {
+			const bool given = std::ranges::find(outputs, output) != outputs.end();
+			if (given != named) {
+				error = std::string("the policy file's shape ") + (named ? "has" : "lacks") + " the answer factory_"
+					+ output + ", which its graphs " + (given ? "give" : "do not give");
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -770,6 +865,9 @@ private:
 	int attentionHeads = 1;
 	int attentionNearest = 0;  // how many entities, the nearest, attend; 0 for all
 	int attentionSpots = 0;    // of those, the nearest metal spots first
+	bool answersChange = false;
+	bool answersReplace = false;
+	bool answersRepeat = false;
 	std::unique_ptr<OnnxBackend> onnx;
 };
 

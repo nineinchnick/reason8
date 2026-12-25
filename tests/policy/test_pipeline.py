@@ -55,12 +55,15 @@ def write_json(path, document):
 
 def write_samples(directory, **manifest):
     for split in ("train", "validation"):
-        touch(directory / split / f"part-{split}-000000" / "strategy_known.npy")
+        chunk = directory / split / f"part-{split}-000000"
+        for name in (f"{samples.LAST_ARRAY}.npy", *samples.CORRECTIONS):
+            touch(chunk / name)
     described = {
         "format": samples.FORMAT,
         "built_at": BUILT_AT,
         "decision_table": decision_table.dataset_dir().name,
         "policy_table": policy_table.dataset_dir().name,
+        "settings": dict.fromkeys(samples.CORRECTIONS, True),
     }
     write_json(directory / "manifest.json", described | manifest)
 
@@ -360,6 +363,10 @@ def test_a_run_stopped_while_it_replaced_the_samples_does_not_build_them_again(
     [
         ({"format": "reason8.policy-samples/1"}, "format reason8.policy-samples/1"),
         ({"built_at": "2026-11-01T00:00:00+00:00"}, "was built again since"),
+        (
+            {"settings": {"enemy_disguises": True}},
+            "built before rare units counted as other units",
+        ),
     ],
 )
 def test_outdated_samples_are_used_only_when_asked(data, change, reason):
@@ -368,6 +375,46 @@ def test_outdated_samples_are_used_only_when_asked(data, change, reason):
     assert (code, names) == (2, [])
     assert reason in said
     assert retrain(data, "--keep-samples")[0] == 0
+
+
+def test_a_current_manifest_does_not_hide_a_chunk_with_older_values(data):
+    (samples.cache_dir() / "validation" / "part-validation-000000" / "rare_units").unlink()
+    (failed,) = refused(data)
+    assert "part-validation-000000 predates rare units counted as other units" in failed
+    assert "--rebuild-samples or --keep-samples" in failed
+    code, names, said = retrain(data, "--keep-samples")
+    assert (code, names) == (0, STEPS[1:])
+    assert "part-validation-000000 predates rare units" in said
+
+
+@pytest.mark.parametrize("rebuild_samples", [False, True])
+def test_unfinished_samples_with_older_values_are_not_continued(data, rebuild_samples):
+    """In place when no samples are finished, else beside the finished ones."""
+    cache = samples.cache_dir()
+    if rebuild_samples:
+        cache = staged(cache)
+        write_samples(cache)
+    (cache / "manifest.json").unlink()
+    (cache / "train" / "part-train-000000" / "rare_units").unlink()
+    options = ["--rebuild-samples"] if rebuild_samples else []
+    (failed,) = refused(data, *options)
+    assert "part-train-000000 predates rare units counted as other units" in failed
+    assert not (data / "run").exists()
+
+
+def test_finished_samples_of_a_stopped_run_with_older_values_do_not_replace_the_old(
+    data, monkeypatch
+):
+    def stopped(path, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline, "_publish", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            retrain(data, "--rebuild-samples")
+    (staged(samples.cache_dir()) / "train" / "part-train-000000" / "rare_units").unlink()
+    (failed,) = refused(data, "--rebuild-samples", resume=True)
+    assert "predates rare units counted as other units" in failed
 
 
 def test_samples_of_another_table_are_refused(data):

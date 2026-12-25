@@ -25,15 +25,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace reason8 {
 
 inline const char* const POLICY_ONNX_FORMAT = "reason8.neural-policy-onnx/1";
+/* The format of a policy that also answers about a factory's queue: a library
+ * that cannot carry those answers out refuses it. */
+inline const char* const POLICY_FACTORY_ONNX_FORMAT = "reason8.neural-policy-onnx/2";
 inline const char* const POLICY_ONNX_MAGIC = "R8ONNX01";
 
 namespace onnx_runtime {
@@ -93,6 +98,36 @@ struct SessionDeleter {
 	}
 };
 using UniqueSession = std::unique_ptr<OrtSession, SessionDeleter>;
+
+enum class Side { Inputs, Outputs };
+
+/* The names of a graph's inputs or outputs, in its order; empty when they cannot be read. */
+inline std::vector<std::string> SessionNames(const OrtApi* api, const OrtSession* session, Side side)
+{
+	OrtAllocator* allocator = nullptr;
+	std::size_t count = 0;
+	std::string ignored;
+	if (!CheckStatus(api, api->GetAllocatorWithDefaultOptions(&allocator), "GetAllocator", ignored)) {
+		return {};
+	}
+	const bool inputs = side == Side::Inputs;
+	OrtStatus* counted = inputs ? api->SessionGetInputCount(session, &count) : api->SessionGetOutputCount(session, &count);
+	if (!CheckStatus(api, counted, "SessionGetCount", ignored)) {
+		return {};
+	}
+	std::vector<std::string> names;
+	for (std::size_t index = 0; index < count; ++index) {
+		char* name = nullptr;
+		OrtStatus* named = inputs ? api->SessionGetInputName(session, index, allocator, &name)
+								  : api->SessionGetOutputName(session, index, allocator, &name);
+		if (!CheckStatus(api, named, "SessionGetName", ignored)) {
+			return {};
+		}
+		names.emplace_back(name);
+		CheckStatus(api, api->AllocatorFree(allocator, name), "AllocatorFree", ignored);
+	}
+	return names;
+}
 
 struct SessionOptionsDeleter {
 	const OrtApi* api = nullptr;
@@ -236,6 +271,17 @@ inline bool CopyFloatsTo(const OrtApi* api, OrtValue* value, float* destination,
 	}
 	std::memcpy(destination, data, count * sizeof(float));
 	return true;
+}
+
+/* One finite logit; none when the output is not there, so that a failed
+ * evaluation is not taken for an answer. */
+inline std::optional<float> ReadLogit(const OrtApi* api, OrtValue* value)
+{
+	float logit = 0.f;
+	if (!CopyFloatsTo(api, value, &logit, 1) || !std::isfinite(logit)) {
+		return std::nullopt;
+	}
+	return logit;
 }
 
 inline bool CopyBools(const OrtApi* api, OrtValue* value, std::uint8_t* destination, std::size_t count)

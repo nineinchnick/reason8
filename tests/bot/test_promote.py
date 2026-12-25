@@ -284,6 +284,19 @@ def test_promote_policy_valid_installs_and_ships_with_diff(tmp_path, monkeypatch
     assert shipped_models.load_shipped_models(manifest).policy == "neural_policy_v5"
 
 
+def test_promote_accepts_a_policy_that_answers_about_queues(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    candidate = _make_policy_file(
+        tmp_path / "queues.r8onnx", format_name=promote.POLICY_FACTORY_FORMAT
+    )
+    assert cli.main(["bot", "promote", "--policy", str(candidate), "--name", "policy_v6"]) == 0
+    unknown = _make_policy_file(
+        tmp_path / "unknown.r8onnx", format_name="reason8.neural-policy-onnx/99"
+    )
+    with pytest.raises(SystemExit, match="onnx/99"):
+        cli.main(["bot", "promote", "--policy", str(unknown), "--name", "policy_v7"])
+
+
 def test_promote_policy_installs_the_checkpoint_next_to_it(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     candidate = _make_policy_file(tmp_path / "run" / "model.r8onnx")

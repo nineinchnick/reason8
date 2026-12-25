@@ -8,6 +8,7 @@
 #include "FactoryCounts.h"
 #include "FactoryExit.h"
 #include "FactoryHelp.h"
+#include "FactoryLooks.h"
 #include "FriendlyFrames.h"
 #include "Governor.h"
 #include "LiveEntities.h"
@@ -21,6 +22,7 @@
 #include "SharingLive.h"
 #include "SiteSearch.h"
 #include "Timing.h"
+#include "UnitClasses.h"
 
 #include "CircuitAI.h"
 #include "map/InfluenceMap.h"
@@ -191,6 +193,8 @@ constexpr int CMD_RECLAIM_ID = 90;
 constexpr int CMD_RESTORE_ID = 110;
 constexpr int CMD_RESURRECT_ID = 125;
 constexpr int CMD_CAPTURE_ID = 130;
+/* The state of a factory's repeat switch. */
+constexpr int CMD_REPEAT_ID = 115;
 /* The time decisions take is logged every this many decisions of a team:
  * the whole decision, from the idle builder to the orders given, batch and
  * places included, and the time all decisions of one frame take. */
@@ -218,6 +222,13 @@ std::string Number(double value)
 	return text;
 }
 
+float Probability(float logit) { return 1.f / (1.f + std::exp(-logit)); }
+
+std::optional<float> Probability(const std::optional<float>& logit)
+{
+	return logit ? std::optional(Probability(*logit)) : std::nullopt;
+}
+
 /* The neural policy behind the model interface (ADR 0006): the answers of
  * the first order of a batch, and those of each later one, from the inputs
  * the library gathers from the game (NextOrders::GatherPolicy); then, once an
@@ -233,6 +244,10 @@ public:
 		std::vector<float> given;
 		float stop = 0.f;  // the probability that this is the last order of the batch
 		std::vector<float> facing, targets, spots, anchors;
+		// when this is the last order of a look at a factory, the probabilities that the
+		// look takes the place of its queue and that it leaves the factory on repeat;
+		// nothing for a policy without these answers
+		std::optional<float> replace, repeat;
 	};
 
 	/* One decision: its inputs, and the order of the batch it is at. */
@@ -257,17 +272,35 @@ public:
 
 	Answers Predict(const IdleBuilder& builder) override
 	{
+		Encode(builder);
+		return First();
+	}
+
+	/* Reads the situation of the builder: what every answer of the decision
+	 * is worked out from. */
+	void Encode(const IdleBuilder& builder)
+	{
 		const auto start = std::chrono::steady_clock::now();
 		decision = Decision();
 		decision.builder = builder;
 		gather(builder, decision.vector, decision.inputs, decision.slots);
 		const auto gathered = std::chrono::steady_clock::now();
 		decision.encoded = network->Encode(decision.inputs);
-		Answers answers = Next(0, PreviousOrder(), builder.x, builder.z);
-		const auto end = std::chrono::steady_clock::now();
 		gatherSeconds += std::chrono::duration<double>(gathered - start).count();
-		networkSeconds += std::chrono::duration<double>(end - gathered).count();
+		networkSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - gathered).count();
 		++decisions;
+	}
+
+	/* The probability that the player changes the queue of the running factory
+	 * read last; nothing for a policy without this answer. */
+	std::optional<float> Change() const { return Probability(decision.encoded.change); }
+
+	/* The answers of the first order for the builder read last. */
+	Answers First()
+	{
+		const auto start = std::chrono::steady_clock::now();
+		Answers answers = Next(0, PreviousOrder(), decision.builder.x, decision.builder.z);
+		networkSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		return answers;
 	}
 
@@ -321,7 +354,9 @@ public:
 		Heads heads;
 		heads.answer = index;
 		heads.given = std::move(evaluated.given);
-		heads.stop = 1.f / (1.f + std::exp(-evaluated.stop));
+		heads.stop = Probability(evaluated.stop);
+		heads.replace = Probability(evaluated.replace);
+		heads.repeat = Probability(evaluated.repeat);
 		heads.facing = std::move(evaluated.facing);
 		heads.targets = std::move(evaluated.targets);
 		heads.spots = std::move(evaluated.spots);
@@ -359,6 +394,7 @@ struct UnitFacts {
 	bool moves = false;
 	bool canFly = false;
 	bool isArmed = false;
+	bool isStrikeAir = false;  // a bomber or gunship (IsStrikeAir)
 	float buildPower = 0.f;
 	float metalCost = 0.f;
 	int policyType = -1;      // its index among the policy's unit types
@@ -377,6 +413,12 @@ struct FeatureFacts {
 
 /* A place for a structure and its facing; the place is invalid when there is none. */
 using Site = FacedSite<springai::AIFloat3>;
+
+/* What a look at a factory does with its queue besides its orders. */
+struct QueueChange {
+	bool replaces = false;       // its units are taken out before the new ones go in
+	std::optional<bool> repeat;  // the repeat it leaves, nothing for a policy that does not say
+};
 
 class NextOrders final : public ArmyWorld {
 public:
@@ -555,6 +597,19 @@ public:
 		if (!on || unit == nullptr || !model) {  // `on` only once the policy is read
 			return "";
 		}
+		const IdleBuilder builder = BuilderOf(unit);
+		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
+			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
+		}
+
+		last = {builder, model->Predict(builder)};
+		const std::string chosen = Choose(unit->GetCircuitDef(), "");
+		LogDecision(builder);
+		return chosen;
+	}
+
+	IdleBuilder BuilderOf(CCircuitUnit* unit) const
+	{
 		CCircuitDef* def = unit->GetCircuitDef();
 		IdleBuilder builder;
 		builder.skirmishAIId = Id();
@@ -567,13 +622,12 @@ public:
 		const springai::AIFloat3& position = unit->GetPos(builder.frame);
 		builder.x = position.x;
 		builder.z = position.z;
+		return builder;
+	}
 
-		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
-			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
-		}
-
-		last = {builder, model->Predict(builder)};
-		const std::string chosen = Choose(def, "");
+	/* What the policy read for a decision, of every few decisions. */
+	void LogDecision(const IdleBuilder& builder)
+	{
 		if (logInputs && policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
 		}
@@ -588,7 +642,6 @@ public:
 				.Int("decisions", policyModel->Decisions());
 		}
 		++decisions;
-		return chosen;
 	}
 
 	/* How many units count towards the reaction delay (reaction.as): only
@@ -719,20 +772,28 @@ public:
 		if (!on || unit == nullptr) {
 			return nullptr;
 		}
+		IUnitTask* task = nullptr;
+		TimeDecision(unit, [&] { task = DecideAndGive(unit); });
+		return task;
+	}
+
+	/* Runs one decision for `unit` and keeps the time it took. */
+	template <typename Decision>
+	void TimeDecision(CCircuitUnit* unit, Decision decide)
+	{
 		const auto start = std::chrono::steady_clock::now();
 		phases = Phases();
 		phases.start = start;
 		phases.searchMilliseconds = searchMilliseconds;
 		phases.searchPlaces = siteSearches.Charged();
 		phases.writeMilliseconds = events::WriteMilliseconds();
-		IUnitTask* task = DecideAndGive(unit);
+		decide();
 		const double milliseconds
 			= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		Timed(milliseconds);
 		if (milliseconds >= SLOW_DECISION_MS) {
 			SlowDecision(unit, milliseconds);
 		}
-		return task;
 	}
 
 	/* Where the time of one decision went, by its steps, for a slow one. */
@@ -811,7 +872,103 @@ public:
 			return Give(unit, wait);
 		}
 		phases.ended = Since(phases);
-		std::string answer = Decide(unit);
+		std::optional<OwnOrder> order = FirstThatCanBeGiven(unit, Decide(unit));
+		if (!order) {
+			if (lastOutcome == Outcome::NO_ANSWERS) {
+				return nullptr;
+			}
+			OwnOrder wait = NewOrder(unit, "");
+			wait.command = Command::WAIT;
+			// a search the budget refused: the site may be searched for next frame
+			int frames = decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES;
+			if (!decisionSearchRefused && IsRezbot(unit->GetCircuitDef())) {
+				RezbotWait& waiting = rezbotWaits[unit->GetId()];
+				frames = RezbotWaitFrames(++waiting.times);
+				waiting.inReach = TargetsInReach(unit);
+				waiting.checked = circuit->GetLastFrame();
+			}
+			wait.untilFrame = wait.givenFrame + frames;
+			order = wait;
+		} else {
+			rezbotWaits.erase(unit->GetId());  // given work
+		}
+		std::vector<OwnOrder> batch;
+		if (policyModel != nullptr && order->command != Command::WAIT) {
+			batch = Batch(unit, *order);
+		}
+		phases.batched = Since(phases);
+		batchTaken = BatchTaken();
+		return Give(unit, *order, batch, DrawQueueChange(unit, *order, batch));
+	}
+
+	/* Looks at the running factories that are due. One that builds its queue over
+	 * and over has no idle event to decide at, so the player comes back to it as
+	 * players do. */
+	void LookAtFactories(int frame)
+	{
+		if (!on || !looksAtFactories) {
+			return;
+		}
+		factoryLooks.Follow(frame, [this](int factoryId) { return GovernorHolds(Id(), factoryId); });
+		for (int factoryId : factoryLooks.Due(frame)) {
+			CCircuitUnit* unit = circuit->GetTeamUnit(factoryId);
+			const auto found = orders.find(factoryId);
+			if (unit == nullptr || found == orders.end() || unit->GetTask() != found->second.task
+				|| !IsOnRepeat(factoryId) || QueuedUnits(factoryId).empty()) {
+				factoryLooks.Forget(factoryId);  // looked at again once it has new orders
+				continue;
+			}
+			TimeDecision(unit, [&] { LookAtFactory(unit); });
+		}
+	}
+
+	/* One look at a running factory: the player leaves it alone, or gives it
+	 * orders that go behind its queue or take the queue's place. */
+	void LookAtFactory(CCircuitUnit* unit)
+	{
+		const IdleBuilder builder = BuilderOf(unit);
+		siteSearches.NewDecision(builder.frame);
+		decisionSearchRefused = false;
+		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
+			CarriedOut(*previous, builder.frame);
+		}
+		policyModel->Encode(builder);
+		const std::optional<float> change = policyModel->Change();
+		const bool changes = change && Drawn(*change);
+		Unit(Event(events::Kind::factory_check, builder.frame), builder)
+			.Num("x", builder.x)
+			.Num("z", builder.z)
+			.Num("p", change.value_or(0.f))
+			.Bool("changes", changes);
+		LogDecision(builder);
+		phases.decided = phases.prepared = phases.fellBack = phases.batched = Since(phases);
+		if (!changes) {
+			return;
+		}
+		// whether to change the queue is decided: staying idle is no answer any more
+		isLookingAtRunning = true;
+		last = {builder, policyModel->First()};
+		const std::optional<OwnOrder> order = FirstThatCanBeGiven(unit, Choose(unit->GetCircuitDef(), ""));
+		const std::vector<OwnOrder> batch = order ? Batch(unit, *order) : std::vector<OwnOrder>();
+		isLookingAtRunning = false;
+		if (!order) {
+			return;  // it can make nothing the policy wants: its queue stays
+		}
+		phases.batched = Since(phases);
+		batchTaken = BatchTaken();
+		Given& given = orders.at(builder.unitId);
+		OrderEnded(given.order, End::LOOKED_AGAIN);
+		given = {.order = *order, .task = given.task, .batch = batch,
+			.queueChange = DrawQueueChange(unit, *order, batch)};
+		Record(*order, batch);
+		SendOrders(unit, given);
+	}
+
+	/* The order of `answer`, the decision's choice, or else of another of its
+	 * answers: drawn again while an order cannot be given, and at last the most
+	 * likely ones in turn (FallBack). None when nothing can be given. */
+	std::optional<OwnOrder> FirstThatCanBeGiven(CCircuitUnit* unit, std::string answer)
+	{
 		phases.decided = Since(phases);
 		phases.answer = answer;
 		std::optional<OwnOrder> order;
@@ -839,32 +996,7 @@ public:
 			order = FallBack(unit);
 		}
 		phases.fellBack = phases.batched = Since(phases);
-		if (!order) {
-			if (lastOutcome == Outcome::NO_ANSWERS) {
-				return nullptr;
-			}
-			OwnOrder wait = NewOrder(unit, "");
-			wait.command = Command::WAIT;
-			// a search the budget refused: the site may be searched for next frame
-			int frames = decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES;
-			if (!decisionSearchRefused && IsRezbot(unit->GetCircuitDef())) {
-				RezbotWait& waiting = rezbotWaits[unit->GetId()];
-				frames = RezbotWaitFrames(++waiting.times);
-				waiting.inReach = TargetsInReach(unit);
-				waiting.checked = circuit->GetLastFrame();
-			}
-			wait.untilFrame = wait.givenFrame + frames;
-			order = wait;
-		} else {
-			rezbotWaits.erase(unit->GetId());  // given work
-		}
-		std::vector<OwnOrder> batch;
-		if (policyModel != nullptr && order->command != Command::WAIT) {
-			batch = Batch(unit, *order);
-		}
-		phases.batched = Since(phases);
-		batchTaken = BatchTaken();
-		return Give(unit, *order, batch);
+		return order;
 	}
 
 	/* The targets of every job a rezbot can do that are in its reach now, as
@@ -1019,6 +1151,7 @@ public:
 		std::vector<OwnOrder> batch;
 		CCircuitDef* def = unit->GetCircuitDef();
 		OwnOrder before = first;
+		ReadQueueAnswers(def, before);
 		for (int position = 1; position < batchCap && !EndsBatch(before); ++position) {
 			const PolicyModel::Heads* heads = policyModel->HeadsFor(before.answer);
 			const PreviousOrder previous = PreviousOf(unit, before);
@@ -1067,9 +1200,61 @@ public:
 			}
 			batch.push_back(*following);
 			before = *following;
+			ReadQueueAnswers(def, before);
 		}
 		return batch;
 	}
+
+	/* What the policy answers about a factory's queue, if `order` is the last of
+	 * its look. */
+	void ReadQueueAnswers(const CCircuitDef* def, const OwnOrder& order)
+	{
+		queueAnswers = {};
+		const PolicyNetwork& network = policyModel->Network();
+		if (Kind(def) != FACTORY || !(network.AnswersReplace() || network.AnswersRepeat())) {
+			return;
+		}
+		if (const PolicyModel::Heads* heads = policyModel->HeadsFor(order.answer)) {
+			queueAnswers = {.replace = heads->replace, .repeat = heads->repeat};
+		}
+	}
+
+	/* What the look that gives `first` and `batch` does with the factory's queue
+	 * besides: drawn as every answer is. Nothing for a builder, for a factory left
+	 * idle and for a policy without these answers. */
+	QueueChange DrawQueueChange(CCircuitUnit* unit, const OwnOrder& first, const std::vector<OwnOrder>& batch)
+	{
+		const QueueAnswers read = std::exchange(queueAnswers, {});
+		if (first.command != Command::BUILD || (!read.replace && !read.repeat)) {
+			return {};
+		}
+		int queued = 0;
+		for (const auto& [defId, units] : QueuedUnits(unit->GetId())) {
+			queued += units;
+		}
+		QueueChange change;
+		change.replaces = queued > 0 && read.replace && Drawn(*read.replace);  // else there is none to replace
+		if (read.repeat) {
+			change.repeat = Drawn(*read.repeat);
+		}
+		std::vector<std::string> answers = {first.answer};
+		std::ranges::transform(batch, std::back_inserter(answers), &OwnOrder::answer);
+		events::Event event(Id(), circuit->GetTeamId(), circuit->GetLastFrame(), events::Kind::factory_queue);
+		UnitOf(event, unit->GetId()).Bool("running", queued > 0).Items("answers", answers);
+		if (read.replace) {
+			event.Num("p_replace", *read.replace)
+				.Bool("replaces", change.replaces)
+				.Int("taken_out", change.replaces ? queued : 0);
+		}
+		if (read.repeat) {
+			event.Num("p_repeat", *read.repeat)
+				.Bool("repeat", *change.repeat)
+				.Bool("was_repeat", IsOnRepeat(unit->GetId()));
+		}
+		return change;
+	}
+
+	bool Drawn(float probability) { return std::uniform_real_distribution<float>(0.f, 1.f)(random) < probability; }
 
 	/* `order` as the order before the next one of its batch, as the samples hold
 	 * it: its answer, and its place or target from the builder. */
@@ -1091,17 +1276,9 @@ public:
 	void Start(CCircuitUnit* unit, IUnitTask* task)
 	{
 		const auto found = orders.find(unit->GetId());
-		if (found == orders.end() || found->second.task != task) {
-			return;
+		if (found != orders.end() && found->second.task == task) {
+			SendOrders(unit, found->second);
 		}
-		OwnOrder& order = found->second.order;
-		const int priority = PriorityOrder(order, found->second.batch);
-		if (order.command != Command::WAIT && !Send(unit, order, 0, priority == 0)) {
-			found->second.endAt = circuit->GetLastFrame();  // its target went away since it was chosen
-			return;
-		}
-		SendBatch(unit, found->second.batch, priority - 1);
-		CommandsOnTheirWay(order, found->second.batch, QueuedCommands(unit->GetId()));
 	}
 
 	/* The orders of the batch, queued after the first in the same frame: one
@@ -1299,6 +1476,7 @@ public:
 			sharer->UnitLost(unitId);
 		}
 		leaving = unitId;
+		factoryLooks.Forget(unitId);
 		stuckBuilders.Forget(unitId);  // it may come back, from elsewhere
 		friendlyCache.frame = NO_CACHED_FRAME;
 		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
@@ -1321,6 +1499,7 @@ public:
 		}
 		const int frame = engine->Game_getCurrentFrame(Id());
 		dyingUnits.Destroyed(unitId, frame);
+		factoryLooks.Forget(unitId);
 		startedBy.erase(unitId);
 		seen.Forget(unitId);
 		idle.erase(unitId);
@@ -1343,11 +1522,13 @@ public:
 		const int frame = engine->Game_getCurrentFrame(Id());
 		dyingUnits.Destroyed(enemyId, frame);
 		seen.Forget(enemyId);
+		strikeAirEntries.Forget(enemyId);
 		enemyExtractors.Forget(enemyId);
 	}
 
 	/* An enemy entered the ally team's sight: remember extractors even when no
-	 * builder happens to decide while they are visible. */
+	 * builder happens to decide while they are visible, and where a bomber or
+	 * gunship came from. */
 	void EnemyEnterLOS(int enemyId)
 	{
 		if (!on || !circuit->IsInitialized()) {
@@ -1367,12 +1548,16 @@ public:
 		if (defId < 0) {
 			return;
 		}
+		float position[3];
 		if (FactsOf(defId).isExtractor) {
-			float position[3];
 			engine->Unit_getPos(Id(), enemyId, position);
 			enemyExtractors.Seen(enemyId, position[0], position[2]);
 		} else {
 			enemyExtractors.Forget(enemyId);
+		}
+		if (FactsOf(defId).isStrikeAir) {
+			engine->Unit_getPos(Id(), enemyId, position);
+			strikeAirEntries.Enter(enemyId, frame, position[0], position[2]);
 		}
 	}
 
@@ -1389,6 +1574,7 @@ public:
 			return;
 		}
 		enemyExtractors.LeftSight(enemyId, engine->Game_getCurrentFrame(Id()));
+		strikeAirEntries.Forget(enemyId);
 	}
 
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
@@ -1402,6 +1588,7 @@ public:
 		dyingUnits.Forget(unitId);
 		enemyExtractors.Forget(unitId);
 		seen.Forget(unitId);
+		strikeAirEntries.Forget(unitId);
 		worked.erase(unitId);
 		rezbotWaits.erase(unitId);
 		stuckBuilders.Forget(unitId);
@@ -1412,6 +1599,7 @@ public:
 			}
 		}
 		factoryRests.erase(unitId);
+		factoryLooks.Forget(unitId);
 		if (policyModel != nullptr || snapshots) {
 			SeenLine(unitId, circuit->GetLastFrame());  // the export's created line has its place
 		}
@@ -1512,6 +1700,12 @@ public:
 	}
 
 private:
+	/* What the policy answers about a factory's queue: the probabilities that the
+	 * look replaces it and that it leaves the factory on repeat. */
+	struct QueueAnswers {
+		std::optional<float> replace, repeat;
+	};
+
 	/* An order of ours with the task that carries it. */
 	struct Given {
 		OwnOrder order;
@@ -1524,6 +1718,7 @@ private:
 		DGunShot dGunShot;
 		DGunReach dGunReach = DGunReach::SIGHT;
 		std::unique_ptr<circuit::CDGunAction> dGun;  // looks within dGunReach, made when first needed
+		QueueChange queueChange;
 	};
 
 	Construction Progress(const Given& given)
@@ -1578,6 +1773,71 @@ private:
 	private:
 		NextOrders* orders;
 	};
+
+	void SendOrders(CCircuitUnit* unit, Given& given)
+	{
+		if (given.queueChange.replaces) {
+			TakeOutOfQueue(unit);
+		}
+		OwnOrder& order = given.order;
+		const int priority = PriorityOrder(order, given.batch);
+		if (order.command != Command::WAIT && !Send(unit, order, 0, priority == 0)) {
+			given.endAt = circuit->GetLastFrame();  // its target went away since it was chosen
+			return;
+		}
+		SendBatch(unit, given.batch, priority - 1);
+		CommandsOnTheirWay(order, given.batch, QueuedCommands(unit->GetId()), looksAtFactories && IsOnRepeat(unit->GetId()));
+		const std::optional<bool> repeat = given.queueChange.repeat;
+		if (repeat && *repeat != IsOnRepeat(order.unitId)) {
+			unit->GetUnit()->SetRepeat(*repeat, 0, INT_MAX);
+		}
+		if (looksAtFactories && order.command == Command::BUILD && Kind(unit->GetCircuitDef()) == FACTORY) {
+			factoryLooks.Visited(order.unitId, circuit->GetLastFrame());
+		}
+	}
+
+	/* Takes every unit out of a factory's queue as a player does, with right
+	 * clicks on its unit types. */
+	void TakeOutOfQueue(CCircuitUnit* unit)
+	{
+		const springai::AIFloat3 place = unit->GetPos(circuit->GetLastFrame());
+		for (const auto& [defId, units] : QueuedUnits(unit->GetId())) {
+			for (int click = 0; click < ClicksToTakeOut(units); ++click) {
+				unit->GetUnit()->Build(circuit->GetCircuitDef(defId)->GetDef(), place, -1, FACTORY_TAKE_HUNDRED, INT_MAX);
+			}
+		}
+	}
+
+	/* The units in a factory's queue, by unit def. */
+	std::map<int, int> QueuedUnits(int factoryId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::map<int, int> queued;
+		const int commands = engine->Unit_getCurrentCommands(Id(), factoryId);
+		for (int index = 0; index < commands; ++index) {
+			const int command = engine->Unit_CurrentCommand_getId(Id(), factoryId, index);
+			if (command < 0) {
+				++queued[-command];
+			}
+		}
+		return queued;
+	}
+
+	/* The state of a factory's repeat switch in the engine. */
+	bool IsOnRepeat(int factoryId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int commands = engine->Unit_getSupportedCommands(Id(), factoryId);
+		for (int index = 0; index < commands; ++index) {
+			if (engine->Unit_SupportedCommand_getId(Id(), factoryId, index) != CMD_REPEAT_ID) {
+				continue;
+			}
+			const char* state = nullptr;  // the state comes before the names of the states
+			return engine->Unit_SupportedCommand_getParams(Id(), factoryId, index, &state, 1) == 1
+				&& state != nullptr && std::string(state) == "1";
+		}
+		return false;
+	}
 
 	OwnOrder NewOrder(CCircuitUnit* unit, const std::string& answer) const
 	{
@@ -2734,11 +2994,19 @@ private:
 
 	/* The order becomes ours, with the orders of its batch queued after it: its
 	 * task, their places and targets taken, the log lines. */
-	IUnitTask* Give(CCircuitUnit* unit, const OwnOrder& order, const std::vector<OwnOrder>& batch = {})
+	IUnitTask* Give(CCircuitUnit* unit, const OwnOrder& order, const std::vector<OwnOrder>& batch = {},
+		const QueueChange& queueChange = {})
 	{
 		auto* task = new OwnOrderTask(unit->GetManager(), this);  // its first reference is ours
 		Given& given = orders[order.unitId];
-		given = {order, task, -1, batch, 0, {}};
+		given = {.order = order, .task = task, .batch = batch, .queueChange = queueChange};
+		Record(order, batch);
+		return task;
+	}
+
+	/* The orders decided, for the history, the claims and the events. */
+	void Record(const OwnOrder& order, const std::vector<OwnOrder>& batch)
+	{
 		std::vector<std::string> answers;
 		for (const OwnOrder& queued : batch) {
 			answers.push_back(queued.answer);
@@ -2760,7 +3028,6 @@ private:
 		for (std::size_t index = 0; index < batch.size(); ++index) {
 			OrderEvent(batch[index], static_cast<int>(index) + 2);
 		}
-		return task;
 	}
 
 	/* The order given (`position` 1) or queued after it as the batch's
@@ -3364,10 +3631,7 @@ private:
 		orders.erase(found);
 		FreeClaims(order.unitId);
 		if (order.command != Command::WAIT) {
-			UnitOf(Event(events::Kind::order_ended), order.unitId)
-				.Str("answer", order.answer)
-				.Str("end", events::Code(EndName(end)))
-				.Int("lasted", lasted);
+			OrderEnded(order, end);
 			if (end == End::NOTHING_STARTED
 				&& (order.command == Command::RECLAIM || order.command == Command::RESURRECT) && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
@@ -3385,6 +3649,14 @@ private:
 			task->RemoveAssignee(unit);  // to its manager's idle units: decided for again
 		}
 		released.push_back(task);  // not from within its own event
+	}
+
+	void OrderEnded(const OwnOrder& order, End end)
+	{
+		UnitOf(Event(events::Kind::order_ended), order.unitId)
+			.Str("answer", order.answer)
+			.Str("end", events::Code(EndName(end)))
+			.Int("lasted", circuit->GetLastFrame() - order.givenFrame);
 	}
 
 	/* Lets a commander on an order of ours fire at an enemy in reach. BARb's
@@ -3909,6 +4181,8 @@ private:
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat()).Bool("map_awareness", hasMapAwareness);
+		event.Bool("strike_air", hasStrikeAir).Bool("factory_repeat", hasFactoryRepeat);
+		event.Items("queue_answers", found->QueueAnswers());
 		event.Int("weights", found->Weights())
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
@@ -3947,6 +4221,8 @@ private:
 			}
 			hasSkill = hasSkill || name == "skill";
 			hasMapAwareness = hasMapAwareness || name == "ally_air";
+			hasStrikeAir = hasStrikeAir || name == STRIKE_AIR_DISTANCE;
+			hasFactoryRepeat = hasFactoryRepeat || name == "factory_repeat";
 			inputNames.emplace_back(name, false);
 		}
 		for (const auto& [name, values] : loaded->Categorical()) {
@@ -3969,6 +4245,7 @@ private:
 		taskIds.resurrect = findTask("resurrect");
 		taskIds.capture = findTask("capture");
 		taskIds.restore = findTask("restore");
+		looksAtFactories = loaded->AnswersChange();
 		SetSkill(loaded->SkillQuantiles());
 		auto learned = std::make_unique<PolicyModel>(loaded,
 			[this](const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots) {
@@ -4211,6 +4488,9 @@ private:
 		facts.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
 		facts.canFly = engine->UnitDef_isAbleToFly(Id(), defId);
 		facts.isArmed = engine->UnitDef_getWeaponMounts(Id(), defId) > 0;
+		if (hasStrikeAir && facts.canFly) {
+			facts.isStrikeAir = IsStrikeAir(facts.canFly, CustomParameters(engine, Id(), defId)["unitgroup"], facts.name);
+		}
 		facts.buildPower = engine->UnitDef_getBuildSpeed(Id(), defId);
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
@@ -4256,6 +4536,45 @@ private:
 			const UnitFacts& facts = FactsOf(defId);
 			const bool enemy = engine->Unit_getAllyTeam(Id(), id) != allyTeam;
 			units.push_back({enemy, true, facts.moves, facts.canFly, facts.isArmed, static_cast<double>(facts.metalCost)});
+		}
+	}
+
+	/* The ids of enemy bombers and gunships in sight that the engine lists as
+	 * neutral only: under construction, on the pad or crashing. */
+	std::vector<int> NeutralStrikeAir(int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(UnitIdsBuffer().size());
+		ids.resize(std::max(engine->getNeutralUnits(Id(), ids.data(), static_cast<int>(ids.size())), 0));
+		const int team = circuit->GetTeamId();
+		const int allyTeam = engine->Game_getMyAllyTeam(Id());
+		const int gaia = engine->Game_getTeams(Id()) - 1;  // BAR appends Gaia after the playing teams
+		std::erase_if(ids, [&](int id) {
+			const bool visible = NeutralMapContact(engine->Unit_getTeam(Id(), id), team, gaia,
+				dyingUnits.IsDying(id, stateFrame)) == NeutralContact::VISIBLE;
+			const int defId = visible ? engine->Unit_getDef(Id(), id) : -1;
+			return defId < 0 || engine->Unit_getAllyTeam(Id(), id) == allyTeam || !FactsOf(defId).isStrikeAir;
+		});
+		return ids;
+	}
+
+	void AppendNeutralStrikeAir(std::vector<LiveUnit>& units, int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		for (int id : NeutralStrikeAir(stateFrame)) {
+			LiveUnit unit;
+			unit.id = id;
+			unit.defId = engine->Unit_getDef(Id(), id);
+			unit.side = policy::ENEMY;
+			unit.inSight = true;
+			unit.moves = true;
+			unit.finished = !engine->Unit_isBeingBuilt(Id(), id);
+			float position[3];
+			engine->Unit_getPos(Id(), id, position);
+			unit.x = position[0];
+			unit.z = position[2];
+			PlaceAsSeen(unit, stateFrame, seen.Find(id), PolicyEachSecond());
+			units.push_back(unit);
 		}
 	}
 
@@ -4408,6 +4727,20 @@ private:
 			AppendNeutralMapUnits(awarenessUnits, stateFrame);
 		}
 		ComputeGlobalAwarenessScalars(awarenessUnits).Fill(inputs);
+		if (hasStrikeAir) {
+			StrikeAirScalars strikeAir;
+			AppendNeutralStrikeAir(liveUnits, stateFrame);
+			for (LiveUnit& unit : liveUnits) {
+				if (unit.side == policy::ENEMY && unit.inSight && unit.defId >= 0 && FactsOf(unit.defId).isStrikeAir) {
+					strikeAirEntries.Place(unit, seen.Find(unit.id));
+					strikeAir.See(static_cast<double>(unit.x) - builder.x, static_cast<double>(unit.z) - builder.z);
+				}
+			}
+			strikeAir.Fill(inputs);
+		}
+		if (hasFactoryRepeat) {
+			inputs.Set("factory_repeat", builder.kind == FACTORY && IsOnRepeat(builder.unitId) ? 1 : 0);
+		}
 
 		if (hasSkill && !std::isnan(skill)) {
 			inputs.Set("skill", skill);
@@ -4816,6 +5149,22 @@ private:
 					static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
 			}
 		}
+		if (hasStrikeAir) {
+			for (int id : NeutralStrikeAir(frame)) {
+				float position[3];
+				engine->Unit_getPos(Id(), id, position);
+				present.insert(id);
+				const int health = HealthPercent(id, engine->Unit_getHealth(Id(), id));
+				const bool beingBuilt = engine->Unit_isBeingBuilt(Id(), id);
+				if (whole) {
+					const float progress = beingBuilt ? engine->Unit_getBuildProgress(Id(), id) : 1.f;
+					seen.Snapshot(id, frame, position[0], position[2], health,
+						static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
+				} else if (!beingBuilt) {
+					seen.Position(id, frame, position[0], position[2], health);
+				}
+			}
+		}
 		enemyExtractors.PresentInSight(enemiesInSight, frame);
 		if (whole) {
 			seen.Retain(present);  // a position line forgets none: the next snapshot does
@@ -4959,7 +5308,7 @@ private:
 	bool CanGive(const CCircuitDef* def, const std::string& kind, const std::string& answer) const
 	{
 		if (answer == STAY_IDLE_ANSWER) {
-			return kind == FACTORY && policyModel != nullptr && def->GetCostM() < 1500.f;
+			return kind == FACTORY && policyModel != nullptr && !isLookingAtRunning && def->GetCostM() < 1500.f;
 		}
 		if (IsJob(answer)) {
 			if (kind == FACTORY) {
@@ -5042,6 +5391,10 @@ private:
 	std::set<std::string> types;  // the unit types of own_done_<type>
 	bool hasSkill = false;
 	bool hasMapAwareness = false;
+	bool hasStrikeAir = false;
+	SightEntries strikeAirEntries;  // of enemy bombers and gunships
+	bool hasFactoryRepeat = false;
+	bool looksAtFactories = false;  // the policy says when to change a running factory's queue
 	double skill = std::numeric_limits<double>::quiet_NaN();
 	std::string skillSource;
 	int decisions = 0;
@@ -5061,6 +5414,11 @@ private:
 	std::string startPosition;
 	std::string startRole;
 	std::unique_ptr<Sharer> sharer;  // with the model on
+
+	// the looks at running factories
+	FactoryLooks factoryLooks;
+	bool isLookingAtRunning = false;  // the decision going on is about one
+	QueueAnswers queueAnswers;  // of the orders decided so far
 
 	// the orders of ours (ADR 0008)
 	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestCandidate>();
@@ -5131,6 +5489,14 @@ void NextOrderUpdate(int skirmishAIId, int frame)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->Update(frame);
+	}
+}
+
+void NextOrderLookAtFactories(int skirmishAIId, int frame)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->LookAtFactories(frame);
 	}
 }
 

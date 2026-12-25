@@ -13,6 +13,7 @@
 #include "OrderBook.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -165,6 +166,22 @@ void HistoryCountsStepsAndOrders()
 	EXPECT(NameOf(other, "builder_previous") == "assist");
 }
 
+void HistoryCountsRareUnitsAsOther()
+{
+	const std::set<std::string> types = {"lab", "com", "other"};
+	reason8::OrderHistory history;
+	int frame = 0;
+	for (const char* answer :
+		{"armlab", "armshltx", "corgant", "repair", "armbanth", "corjugg", "armsilo", "corsilo"}) {
+		history.Record(7, answer, frame += 300);
+	}
+	reason8::Inputs inputs;
+	history.Fill(inputs, 7, types);
+	EXPECT(NumberOf(inputs, "ordered_lab") == 1);
+	EXPECT(NumberOf(inputs, "ordered_other") == 6);  // the repair is a job, not another unit
+	EXPECT(NumberOf(inputs, "ordered_repair") == 1);
+}
+
 void HistoryChainsRuns()
 {
 	// each order is compared with the one directly before it, so a run chains
@@ -190,6 +207,9 @@ void TypesAndFactions()
 	EXPECT(reason8::UnitType("corlab") == "lab" && reason8::UnitType("legcom") == "com");
 	EXPECT(reason8::UnitType("dbg_sphere") == "dbg_sphere");
 	EXPECT(reason8::TypeOf("armlab", types) == "lab" && reason8::TypeOf("armvp", types) == "other");
+	for (const char* rare : {"armshltx", "corgant", "armbanth", "corjugg", "armsilo", "corsilo"}) {
+		EXPECT(reason8::TypeOf(rare, types) == "other");
+	}
 	EXPECT(reason8::FactionOf("legcom") == "Legion" && reason8::FactionOf("armcom") == "Armada");
 	EXPECT(reason8::FactionOf("xyz").empty());
 }
@@ -643,6 +663,40 @@ void V5ScalarsAndHistoryNormalizationMatchPython()
 	EXPECT(filled.Number("ordered_reclaim") != nullptr && *filled.Number("ordered_reclaim") == 1.0);
 	EXPECT(filled.Number("ordered_other") != nullptr && *filled.Number("ordered_other") == 0.0);
 	EXPECT(reason8::IsJob("reclaim_unit"));
+}
+
+void OnlyBombersAndGunshipsAreStrikeAircraft()
+{
+	using reason8::IsStrikeAir;
+	constexpr bool FLIES = true;
+	EXPECT(IsStrikeAir(FLIES, "weapon", "armthund"));
+	EXPECT(IsStrikeAir(FLIES, "emp", "armstil"));
+	EXPECT(IsStrikeAir(FLIES, "sub", "armlance"));
+	EXPECT(!IsStrikeAir(FLIES, "aa", "armfig"));
+	EXPECT(!IsStrikeAir(FLIES, "util", "armpeep"));
+	EXPECT(!IsStrikeAir(FLIES, "", "armatlas"));
+	EXPECT(!IsStrikeAir(!FLIES, "weapon", "armpw"));
+	EXPECT(!IsStrikeAir(FLIES, "weapon", "armdronecarryland"));
+}
+
+void StrikeAirScalarsMatchPython()
+{
+	const auto read = [](const reason8::StrikeAirScalars& scalars) {
+		reason8::Inputs filled;
+		scalars.Fill(filled);
+		return std::array<double, 3>{NumberOf(filled, "enemy_strike_air_distance"),
+			NumberOf(filled, "enemy_strike_air_within_2000"), NumberOf(filled, "enemy_strike_air_within_4000")};
+	};
+	reason8::StrikeAirScalars scalars;
+	EXPECT((read(scalars) == std::array<double, 3>{20000.0, 0.0, 0.0}));
+	scalars.See(20000.0, 5000.0);  // farther than the distance of none in sight
+	EXPECT((read(scalars) == std::array<double, 3>{20000.0, 0.0, 0.0}));
+	scalars.See(0.0, -4000.0);  // on the wider limit: outside it
+	EXPECT((read(scalars) == std::array<double, 3>{4000.0, 0.0, 0.0}));
+	scalars.See(1200.0, 1600.0);  // 2000 away, on the nearer limit
+	EXPECT((read(scalars) == std::array<double, 3>{2000.0, 0.0, 1.0}));
+	scalars.See(-900.0, 1200.0);
+	EXPECT((read(scalars) == std::array<double, 3>{1500.0, 1.0, 2.0}));
 }
 
 void NeutralMapContactsFollowOwnershipUntilDestruction()
@@ -1509,6 +1563,7 @@ int main()
 	TheMaskComesBeforeTheThreshold();
 	JobsAreKnown();
 	HistoryCountsStepsAndOrders();
+	HistoryCountsRareUnitsAsOther();
 	HistoryChainsRuns();
 	UnitDefIdsRunFromOneToTheCount();
 	TypesAndFactions();
@@ -1526,6 +1581,8 @@ int main()
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();
+	OnlyBombersAndGunshipsAreStrikeAircraft();
+	StrikeAirScalarsMatchPython();
 	NeutralMapContactsFollowOwnershipUntilDestruction();
 	NeutralUnitsOfTheEnemyAreKeptByTheirAllyTeam();
 	GlobalAwarenessScalarsMatchPython();

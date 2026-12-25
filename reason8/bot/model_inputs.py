@@ -173,7 +173,7 @@ def logged_decisions(items: Iterable[Event | str]) -> list[dict]:
                     "history": snapshot[1] if snapshot and snapshot[0] == event.unit else None,
                 }
             )
-        elif _decided(event) or _left_to_barb(event):
+        elif _decided(event) or _left_to_barb(event) or event.kind == "factory_check":
             snapshot = (event.unit, _copy(history))
     return decisions
 

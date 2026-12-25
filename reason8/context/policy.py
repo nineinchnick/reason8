@@ -23,7 +23,9 @@ of the game one by one. This table adds that to the same orders, with the same k
   (`batch_index`, `queue_index`);
 - per game, the **entity timelines** (`reason8.context.entities`) from which a loader
   rebuilds the units, features, metal spots and visible enemy units at any frame, instead
-  of a copy of them per order.
+  of a copy of them per order;
+- per game, every **switch of a unit's repeat** (`REPEATS`), from which the samples tell
+  whether a factory built its queue over and over (`reason8.context.factory_state`).
 
 docs/reference/context-dataset.md describes the files and columns, and
 docs/research/policy-table.md what they hold.
@@ -60,7 +62,7 @@ from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
 NAME = "policy_v2"
-FORMAT = "reason8.policy/2"
+FORMAT = "reason8.policy/3"
 #: The decision table whose games, splits and decisions this table adds to.
 DECISION_TABLE = decision_table.NAME
 #: Games joined at a time in one process: 50 games of 20 minutes took 3.8 GB, 10 whole
@@ -480,6 +482,43 @@ def scan_state(stems: Sequence, table: str) -> pl.LazyFrame:
     return state_tables.scan_files([path for path in paths if path.is_file()], table)
 
 
+# --- factories on repeat
+
+
+#: Next to the entity timelines: when players switched the repeat of their units on or off.
+REPEATS = "repeats"
+REPEAT_SCHEMA = {
+    "match_id": pl.Int64,
+    "unit_id": pl.Int32,
+    "frame": pl.Int32,
+    "seq": pl.Int32,  # its place among the orders of the replay's stream
+    "on": pl.Boolean,
+}
+
+
+def repeat_switches(commands: pl.DataFrame, games: pl.DataFrame) -> pl.DataFrame:
+    """The ``REPEAT`` commands of `commands` (with ``targets``) as `REPEAT_SCHEMA` rows, one
+    per unit they went to, in the order of the stream. Mobile units have a repeat too. A
+    switch that a widget sent counts, since the unit obeys it all the same."""
+    return (
+        commands.filter(
+            pl.col("command") == "REPEAT",
+            pl.col("frame").is_not_null(),
+            pl.col("params").list.len() > 0,
+        )
+        .sort("replay", "seq", maintain_order=True)
+        .select(
+            *("replay", "frame", "seq"),
+            pl.col("targets").alias("unit_id"),
+            on=pl.col("params").list[0] != 0,
+        )
+        .explode("unit_id")
+        .drop_nulls("unit_id")
+        .join(games.select("replay", "match_id"), on="replay", maintain_order="left")
+        .select(pl.col(name).cast(dtype) for name, dtype in REPEAT_SCHEMA.items())
+    )
+
+
 # --- batches and queues
 
 
@@ -619,8 +658,8 @@ def join_chunk(
     span_frames: int,
 ) -> tuple[pl.DataFrame, dict[str, pl.DataFrame]]:
     """The rows of the policy table (`ROW_COLUMNS`) and the entity timelines
-    (`reason8.context.entities.TIMELINES`) of a chunk of games of the decision table's
-    ``games.parquet`` (with ``replay``)."""
+    (`reason8.context.entities.TIMELINES`) with the `REPEATS` of a chunk of games of the
+    decision table's ``games.parquet`` (with ``replay``)."""
     names = chunk["replay"].to_list()
     stems = [decision_table.state_stem(states, name) for name in names]
     # only the days of the chunk's games: opening a source reads the files of each of its
@@ -668,6 +707,7 @@ def join_chunk(
         how="left",
     )
     rows = with_places(with_commands(rows, commands))
+    repeats = repeat_switches(commands, chunk)
     del commands, orders
     lives = builders.unit_lives(events).collect()
     rows = resolve_unit_targets(rows, lives, teams)
@@ -727,7 +767,7 @@ def join_chunk(
         versions=game_rows.select(pl.col("replay").cast(pl.String), "version"),
         coverage=read("coverage").filter(pl.col("frame") <= span_frames),
     )
-    return rows, lines
+    return rows, {**lines, REPEATS: repeats}
 
 
 def _join_chunk_to(path: Path, chunk: pl.DataFrame, settings: dict[str, Any]) -> dict[str, Any]:
@@ -855,7 +895,7 @@ def build_policy_table(
             work_dir / f"{split}.parquet",
             lambda frame, split=split: frame.filter(pl.col("split") == split),
         )
-        for name in entities.TIMELINES:
+        for name in (*entities.TIMELINES, REPEATS):
             (work_dir / "timelines" / name).mkdir(exist_ok=True)
             decision_table.append_parts(
                 [part / f"{name}.parquet" for part in parts],

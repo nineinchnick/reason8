@@ -27,21 +27,29 @@ enum class UnitClass { COMMANDER, BUILDER, FACTORY, SCOUT, ASSAULT, ANTIAIR, SUP
 inline const std::vector<std::string> ENGINE_CLASS_NAMES = {
 	"commander", "builder", "factory", "scout", "assault", "antiair", "support", "air", "naval", "defence", "structure", "other"};
 
+/* The custom parameters of a unit type, by name. */
+inline std::map<std::string, std::string> CustomParameters(const SSkirmishAICallback* engine, int skirmishAIId, int defId)
+{
+	std::map<std::string, std::string> custom;
+	const int size = engine->UnitDef_getCustomParams(skirmishAIId, defId, nullptr, nullptr);
+	if (size <= 0) {
+		return custom;
+	}
+	std::vector<const char*> keys(size), values(size);
+	engine->UnitDef_getCustomParams(skirmishAIId, defId, keys.data(), values.data());
+	for (int at = 0; at < size; ++at) {
+		if (keys[at] != nullptr && values[at] != nullptr) {
+			custom[keys[at]] = values[at];
+		}
+	}
+	return custom;
+}
+
 /* The class of a unit type, from its unit def
  * (reason8.analysis.unit_classes.unit_class). */
 inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, int defId)
 {
-	std::map<std::string, std::string> custom;
-	const int size = engine->UnitDef_getCustomParams(skirmishAIId, defId, nullptr, nullptr);
-	if (size > 0) {
-		std::vector<const char*> keys(size), values(size);
-		engine->UnitDef_getCustomParams(skirmishAIId, defId, keys.data(), values.data());
-		for (int at = 0; at < size; ++at) {
-			if (keys[at] != nullptr && values[at] != nullptr) {
-				custom[keys[at]] = values[at];
-			}
-		}
-	}
+	const std::map<std::string, std::string> custom = CustomParameters(engine, skirmishAIId, defId);
 	const auto customParameter = [&custom](const char* key) {
 		const auto found = custom.find(key);
 		return found == custom.end() ? std::string() : found->second;

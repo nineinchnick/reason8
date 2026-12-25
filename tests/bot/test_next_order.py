@@ -600,3 +600,51 @@ def test_slow_decisions_are_counted_with_worst_breakdown():
     }
     empty = next_order.summary(next_order.new_team())
     assert empty["slow_decisions"] == {"count": 0, "max_ms": None, "worst": None}
+
+
+def test_looks_at_factories_are_counted_by_what_they_do():
+    def check(changes):
+        fields = {"unit": 7, "x": 10.0, "z": 20.0, "p": 0.5, "changes": changes}
+        return events.make("factory_check", team=0, builder_kind="factory", **fields)
+
+    def queue(running, taken_out, repeat, was_repeat):
+        return events.make(
+            "factory_queue",
+            team=0,
+            unit=7,
+            running=running,
+            answers=["armpw"],
+            p_replace=0.5,
+            replaces=bool(taken_out),
+            taken_out=taken_out,
+            p_repeat=0.5,
+            repeat=repeat,
+            was_repeat=was_repeat,
+        )
+
+    teams: dict[int, dict] = {}
+    for event in [
+        *map(check, (False, False, True, True)),
+        check(True),  # nothing could be given
+        queue(running=True, taken_out=0, repeat=True, was_repeat=True),
+        queue(running=True, taken_out=9, repeat=False, was_repeat=True),
+        queue(running=False, taken_out=0, repeat=True, was_repeat=False),
+        queue(running=True, taken_out="9", repeat=True, was_repeat=True),
+        check(None),
+    ]:
+        next_order.count_event(teams, event)
+    assert next_order.summary(teams[0])["factory_looks"] == {
+        "checks": 5,
+        "left_alone": 2,
+        "added": 1,
+        "replaced": 1,
+        "units_taken_out": 9,
+        "repeat_turned_off": 1,
+        "idle_looks": 1,
+        "idle_looks_left_on_repeat": 1,
+        "malformed": 2,
+    }
+
+
+def test_a_policy_without_answers_about_queues_has_no_looks():
+    assert next_order.summary(next_order.new_team())["factory_looks"] is None

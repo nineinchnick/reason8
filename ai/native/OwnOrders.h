@@ -95,6 +95,7 @@ enum class End {
 	DESTROYED,        // the builder is gone
 	GIVEN,            // the builder is another team's: given away (or captured)
 	RETREATED,        // damaged under fire: handed off to BARb's retreat task
+	LOOKED_AGAIN,     // a running factory whose queue the player changed
 };
 
 /* Whether the builder of an order that ended so is no longer the AI's. */
@@ -116,6 +117,7 @@ inline const char* EndName(End end)
 		case End::DESTROYED: return "destroyed";
 		case End::GIVEN: return "given";
 		case End::RETREATED: return "retreated";
+		case End::LOOKED_AGAIN: return "looked again";
 	}
 	return "?";
 }
@@ -279,7 +281,8 @@ struct OwnOrder {
 	int commandId = 0;     // the engine's id of its command (EngineCommandId), 0 for none
 	int letGoFrame = -1;   // when the governor held none of the commands last given any more
 	bool arrived = false;  // its command, or one of its batch, was seen with its unit since
-	bool olderCommand = false;  // a command like its own was with the unit before: not its own
+	int olderCommands = 0;  // how many commands like its own were with the unit before: not its own
+	bool joinsRepeat = false;  // the older ones are a queue on repeat, which does not get done
 	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
 	int attempts = 1;
 	int searchRetries = 0;  // placings again the site search budget refused
@@ -771,7 +774,8 @@ inline void CommandsGiven(OwnOrder& order, int commandId)
 	order.commandId = commandId;
 	order.letGoFrame = -1;
 	order.arrived = false;
-	order.olderCommand = false;
+	order.olderCommands = 0;
+	order.joinsRepeat = false;
 }
 
 /* Whether the engine's `commandId` is the command of `order` or of an order
@@ -787,37 +791,50 @@ inline bool IsCommandOf(const OwnOrder& order, const std::vector<OwnOrder>& batc
 	return matchesCommand(order) || std::ranges::any_of(batch, matchesCommand);
 }
 
-/* Whether one of the commands `queued` with a unit is of `order` or its batch. */
-inline bool HasCommandOf(const OwnOrder& order, const std::vector<OwnOrder>& batch, const std::vector<int>& queued)
+/* How many of the commands `queued` with a unit are of `order` or its batch, by their ids. */
+inline int CountCommandsOf(const OwnOrder& order, const std::vector<OwnOrder>& batch, const std::vector<int>& queued)
 {
-	return std::ranges::any_of(queued, [&](int commandId) { return IsCommandOf(order, batch, commandId); });
+	return static_cast<int>(
+		std::ranges::count_if(queued, [&](int commandId) { return IsCommandOf(order, batch, commandId); }));
 }
 
 /* The commands of `order` and its batch were all given just now, and the unit
  * has the commands `queued`, none of them theirs yet. One like theirs among
  * them is an older one (a stop the library sent takes as long to arrive as
  * any command, and the command it ends stays until then): it is not taken for
- * the order's, whose own is looked for once the older one is gone. */
-inline void CommandsOnTheirWay(OwnOrder& order, const std::vector<OwnOrder>& batch, const std::vector<int>& queued)
+ * the order's, whose own is looked for once the older one is gone. In a
+ * factory `onRepeat` the older ones stay: the order's own come on top. */
+inline void CommandsOnTheirWay(
+	OwnOrder& order, const std::vector<OwnOrder>& batch, const std::vector<int>& queued, bool onRepeat = false)
 {
-	order.olderCommand = HasCommandOf(order, batch, queued);
+	order.olderCommands = CountCommandsOf(order, batch, queued);
+	order.joinsRepeat = onRepeat;
 }
 
 /* Follows the commands of `order` and its batch on their way to the unit, at
  * every frame until they arrived: `held` tells whether the governor holds a
  * command of the unit, `queued` the ids of the commands the unit has. One of
  * the batch counts as well: a unit that works on a later order after the game
- * denied the first is on its order. */
+ * denied the first is on its order.
+ *
+ * An order that joins a queue on repeat has arrived when there are more like it
+ * than before. The count can also stay the same: the look took the older ones
+ * out, one built once was finished in the same frame, or the queue is longer
+ * than `queued` tells. Commands the governor let go of LOST_FRAMES ago are
+ * with the factory or denied, and it has others to build either way. */
 inline void FollowCommands(OwnOrder& order, const std::vector<OwnOrder>& batch, int frame, bool held,
 	const std::vector<int>& queued)
 {
 	if (order.letGoFrame < 0 && !held) {
 		order.letGoFrame = frame;
 	}
-	const bool with = HasCommandOf(order, batch, queued);
-	if (order.olderCommand) {
-		order.olderCommand = with;
-	} else if (with) {
+	const int with = CountCommandsOf(order, batch, queued);
+	if (with == 0) {
+		order.olderCommands = 0;
+		return;
+	}
+	const bool letGoLongAgo = order.letGoFrame >= 0 && frame - order.letGoFrame >= LOST_FRAMES;
+	if (order.olderCommands == 0 || (order.joinsRepeat && (with > order.olderCommands || letGoLongAgo))) {
 		order.arrived = true;
 	}
 }
@@ -827,7 +844,7 @@ inline void FollowCommands(OwnOrder& order, const std::vector<OwnOrder>& batch, 
  * it is the older one that was there before. */
 inline void CommandFinished(OwnOrder& order, const std::vector<OwnOrder>& batch, int commandId)
 {
-	if (!order.olderCommand && IsCommandOf(order, batch, commandId)) {
+	if (order.olderCommands == 0 && IsCommandOf(order, batch, commandId)) {
 		order.arrived = true;
 	}
 }

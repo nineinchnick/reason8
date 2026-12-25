@@ -48,10 +48,13 @@ FACTORY_KIND = samples.BUILDER_KINDS.index("factory")
 def load_steps(
     samples_dir: Path, split: str, parts: int, limit: int | None
 ) -> dict[str, np.ndarray]:
-    """The arrays of the first `parts` chunks of `split`, at most `limit` steps."""
+    """The arrays of the first `parts` chunks of `split`, at most `limit` steps. The checks of
+    running factories are left out: they have no order to compare one of the policy with."""
     chunks = sorted((samples_dir / split).iterdir())[:parts]
     loaded = [{name: np.load(chunk / f"{name}.npy") for name in ARRAYS} for chunk in chunks]
     arrays = {name: np.concatenate([part[name] for part in loaded]) for name in ARRAYS}
+    ordered = arrays["orders_what"][:, 0] >= 0
+    arrays = {name: array[ordered] for name, array in arrays.items()}
     if limit is not None:
         arrays = {name: array[:limit] for name, array in arrays.items()}
     return arrays

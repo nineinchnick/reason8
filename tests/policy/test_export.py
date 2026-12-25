@@ -328,6 +328,8 @@ def test_exported_bundle_names_nothing_of_the_exporting_machine(
     assert export.read_header(out)["training"]["samples"] == "my_samples"
 
 
-@pytest.mark.parametrize("vectors", [export.VECTORS, export.ATTENTION_VECTORS])
+@pytest.mark.parametrize(
+    "vectors", [export.VECTORS, export.ATTENTION_VECTORS, export.FACTORY_VECTORS]
+)
 def test_committed_bundles_name_nothing_of_the_exporting_machine(vectors: Path) -> None:
     assert_no_local_paths(vectors.with_suffix(export.SUFFIX))

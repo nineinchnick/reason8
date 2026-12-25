@@ -23,9 +23,15 @@ the orders
     the orders of the batch the step starts, from it to the batch's end, at most
     `SEQUENCE` of them: each one's answer, what its target is among the entities, its
     metal spot, its anchor and grid cell and facing, where it is, and whether another
-    order of the batch follows. The nearest-candidate baselines of
-    docs/research/policy-table.md are computed here on the full entity set, so that the
-    policy and the baselines are scored on the same orders.
+    order of the batch follows; for a look at a factory also whether the player left it on
+    repeat and whether the look took the place of the queue it found, with its last order.
+    The nearest-candidate baselines of docs/research/policy-table.md are computed here on
+    the full entity set, so that the policy and the baselines are scored on the same orders.
+the check
+    of a factory on repeat with a queue, `IDLE_START_OFFSET` after the player's last visit
+    and every `IDLE_INTERVAL` from then on, as the bot does it: whether the player adds units
+    to the queue before the next check. A check is a sample without orders. What the player
+    ordered has its own samples, at the moment they did.
 
 A place is an anchor plus a cell: the anchor is the candidate nearest to the place (in the
 larger of the two axis distances) among the builder, the previous order of the batch, the
@@ -42,13 +48,14 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import itertools
 import json
 import multiprocessing
 import os
 import shutil
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -60,8 +67,18 @@ import polars as pl
 
 from reason8.context import builders, factory_state, inputs_and_answers, team_views_sql, views_sql
 from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
-from reason8.context.entities import ALLY, BUILD_SCHEMA, FREE, OWN, TAKEN_OWN, build_rows
+from reason8.context.entities import (
+    ALLY,
+    BUILD_SCHEMA,
+    ENTRY_SCHEMA,
+    FREE,
+    OWN,
+    TAKEN_OWN,
+    build_rows,
+    entry_rows,
+)
 from reason8.context.factory_state import (
+    FACTORY_REPEAT,
     IDLE_SAMPLE_WEIGHT,
     STAY_IDLE,
     V5_NUMERIC,
@@ -72,10 +89,13 @@ from reason8.context.factory_state import (
 )
 from reason8.context.global_awareness import (
     GLOBAL_AWARENESS_NUMERIC,
+    STRIKE_AIR_NUMERIC,
+    strike_air_types,
     unit_awareness_traits,
     visible_enemy_types,
 )
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
+from reason8.context.policy import FACTORY_LOOK_FRAMES, REPEATS
 from reason8.context.policy_loader import PolicyDataset
 from reason8.context.rebuild_cache import (
     MARKER,
@@ -101,7 +121,7 @@ from reason8.replays.replay import GAME_SPEED
 #: of v4.
 NAME = "policy_samples_v5"
 RECLAIM_UNIT_ANSWER = "reclaim_unit"
-FORMAT = "reason8.policy-samples/4"
+FORMAT = "reason8.policy-samples/5"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
 #: 65% (8 validation games): most features are trees and rocks, and reclaims are often
@@ -169,6 +189,9 @@ ORDER_KINDS = (
 #: the team's own extractor, not the nearest free one.
 UPGRADE_EXTRACTOR_MARKS = ("moho", "mexp", "shockwave")
 BUILDER_KINDS = (*builders.BUILDER_KINDS, "none")
+#: The numbers computed from a team's full view and its factories' queues, which the
+#: definition of the inputs does not have, in the order they follow its own.
+VIEW_NUMERIC = (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC, *STRIKE_AIR_NUMERIC, FACTORY_REPEAT)
 
 # anchors: the builder, the previous order of the batch, the units, the spots
 ANCHOR_BUILDER = 0
@@ -205,6 +228,9 @@ POLICY_COLUMNS = [
     "batch_size",
     "in_batch",
 ]
+#: Whether the state of an order is read earlier than right before it (`with_look_states`).
+STATE_IS_EARLIER = "state_is_earlier"
+LOOK_KEY = ["match_id", "player_slot", "builder_id", "batch_index"]
 STEP_COLUMNS = [
     *PLAYER,
     "split",
@@ -286,6 +312,23 @@ def game_builds(
     return pl.concat(found) if found else pl.DataFrame(schema=BUILD_SCHEMA)
 
 
+def game_entries(policy_dir: Path, states: Path, match_ids: Sequence[int]) -> pl.DataFrame:
+    """The ``entries`` (`ENTRY_SCHEMA`) of the games `match_ids` of the policy table, from
+    their state tables in `states`."""
+    games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id", "replay"]).filter(
+        pl.col("match_id").is_in(list(match_ids))
+    )
+    found = [pl.DataFrame(schema=ENTRY_SCHEMA)]
+    for match_id, replay in games.iter_rows():
+        path = state_tables.table_path(state_stem(states, replay), "visibility")
+        found.append(
+            entry_rows(pl.read_parquet(path))
+            .with_columns(pl.lit(match_id, pl.Int64).alias("match_id"))
+            .select(list(ENTRY_SCHEMA))
+        )
+    return pl.concat(found)
+
+
 @dataclass
 class Inputs:
     """What the samples encode and in which order: from the definition of the inputs and
@@ -322,7 +365,7 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
             categorical[entry.name] = list(entry.categories)
         else:
             numeric.append(entry.name)
-    for name in (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC):
+    for name in VIEW_NUMERIC:
         if name not in numeric:
             numeric.append(name)
     manifest = json.loads((policy_dir / "manifest.json").read_text())
@@ -478,7 +521,10 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_dz": np.zeros(sequence, np.int16),
         "orders_has_place": np.zeros(sequence, np.uint8),
         "orders_stop": np.full(sequence, -1, np.int8),
+        "orders_repeat": np.full(sequence, -1, np.int8),
+        "orders_replace": np.full(sequence, -1, np.int8),
         "orders_baseline": np.full(sequence, -1, np.int8),
+        "queue_changed": np.full(count, -1, np.int8),
         "batch_size": np.zeros(count, np.int16),
         "sample_weight": np.ones(count, np.float32),
     }
@@ -719,6 +765,116 @@ def game_samples(
             previous = where
 
 
+def with_look_states(orders: pl.DataFrame, factory_orders: pl.DataFrame) -> pl.DataFrame:
+    """`orders` with the state of a look that first takes units out read before it does.
+    The factory stops what it is building when that is taken out, so the state after it
+    would show that the queue is being replaced. `STATE_IS_EARLIER` marks those orders:
+    their rows of the decision table hold the state after it (`earlier_state_inputs`)."""
+    batches = pl.concat(
+        [
+            sample_scalars_sql.factory_batches(rows)
+            .filter("adds", "takes_first")
+            .select(
+                pl.lit(match_id, pl.Int64).alias("match_id"),
+                "player_slot",
+                "builder_id",
+                "batch_index",
+                looked_at=pl.col("first_frame") - 1,
+            )
+            for (match_id,), rows in factory_orders.group_by("match_id", maintain_order=True)
+        ]
+        or [pl.DataFrame(schema={**orders.select(LOOK_KEY).schema, "looked_at": pl.Int32})]
+    )
+    return (
+        orders.join(
+            batches.cast(dict(orders.select(LOOK_KEY).schema)),
+            on=LOOK_KEY,
+            how="left",
+            maintain_order="left",
+            validate="m:1",
+        )
+        .with_columns(
+            pl.min_horizontal("state_frame", "looked_at").alias("state_frame"),
+            (pl.col("looked_at") < pl.col("state_frame"))
+            .fill_null(value=False)
+            .alias(STATE_IS_EARLIER),
+        )
+        .drop("looked_at")
+    )
+
+
+def state_inputs(inputs: Inputs) -> list[int]:
+    """The places among the numeric inputs of those the decision table reads from the game's
+    state before an order. The other ones are the player's own orders up to it, which a look
+    that takes units out first does not change, or do not vary: the builder and the skill."""
+    prefixes = ("own_done_", "own_building_", "team_build_power")
+    return [
+        position
+        for position, name in enumerate(inputs.numeric)
+        if name == "time_s" or name in RESOURCES or name.startswith(prefixes)
+    ]
+
+
+def earlier_state_inputs(
+    moments: pl.DataFrame, scalars: pl.DataFrame, game, inputs: Inputs, own_units: OwnUnitInputs
+) -> np.ndarray:
+    """The `state_inputs` at the `state_frame` of each of `moments` (with ``team``), as the
+    idle factories' samples have them: `scalars` has the last reading of the resources."""
+    numeric = np.zeros((moments.height, len(inputs.numeric)), np.float32)
+    counted: dict[tuple[int, int], np.ndarray] = {}
+    for row, moment in enumerate(moments.select("state_frame", "team").iter_rows()):
+        if moment not in counted:
+            units = np.zeros(len(inputs.numeric), np.float32)
+            own_units.count_into(units, game.at(*moment).units)
+            counted[moment] = units
+        numeric[row] = counted[moment]
+    for name in RESOURCES:
+        if name in inputs.numeric:
+            numeric[:, inputs.numeric.index(name)] = scalars[name].to_numpy()
+    if "time_s" in inputs.numeric:
+        # the state is that of the frame before the player acts
+        numeric[:, inputs.numeric.index("time_s")] = (
+            moments["state_frame"].to_numpy() + 1
+        ) / GAME_SPEED
+    return numeric[:, state_inputs(inputs)]
+
+
+def label_looks(arrays: dict[str, np.ndarray], first: int, scalars: pl.DataFrame) -> None:
+    """Give the last order kept of each sample from row `first` on what its look at a factory
+    did besides its orders: the repeat it left and whether it replaced the queue (`scalars`:
+    0 or 1, -1 for a sample without one)."""
+    what = arrays["orders_what"][first : first + scalars.height]
+    for name, label in (
+        ("orders_repeat", sample_scalars_sql.REPEAT_AFTER),
+        ("orders_replace", sample_scalars_sql.REPLACES_QUEUE),
+    ):
+        done = scalars[label].to_numpy()
+        rows = np.flatnonzero((done >= 0) & (what[:, 0] >= 0))
+        last = (what[rows] >= 0).sum(axis=1) - 1
+        arrays[name][first + rows, last] = done[rows]
+
+
+def weigh_factory_looks(arrays: dict[str, np.ndarray], first: int, steps: pl.DataFrame) -> None:
+    """Let the samples of each look at a factory weigh together as much as its orders, from
+    row `first` on. `steps` has the player (`team`), `batch_index` and `builder_kind` of each
+    sample.
+
+    Every order of a look has a sample, of that order and those after it. Unweighted, a look
+    of 12 orders would count 78 times in the loss and crowd out the builders' orders."""
+    looks = steps.select(
+        looked=(pl.col("builder_kind") == builders.FACTORY) & pl.col("batch_index").is_not_null(),
+        look=pl.struct("team", "batch_index").rle_id(),
+    )
+    held = (arrays["orders_what"][first : first + steps.height] >= 0).sum(axis=1)
+    rows = np.flatnonzero(looks["looked"].to_numpy() & (held > 0))
+    look = looks["look"].to_numpy()[rows]
+    counted = np.bincount(look, weights=held[rows])
+    # a sample keeps at most `SEQUENCE` orders, so a longer look weighs that many
+    orders = np.zeros_like(counted)
+    np.maximum.at(orders, look, held[rows])
+    arrays["sample_weight"][first + rows] = (orders[look] / counted[look]).astype(np.float32)
+
+
 @dataclass(kw_only=True)
 class IdleRows:
     """These arrays hold only idle checkpoints. Entity and order arrays start with normal steps."""
@@ -727,6 +883,53 @@ class IdleRows:
     categorical: np.ndarray
     metadata: dict[str, np.ndarray]
     idle_offset: int
+
+
+def own_unit_roles(inputs: Inputs) -> set[str]:
+    """The unit types with an input of their own among those that count a team's units."""
+    prefix = "own_done_"
+    return {name.removeprefix(prefix) for name in inputs.numeric if name.startswith(prefix)}
+
+
+class OwnUnitInputs:
+    """The inputs that count a team's own units and their build power, from its view: what the
+    library has at that frame. The library counts every type without an input of its own as
+    `OTHER`."""
+
+    def __init__(self, inputs: Inputs, builder_info: Mapping[str, tuple[str, float]]) -> None:
+        columns = {name: position for position, name in enumerate(inputs.numeric)}
+        self.roles = own_unit_roles(inputs)
+        types = len(inputs.unit_types)
+        self.done_column = np.full(types, -1, dtype=np.int32)
+        self.building_column = np.full(types, -1, dtype=np.int32)
+        self.power_column = np.full(types, -1, dtype=np.int32)
+        self.power = np.zeros(types, dtype=np.float32)
+        self.team_power_column = columns.get("team_build_power", -1)
+        for type_index, unit_name in enumerate(inputs.unit_types):
+            role = unit_role(unit_name)
+            role = role if role in self.roles else OTHER
+            self.done_column[type_index] = columns.get(f"own_done_{role}", -1)
+            self.building_column[type_index] = columns.get(f"own_building_{role}", -1)
+            kind, power = builder_info.get(unit_name, ("", 0.0))
+            if power > 0.0:
+                self.power[type_index] = power
+                self.power_column[type_index] = columns.get(f"team_build_power_{kind}", -1)
+
+    def count_into(self, row: np.ndarray, units: Mapping[str, np.ndarray]) -> None:
+        """Add the team's units in a view to `row`, the numeric inputs of one sample."""
+        own = units["side"] == OWN
+        types = np.clip(units["type"][own], 0, self.power.size - 1)
+        done = types[units["finished"][own]]
+        building = types[~units["finished"][own]]
+        for columns, amounts in (
+            (self.done_column[done], 1.0),
+            (self.building_column[building], 1.0),
+            (self.power_column[done], self.power[done]),
+        ):
+            kept = columns >= 0
+            np.add.at(row, columns[kept], np.broadcast_to(amounts, kept.shape)[kept])
+        if self.team_power_column >= 0:
+            row[self.team_power_column] = self.power[done].sum(dtype=np.float64)
 
 
 def idle_checkpoint_samples(
@@ -745,8 +948,9 @@ def idle_checkpoint_samples(
     sample_offset: int,
     idle: IdleRows,
 ) -> None:
-    """Fill entity, order, vector, and metadata arrays for one game's idle-factory
-    checkpoints (`STAY_IDLE`)."""
+    """Fill entity, order, vector, and metadata arrays for one game's checkpoints of
+    factories: idle ones left alone (`STAY_IDLE`), and running ones, whose samples hold no
+    order but whether the player changes their queue before the next check."""
     if not checkpoints:
         return
     answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
@@ -760,24 +964,8 @@ def idle_checkpoint_samples(
     factory_kind_idx = kind_index[builders.FACTORY]
     map_index = {name: position for position, name in enumerate(inputs.maps)}
 
-    # Precompute unit_type index -> (role_done_col, role_building_col, builder_kind, build_power).
-    roles = {
-        name.removeprefix("own_done_") for name in inputs.numeric if name.startswith("own_done_")
-    }
-    type_done_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
-    type_building_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
-    type_bp_kind_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
-    type_bp = np.zeros(len(inputs.unit_types), dtype=np.float32)
-    team_bp_col = numeric_index.get("team_build_power", -1)
-    for type_idx, unit_name in enumerate(inputs.unit_types):
-        role = unit_role(unit_name)
-        role_key = role if role in roles else OTHER
-        type_done_col[type_idx] = numeric_index.get(f"own_done_{role_key}", -1)
-        type_building_col[type_idx] = numeric_index.get(f"own_building_{role_key}", -1)
-        info = builder_info.get(unit_name)
-        if info is not None and info[1] > 0.0:
-            type_bp[type_idx] = info[1]
-            type_bp_kind_col[type_idx] = numeric_index.get(f"team_build_power_{info[0]}", -1)
+    own_units = OwnUnitInputs(inputs, builder_info)
+    roles = own_units.roles
 
     # Index player metadata and order history from normal steps (without mutating OrderHistory).
     ordered_cols = [name for name in inputs.numeric if name.startswith("ordered_")]
@@ -822,7 +1010,11 @@ def idle_checkpoint_samples(
     factory_prev_answers: dict[int, list[str]] = {}
     if factory_orders.height > 0:
         for fid, frame, unit in (
-            factory_orders.filter(pl.col("builder_id").is_not_null(), pl.col("unit").is_not_null())
+            factory_orders.filter(
+                pl.col("builder_id").is_not_null(),
+                pl.col("unit").is_not_null(),
+                pl.col("count") > 0,
+            )
             .sort("frame")
             .select("builder_id", "frame", "unit")
             .iter_rows()
@@ -849,14 +1041,17 @@ def idle_checkpoint_samples(
         if key not in views:
             views = {key: game.at(*key)}
         view = views[key]
-        units = view.units
 
         entity_arrays(view, (checkpoint.x, checkpoint.z), type_moves, arrays, sample)
-        arrays["orders_what"][sample, 0] = stay_idle_idx
-        arrays["orders_kind"][sample, 0] = FACTORY
-        arrays["orders_stop"][sample, 0] = 1
-        arrays["batch_size"][sample] = 1
-        arrays["sample_weight"][sample] = IDLE_SAMPLE_WEIGHT
+        if checkpoint.running:
+            arrays["queue_changed"][sample] = int(checkpoint.changed)
+        else:
+            arrays["orders_what"][sample, 0] = stay_idle_idx
+            arrays["orders_kind"][sample, 0] = FACTORY
+            arrays["orders_stop"][sample, 0] = 1
+            arrays["batch_size"][sample] = 1
+        # every change is kept, and one in five of the checkpoints without one
+        arrays["sample_weight"][sample] = 1.0 if checkpoint.changed else IDLE_SAMPLE_WEIGHT
 
         # Order history strictly before checkpoint.frame without polluting normal steps.
         frames_list = player_frames.get(slot, [])
@@ -905,29 +1100,7 @@ def idle_checkpoint_samples(
 
         num_row[scalar_columns] = scalar_values[checkpoint_index]
 
-        # Own unit counts and build power from view.units (exact parity with table.py / C++).
-        own_mask = units["side"] == OWN
-        if own_mask.any():
-            own_types = np.clip(units["type"][own_mask], 0, len(inputs.unit_types) - 1)
-            own_finished = units["finished"][own_mask]
-            total_bp = 0.0
-            for unit_type, is_done in zip(own_types, own_finished, strict=True):
-                if is_done:
-                    col = type_done_col[unit_type]
-                    if col >= 0:
-                        num_row[col] += 1.0
-                    bp = float(type_bp[unit_type])
-                    if bp > 0.0:
-                        total_bp += bp
-                        bp_col = type_bp_kind_col[unit_type]
-                        if bp_col >= 0:
-                            num_row[bp_col] += bp
-                else:
-                    col = type_building_col[unit_type]
-                    if col >= 0:
-                        num_row[col] += 1.0
-            if team_bp_col >= 0:
-                num_row[team_bp_col] = total_bp
+        own_units.count_into(num_row, view.units)
 
         idle.numeric[idle_row] = signed_log(np.nan_to_num(num_row)).astype(np.float16)
 
@@ -1064,6 +1237,42 @@ def meta_arrays(steps: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
 _DATASETS: dict[str, PolicyDataset] = {}
 
 
+def read_steps(part: Path, inputs: Inputs) -> pl.DataFrame:
+    """The steps in the file `part`, in each player's order, with the columns samples need.
+
+    The decision table has columns for more unit types than the inputs name. Own units and
+    earlier orders of the types without an input are added to `OTHER`, where the library
+    counts them. Jobs without an input stay out, as they do there."""
+    available = pl.scan_parquet(part).collect_schema().names()
+    named = own_unit_roles(inputs) | set(builders.JOBS)
+    unnamed = {
+        f"{prefix}{OTHER}": [
+            name
+            for name in available
+            if name.startswith(prefix) and name.removeprefix(prefix) not in named
+        ]
+        for prefix in ("own_done_", "own_building_", "ordered_")
+        if f"{prefix}{OTHER}" in inputs.numeric
+    }
+    needed = dict.fromkeys(
+        [
+            *STEP_COLUMNS,
+            *inputs.numeric,
+            *inputs.categorical,
+            *itertools.chain.from_iterable(unnamed.values()),
+        ]
+    )
+    return (
+        pl.read_parquet(part, columns=[name for name in needed if name in available])
+        .filter(pl.col("step_idx").is_not_null())
+        .sort(*PLAYER, "step_idx")
+        .with_columns(
+            pl.sum_horizontal(other, *names).alias(other) for other, names in unnamed.items()
+        )
+        .drop(itertools.chain.from_iterable(unnamed.values()))
+    )
+
+
 def kept_steps(steps: pl.DataFrame, late_share: float) -> pl.DataFrame:
     """`steps` of the training split with those after `LATE_FRAME` kept at `late_share`,
     drawn by a hash of the step so that the same are kept each time; other splits whole."""
@@ -1080,6 +1289,30 @@ def _keep_late_idle(match_id: int, team: int, unit_id: int, frame: int, late_sha
         f"{match_id}|{team}|{unit_id}|{frame}".encode(), digest_size=8
     ).digest()
     return (int.from_bytes(digest, "little") % 1_000_000) < int(late_share * 1_000_000)
+
+
+def count_checkpoints(checkpoints: Iterable[IdleCheckpoint]) -> dict[str, int]:
+    """How many samples there are of idle factories left alone and of running factories, by
+    whether the player left the queue alone or changed it."""
+    counts = {"stay_idle": 0, "running_left_alone": 0, "running_changed": 0}
+    for checkpoint in checkpoints:
+        if not checkpoint.running:
+            counts["stay_idle"] += 1
+        elif checkpoint.changed:
+            counts["running_changed"] += 1
+        else:
+            counts["running_left_alone"] += 1
+    return counts
+
+
+def describe_part(result: Mapping[str, Any]) -> str:
+    """What `part_samples` wrote, as a line of the log."""
+    factories = result["checkpoints"]
+    return (
+        f"{result['part']}: {result['samples']} samples ({factories['stay_idle']} stay_idle, "
+        f"{factories['running_left_alone']} running factories left alone, "
+        f"{factories['running_changed']} changed) in {result['seconds']:.0f} s"
+    )
 
 
 def part_samples(
@@ -1103,17 +1336,7 @@ def part_samples(
     states = states or state_dir()
     content = content_dir or (data_dir() / "bar")
     started = time.monotonic()
-    part_schema = pl.scan_parquet(part).collect_schema().names()
-    columns = [
-        name
-        for name in dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical])
-        if name in part_schema
-    ]
-    raw_steps = (
-        pl.read_parquet(part, columns=columns)
-        .filter(pl.col("step_idx").is_not_null())
-        .sort(*PLAYER, "step_idx")
-    )
+    raw_steps = read_steps(part, inputs)
     steps = kept_steps(raw_steps, late_share)
     split = steps["split"][0]
     if split not in _DATASETS:
@@ -1126,9 +1349,13 @@ def part_samples(
     orders = policy_scan.filter(pl.col("builder_index") == 0).select(POLICY_COLUMNS).collect()
     factory_orders = (
         policy_scan.filter(pl.col("kind") == "factory")
-        .select("match_id", "player_slot", "frame", "builder_id", "unit", "count")
+        .select(
+            *("match_id", "player_slot", "frame", "seq", "builder_id", "unit", "count"),
+            *("alt", "inserted", "batch_index"),
+        )
         .collect()
     )
+    orders = with_look_states(orders, factory_orders)
     game_meta = {
         int(row["match_id"]): row
         for row in pl.read_parquet(
@@ -1148,6 +1375,13 @@ def part_samples(
             factory_defs_by_game.setdefault(game_ver, set()).add(unit_def)
             factory_defs_by_game[game_ver].add(builder_unit)
 
+    repeats = (
+        pl.scan_parquet(policy_dir / "timelines" / REPEATS / f"{split}.parquet")
+        .filter(pl.col("match_id").is_in(games))
+        .rename({"unit_id": "factory"})
+        .collect()
+    )
+
     # Play back factory queues and extract subsampled idle-factory checkpoints per game.
     timelines: dict[int, FactoryTimeline] = {}
     idle_by_game: dict[int, list[IdleCheckpoint]] = {}
@@ -1156,7 +1390,8 @@ def part_samples(
         int(match_id): set(group["player_slot"].unique().to_list())
         for (match_id,), group in steps.group_by("match_id")
     }
-    idle_moment_rows: list[tuple[int, int, int, int]] = []
+    games_with_earlier_states = set(orders.filter(STATE_IS_EARLIER)["match_id"].unique())
+    idle_moment_rows: list[tuple[int, int, int, int, float, float]] = []
     for match_id in games:
         meta = game_meta[match_id]
         replay = str(meta["replay"])
@@ -1182,6 +1417,7 @@ def part_samples(
             factory_defs_by_game.get(game_ver, ()),
             ally_teams,
             until_frame,
+            repeats.filter(pl.col("match_id") == match_id),
         )
         timelines[match_id] = timeline
         human_players = players_by_game.get(match_id, set())
@@ -1195,12 +1431,14 @@ def part_samples(
             )
         ]
         idle_by_game[match_id] = checkpoints
-        if checkpoints:
+        if checkpoints or match_id in games_with_earlier_states:
             resources_by_game[match_id] = pl.read_parquet(
                 state_tables.table_path(stem, "resources"), columns=["team", "frame", *RESOURCES]
             )
-            for cp in checkpoints:
-                idle_moment_rows.append((match_id, max(cp.frame - 1, 0), cp.team, cp.unit_id))
+        for cp in checkpoints:
+            idle_moment_rows.append(
+                (match_id, max(cp.frame - 1, 0), cp.team, cp.unit_id, cp.x, cp.z)
+            )
 
     # Keep one row per sample for builder-specific counts, but request each view only once.
     keys = [*PLAYER, "decision_index"]
@@ -1208,7 +1446,9 @@ def part_samples(
     step_rows = (
         steps.select(*keys, income.cast(pl.Float32).fill_null(0).alias("step_income"))
         .join(
-            orders.select(*keys, "state_frame", "builder_id"),
+            orders.select(
+                *keys, "state_frame", STATE_IS_EARLIER, *sample_scalars_sql.BUILDER_SCHEMA
+            ),
             on=keys,
             how="left",
             maintain_order="left",
@@ -1218,8 +1458,13 @@ def part_samples(
             pl.col("match_id").cast(pl.Int64),
             pl.col("state_frame").cast(pl.Int32),
             pl.col("player_slot").cast(pl.Int16).alias("team"),
-            pl.col("builder_id").cast(pl.Int32),
-            "step_income",
+            *[
+                pl.col(name).cast(dtype)
+                for name, dtype in sample_scalars_sql.BUILDER_SCHEMA.items()
+            ],
+            # without an income of its own a sample takes the last reading at its state
+            pl.when(~pl.col(STATE_IS_EARLIER).fill_null(value=False)).then("step_income"),
+            pl.col(STATE_IS_EARLIER).fill_null(value=False),
         )
     )
     idle_rows = pl.DataFrame(
@@ -1229,6 +1474,8 @@ def part_samples(
             "state_frame": pl.Int32,
             "team": pl.Int16,
             "builder_id": pl.Int32,
+            "builder_x": pl.Float32,
+            "builder_z": pl.Float32,
         },
         orient="row",
     )
@@ -1244,6 +1491,7 @@ def part_samples(
     connection = views_sql.connect(sql_threads, sql_memory, temporary)
     arrays = _empty(total_count)
     step_scalars: list[pl.DataFrame] = []
+    earlier_states: list[tuple[np.ndarray, np.ndarray]] = []
     idle_numeric = np.zeros((idle_count, len(inputs.numeric)), dtype=np.float16)
     idle_categorical = np.zeros((idle_count, len(inputs.categorical)), dtype=np.int16)
     idle_meta = {
@@ -1279,24 +1527,29 @@ def part_samples(
                 dataset.vocabulary,
                 dataset.extractors,
                 game_builds(policy_dir, states, split, together),
+                game_entries(policy_dir, states, together),
             )
             team_views_sql.run_queries(connection)
         game = team_views_sql.GameViews(connection, mid)
         game_ver = str(game_meta[mid]["game"])
         costs = unit_metal_costs(content, game_ver, inputs.unit_types)
         can_fly, armed = unit_awareness_traits(content, game_ver, inputs.unit_types)
+        strike_air = strike_air_types(content, game_ver, inputs.unit_types)
         enemy_types_by_id = visible_enemy_types(content, game_ver, inputs.unit_types)
+        game_rows = sample_rows.filter(pl.col("match_id") == mid)
         scalars = sample_scalars_sql.game_scalars(
             connection,
             mid,
-            sample_rows.filter(pl.col("match_id") == mid),
-            sample_scalars_sql.unit_traits(type_moves, costs, can_fly, armed, enemy_types_by_id),
+            game_rows,
+            sample_scalars_sql.unit_traits(
+                type_moves, costs, can_fly, armed, strike_air, enemy_types_by_id
+            ),
             timelines[mid],
             resources_by_game.get(mid),
+            factory_orders.filter(pl.col("match_id") == mid),
         )
-        step_scalars.append(
-            scalars.head(game_steps.height).select(*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC)
-        )
+        own_scalars = scalars.head(game_steps.height)
+        step_scalars.append(own_scalars.select(VIEW_NUMERIC))
         game_samples(
             game_steps,
             orders.filter(pl.col("match_id") == mid),
@@ -1306,6 +1559,20 @@ def part_samples(
             arrays,
             offset,
         )
+        label_looks(arrays, offset, own_scalars)
+        own_rows = sample_rows.filter(pl.col("match_id") == mid).head(game_steps.height)
+        earlier = own_rows[STATE_IS_EARLIER].arg_true()
+        if earlier.len():
+            values = earlier_state_inputs(
+                own_rows[earlier],
+                own_scalars[earlier],
+                game,
+                inputs,
+                OwnUnitInputs(inputs, builder_info_by_game.get(game_ver, {})),
+            )
+            earlier_states.append((offset + earlier.to_numpy(), values))
+        looks = game_rows.head(game_steps.height).select("team", "batch_index")
+        weigh_factory_looks(arrays, offset, looks.with_columns(game_steps["builder_kind"]))
         offset += game_steps.height
         checkpoints = idle_by_game[mid]
         if checkpoints:
@@ -1336,6 +1603,9 @@ def part_samples(
 
     steps = steps.with_columns(pl.concat(step_scalars).get_columns())
     base_vector = vector_arrays(steps, inputs)
+    for rows, values in earlier_states:
+        encoded = signed_log(np.nan_to_num(values)).astype(np.float16)
+        base_vector["numeric"][np.ix_(rows, state_inputs(inputs))] = encoded
     base_meta = meta_arrays(steps, inputs)
     first_reclaim_unit = arrays["orders_kind"][:normal_count, 0] == RECLAIM_UNIT
     if first_reclaim_unit.any():
@@ -1356,11 +1626,11 @@ def part_samples(
         arrays |= base_vector
         arrays |= base_meta
         arrays |= strategy_arrays(steps, strategies, inputs.roles)
-    write_part(out, arrays, {ENEMY_DISGUISES: "1\n"})
+    write_part(out, arrays, dict.fromkeys(CORRECTIONS, "1\n"))
     return {
         "part": out.name,
         "samples": total_count,
-        "idle_samples": idle_count,
+        "checkpoints": count_checkpoints(itertools.chain.from_iterable(idle_by_game.values())),
         "seconds": time.monotonic() - started,
     }
 
@@ -1409,17 +1679,29 @@ def complete(directory: Path) -> bool:
     return not directory.name.endswith(WRITING) and (directory / f"{LAST_ARRAY}.npy").is_file()
 
 
-# Stored with each chunk, including interrupted builds without a manifest.
-ENEMY_DISGUISES = "enemy_disguises"
+#: Changes to the values in the samples that left `FORMAT` as it was. A file of each name is
+#: stored with each chunk, including interrupted builds without a manifest, and the
+#: manifest's settings have the names too. Older samples lack them.
+CORRECTIONS = {
+    "enemy_disguises": "enemy disguises in map inputs",
+    "rare_units": "rare units counted as other units",
+}
 
 
-def check_map_inputs(out: Path) -> None:
-    """Never mix older omniscient enemy counts into a resumed build."""
+def missing_corrections(held: Container[str]) -> list[str]:
+    """What the samples predate that have only the names `held` of `CORRECTIONS`."""
+    return [change for name, change in CORRECTIONS.items() if name not in held]
+
+
+def check_corrections(out: Path) -> None:
+    """Never mix chunks with older values into a resumed build."""
     for split in ("train", "validation", "test"):
-        for directory in (out / split).glob("*"):
-            if complete(directory) and not (directory / ENEMY_DISGUISES).is_file():
+        for directory in sorted((out / split).glob("*")):
+            if not complete(directory):
+                continue
+            if missing := missing_corrections({path.name for path in directory.iterdir()}):
                 raise ValueError(
-                    f"{directory} predates enemy disguises in map inputs. "
+                    f"{directory} predates {' and '.join(missing)}. "
                     "Prepare samples in a fresh output directory."
                 )
 
@@ -1476,7 +1758,7 @@ def prepare(
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
     its `steps_dir`. The saved steps must match the record written after the last file.
     A verified rebuild can keep complete chunks with their original masks."""
-    check_map_inputs(out)
+    check_corrections(out)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
     inputs = make_inputs(definition, policy_dir)
@@ -1538,10 +1820,7 @@ def prepare(
         for future in futures:
             result = future.result()
             results.append(result)
-            log(
-                f"{result['part']}: {result['samples']} samples "
-                f"({result.get('idle_samples', 0)} stay_idle) in {result['seconds']:.0f} s"
-            )
+            log(describe_part(result))
     for part in parts:
         part.unlink()
     steps_record.unlink()
@@ -1578,8 +1857,16 @@ def prepare(
             "late_share": late_share,
             "friendly_build_progress": True,
             "v5_numeric": list(V5_NUMERIC),
-            "enemy_disguises": True,
+            **dict.fromkeys(CORRECTIONS, True),
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
+            "strike_air_numeric": list(STRIKE_AIR_NUMERIC),
+            "factory_repeat": {"look_frames": FACTORY_LOOK_FRAMES},
+            "factory_replace": {"look_frames": FACTORY_LOOK_FRAMES},
+            "factory_change": {
+                "start_offset_frames": factory_state.IDLE_START_OFFSET,
+                "window_frames": factory_state.IDLE_INTERVAL,
+            },
+            "factory_look_weight": "orders",
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
                 "interval_frames": factory_state.IDLE_INTERVAL,

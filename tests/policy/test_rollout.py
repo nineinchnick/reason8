@@ -25,6 +25,22 @@ def test_batch_lengths_follow_the_stop_answers():
     assert rollout.batch_lengths(stops, what).tolist() == [1, 3, 2]
 
 
+def test_checks_without_orders_are_no_batches_to_compare(tmp_path):
+    for number, first_answers in enumerate([[3, -1], [-1, 4]]):
+        chunk = tmp_path / "validation" / f"part-{number}"
+        chunk.mkdir(parents=True)
+        for name in rollout.ARRAYS:
+            np.save(chunk / f"{name}.npy", np.zeros((2, 2), np.int16))
+        what = np.array([[answer, -1] for answer in first_answers], np.int16)
+        np.save(chunk / "orders_what.npy", what)
+        np.save(chunk / "orders_dx.npy", np.array([[number, 0], [number + 10, 0]], np.int16))
+    arrays = rollout.load_steps(tmp_path, "validation", parts=2, limit=None)
+    assert arrays["orders_what"][:, 0].tolist() == [3, 4]
+    assert arrays["orders_dx"][:, 0].tolist() == [0, 11]  # the other arrays follow
+    lengths = rollout.batch_lengths(arrays["orders_stop"], arrays["orders_what"])
+    assert lengths.tolist() == [1, 1]
+
+
 def test_rollout_gives_batches_of_the_samples_shape():
     model, inputs = export.synthetic_model()
     arrays = export.synthetic_batch(inputs, 6)

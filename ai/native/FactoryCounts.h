@@ -30,6 +30,9 @@ namespace reason8 {
  * ctrl 20 (CFactoryCAI). */
 constexpr short FACTORY_BY_FIVE = 32;
 constexpr short FACTORY_BY_TWENTY = 64;
+/* A right click takes units out of the queue instead: with ctrl and shift as
+ * many as 100, and never more than it has. */
+constexpr short FACTORY_TAKE_HUNDRED = 16 | FACTORY_BY_FIVE | FACTORY_BY_TWENTY;
 /* The most units one factory order makes: a mean above it, or one that is not
  * a number, in a damaged table is taken as this (the export keeps them below
  * it), so that the draw and the clicks stay small. */
@@ -123,6 +126,10 @@ inline std::vector<short> FactoryClicks(int units)
 	}
 	return clicks;
 }
+
+/* How many FACTORY_TAKE_HUNDRED clicks on a unit type take all its `units` out
+ * of a factory's queue. */
+inline int ClicksToTakeOut(int units) { return (std::max(units, 0) + 99) / 100; }
 
 }  // namespace reason8
 

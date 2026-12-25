@@ -57,6 +57,7 @@ add_native_test(
 	ARGS
 		"${FIXTURE_ROOT}/policy_vectors.json"
 		"${FIXTURE_ROOT}/policy_attention_vectors.json"
+		"${FIXTURE_ROOT}/policy_factory_vectors.json"
 )
 add_native_test(test_army USES_JSON ARGS "${FIXTURE_ROOT}/army_vectors.json")
 add_native_test(test_army_models USES_JSON)

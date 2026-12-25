@@ -384,6 +384,40 @@ private:
 	std::unordered_map<int, Seen> places;
 };
 
+/* Where each enemy the team has in sight came into it. The export writes places
+ * now and then, whether or not the team sees the unit, and a model must not be
+ * told one from before the team did (GameEntities.at). */
+class SightEntries {
+public:
+	struct Entry {
+		int frame = -1;
+		float x = 0.f;
+		float z = 0.f;
+	};
+
+	void Enter(int unitId, int frame, float x, float z) { entries[unitId] = Entry{frame, x, z}; }
+
+	void Forget(int unitId) { entries.erase(unitId); }
+
+	/* Moves an enemy that came into sight after the last place written of it
+	 * (`seen`, null for none) to where it did. */
+	void Place(LiveUnit& unit, const SeenPlaces::Seen* seen) const
+	{
+		const auto entry = entries.find(unit.id);
+		if (entry == entries.end()) {
+			return;
+		}
+		if (seen != nullptr && std::max(seen->frame, seen->positionFrame) >= entry->second.frame) {
+			return;
+		}
+		unit.x = entry->second.x;
+		unit.z = entry->second.z;
+	}
+
+private:
+	std::unordered_map<int, Entry> entries;
+};
+
 /* A unit as the samples have it at `stateFrame`, from what the game says now
  * (`x`, `z`, health and build in percent) and what the export would have seen
  * (`seen`, null for nothing): a unit that moves or is being built is where it
