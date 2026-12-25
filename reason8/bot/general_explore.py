@@ -17,6 +17,12 @@ import numpy as np
 from reason8.army import general
 from reason8.army import general_explore as reference
 from reason8.bot.events import Event, explores
+from reason8.bot.general_decisions import (
+    classes_problem,
+    finite_array,
+    grids_by_moment,
+    is_frame,
+)
 from reason8.bot.general_inputs import decode
 
 #: The library and the reference agree on every number drawn and every share within this.
@@ -79,11 +85,15 @@ def compare_team(lines: Sequence[Event], team: int) -> dict[str, Any]:
         return report
     report["seed"] = started.seed
     report["strengths"] = [float(value) for value in started.strengths]
-    grids = {line.moment: line.grid for line in lines if line.kind == "general_inputs"}
-    inputs_logged = bool(grids) or any(
-        line.kind == "general_models" and line.log_inputs for line in lines
+    grids = grids_by_moment(lines)
+    inputs_logged = any(
+        line.kind == "general_inputs" or (line.kind == "general_models" and line.log_inputs)
+        for line in lines
     )
     for decision in decisions:
+        if not is_frame(decision.moment):
+            report["problems"].append(f"a decision at the moment {decision.moment!r}")
+            continue
         problem = _compare_decision(
             decision,
             started,
@@ -116,7 +126,7 @@ def _start_problem(started: Event) -> str | None:
         or not 0 <= started.seed < (1 << 32)
     ):
         return f"the seed is {started.seed}"
-    strengths = _finite(started.strengths, (len(reference.SHIFTS),))
+    strengths = finite_array(started.strengths, (len(reference.SHIFTS),))
     if strengths is None:
         return f"the strengths are {started.strengths}, not five numbers"
     if bool((strengths < 0).any()) or not bool((strengths > 0).any()):
@@ -145,7 +155,7 @@ def _compare_decision(
             f"block {decision.explore_block}, control {decision.explore_control}: the seed "
             f"gives block {expected.index}, control {expected.control}"
         )
-    draw = _finite(decision.explore_draw, (len(reference.SHIFTS),))
+    draw = finite_array(decision.explore_draw, (len(reference.SHIFTS),))
     if draw is None:
         return f"the draw is {decision.explore_draw}, not five numbers"
     apart = float(np.abs(draw - expected.draw).max())
@@ -153,7 +163,9 @@ def _compare_decision(
     if apart > TOLERANCE:
         return f"a draw {apart:.2g} from the one the seed gives"
     report["control" if expected.control else "explored"] += 1
-    classes = decision.classes or []
+    if problem := classes_problem(decision):
+        return problem
+    classes = decision.classes
     planned = {item["class"] for item in classes if "planned" in item}
     shifted = {
         item["class"]
@@ -187,13 +199,13 @@ def _compare_plans(
     report: dict[str, Any],
 ) -> str | None:
     try:
-        inputs = _finite(decode(grid), (len(general.CHANNELS) * general.CELLS,))
+        inputs = finite_array(decode(grid), (len(general.CHANNELS) * general.CELLS,))
     except TypeError, ValueError:  # non-string grid, or cut within a number or its base64
         inputs = None
     if inputs is None:
         return "the inputs are not a whole grid of numbers"
     before, after = (
-        _finite([item.get(name) for item in plans], (len(plans), general.CELLS))
+        finite_array([item.get(name) for item in plans], (len(plans), general.CELLS))
         for name in ("planned", "acted")
     )
     if before is None or after is None:
@@ -205,13 +217,3 @@ def _compare_plans(
     report["worst_share"] = max(report["worst_share"], apart)
     # a plan of zeros has no shares: the reference then gives NaN, which must fail too
     return None if apart <= TOLERANCE else f"a share {apart:.2g} from the reference's"
-
-
-def _finite(values: Any, shape: tuple[int, ...]) -> np.ndarray | None:
-    """`values` as an array, None unless they are finite numbers of `shape`: the library
-    writes a number that is not finite as null."""
-    try:
-        array = np.asarray(values, np.float64)
-    except TypeError, ValueError:
-        return None
-    return array if array.shape == shape and np.isfinite(array).all() else None

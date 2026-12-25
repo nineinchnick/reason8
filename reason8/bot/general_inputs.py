@@ -403,6 +403,24 @@ def bundle_channels(bundle: Path) -> list[str]:
     return [*channels["cells"], *channels["static"], *channels["global"]]
 
 
+def bundle_problem(bundle: Path) -> str | None:
+    """What keeps the general's folder from being compared with a game, None when nothing."""
+    try:
+        channels = bundle_channels(bundle)
+        bundle_kinds(bundle)
+    except (
+        AttributeError,
+        KeyError,
+        OSError,
+        TypeError,
+        ValueError,
+        pl.exceptions.PolarsError,
+    ) as error:
+        return f"{bundle}: not a general's folder: {type(error).__name__}: {error}"
+    unknown = [name for name in channels if name not in general.CHANNELS]
+    return f"{bundle}: unknown channels {unknown}" if unknown else None
+
+
 def middle_reaches(content_dir: Path, game: str) -> pl.DataFrame:
     """How far the middle of each unit's model can lie from its base over the map, in map
     units: a building stands upright and only turns, and a unit that moves also tilts."""

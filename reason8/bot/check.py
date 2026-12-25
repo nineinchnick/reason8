@@ -554,6 +554,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def general_problems(by_team: Mapping, bundle: Path | None) -> list[str]:
+    """What keeps the general's logged inputs from being compared with the state: damaged
+    records, or a folder that is not a general's."""
+    from reason8.bot import general_decisions, general_inputs
+
+    problems = general_decisions.malformed(by_team)
+    folder = general_inputs.bundle_problem(bundle) if bundle else None
+    return problems + ([folder] if folder else [])
+
+
 def run(args: argparse.Namespace) -> int:
     document, _ = parse_replay(args.parser or default_parser(), args.replay)
     played = {ai["teamId"] for ai in Replay(document).ais if ai.get("shortName") == args.ai}
@@ -584,7 +594,12 @@ def run(args: argparse.Namespace) -> int:
         log["army_inputs_by_team"] = army_inputs.compare_game(
             by_team, args.state, args.replay, policy_dir=args.policy_table
         )
-    if args.state and not reason and any(event.kind == "general_inputs" for event in game.events):
+    general_logged = any(event.kind == "general_inputs" for event in game.events)
+    unusable = general_problems(by_team, args.general) if args.state and general_logged else []
+    if unusable:
+        log["errors"].extend(unusable)
+        log["general_inputs_by_team"] = f"not checked: {unusable[0]}"
+    elif args.state and not reason and general_logged:
         from reason8.bot import general_inputs
 
         log["general_inputs_by_team"] = general_inputs.compare_game(

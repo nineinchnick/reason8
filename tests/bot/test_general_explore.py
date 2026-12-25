@@ -258,6 +258,33 @@ def test_the_check_fails_decisions_that_explore_in_a_game_without_a_start_line(c
     assert "0 general_explore lines" in log["errors"][0]
 
 
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({"moment": [900]}, "a decision at the moment [900]"),
+        ({"classes": 3}, "not a list"),
+        ({"classes": None}, "not a list"),
+        ({"classes": ["raider"]}, "not one the general places"),
+        ({"classes": [{"acted": []}]}, "not one the general places"),
+        ({"classes": [{"class": ["raider"], "planned": []}]}, "not one the general places"),
+        ({"classes": [{"class": "raider"}, {"class": "raider"}]}, "a class is there twice"),
+        ({"explore_draw": [10**400] * 5}, "not five numbers"),
+        ({"explore_draw": ["0.1"] * 5}, "not five numbers"),
+    ],
+)
+def test_the_check_reports_a_damaged_decision(checked, fields, problem):
+    code, log = checked(game(replace(decision(EXPLORED), tick=True, **fields)))
+    assert code == 1
+    assert problem in log["errors"][0]
+
+
+def test_the_check_reports_inputs_at_no_moment(checked):
+    lines = game(decision(EXPLORED))
+    code, log = checked([*lines[:-1], replace(lines[-1], moment={})])
+    assert code == 1
+    assert "no inputs, though the team logs them" in log["errors"][0]
+
+
 def test_the_check_leaves_a_game_without_exploration_alone(checked):
     plain = events.make("general_decision", team=TEAM, moment=30000, classes=[])
     code, log = checked([plain])

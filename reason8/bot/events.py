@@ -863,8 +863,9 @@ def explores(event: Event) -> bool:
     if event.kind != "general_decision":
         return event.kind == "general_explore"
     fields = (event.explore_block, event.explore_control, event.explore_draw)
+    classes = event.classes if isinstance(event.classes, list) else []  # a damaged line's
     return any(value is not None for value in fields) or any(
-        "planned" in item for item in event.classes or []
+        isinstance(item, Mapping) and "planned" in item for item in classes
     )
 
 
