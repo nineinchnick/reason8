@@ -24,7 +24,11 @@ A right click takes units out from the back of the queue, with Alt from its fron
 ``factory_repeat`` is that state of the deciding factory itself. Idle intervals of
 finished factories emit ``stay_idle`` checkpoints every 30 s (900 frames) starting 15 s
 (450 frames) after the factory goes idle, whenever no build order or destruction arrives
-within the next 30 s, deterministically subsampled 1-in-5 with sample weight 5.0.
+within the next 30 s, deterministically subsampled 1-in-5 with sample weight 5.0. A
+factory that builds its queue over and over never goes idle, so it emits the same
+checkpoints from the player's last visit on, as a ``running`` factory: whether to change its
+queue is a question of its own. The bot asks it at those moments only, so a checkpoint is
+``changed`` when the player adds units to the queue before the next one, whenever they do.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ import bisect
 import hashlib
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -85,11 +89,14 @@ _ORDER_NEXT = "order_next"
 _ORDER_INSERTED = "order_inserted"
 _ORDER_KINDS = frozenset({_ORDER, _ORDER_NEXT, _ORDER_INSERTED})
 _VISITS = _ORDER_KINDS | {"repeat"}
+#: What ends a stretch in which a player left a factory on repeat alone.
+_ENDS_REPEATING = _VISITS | {"given", "destroyed"}
 
 
 @dataclass(frozen=True)
 class IdleInterval:
-    """A continuous stretch during which a finished factory had an empty queue."""
+    """A continuous stretch during which a player left a finished factory alone: with an empty
+    queue, or on repeat with units in its queue."""
 
     team: int
     unit_id: int
@@ -99,11 +106,13 @@ class IdleInterval:
     z: float
     start_frame: int
     end_frame: int
+    changed: bool = False  # it ends with a visit that adds units to the queue on repeat
 
 
 @dataclass(frozen=True)
 class IdleCheckpoint:
-    """One sampled ``stay_idle`` decision point for an idle finished factory."""
+    """One sampled moment at which the bot would ask what to do with a factory a player has
+    left alone so far."""
 
     team: int
     unit_id: int
@@ -112,15 +121,19 @@ class IdleCheckpoint:
     frame: int
     x: float
     z: float
+    running: bool = False  # it builds its queue over and over
+    changed: bool = False  # and the player changes that queue before the next check
 
 
 @dataclass
 class FactoryTimeline:
-    """Played-back factory busyness counts and idle intervals for one game."""
+    """Played-back factory busyness counts and intervals without orders for one game."""
 
     team_frames: dict[int, list[int]]
     team_counts: dict[int, list[tuple[int, int]]]
     idle_intervals: list[IdleInterval]
+    #: Stretches of factories on repeat with a queue, from one click or switch to the next.
+    repeating_intervals: list[IdleInterval] = field(default_factory=list)
     factory_frames: dict[int, list[int]] = field(default_factory=dict)
     factory_states: dict[int, list[tuple[int, int]]] = field(default_factory=dict)
     #: Per factory, the frames its repeat changed and what it was from then on.
@@ -171,18 +184,30 @@ class FactoryTimeline:
         start_offset: int = IDLE_START_OFFSET,
         interval: int = IDLE_INTERVAL,
     ) -> list[IdleCheckpoint]:
-        """Emit ``stay_idle`` checkpoints from all closed idle intervals.
+        """Emit checkpoints from all closed idle and repeating intervals.
 
-        For each idle interval ``[t0, t1]``, emits checkpoints at
+        For each interval ``[t0, t1]``, emits checkpoints at
         ``t0 + start_offset, t0 + start_offset + interval, ...`` while
-        ``t + interval <= t1``. When `subsample` is true, keeps 1-in-5 deterministically
-        by hashing ``(replay, unit_id, frame)``.
+        ``t + interval <= t1``: until the next one the player leaves the factory alone.
+        When `subsample` is true, keeps 1-in-5 deterministically by hashing
+        ``(replay, unit_id, frame)``.
+
+        The bot looks at a factory on repeat at these moments only, so a player's change of
+        its queue is the answer of the last one before it, and all of those are kept. A
+        change before the first one has none. An interval that ends otherwise (units only
+        taken out, the repeat switched, a transfer, a loss, the end of the game) does not
+        tell what the player wanted to build at its last check, which is left out.
         """
         checkpoints: list[IdleCheckpoint] = []
-        for stretch in self.idle_intervals:
+        stretches = [(stretch, False) for stretch in self.idle_intervals]
+        stretches += [(stretch, True) for stretch in self.repeating_intervals]
+        for stretch, running in stretches:
             frame = stretch.start_frame + start_offset
-            while frame + interval <= stretch.end_frame:
-                if not subsample or keep_idle_checkpoint(replay, stretch.unit_id, frame):
+            while frame <= stretch.end_frame:
+                changed = frame + interval > stretch.end_frame
+                if changed and not stretch.changed:
+                    break
+                if changed or not subsample or keep_idle_checkpoint(replay, stretch.unit_id, frame):
                     checkpoints.append(
                         IdleCheckpoint(
                             team=stretch.team,
@@ -192,6 +217,8 @@ class FactoryTimeline:
                             frame=frame,
                             x=stretch.x,
                             z=stretch.z,
+                            running=running,
+                            changed=changed,
                         )
                     )
                 frame += interval
@@ -281,6 +308,7 @@ def play_back_factories(
     factory_frames: dict[int, list[int]] = {}
     factory_states: dict[int, list[tuple[int, int]]] = {}
     idle_intervals: list[IdleInterval] = []
+    repeating_intervals: list[IdleInterval] = []
     repeat_frames: dict[int, list[int]] = {}
     repeat_states: dict[int, list[bool]] = {}
     emptied_frames: dict[int, list[int]] = {}
@@ -321,22 +349,18 @@ def play_back_factories(
         states.append(on)
 
     def close_idle(factory: _FactoryState, end_frame: int) -> None:
-        if factory.idle_since is None:
-            return
-        if end_frame > factory.idle_since:
-            idle_intervals.append(
-                IdleInterval(
-                    team=factory.team,
-                    unit_id=factory.unit_id,
-                    unit_def=factory.unit_def,
-                    builder_unit=factory.builder_unit,
-                    x=factory.x,
-                    z=factory.z,
-                    start_frame=factory.idle_since,
-                    end_frame=end_frame,
-                )
-            )
+        if factory.idle_since is not None and end_frame > factory.idle_since:
+            idle_intervals.append(_interval(factory, factory.idle_since, end_frame))
         factory.idle_since = None
+
+    def close_repeating(factory: _FactoryState, end_frame: int) -> int | None:
+        """The place of the closed stretch among `repeating_intervals`, if there is one."""
+        since = factory.repeating_since
+        factory.repeating_since = None
+        if since is None or end_frame <= since:
+            return None
+        repeating_intervals.append(_interval(factory, since, end_frame))
+        return len(repeating_intervals) - 1
 
     for (
         frame,
@@ -356,6 +380,7 @@ def play_back_factories(
             if factory is not None:
                 _remove_counts(factory, team_busy, team_idle)
                 close_idle(factory, frame)
+                close_repeating(factory, frame)
                 record_team(factory.team, frame)
                 record_factory(factory_id, frame, owner=-1, state=_NOT_COUNTED)
                 record_repeat(factory_id, frame, on=False)
@@ -375,8 +400,12 @@ def play_back_factories(
         old_team = factory.team
         was_finished = factory.finished
         was_busy = factory.is_busy()
-        if kind in _VISITS:
-            factory.visit(frame)
+        if kind in _ENDS_REPEATING:
+            ended = close_repeating(factory, frame)
+            if kind not in _VISITS:
+                factory.ended_stretch = None
+            elif factory.visit(frame):
+                factory.ended_stretch = ended
 
         if kind == "finished":
             factory.finished = True
@@ -405,6 +434,10 @@ def play_back_factories(
             if count > 0:
                 close_idle(factory, frame)
                 factory.add_units(unit_type, count, kind)
+                if factory.ended_stretch is not None:
+                    stretch = repeating_intervals[factory.ended_stretch]
+                    repeating_intervals[factory.ended_stretch] = replace(stretch, changed=True)
+                    factory.ended_stretch = None
             elif count < 0:
                 if factory.take_out(unit_type, -count, from_front=kind == _ORDER_NEXT):
                     emptied_frames.setdefault(factory_id, []).append(frame)
@@ -432,6 +465,11 @@ def play_back_factories(
                 if factory.finished and factory.idle_since is None:
                     factory.idle_since = frame
 
+        if not factory.runs_on_repeat():
+            close_repeating(factory, frame)
+        elif factory.repeating_since is None:
+            factory.repeating_since = frame
+
         now_finished = factory.finished
         now_busy = factory.is_busy()
         if old_team == factory.team and was_finished == now_finished and was_busy == now_busy:
@@ -456,11 +494,13 @@ def play_back_factories(
 
     for factory in factories.values():
         close_idle(factory, until_frame)
+        close_repeating(factory, until_frame)
 
     return FactoryTimeline(
         team_frames=team_frames,
         team_counts=team_counts,
         idle_intervals=idle_intervals,
+        repeating_intervals=repeating_intervals,
         factory_frames=factory_frames,
         factory_states=factory_states,
         repeat_frames=repeat_frames,
@@ -490,6 +530,8 @@ class _FactoryState:
         "visited",
         "active_builds",
         "idle_since",
+        "repeating_since",
+        "ended_stretch",
     )
 
     def __init__(
@@ -513,6 +555,8 @@ class _FactoryState:
         self.visited: int | None = None
         self.active_builds: set[int] = set()
         self.idle_since: int | None = None
+        self.repeating_since: int | None = None
+        self.ended_stretch: int | None = None  # the one the current visit ended
 
     def is_busy(self) -> bool:
         return bool(self.active_builds or self.queue)
@@ -548,12 +592,31 @@ class _FactoryState:
                 self.queue.append(unit)
             return
 
-    def visit(self, frame: int) -> None:
-        """Note what the queue holds when a player comes back to the factory."""
-        if self.visited is None or frame - self.visited > FACTORY_LOOK_FRAMES:
+    def visit(self, frame: int) -> bool:
+        """Note what the queue holds when a player comes back to the factory. Whether they do
+        with this click, or are still at it."""
+        comes_back = self.visited is None or frame - self.visited > FACTORY_LOOK_FRAMES
+        if comes_back:
             for unit in self.queue:
                 unit.found = True
         self.visited = frame
+        return comes_back
+
+    def runs_on_repeat(self) -> bool:
+        return self.finished and self.repeat and bool(self.queue)
+
+
+def _interval(factory: _FactoryState, start_frame: int, end_frame: int) -> IdleInterval:
+    return IdleInterval(
+        team=factory.team,
+        unit_id=factory.unit_id,
+        unit_def=factory.unit_def,
+        builder_unit=factory.builder_unit,
+        x=factory.x,
+        z=factory.z,
+        start_frame=start_frame,
+        end_frame=end_frame,
+    )
 
 
 def _remove_counts(

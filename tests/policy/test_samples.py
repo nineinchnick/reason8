@@ -1,5 +1,7 @@
 """Tests for the samples of the neural policy: places as anchors and cells, order kinds."""
 
+import dataclasses
+
 import numpy as np
 import polars as pl
 import pytest
@@ -345,7 +347,7 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
     )
 
     normal_count = 2
-    idle_count = 2
+    idle_count = 3
     arrays = samples._empty(normal_count + idle_count)
     arrays["orders_what"][:normal_count, 0] = [0, 1]
     idle_numeric = np.zeros((idle_count, len(built_inputs.numeric)), dtype=np.float16)
@@ -394,9 +396,14 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
             NO_ORDERS,
         )
     second_game_steps = game_steps.with_columns(match_id=2, faction=pl.lit("Cortex"), skill=40.0)
-    for idle_offset, steps in enumerate((game_steps, second_game_steps)):
+    third_game_steps = second_game_steps.with_columns(match_id=3)
+    left_alone = dataclasses.replace(checkpoint, running=True)
+    changed = dataclasses.replace(left_alone, changed=True)
+    for idle_offset, (moment, steps) in enumerate(
+        [(checkpoint, game_steps), (left_alone, second_game_steps), (changed, third_game_steps)]
+    ):
         samples.idle_checkpoint_samples(
-            [checkpoint],
+            [moment],
             match_id=steps["match_id"][0],
             game_version="g1",
             game_steps=steps,
@@ -417,8 +424,10 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         )
 
     stay_idle_idx = built_inputs.answers.index(samples.STAY_IDLE)
-    assert arrays["orders_what"][:, 0].tolist() == [0, 1, stay_idle_idx, stay_idle_idx]
-    assert arrays["units_health"][:, 0].tolist() == [samples.HEALTH_UNKNOWN] * 2 + [100, 100]
+    assert arrays["orders_what"][:, 0].tolist() == [0, 1, stay_idle_idx, -1, -1]
+    # the samples of a running factory answer the check, not what to order
+    assert arrays["queue_changed"].tolist() == [-1, -1, -1, 0, 1]
+    assert arrays["units_health"][:, 0].tolist() == [samples.HEALTH_UNKNOWN] * 2 + [100] * 3
     assert arrays["orders_what"][normal_count, 1] == -1
     assert arrays["orders_stop"][normal_count, 0] == 1
     assert arrays["orders_target"][normal_count, 0] == -1
@@ -431,13 +440,19 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         1,
         samples.IDLE_SAMPLE_WEIGHT,
         samples.IDLE_SAMPLE_WEIGHT,
+        1,
     ]
-    assert idle_meta["match_id"].tolist() == [1, 2]
-    assert idle_meta["what"].tolist() == [stay_idle_idx, stay_idle_idx]
-    assert idle_meta["mask"].tolist() == [1, 1]
-    assert idle_categorical[:, list(built_inputs.categorical).index("faction")].tolist() == [0, 1]
+    assert idle_meta["match_id"].tolist() == [1, 2, 3]
+    assert idle_meta["what"].tolist() == [stay_idle_idx] * 3
+    assert idle_meta["mask"].tolist() == [1, 1, 1]
+    assert idle_categorical[:, list(built_inputs.categorical).index("faction")].tolist() == [
+        0,
+        1,
+        1,
+    ]
     np.testing.assert_array_equal(
-        idle_numeric[:, built_inputs.numeric.index("skill")], np.log1p([30, 40]).astype(np.float16)
+        idle_numeric[:, built_inputs.numeric.index("skill")],
+        np.log1p([30, 40, 40]).astype(np.float16),
     )
     # OrderHistory reflects the 1 prior normal step ("armmex") without adding stay_idle.
     num_idx = {name: pos for pos, name in enumerate(built_inputs.numeric)}
@@ -874,6 +889,19 @@ def test_a_look_replaces_the_queue_emptied_next_to_it(batches, taking_out, empti
 def test_only_a_look_at_a_queue_can_replace_it():
     names = (sample_scalars_sql.REPLACES_QUEUE,)
     assert looks_at_a_factory([[1000], [2000]], [], names, busy_since=1500) == [(-1,), (0,)]
+
+
+def test_the_log_tells_idle_factories_from_running_ones():
+    idle = factory_state.IdleCheckpoint(
+        team=0, unit_id=10, unit_def="armlab", builder_unit="armlab", frame=1800, x=0.0, z=0.0
+    )
+    left_alone = dataclasses.replace(idle, running=True)
+    changed = dataclasses.replace(left_alone, changed=True)
+    counts = samples.count_checkpoints([idle, left_alone, left_alone, left_alone, changed, changed])
+    line = samples.describe_part(
+        {"part": "part-train-0", "samples": 90, "checkpoints": counts, "seconds": 3.2}
+    )
+    assert "90 samples (1 stay_idle, 3 running factories left alone, 2 changed)" in line
 
 
 def test_a_look_that_first_takes_units_out_is_seen_as_before():

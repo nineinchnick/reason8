@@ -61,7 +61,18 @@ ORDERS = [
 #: The kinds of orders whose target is a unit or a feature.
 UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR, samples.RECLAIM_UNIT)
 FEATURE_TARGETS = (samples.RESURRECT, samples.RECLAIM_FEATURE)
-HEADS = ("what", "stop", "facing", "repeat", "replace", "target", "spot", "anchor", "cell")
+HEADS = (
+    "what",
+    "stop",
+    "facing",
+    "repeat",
+    "change",
+    "replace",
+    "target",
+    "spot",
+    "anchor",
+    "cell",
+)
 LOSS_WEIGHTINGS = ("uniform", "frequency", "sqrt")
 
 
@@ -131,6 +142,7 @@ def array_names(
     use_strategy: bool,
     factory_repeat: bool = False,
     factory_replace: bool = False,
+    factory_change: bool = False,
 ) -> list[str]:
     return [
         *VECTOR,
@@ -139,6 +151,7 @@ def array_names(
         *ORDERS,
         *(["orders_repeat"] if factory_repeat else []),
         *(["orders_replace"] if factory_replace else []),
+        *(["queue_changed"] if factory_change else []),
     ]
 
 
@@ -466,6 +479,14 @@ def losses(
         if name in out:
             done = batch[f"orders_{name}"].float()
             found[name] = _binary_cross_entropy(out[name], done, valid & (done >= 0), order_weights)
+    if "change" in out:
+        changed = batch["queue_changed"].float()
+        # a check that leaves the queue alone stands for as many as it weighs; one that
+        # changes it is one check, whatever its look's orders weigh
+        weights = torch.ones_like(changed)
+        if sample_weight is not None:
+            weights = torch.where(changed == 0, sample_weight.float(), weights)
+        found["change"] = _binary_cross_entropy(out["change"], changed, changed >= 0, weights)
     if anchor_model is not None:
         with torch.no_grad():
             anchor_out = anchor_model(batch)
@@ -543,6 +564,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         scaled_pointers=config.scaled_pointers,
         factory_repeat="factory_repeat" in manifest.get("settings", {}),
         factory_replace="factory_replace" in manifest.get("settings", {}),
+        factory_change="factory_change" in manifest.get("settings", {}),
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
@@ -671,6 +693,7 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
         config.use_strategy,
         model.shape.factory_repeat,
         model.shape.factory_replace,
+        model.shape.factory_change,
     )
     train_samples = sum(
         np.load(part / "orders_what.npy", mmap_mode="r").shape[0] for part in train_parts

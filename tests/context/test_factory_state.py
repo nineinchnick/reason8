@@ -278,6 +278,107 @@ def test_a_visit_empties_the_queue_it_found(clicks, emptied):
     assert timeline.emptied_frames.get(10, []) == emptied
 
 
+def test_a_factory_on_repeat_is_left_alone_between_visits():
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+            # it keeps building, which is no visit
+            (310, "created", 301, "armpw", 0, 10, 0.0, 0.0),
+            (900, "finished", 301, "armpw", 0, None, 0.0, 0.0),
+            (7000, "destroyed", 10, "armlab", 0, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders(
+            [
+                (300, 10, "armpw", 2),
+                (2000, 10, "armrock", 1),
+                (3500, 10, "armpw", -1),
+                (6000, 10, "armpw", -1),
+                (6000, 10, "armrock", -1),
+            ]
+        ),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=8000,
+        repeats=_repeats([(250, 10, True), (5000, 10, False)]),
+    )
+    stretches = [(s.start_frame, s.end_frame) for s in timeline.repeating_intervals]
+    assert stretches == [(300, 2000), (2000, 3500), (3500, 5000)]
+    checkpoints = timeline.idle_checkpoints("r", subsample=False)
+    # 15 s after a visit, then every 30 s. The last one before a visit counts only when that
+    # visit adds units: not when it takes one out (3500) or turns the repeat off (5000).
+    # None while the repeat is off and the queue still full.
+    checks = [(checkpoint.frame, checkpoint.changed) for checkpoint in checkpoints]
+    assert checks == [(750, False), (1650, True), (2450, False), (3950, False)]
+
+
+@pytest.mark.parametrize(
+    ("clicks", "checks"),
+    [
+        # 25 s after the visit: the bot asks at 15 s, not at the player's click
+        pytest.param([(1050, 10, "armrock", 1)], [(750, True)], id="between two checks"),
+        pytest.param([(700, 10, "armrock", 1)], [], id="before the first check"),
+        pytest.param([(750, 10, "armrock", 1)], [(750, True)], id="at a check"),
+        pytest.param(
+            [(1650, 10, "armrock", 1)], [(750, False), (1650, True)], id="at the next check"
+        ),
+        pytest.param(
+            [(1050, 10, "armpw", -1), (1100, 10, "armrock", 1), (1110, 10, "armrock", 1)],
+            [(750, True)],
+            id="a look that first takes a unit out changes the queue once",
+        ),
+        pytest.param([(1050, 10, "armpw", -1)], [], id="units only taken out"),
+        pytest.param(
+            [(1050, 10, "armpw", -1), (1200, 10, "armrock", 1)], [], id="added at another visit"
+        ),
+        pytest.param([], [(750, False)], id="the game ends"),
+    ],
+)
+def test_a_queue_changes_at_the_check_before_the_click(clicks, checks):
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders([(300, 10, "armpw", 2), *clicks]),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=max([1700, *(frame + 60 for frame, *_ in clicks)]),
+        repeats=_repeats([(250, 10, True)]),
+    )
+    # every change is kept, whatever the subsampling leaves of the other checks
+    found = timeline.idle_checkpoints("r", subsample=False)
+    kept = timeline.idle_checkpoints("r")
+    assert [(checkpoint.frame, checkpoint.changed) for checkpoint in found] == checks
+    assert [c for c in kept if c.changed] == [c for c in found if c.changed]
+
+
+@pytest.mark.parametrize("kind", ["given", "destroyed"])
+def test_a_factory_lost_after_a_check_tells_nothing_of_it(kind):
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+            (1050, kind, 10, "armlab", 1, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders([(300, 10, "armpw", 2), (1060, 10, "armrock", 1)]),
+        factory_defs={"armlab"},
+        ally_teams={0: 0, 1: 0},
+        until_frame=1100,
+        repeats=_repeats([(250, 10, True)]),
+    )
+    assert timeline.idle_checkpoints("r", subsample=False) == []
+
+
 @pytest.mark.parametrize(("alt", "busy"), [(True, 0), (False, 1)])
 def test_a_factory_on_repeat_builds_what_was_ordered_with_alt_once(alt, busy):
     events = _events(

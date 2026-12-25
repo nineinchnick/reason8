@@ -20,7 +20,10 @@ facing and the stop answer
 a factory's repeat
     for policies that answer it: how often players and the policy leave a factory on repeat
     after a look at it, and how well the policy finds the looks in which they switch it,
-    against leaving it as it was. For those that answer it, which looks replace the queue.
+    against leaving it as it was. For those that answer it, which looks replace the queue;
+a check of a running factory
+    for policies that answer it: how often players and the policy change the queue of a
+    factory on repeat, and how well the policy finds when.
 
 Intervals are 95% from resampling whole games (`reason8.models.evaluate`).
 """
@@ -59,6 +62,8 @@ META = [
 ]
 #: What `looks_started` reads.
 LOOK_ARRAYS = ("match_id", "player_slot", "batch_size", "orders_what")
+#: What `check_report` reads.
+CHECK_ARRAYS = ("queue_changed", "sample_weight")
 TARGET_KINDS = (
     samples.ASSIST_BUILD,
     samples.GUARD,
@@ -99,6 +104,7 @@ def predict(
         model.shape.use_strategy,
         model.shape.factory_repeat,
         model.shape.factory_replace,
+        model.shape.factory_change,
     )
     names = list(dict.fromkeys([*names, "what"]))
     found: dict[str, list[np.ndarray]] = {}
@@ -138,6 +144,8 @@ def predict(
             if model.shape.factory_repeat:
                 keep("repeat_probability", torch.sigmoid(out["repeat"].float()))
                 keep("orders_repeat", data["orders_repeat"])
+            if model.shape.factory_change:
+                keep("change_probability", torch.sigmoid(out["change"].float()))
             if model.shape.factory_replace:
                 keep("replace_probability", torch.sigmoid(out["replace"].float()))
                 keep("orders_replace", data["orders_replace"])
@@ -266,11 +274,16 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     meta = held_out_meta(parts)
     match_ids = meta["match_id"]
     known = meta["what"] != unknown
-    every = np.ones(len(match_ids), bool)
-    clicked = meta["clicked"].astype(bool)
-    opening = meta["in_opening"].astype(bool)
-    buckets = minute_buckets(meta["frame"])
-    kinds = meta["builder_kind"]
+    # a check of a running factory that leaves it alone is no order
+    every = (
+        training.load_parts(parts, ["orders_what"])["orders_what"][:, 0] >= 0
+        if "factory_change" in manifest.get("settings", {})
+        else np.ones(len(match_ids), bool)
+    )
+    clicked = meta["clicked"].astype(bool) & every
+    opening = meta["in_opening"].astype(bool) & every
+    buckets = np.where(every, minute_buckets(meta["frame"]), -1)
+    kinds = np.where(every, meta["builder_kind"], -1)
 
     models: dict[str, dict[str, Any]] = {}
     drawn: dict[str, np.ndarray] | None = None
@@ -296,7 +309,8 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
 
     lines = [
         f"Samples `{directory.name}` built {manifest['built_at']}; scored on the {split} "
-        f"split: {len(np.unique(match_ids))} games, {len(match_ids)} steps (order view). "
+        f"split: {len(np.unique(match_ids[every]))} games, {int(every.sum())} steps "
+        "(order view). "
         f"Intervals are 95%, from {rounds} draws of whole games; differences are paired. "
         "The answer is masked to what the builder can give (ADR 0007).",
         "",
@@ -379,6 +393,9 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
             )
             order_ids = training.load_parts(parts, LOOK_ARRAYS)
             lines += repeat_report(entry["found"], before, looks_started(order_ids))
+        if entry["model"].factory_change:
+            checks = training.load_parts(parts, CHECK_ARRAYS)
+            lines += check_report(entry["found"]["change_probability"], checks)
     lines += ["", "## The files", ""]
     rows = []
     for name, entry in models.items():
@@ -466,6 +483,30 @@ def repeat_report(
         "",
     ]
     return lines + markdown.table(["looks", "players", "policy", "precision", "recall", "F1"], rows)
+
+
+def check_report(chance: np.ndarray, checks: Mapping[str, np.ndarray]) -> list[str]:
+    """How often players and the policy, which changes a queue with probability `chance`,
+    change the queue of a factory on repeat when they check it (`CHECK_ARRAYS`), and the
+    precision and recall of the changes the policy would draw. A check that leaves the queue
+    alone counts as often as it weighs."""
+    checked = checks["queue_changed"] >= 0
+    changed = checks["queue_changed"][checked] > 0
+    weights = np.where(changed, 1.0, checks["sample_weight"][checked])
+    drawn = chance[checked] * weights
+    total = max(float(weights.sum()), 1.0)
+    right = float(drawn[changed].sum())
+    precision = right / max(float(drawn.sum()), FLOOR)
+    recall = right / max(float(changed.sum()), 1.0)
+    return [
+        "",
+        "### Checks of running factories",
+        "",
+        f"{total:.0f} checks of a factory on repeat with a queue: players change it at "
+        f"{_percent(changed.sum() / total)}, the policy at {_percent(drawn.sum() / total)}. "
+        f"Players make {_percent(precision)} of the policy's changes too, and it makes "
+        f"{_percent(recall)} of theirs.",
+    ]
 
 
 def precision_recall_f1(wanted: np.ndarray, given: np.ndarray) -> tuple[float, float, float]:

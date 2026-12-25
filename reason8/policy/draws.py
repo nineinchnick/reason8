@@ -275,7 +275,9 @@ def first_order_probabilities(
     with torch.no_grad():
         for part in parts:
             frames = np.load(part / "frame.npy")
-            rows = np.nonzero(frames < minutes * FRAMES_PER_MINUTE)[0]
+            # a running factory left alone has no order
+            given = np.load(part / "orders_what.npy", mmap_mode="r")[:, 0] >= 0
+            rows = np.nonzero((frames < minutes * FRAMES_PER_MINUTE) & given)[0]
             if rows.size == 0:
                 continue
             arrays = {name: np.load(part / f"{name}.npy")[rows] for name in names}

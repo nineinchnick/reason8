@@ -27,6 +27,11 @@ the orders
     repeat and whether the look took the place of the queue it found, with its last order.
     The nearest-candidate baselines of docs/research/policy-table.md are computed here on
     the full entity set, so that the policy and the baselines are scored on the same orders.
+the check
+    of a factory on repeat with a queue, `IDLE_START_OFFSET` after the player's last visit
+    and every `IDLE_INTERVAL` from then on, as the bot does it: whether the player adds units
+    to the queue before the next check. A check is a sample without orders. What the player
+    ordered has its own samples, at the moment they did.
 
 A place is an anchor plus a cell: the anchor is the candidate nearest to the place (in the
 larger of the two axis distances) among the builder, the previous order of the batch, the
@@ -43,13 +48,14 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import itertools
 import json
 import multiprocessing
 import os
 import shutil
 import sys
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -518,6 +524,7 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_repeat": np.full(sequence, -1, np.int8),
         "orders_replace": np.full(sequence, -1, np.int8),
         "orders_baseline": np.full(sequence, -1, np.int8),
+        "queue_changed": np.full(count, -1, np.int8),
         "batch_size": np.zeros(count, np.int16),
         "sample_weight": np.ones(count, np.float32),
     }
@@ -945,8 +952,9 @@ def idle_checkpoint_samples(
     sample_offset: int,
     idle: IdleRows,
 ) -> None:
-    """Fill entity, order, vector, and metadata arrays for one game's idle-factory
-    checkpoints (`STAY_IDLE`)."""
+    """Fill entity, order, vector, and metadata arrays for one game's checkpoints of
+    factories: idle ones left alone (`STAY_IDLE`), and running ones, whose samples hold no
+    order but whether the player changes their queue before the next check."""
     if not checkpoints:
         return
     answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
@@ -1039,11 +1047,15 @@ def idle_checkpoint_samples(
         view = views[key]
 
         entity_arrays(view, (checkpoint.x, checkpoint.z), type_moves, arrays, sample)
-        arrays["orders_what"][sample, 0] = stay_idle_idx
-        arrays["orders_kind"][sample, 0] = FACTORY
-        arrays["orders_stop"][sample, 0] = 1
-        arrays["batch_size"][sample] = 1
-        arrays["sample_weight"][sample] = IDLE_SAMPLE_WEIGHT
+        if checkpoint.running:
+            arrays["queue_changed"][sample] = int(checkpoint.changed)
+        else:
+            arrays["orders_what"][sample, 0] = stay_idle_idx
+            arrays["orders_kind"][sample, 0] = FACTORY
+            arrays["orders_stop"][sample, 0] = 1
+            arrays["batch_size"][sample] = 1
+        # every change is kept, and one in five of the checkpoints without one
+        arrays["sample_weight"][sample] = 1.0 if checkpoint.changed else IDLE_SAMPLE_WEIGHT
 
         # Order history strictly before checkpoint.frame without polluting normal steps.
         frames_list = player_frames.get(slot, [])
@@ -1245,6 +1257,30 @@ def _keep_late_idle(match_id: int, team: int, unit_id: int, frame: int, late_sha
         f"{match_id}|{team}|{unit_id}|{frame}".encode(), digest_size=8
     ).digest()
     return (int.from_bytes(digest, "little") % 1_000_000) < int(late_share * 1_000_000)
+
+
+def count_checkpoints(checkpoints: Iterable[IdleCheckpoint]) -> dict[str, int]:
+    """How many samples there are of idle factories left alone and of running factories, by
+    whether the player left the queue alone or changed it."""
+    counts = {"stay_idle": 0, "running_left_alone": 0, "running_changed": 0}
+    for checkpoint in checkpoints:
+        if not checkpoint.running:
+            counts["stay_idle"] += 1
+        elif checkpoint.changed:
+            counts["running_changed"] += 1
+        else:
+            counts["running_left_alone"] += 1
+    return counts
+
+
+def describe_part(result: Mapping[str, Any]) -> str:
+    """What `part_samples` wrote, as a line of the log."""
+    factories = result["checkpoints"]
+    return (
+        f"{result['part']}: {result['samples']} samples ({factories['stay_idle']} stay_idle, "
+        f"{factories['running_left_alone']} running factories left alone, "
+        f"{factories['running_changed']} changed) in {result['seconds']:.0f} s"
+    )
 
 
 def part_samples(
@@ -1519,13 +1555,8 @@ def part_samples(
                 OwnUnitInputs(inputs, builder_info_by_game.get(game_ver, {}), uncounted),
             )
             earlier_states.append((offset + earlier.to_numpy(), values))
-        weigh_factory_looks(
-            arrays,
-            offset,
-            game_rows.head(game_steps.height)
-            .select("team", "batch_index")
-            .with_columns(game_steps["builder_kind"]),
-        )
+        looks = game_rows.head(game_steps.height).select("team", "batch_index")
+        weigh_factory_looks(arrays, offset, looks.with_columns(game_steps["builder_kind"]))
         offset += game_steps.height
         checkpoints = idle_by_game[mid]
         if checkpoints:
@@ -1583,7 +1614,7 @@ def part_samples(
     return {
         "part": out.name,
         "samples": total_count,
-        "idle_samples": idle_count,
+        "checkpoints": count_checkpoints(itertools.chain.from_iterable(idle_by_game.values())),
         "seconds": time.monotonic() - started,
     }
 
@@ -1761,10 +1792,7 @@ def prepare(
         for future in futures:
             result = future.result()
             results.append(result)
-            log(
-                f"{result['part']}: {result['samples']} samples "
-                f"({result.get('idle_samples', 0)} stay_idle) in {result['seconds']:.0f} s"
-            )
+            log(describe_part(result))
     for part in parts:
         part.unlink()
     steps_record.unlink()
@@ -1806,6 +1834,10 @@ def prepare(
             "strike_air_numeric": list(STRIKE_AIR_NUMERIC),
             "factory_repeat": {"look_frames": FACTORY_LOOK_FRAMES},
             "factory_replace": {"look_frames": FACTORY_LOOK_FRAMES},
+            "factory_change": {
+                "start_offset_frames": factory_state.IDLE_START_OFFSET,
+                "window_frames": factory_state.IDLE_INTERVAL,
+            },
             "factory_look_weight": "orders",
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,

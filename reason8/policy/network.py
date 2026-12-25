@@ -40,6 +40,10 @@ with the previous order of the batch (its answer and where it was) and gives:
 ``replace``
     with `Shape.factory_replace`, for the same order, whether the look takes the place of
     the queue it found: the player takes the old units out.
+``change``
+    with `Shape.factory_change`, for the sample, whether the player changes the queue of a
+    factory on repeat at all. It comes before the answer. As one of the answers, leaving
+    the queue alone took probability from every order a factory or builder could get.
 
 The heads after ``what`` are given the answer (in training the player's, in the game the
 one drawn), and ``cell`` the anchor.
@@ -101,6 +105,7 @@ class Shape:
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     scaled_pointers: bool = False
     factory_repeat: bool = False  # whether a factory is left on repeat is an answer too
+    factory_change: bool = False  # whether to change the queue of a factory on repeat
     factory_replace: bool = False  # and whether its new units take the place of its queue
 
     def to_json(self) -> dict:
@@ -114,6 +119,8 @@ class Shape:
             del document["attention_spots"]
         if not self.factory_repeat:
             del document["factory_repeat"]
+        if not self.factory_change:
+            del document["factory_change"]
         if not self.factory_replace:
             del document["factory_replace"]
         return document
@@ -327,6 +334,8 @@ class Policy(nn.Module):
             )
         if shape.factory_repeat:
             self.repeat = nn.Linear(shape.torso, 1)
+        if shape.factory_change:
+            self.change = nn.Linear(shape.torso, 1)
         if shape.factory_replace:
             self.replace = nn.Linear(shape.torso, 1)
 
@@ -466,6 +475,8 @@ class Policy(nn.Module):
         }
         if self.shape.factory_repeat:
             out["repeat"] = self.repeat(given).squeeze(-1)
+        if self.shape.factory_change:
+            out["change"] = self.change(torso).squeeze(-1)
         if self.shape.factory_replace:
             out["replace"] = self.replace(given).squeeze(-1)
         if not self.shape.use_entities:
