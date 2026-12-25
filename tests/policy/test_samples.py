@@ -291,7 +291,12 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         }
     )
     factory_orders = pl.DataFrame(
-        {"frame": [500], "builder_id": [10], "unit": ["armpw"], "count": [1]}
+        {
+            "frame": [500, 600],
+            "builder_id": [10, 10],
+            "unit": ["armpw", "armck"],
+            "count": [1, -1],  # taking a unit out is no order of the factory's history
+        }
     )
     resources = pl.DataFrame({"frame": [1500], "team": [0], "metal_income": [25.0]})
     type_moves = np.array([False, False], dtype=bool)

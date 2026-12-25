@@ -1006,7 +1006,11 @@ def idle_checkpoint_samples(
     factory_prev_answers: dict[int, list[str]] = {}
     if factory_orders.height > 0:
         for fid, frame, unit in (
-            factory_orders.filter(pl.col("builder_id").is_not_null(), pl.col("unit").is_not_null())
+            factory_orders.filter(
+                pl.col("builder_id").is_not_null(),
+                pl.col("unit").is_not_null(),
+                pl.col("count") > 0,
+            )
             .sort("frame")
             .select("builder_id", "frame", "unit")
             .iter_rows()
