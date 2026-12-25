@@ -12,10 +12,10 @@
 #include "Events.h"
 #include "GeneralExplore.h"
 #include "GeneralInputs.h"
+#include "GeneralNetwork.h"
 #include "GeneralPings.h"
 #include "Governor.h"
 #include "Model.h"
-#include "OnnxModel.h"
 #include "RetreatInputs.h"
 #include "RetreatOrders.h"
 #include "Sha256.h"
@@ -72,7 +72,6 @@ using namespace general;
 const char* const MODELS_DIR = "reason8/army_general";
 const char* const MANIFEST_FILE = "manifest.json";
 const char* const MANIFEST_FORMAT = "reason8.army-general/3";
-constexpr int HORIZONS = 3;
 constexpr int FRAMES_PER_MINUTE = 60 * SECOND;
 /* A unit with no order for this long counts as idle in the minute's line. */
 constexpr int IDLE_FRAMES = 60 * SECOND;
@@ -565,7 +564,7 @@ private:
 		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
 			&& (startsFromSpots || !namesStartRule)
 			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
-			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
+			&& manifest["horizons"].size() == GeneralNetwork::HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
 			&& (SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES))
 			&& !channelIndex.empty() && std::ranges::find(staticNames, "on_map") != staticNames.end()
 			&& SameNames(manifest["moment_kinds"], MOMENT_KIND_NAMES) && settings["tick_frames"].asInt() == TICK_FRAMES
@@ -597,7 +596,7 @@ private:
 		Json::Value classes, maps;
 		if (!ReadJson(folder + "/" + manifest["unit_classes"]["file"].asString(), classes, error)
 			|| !ReadJson(folder + "/" + manifest["maps"]["file"].asString(), maps, error)
-			|| !network.Load(folder + "/" + manifest["general"]["file"].asString(), error)) {
+			|| !network.Load(folder, manifest, error)) {
 			Notice("general_unreadable", "cannot read the army general: " + error);
 			return false;
 		}
@@ -805,58 +804,16 @@ private:
 	{
 		const Grid inputs(channelIndex.size() * CELLS, 0.f);
 		const std::vector<std::uint8_t> onMap(CELLS, 1);
-		std::vector<float> shares;
-		std::vector<float> pingLogits;
-		bool pingsValid = false;
+		GeneralNetwork::Answer answer;
 		std::string error;
-		if (!RunNetwork(inputs, onMap, shares, pingLogits, pingsValid, error)) {
+		if (!network.Run(inputs, onMap, answer, error)) {
 			Notice("general_unreadable", "the army general does not answer a grid of its manifest's inputs: " + error);
 			return false;
 		}
-		if (hasPings && !pingsValid) {
+		if (hasPings && !answer.pingsValid) {
 			Notice("general_unreadable", "the army general's ping_logits output is invalid");
 			return false;
 		}
-		return true;
-	}
-
-	/* The network's log shares of every placed class, horizon and cell, and
-	 * optional ping logits when the manifest includes learned pings. Placement
-	 * failure returns false with `error`; an invalid optional ping output sets
-	 * `pingsValid = false` without aborting valid placement. */
-	bool RunNetwork(const Grid& inputs, const std::vector<std::uint8_t>& onMap, std::vector<float>& shares,
-		std::vector<float>& pingLogits, bool& pingsValid, std::string& error)
-	{
-		std::vector<std::vector<float>> outputs;
-		std::vector<std::vector<std::int64_t>> outputShapes;
-		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
-		const std::vector<std::string> outputNames =
-			hasPings ? std::vector<std::string>{"log_shares", "ping_logits"} : std::vector<std::string>{"log_shares"};
-		const auto read = static_cast<std::int64_t>(channelIndex.size());
-		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, read, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
-				outputNames, outputs, error, &outputShapes)
-			|| outputShapes[0] != expectedShape
-			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
-			if (error.empty()) {
-				error = "unexpected log_shares output shape";
-			}
-			return false;
-		}
-		if (!ValidLogShares(outputs[0], onMap)) {
-			error = "invalid log_shares values for the map";
-			return false;
-		}
-		pingsValid = false;
-		pingLogits.clear();
-		if (hasPings) {
-			const std::vector<std::int64_t> expectedPingShape = {1, learned_pings::KINDS, CELLS};
-			if (outputShapes.size() >= 2 && outputShapes[1] == expectedPingShape
-				&& learned_pings::ValidLogits(outputs[1], onMap)) {
-				pingLogits = std::move(outputs[1]);
-				pingsValid = true;
-			}
-		}
-		shares = std::move(outputs[0]);
 		return true;
 	}
 
@@ -1684,18 +1641,16 @@ private:
 		for (int cell = 0; cell < CELLS; ++cell) {
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
 		}
-		std::vector<float> shares;
-		std::vector<float> pingLogits;
-		bool pingsValid = false;
+		GeneralNetwork::Answer answer;
 		std::string error;
-		if (!RunNetwork(inputs, onMap, shares, pingLogits, pingsValid, error)) {
+		if (!network.Run(inputs, onMap, answer, error)) {
 			ready = false;
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
 			return;
 		}
 		if (hasPings) {
-			if (pingsValid) {
-				EvaluatePings(frame, stateFrame, onMap, pingLogits);
+			if (answer.pingsValid) {
+				EvaluatePings(frame, stateFrame, onMap, answer.pingLogits);
 			} else {
 				hasPings = false;
 				pingsOn = false;
@@ -1705,7 +1660,7 @@ private:
 		std::vector<std::array<float, CELLS>> acted(placedClasses);
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			// the class's second horizon: 60 s
-			const float* played = shares.data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
+			const float* played = answer.logShares.data() + static_cast<std::ptrdiff_t>(armyClass * GeneralNetwork::HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
 		}
 		const std::optional<explore::Block> block = explore::BlockAt(exploreMode, exploreSeed, Team(), stateFrame);
@@ -2406,7 +2361,7 @@ private:
 	bool pingsOn = false;
 	learned_pings::Config pingConfig;
 	learned_pings::BotLimiter botPingLimiter;
-	OnnxModel network;
+	GeneralNetwork network;
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
 	std::vector<Start> starts;
