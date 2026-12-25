@@ -71,6 +71,14 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   is made again from the game's seed (`reason8.bot.general_explore`). One that differs
   by more than 0.0001, a decision without its inputs with log_inputs on, and teams with
   different seeds are errors.
+  A general that also decides the player's pushes (``push`` in its manifest) has to be told
+  the start of the last tick's push at every decision. With --general and log_inputs on, its
+  file is run again on every decision's inputs, and another chance, target or share than the
+  library's is an error (`reason8.bot.general_push`). So are teams that played other files or
+  another cut than their teammates or the folder, and a decision that is missing or lacks its
+  inputs. `general_push_by_team` tells how each team pushed. `general_push_agreement` tells,
+  of the pushes at the 30 s ticks where two or more teammates pushed, how many were at the
+  same start, next to all the decisions made at those ticks.
 
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
@@ -535,9 +543,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--general",
         type=Path,
-        help="with --state: the army general's folder the AI played (its reason8/army_general "
-        "folder): the unit kinds the library read and the channels its network reads "
-        "(default: the kinds from the game's unit files, every channel compared)",
+        help="the army general's folder the AI played (its reason8/army_general folder). With "
+        "--state: the unit kinds the library read and the channels its network reads "
+        "(default: the kinds from the game's unit files, every channel compared). For a "
+        "general that decides pushes: its answers to the logged inputs are computed again",
     )
     parser.add_argument(
         "--policy",
@@ -619,6 +628,16 @@ def run(args: argparse.Namespace) -> int:
         if explored:
             log["general_explore_by_team"] = explored
             log["errors"].extend(general_explore.errors(explored))
+
+        from reason8.bot import general_push
+
+        pushed = general_push.compare_game(by_team, args.general)
+        if pushed:
+            log["general_push_by_team"] = pushed
+            log["general_push_agreement"] = general_push.agreement(
+                by_team, {ai["teamId"]: ai["allyTeamId"] for ai in Replay(document).ais}
+            )
+            log["errors"].extend(general_push.errors(pushed))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (

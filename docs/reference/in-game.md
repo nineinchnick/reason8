@@ -1467,6 +1467,21 @@ At each decision the player remembers the start it pushed at the last
 30-second tick. Teammates send each other nothing about a push. They agree
 because each network judges by what the whole side knows.
 
+`reason8 bot check --general FOLDER` runs the network's file again on every
+decision with logged inputs. It fails when:
+
+- the chance, the target or a share differs from the library's;
+- a decision was told another last target than the last tick's;
+- a team played another general or cut than its teammates or FOLDER;
+- a decision is missing, or lacks its inputs although the game logs them.
+
+It also reports each team's pushes and, in `general_push_agreement`, how they
+went together. `at_the_same_start` is a share of `pushes_where_two_pushed`:
+the pushes at the 30-second ticks where two or more teammates pushed. It says
+nothing of teammates who held at those ticks or of decisions between ticks.
+`decisions_where_two_pushed` counts every teammate who decided at those ticks,
+holding or not.
+
 #### Trying other plans
 
 The AI option `general_explore=blocks` is for collecting games that compare
