@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from compression import zstd
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -161,19 +161,22 @@ class Replay:
         return orders
 
 
+def units_of_click(options: Collection[str]) -> int:
+    """How many units a click in a factory's menu adds to its queue, negative when it takes them
+    out."""
+    count = 1
+    if "shift" in options:
+        count *= SHIFT_MULTIPLIER
+    if "ctrl" in options:
+        count *= CTRL_MULTIPLIER
+    return -count if "right" in options else count
+
+
 def _build_order(event: dict[str, Any], command: dict[str, Any], *, inserted: bool) -> BuildOrder:
     params = command.get("params") or []
     options = tuple(command.get("opts") or ())
     outer_options = tuple(event.get("opts") or ())
     structure = len(params) >= 3
-    count = 1
-    if not structure:
-        if "shift" in options:
-            count *= SHIFT_MULTIPLIER
-        if "ctrl" in options:
-            count *= CTRL_MULTIPLIER
-        if "right" in options:
-            count = -count
     units = event.get("units")
     return BuildOrder(
         frame=event["frame"],
@@ -186,7 +189,7 @@ def _build_order(event: dict[str, Any], command: dict[str, Any], *, inserted: bo
         x=params[0] if structure else None,
         z=params[2] if structure else None,
         facing=int(params[3]) if structure and len(params) > 3 else None,
-        count=count,
+        count=1 if structure else units_of_click(options),
         queued="shift" in options,
         inserted=inserted,
         # BAR's factory-quota widget sends INSERT{alt,ctrl} of BUILD{alt,internal}.
