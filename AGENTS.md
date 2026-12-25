@@ -204,6 +204,15 @@ evaluation funnel.
   once, not found out when its branch conflicts.
 - Before starting a long job, check what else runs on the machine and what it
   needs, and leave a watch that reports when the job stalls or ends.
+- When a host fails to wake or becomes unreachable for queued work, verify it
+  immediately with `ping` and `ssh`, surface it on the first line of the next
+  reply with `[ACTION NEEDED]`, and list it under "Waiting on maintainer" in
+  Status.
+- Start chat updates with explicit top-line tags whenever something important
+  happens so the maintainer can scan without reading every detail:
+  `[ACTION NEEDED]` (outage, blocker, approval, or review), `[ALERT]`
+  (unexpected failure, regression, or stall), and `[DECISION]` (a non-trivial
+  choice the agent made on its own, with a one-line reason).
 
 ## Files in the repo
 
