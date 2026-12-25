@@ -153,7 +153,11 @@ def _compare_decision(
     if apart > TOLERANCE:
         return f"a draw {apart:.2g} from the one the seed gives"
     report["control" if expected.control else "explored"] += 1
-    classes = decision.classes or []
+    classes = [] if decision.classes is None else decision.classes
+    if not isinstance(classes, list) or not all(
+        isinstance(item, Mapping) and isinstance(item.get("class"), str) for item in classes
+    ):
+        return "the classes are not a list of objects that name one"
     planned = {item["class"] for item in classes if "planned" in item}
     shifted = {
         item["class"]

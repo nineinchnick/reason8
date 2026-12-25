@@ -72,6 +72,14 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   by more than 0.0001, a decision without its inputs with log_inputs on, and teams with
   different seeds are errors.
 
+General focus: for a general that decides pushes (`reason8.bot.general_focus`), every
+  target the network was told has to be the one it chose at the 30 s tick before, and
+  decisions between ticks have to keep it. With --general the shares of every push are
+  made again from the folder's network, and with log_inputs on the chance and target of
+  every tick too. A chance that differs by more than 0.01, a share by more than 0.0001,
+  a target or chance that cannot be one, a focus that failed in the game, and a team
+  without the focus, manifest or cut of the folder or of the other teams are errors.
+
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
   the limits held back, and the fights that were over and big
@@ -116,7 +124,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from reason8.analysis.apm import ActionCounter
@@ -379,6 +387,7 @@ FAILED_ARMY_NOTICES = frozenset(
         "general_no_start_spots",
         "general_ground_mismatch",
         "general_failed",
+        "general_focus_failed",
         "general_retreat_unreadable",
         "general_retreat_unknown",
         "general_explore_unknown",
@@ -535,9 +544,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--general",
         type=Path,
-        help="with --state: the army general's folder the AI played (its reason8/army_general "
-        "folder): the unit kinds the library read and the channels its network reads "
-        "(default: the kinds from the game's unit files, every channel compared)",
+        help="the army general's folder the AI played (its reason8/army_general folder). With "
+        "--state: the unit kinds the library read and the channels its network reads (default: "
+        "the kinds from the game's unit files, every channel compared). With or without: the "
+        "network of its focus, to make the pushes again",
     )
     parser.add_argument(
         "--policy",
@@ -584,11 +594,15 @@ def run(args: argparse.Namespace) -> int:
         log["army_inputs_by_team"] = army_inputs.compare_game(
             by_team, args.state, args.replay, policy_dir=args.policy_table
         )
+    log["errors"].extend(_moment_errors(by_team))
+    general_by_team = {
+        team: [line for line in lines if not _lacks_moment(line)] for team, lines in by_team.items()
+    }
     if args.state and not reason and any(event.kind == "general_inputs" for event in game.events):
         from reason8.bot import general_inputs
 
         log["general_inputs_by_team"] = general_inputs.compare_game(
-            by_team, args.state, Replay(document).meta.get("map"), bundle=args.general
+            general_by_team, args.state, Replay(document).meta.get("map"), bundle=args.general
         )
         for team, report in log["general_inputs_by_team"].items():
             log["errors"].extend(general_inputs.comparison_errors(team, report["inputs"]))
@@ -600,10 +614,18 @@ def run(args: argparse.Namespace) -> int:
     if not reason:
         from reason8.bot import general_explore
 
-        explored = general_explore.compare_game(by_team)
+        explored = general_explore.compare_game(general_by_team)
         if explored:
             log["general_explore_by_team"] = explored
             log["errors"].extend(general_explore.errors(explored))
+        from reason8.bot import general_focus
+
+        # it reads every decision: one without a moment may still have changed the target
+        focused = general_focus.compare_game(by_team, args.general)
+        if focused:
+            log["general_focus_by_team"] = focused
+            log["errors"].extend(general_focus.errors(focused))
+            log["notes"].extend(general_focus.notes(focused))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (
@@ -662,3 +684,19 @@ def run(args: argparse.Namespace) -> int:
     ok = bool(teams) and all(team["matches"] is not False for team in teams) and not log["errors"]
     print(json.dumps({"teams": teams, "log": log, "ok": ok}, indent=1))
     return 0 if ok else 1
+
+
+def _moment_errors(by_team: Mapping[int, Sequence[Event]]) -> list[str]:
+    found = []
+    for team, lines in by_team.items():
+        if lacking := [line for line in lines if _lacks_moment(line)]:
+            found.append(
+                f"army general of team {team}: {len(lacking)} records without a frame as "
+                f"their moment, the first: {lacking[0].kind} with {lacking[0].moment!r}"
+            )
+    return found
+
+
+def _lacks_moment(line: Event) -> bool:
+    """Whether a record the general's checks join by its moment has none they can read."""
+    return line.kind in ("general_decision", "general_inputs") and not events.has_moment(line)

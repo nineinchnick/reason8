@@ -863,8 +863,21 @@ def explores(event: Event) -> bool:
         return event.kind == "general_explore"
     fields = (event.explore_block, event.explore_control, event.explore_draw)
     return any(value is not None for value in fields) or any(
-        "planned" in item for item in event.classes or []
+        "planned" in item for item in class_items(event)
     )
+
+
+def class_items(decision: Event) -> list[Mapping[str, Any]]:
+    """What a general's decision tells of each class; the check of its fields names those
+    that are no objects."""
+    items = decision.classes if isinstance(decision.classes, list) else []
+    return [item for item in items if isinstance(item, Mapping)]
+
+
+def has_moment(record: Event) -> bool:
+    """Whether a record of the general names the frame of the state it was made from. The
+    checks join records by it and hold it in 32 bits."""
+    return type(record.moment) is int and 0 <= record.moment < 2**31
 
 
 def numbers(values: Mapping[str, Any]) -> dict[str, Any]:

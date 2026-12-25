@@ -1478,6 +1478,18 @@ The manifest names the focus in `focus`: its file and SHA-256, inputs, outputs
 and cut. The library refuses a general whose focus it cannot read. When the
 focus fails during a game, the player goes on with the general's plan.
 
+The event file holds the chance and the target of every tick, and each class's
+shares before and after the push. `reason8 bot check` checks that the network
+was always told its own last target, and that all teams played the same focus,
+manifest and cut. It fails a game whose focus failed.
+
+With `--general FOLDER` the check requires every team to have played that
+folder's focus, manifest and cut. It makes every pushed share again at the
+cell the player chose, and fails when one differs by more than 0.0001. With
+`log_inputs=on` it also makes every chance and target again, and fails when a
+chance differs by more than 0.01. It passes another cell only when that cell
+is as likely as the file's own, and says how often that happened.
+
 #### Trying other plans
 
 The AI option `general_explore=blocks` is for collecting games that compare

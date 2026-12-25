@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from reason8.army import general, general_explore
-from reason8.bot import check, events
+from reason8.bot import check, events, general_inputs, live_state, policy_inputs
 from reason8.bot import general_explore as explored
 
 SEED = 11
@@ -108,6 +108,10 @@ def with_raider(**fields) -> Callable[[events.Event], events.Event]:
     return changed
 
 
+def with_classes(classes) -> Callable[[events.Event], events.Event]:
+    return lambda line: replace(line, classes=classes)
+
+
 def with_moved_share(line: events.Event) -> events.Event:
     line.classes[0]["acted"][0] += 2 * explored.TOLERANCE
     return line
@@ -138,6 +142,10 @@ def with_kept_raider(line: events.Event) -> events.Event:
         (EXPLORED, with_raider(planned=[1.0]), "not a number per cell"),
         (EXPLORED, with_raider(acted=[None] * general.CELLS), "not a number per cell"),
         (EXPLORED, without_acted, "not a number per cell"),
+        (EXPLORED, with_classes(5), "not a list of objects"),
+        (EXPLORED, with_classes([5]), "not a list of objects"),
+        (EXPLORED, with_classes([{"planned": []}]), "not a list of objects"),
+        (CONTROL, with_classes([{"class": []}]), "not a list of objects"),
         (EXPLORED, partial(replace, explore_draw=[0.0] * 5), "from the one the seed gives"),
         (EXPLORED, partial(replace, explore_control=True), "the seed gives block"),
         (CONTROL, partial(replace, explore_block=7 - CONTROL), "the seed gives block"),
@@ -222,12 +230,12 @@ def checked(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(check, "check_loading", lambda *_: {"errors": []})
     parser = argparse.ArgumentParser()
     check.add_arguments(parser)
-    args = parser.parse_args(["game.sdfz", "--infolog", "infolog.txt", "--parser", "parser"])
+    required = ["game.sdfz", "--infolog", "infolog.txt", "--parser", "parser"]
 
-    def run(lines: list[events.Event]) -> tuple[int, dict]:
+    def run(lines: list[events.Event], *arguments: str) -> tuple[int, dict]:
         records = events.GameEvents("events", [tmp_path / "events.jsonl"], lines)
         monkeypatch.setattr(events, "load", lambda *_, **__: records)
-        code = check.run(args)
+        code = check.run(parser.parse_args([*required, *arguments]))
         return code, json.loads(capsys.readouterr().out)["log"]
 
     return run
@@ -256,6 +264,44 @@ def test_the_check_fails_decisions_that_explore_in_a_game_without_a_start_line(c
     code, log = checked([line])
     assert code == 1
     assert "0 general_explore lines" in log["errors"][0]
+
+
+@pytest.mark.parametrize("kind", ["general_decision", "general_inputs"])
+@pytest.mark.parametrize("moment", [None, True, 1.5, "900", [900], -1, 2**31])
+@pytest.mark.parametrize("with_state", [False, True])
+def test_the_check_reports_a_record_without_a_moment(
+    checked, monkeypatch, kind, moment, with_state
+):
+    compared = []
+
+    def compare_state(lines_by_team, *_, **__):
+        compared.extend(
+            line.moment
+            for line in lines_by_team[TEAM]
+            if line.kind in ("general_decision", "general_inputs")
+        )
+        return {}
+
+    monkeypatch.setattr(general_inputs, "compare_game", compare_state)
+    monkeypatch.setattr(policy_inputs, "compare_game", lambda *_, **__: {})
+    monkeypatch.setattr(live_state, "compare", lambda *_: {})
+    whole = game(decision(EXPLORED), decision(CONTROL))
+    spoiled = next(index for index, line in enumerate(whole) if line.kind == kind)
+    lines = [*whole[:spoiled], replace(whole[spoiled], moment=moment), *whole[spoiled + 1 :]]
+
+    state = ["--state", "state.jsonl", "--inputs", "none.json"] if with_state else []
+    code, log = checked(lines, *state)
+    assert code == 1
+    assert log["errors"][0] == (
+        f"army general of team {TEAM}: 1 records without a frame as their moment, "
+        f"the first: {kind} with {moment!r}"
+    )
+    # the other records are still compared
+    readable = [line.moment for index, line in enumerate(whole) if index not in (0, spoiled)]
+    assert compared == (readable if with_state else [])
+    assert log["general_explore_by_team"][str(TEAM)]["decisions"] == 2 - (
+        kind == "general_decision"
+    )
 
 
 def test_the_check_leaves_a_game_without_exploration_alone(checked):
