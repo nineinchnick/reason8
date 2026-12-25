@@ -1265,6 +1265,24 @@ the model. These differences pass:
 - One shot down in the state frame or the frame before may still count
   (`just_destroyed_decisions`).
 
+The check plays the factories' queues back from the orders and repeat switches
+in the replay, to count the busy and idle ones (`v5_scalars`). A factory given
+to an ally keeps what its owner before ordered. The team's policy, not the
+records at hand, says what else has to hold:
+
+- When it reads whether the deciding factory is on repeat, that is compared
+  with the replay (`factory_repeat`). Any difference fails the check.
+- When it says when to change a running factory's queue, each factory on
+  repeat has a check [when one is due](#factories-on-repeat), at most a second
+  late (`factory_checks`). A missing one fails the check. So does one that was
+  due before the factory's next orders, and a running factory's new orders
+  without a check in the same frame.
+- Each record of a look has to hold what the policy answers. The check names
+  the team, the frame and the factory of one that does not, and of a factory
+  that was given units with no record of its queue. This needs no `--state`.
+- When a team played another policy than `--policy` names, its answers are not
+  computed again. A note names such teams.
+
 ### Answering threats
 
 With `bot build --army-model` and the AI option `army_control=threats`, the
@@ -2014,6 +2032,14 @@ the `log`. Per team it reports:
   pick, how often its first, and the nearest when it saw none of the
   candidates) and the time a decision took.
 
+`factory_looks` (within it)
+: For a policy that answers about its factories' queues, the
+  [looks at factories on repeat](#factories-on-repeat): how many checks there
+  were, how many left the queue alone, added to it or replaced it, and how
+  many turned repeat off. A check that changes the queue also counts among the
+  decisions of `idle_builders`. Records that lack a field count as `malformed`
+  only.
+
 `own_orders` and `guards` (within it)
 : The bot's own orders per game minute and per builder unit: given, carried
   out, refused, redrawn, ended at once, placed again, waits, and how they
@@ -2045,6 +2071,10 @@ the `log`. Per team it reports:
 `policy_stops_by_team`
 : With `--policy FILE`: whether each logged batch should have ended, computed
   again in PyTorch.
+
+`queue_answers_by_team`
+: With `--policy FILE`: the probabilities behind the answers about factories'
+  queues, computed again from the logged inputs.
 
 `log_size_by_team`
 : Each team's lines in the engine log, their bytes and the bytes per game

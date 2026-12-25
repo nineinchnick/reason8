@@ -35,12 +35,13 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from reason8.bot import engine_log, events
+from reason8.bot import engine_log, events, factory_looks
 from reason8.bot.events import Event
 from reason8.context import builders, entities, factory_state, global_awareness
 from reason8.headless import tables
 from reason8.paths import data_dir
 from reason8.policy import samples
+from reason8.replays.replay import Replay, build_order_of, units_of_click
 
 UNIT_FIELDS = ("type", "side", "task", "dx", "dz", "health", "build", "age", "flags")
 FEATURE_FIELDS = ("dx", "dz", "metal", "energy", "wreck")
@@ -490,7 +491,7 @@ def compare_strike_air_scalars(
     mismatches = []
     builder: tuple[int, int, tuple[float, float]] | None = None
     for event in engine_log.records(lines, engine_log.next_order):
-        if event.kind == "decision" and (place := _logged_place(event)):
+        if event.kind in ("decision", "factory_check") and (place := _logged_place(event)):
             builder = (event.frame, event.unit, place)
         if event.kind != "inputs":
             continue
@@ -554,7 +555,7 @@ def compare_strike_air_scalars(
 
 
 def _logged_place(event: Event) -> tuple[float, float] | None:
-    """Where a ``decision`` says its builder is, None when it does not."""
+    """Where a ``decision`` or ``factory_check`` says its builder is, None when it does not."""
     try:
         return float(event.x), float(event.z)
     except TypeError, ValueError:
@@ -640,24 +641,149 @@ def _explanation(
     return None
 
 
-def _logged_factory_orders(records: Sequence[Event], factory_units: set[str]) -> pl.DataFrame:
-    rows = []
-    for event in records:
-        if event.kind not in ("carried_out", "barb_ordered"):
+def _replayed_factory_orders(replay: Replay) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """The units every team added to its factories' queues and took out of them, and the
+    switches of their repeat, as the replay has them and `factory_state.play_back_factories`
+    reads them. A factory given to an ally keeps the queue and the repeat its owner before
+    gave it, so no team's own orders are enough. A person's click goes to what the person has
+    selected, which the replay tells apart from it (docs/reference/replay-format.md).
+
+    The bot sends a place with its clicks in a factory, which the replay reader takes for orders
+    of structures. The playback leaves out those of other builders."""
+    orders: list[tuple[int, int, int, str, int, bool, bool]] = []
+    switches: list[tuple[int, int, int, bool]] = []
+    selected: dict[int, Sequence[int]] = {}
+    for seq, event in enumerate(replay.events):
+        if event["type"] == "select":
+            selected[event["player"]] = event["units"] or ()
+        if event["type"] != "cmd" or event["frame"] is None:
             continue
-        if event.unit_def and event.unit_def not in factory_units:
+        clicked = event["via"] == "COMMAND"
+        frame = event["frame"]
+        units = selected.get(event["player"], ()) if clicked else event.get("units") or ()
+        if event["cmd"] == "REPEAT" and event.get("params"):
+            switches += [(frame, seq, factory, event["params"][0] != 0) for factory in units]
             continue
-        if event.answer and event.answer != factory_state.STAY_IDLE:
-            rows.append((event.frame, event.unit, event.answer, 1))
-    if not rows:
-        return pl.DataFrame(
-            schema={"frame": pl.Int32, "builder_id": pl.Int32, "unit": pl.String, "count": pl.Int32}
-        )
-    return pl.DataFrame(
-        rows,
-        schema={"frame": pl.Int32, "builder_id": pl.Int32, "unit": pl.String, "count": pl.Int32},
-        orient="row",
+        order = build_order_of(event)
+        if order is None or not order.unit:
+            continue
+        count = units_of_click(order.opts)
+        orders += [
+            (frame, seq, factory, order.unit, count, "alt" in order.opts, order.inserted)
+            for factory in units
+        ]
+    return (
+        pl.DataFrame(
+            orders,
+            schema={
+                "frame": pl.Int32,
+                "seq": pl.Int32,
+                "builder_id": pl.Int32,
+                "unit": pl.String,
+                "count": pl.Int32,
+                "alt": pl.Boolean,
+                "inserted": pl.Boolean,
+            },
+            orient="row",
+        ),
+        pl.DataFrame(
+            switches,
+            schema={"frame": pl.Int32, "seq": pl.Int32, "factory": pl.Int32, "on": pl.Boolean},
+            orient="row",
+        ),
     )
+
+
+def compare_factory_repeat(
+    lines: Iterable[Event | str], timeline: factory_state.FactoryTimeline
+) -> dict[str, Any]:
+    """Compare whether the deciding factory is on repeat in ``inputs`` lines with the switches
+    in the replay up to each decision's state frame. Every other builder has 0."""
+    decisions = on_repeat = 0
+    mismatches = []
+    for event in engine_log.records(lines, engine_log.next_order):
+        if event.kind != "inputs":
+            continue
+        decisions += 1
+        state_frame = max(event.frame - 1, 0)
+        # LogInputs omits numeric zero. A missing model input is explicitly null.
+        live = event.inputs.get(factory_state.FACTORY_REPEAT, 0)
+        frames = timeline.repeat_frames.get(event.unit, [])
+        switches = bisect.bisect_right(frames, state_frame)
+        expected = int(switches > 0 and timeline.repeat_states[event.unit][switches - 1])
+        on_repeat += expected
+        if live != expected:
+            mismatches.append(
+                {"state_frame": state_frame, "unit": event.unit, "live": live, "replay": expected}
+            )
+    return {
+        "decisions": decisions,
+        "decisions_on_repeat": on_repeat,
+        "mismatches": len(mismatches),
+        "first_mismatch": mismatches[0] if mismatches else None,
+    }
+
+
+def queue_answers(records: Sequence[Event], policy_file: Path | None = None) -> set[str]:
+    """What a team's policy answers about a factory's queue (`factory_looks.QUEUE_ANSWERS`), as
+    the file it played says, or else the library when it read the file. Older logs say
+    neither: there it is what the looks at the factories tell."""
+    header = _played_header(records, policy_file)
+    if header is not None:
+        return _queue_answers_of(header)
+    model = _policy_model(records)
+    if model is not None and model.queue_answers is not None:
+        return set(model.queue_answers)
+    told = {
+        factory_looks.CHANGE: ("factory_check", "p"),
+        factory_looks.REPLACE: ("factory_queue", "p_replace"),
+        factory_looks.REPEAT: ("factory_queue", "p_repeat"),
+    }
+    return {
+        answer
+        for answer, (kind, field) in told.items()
+        if any(event.kind == kind and getattr(event, field) is not None for event in records)
+    }
+
+
+def _queue_answers_of(header: Mapping[str, Any]) -> set[str]:
+    return {
+        answer for answer in factory_looks.QUEUE_ANSWERS if header["shape"].get(f"factory_{answer}")
+    }
+
+
+def reads_factory_repeat(records: Sequence[Event], policy_file: Path | None = None) -> bool:
+    """Whether a team's policy reads if the deciding factory is on repeat, told as in
+    `reads_strike_air`."""
+    header = _played_header(records, policy_file)
+    if header is not None:
+        return factory_state.FACTORY_REPEAT in header["inputs"]["numeric"]
+    model = _policy_model(records)
+    if model is not None and model.factory_repeat is not None:
+        return bool(model.factory_repeat)
+    return any(
+        event.kind == "inputs" and factory_state.FACTORY_REPEAT in event.inputs for event in records
+    )
+
+
+def queue_record_errors(records: Sequence[Event], policy_file: Path | None = None) -> list[str]:
+    """What is wrong with a team's records of its factories' queues
+    (`factory_looks.record_errors`), as one line for each kind of fault: the first of them and
+    how many more there are."""
+    header = _played_header(records, policy_file)
+    errors = factory_looks.record_errors(
+        records,
+        queue_answers(records, policy_file),
+        header["inputs"]["answers"] if header is not None else None,
+    )
+    alike: dict[str, list[dict[str, Any]]] = {}
+    for error in errors:
+        alike.setdefault(error["error"], []).append(error)
+    return [
+        f"frame {found[0]['frame']}: unit {found[0]['unit']}: {what}"
+        + (f" (and {len(found) - 1} more)" if len(found) > 1 else "")
+        for what, found in alike.items()
+    ]
 
 
 def uses_map_awareness(records: Sequence[Event], policy_file: Path | None = None) -> bool:
@@ -697,23 +823,27 @@ def _policy_model(records: Sequence[Event]) -> Event | None:
     return next((line for line in records if line.kind == "model" and line.role == "policy"), None)
 
 
+def plays_another_policy(records: Sequence[Event], policy_file: Path) -> bool:
+    """Whether the library read another file than `policy_file`. Older logs do not say."""
+    model = _policy_model(records)
+    if model is None or model.sha256 is None:
+        return False
+    return model.sha256 != hashlib.sha256(policy_file.read_bytes()).hexdigest()
+
+
 def _played_header(records: Sequence[Event], policy_file: Path | None) -> dict[str, Any] | None:
     """The header of `policy_file`, or None when the team played another file."""
-    if policy_file is None:
+    if policy_file is None or plays_another_policy(records, policy_file):
         return None
     from reason8.policy import export
 
-    model = _policy_model(records)
-    if model is not None and model.sha256 is not None:
-        if model.sha256 != hashlib.sha256(policy_file.read_bytes()).hexdigest():
-            return None
     return export.read_header(policy_file)
 
 
 def compare_game(
     lines_by_team: Mapping[int, Sequence[Event | str]],
     state: Path,
-    map_name: str | None,
+    replay: Replay,
     policy_dir: Path | None = None,
     content_dir: Path | None = None,
     policy_file: Path | None = None,
@@ -722,9 +852,10 @@ def compare_game(
     metal spots (`policy_dir`, by default the current policy table,
     `reason8.context.policy.NAME`, which the policy the bot plays is trained on), against
     the entities of the state format each team's policy reads (``state_format`` in the
-    result)."""
+    result). The factories' queues are those the orders in the `replay` make."""
     from reason8.context.policy import NAME, dataset_dir
 
+    map_name = replay.meta.get("map")
     directory = policy_dir or dataset_dir(NAME)
     types = pl.read_parquet(directory / "unit_types.parquet").sort("type")
     vocabulary = types["unit_def"].to_list()
@@ -745,10 +876,18 @@ def compare_game(
         for team, found in by_team.items()
         if any(event.kind == "inputs" for event in found) and reads_strike_air(found, policy_file)
     }
+    queue_teams = {
+        team: answers
+        for team, found in by_team.items()
+        if (answers := queue_answers(found, policy_file))
+    }
+    repeat_teams = {
+        team for team, found in by_team.items() if reads_factory_repeat(found, policy_file)
+    }
     by_team = {
         team: found
         for team, found in by_team.items()
-        if team in awareness_teams | strike_air_teams
+        if team in awareness_teams | strike_air_teams | set(queue_teams)
         or any(event.kind == "entities" for event in found)
     }
     formats = {team: events.state_format(lines_by_team[team], "policy") for team in by_team}
@@ -777,10 +916,9 @@ def compare_game(
     armed: np.ndarray | None = None
     strike_air: np.ndarray | None = None
     enemy_types_by_id = None
-    factory_defs: set[str] = set()
-    ally_teams: dict[int, int] = {}
-    until_frame = 0
-    if (has_v5 or awareness_teams or strike_air_teams) and raw_game is not None:
+    plays_back_factories = has_v5 or bool(queue_teams) or bool(repeat_teams & by_team.keys())
+    timeline: factory_state.FactoryTimeline | None = None
+    if (plays_back_factories or awareness_teams or strike_air_teams) and raw_game is not None:
         game_ver = str(raw_game["game"]["game"][0])
         bar_dir = content_dir or (data_dir() / "bar")
         costs = factory_state.unit_metal_costs(bar_dir, game_ver, vocabulary)
@@ -788,7 +926,7 @@ def compare_game(
             enemy_types_by_id = global_awareness.visible_enemy_types(bar_dir, game_ver, vocabulary)
             can_fly, armed = global_awareness.unit_awareness_traits(bar_dir, game_ver, vocabulary)
             strike_air = global_awareness.strike_air_types(bar_dir, game_ver, vocabulary)
-        if has_v5:
+        if plays_back_factories:
             bt = pl.read_parquet(directory / "builder_types.parquet")
             factory_defs = set(
                 bt.filter(pl.col("builder_kind") == builders.FACTORY)["unit_def"].unique().to_list()
@@ -802,7 +940,15 @@ def compare_game(
                 for row in raw_game["game"]["teams"][0]
                 if not row.get("gaia")
             }
-            until_frame = int(raw_game["game"]["last_frame"][0] or 0)
+            orders, repeats = _replayed_factory_orders(replay)
+            timeline = factory_state.play_back_factories(
+                raw_game["events"],
+                orders,
+                factory_defs,
+                ally_teams,
+                int(raw_game["game"]["last_frame"][0] or 0),
+                repeats,
+            )
 
     results: dict[int, dict[str, Any]] = {}
     for team, found in by_team.items():
@@ -810,14 +956,14 @@ def compare_game(
             "state_format": formats[team],
             **compare(found, games[formats[team]], team, type_moves),
         }
-        if has_v5 and costs is not None and raw_game is not None:
-            timeline = factory_state.play_back_factories(
-                raw_game["events"],
-                _logged_factory_orders(found, factory_defs),
-                factory_defs,
-                ally_teams,
-                until_frame,
+        if timeline is not None and team in repeat_teams:
+            entry["factory_repeat"] = compare_factory_repeat(found, timeline)
+        if timeline is not None and factory_looks.CHANGE in queue_teams.get(team, ()):
+            last_frame = max(event.frame for event in found)
+            entry["factory_checks"] = factory_looks.compare_checks(
+                found, timeline, team, last_frame
             )
+        if has_v5 and timeline is not None and costs is not None and raw_game is not None:
             v5_result = compare_v5_scalars(
                 found,
                 games[formats[team]],
@@ -887,6 +1033,30 @@ def decision_arrays(
     return arrays
 
 
+def compare_answers(
+    records_by_team: Mapping[int, Sequence[Event]], policy_file: Path
+) -> dict[str, dict[int, dict[str, Any]]]:
+    """`compare_stops` and `compare_queue_answers` for every team that logged such answers of
+    `policy_file`. A team that played another file gave the answers of that one."""
+    played = {
+        team: records
+        for team, records in records_by_team.items()
+        if not plays_another_policy(records, policy_file)
+    }
+    return {
+        "policy_stops_by_team": {
+            team: compare_stops(records, policy_file)
+            for team, records in played.items()
+            if any(event.kind == "batch_follows" for event in records)
+        },
+        "queue_answers_by_team": {
+            team: compare_queue_answers(records, policy_file)
+            for team, records in played.items()
+            if queue_answers(records, policy_file)
+        },
+    }
+
+
 def compare_stops(lines: Iterable[Event | str], policy_file: Path) -> dict[str, Any]:
     """The stop probabilities the library computed for the orders of the batches of the
     decisions whose entities it logged, against the ONNX policy bundle evaluated from the
@@ -939,4 +1109,56 @@ def compare_stops(lines: Iterable[Event | str], policy_file: Path) -> dict[str, 
         "by_order": dict(sorted(by_order.items())),
         "largest_difference": round(float(found.max()), 5) if found.size else None,
         "within_0.001": round(float((found <= 1e-3).mean()), 4) if found.size else None,
+    }
+
+
+def compare_queue_answers(lines: Iterable[Event | str], policy_file: Path) -> dict[str, Any]:
+    """The probabilities the library drew from for what a look does with a factory's queue
+    (``change``, ``replace`` and ``repeat``), against the ONNX policy bundle evaluated from the
+    same inputs and the same orders, for the looks whose entities it logged: per answer, how
+    many there were and how far apart the two are. Records that do not hold
+    (`factory_looks.record_error`) are left out here and are errors of `queue_record_errors`."""
+    from reason8.policy import export
+
+    policy = export.OnnxPolicy.load(policy_file)
+    answers = {name: index for index, name in enumerate(policy.header["inputs"]["answers"])}
+    given = _queue_answers_of(policy.header)
+    looks: dict[tuple[int, int], dict[str, Event]] = {}
+    for event in engine_log.records(lines, engine_log.next_order):
+        if event.kind in factory_looks.KINDS and factory_looks.record_error(event, given, answers):
+            continue
+        if event.kind in ("inputs", "entities", *factory_looks.KINDS):
+            looks.setdefault((event.frame, event.unit), {})[event.kind] = event
+    differences: dict[str, list[float]] = {"change": [], "replace": [], "repeat": []}
+
+    def compare_probability(answer: str, logit: np.ndarray, logged: float) -> None:
+        expected = 1.0 / (1.0 + math.exp(-float(np.asarray(logit).reshape(-1)[0])))
+        differences[answer].append(abs(expected - logged))
+
+    for look in looks.values():
+        check, queue = look.get("factory_check"), look.get("factory_queue")
+        if not (check or queue) or "inputs" not in look or "entities" not in look:
+            continue
+        arrays = decision_arrays(
+            events.numbers(look["inputs"].inputs), entities_of(look["entities"]), policy.header
+        )
+        if check:
+            compare_probability("change", policy.encode(arrays)["change"], check.p)
+        if queue:
+            # a factory's orders have no place
+            orders = [
+                {"answer": answers[name], "dx": 0, "dz": 0, "has_place": False}
+                for name in queue.answers
+            ]
+            last = policy.evaluate_decision(arrays, orders)[-1]
+            for answer, logged in (("replace", queue.p_replace), ("repeat", queue.p_repeat)):
+                if logged is not None:
+                    compare_probability(answer, last[answer], logged)
+    return {
+        answer: {
+            "looks": len(found),
+            "largest_difference": round(max(found), 5) if found else None,
+            "within_0.001": _share(sum(value <= 1e-3 for value in found), len(found)),
+        }
+        for answer, found in differences.items()
     }

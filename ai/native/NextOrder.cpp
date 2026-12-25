@@ -4181,7 +4181,8 @@ private:
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat()).Bool("map_awareness", hasMapAwareness);
-		event.Bool("strike_air", hasStrikeAir);
+		event.Bool("strike_air", hasStrikeAir).Bool("factory_repeat", hasFactoryRepeat);
+		event.Items("queue_answers", found->QueueAnswers());
 		event.Int("weights", found->Weights())
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());

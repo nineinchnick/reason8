@@ -200,9 +200,12 @@ The file and the AIs:
   policy's and the army model's `state_format`, the state format of the
   entities the library gives it ([`in-game.md`](in-game.md#the-entities)). The
   policy's `map_awareness` flag says whether it reads the twelve map inputs
-  even if every logged value is zero, and `strike_air` whether it reads how
-  near enemy bombers and gunships are. For older event files the checker uses
-  logged field names or the supplied policy file.
+  even if every logged value is zero, `strike_air` whether it reads how near
+  enemy bombers and gunships are, and `factory_repeat` whether it reads if the
+  deciding factory is on repeat. `queue_answers` lists what it answers about a
+  factory's queue (`change`, `replace`, `repeat`), and is empty for a policy
+  without these answers. For older event files the checker uses logged field
+  names or the supplied policy file.
 
 `factory_counts`
 : `file`, `unit_types`.

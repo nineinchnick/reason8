@@ -85,6 +85,12 @@ Inputs: the comparisons with --state, --model and --policy need the full inputs 
   record names (`reason8.bot.events.state_format`); --policy-table names the policy
   table whose unit types number the models' inputs, when it is not the table of the
   models the bot plays today.
+  For a policy that answers about its factories' queues, --state compares whether each
+  deciding factory is on repeat with the switches in the replay and looks for a check of
+  every factory on repeat when one is due (`reason8.bot.factory_looks.compare_checks`), and
+  --policy computes the answers again (`reason8.bot.policy_inputs.compare_queue_answers`).
+  Its records of factories' queues have to hold what the policy answers, with or without
+  either option; the policy's file or record says what that is.
 
 Live state: the state lines the scripts log every 30 s of game
   time, counted per team; with --state compared with the state export
@@ -108,7 +114,9 @@ Budget in the replay (always): each team's commands in the replay, counted as
 
 Prints one JSON object. The exit code is non-zero when the model decided no
 order for a team, no team was played by the AI, the log shows the AI did
-not load cleanly, or --state found a mismatch in the policy's map inputs.
+not load cleanly, a record of a factory's queue is malformed or missing, or --state found
+a mismatch in the policy's map inputs or in whether a factory is on repeat, or a check of
+such a factory that is missing.
 """
 
 from __future__ import annotations
@@ -543,7 +551,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--policy",
         type=Path,
         help="the policy file the AI played (.r8onnx): compute again the stop answers of "
-        "the batches of the decisions whose inputs the library logged",
+        "the batches, and the answers about factories' queues, of the decisions whose inputs "
+        "the library logged",
     )
     parser.add_argument(
         "--max-decision-ms",
@@ -575,6 +584,7 @@ def run(args: argparse.Namespace) -> int:
             "general_inputs_by_team": args.state,
             "model_inputs_by_team": args.state,
             "policy_stops_by_team": args.policy,
+            "queue_answers_by_team": args.policy,
             "policy_inputs_by_team": args.state,
         }
         log |= {name: reason for name, wanted in requested.items() if wanted}
@@ -626,19 +636,30 @@ def run(args: argparse.Namespace) -> int:
             for team, team_events in by_team.items()
             if any(event.kind == "inputs" for event in team_events)
         }
+    for team, team_events in by_team.items():
+        log["errors"].extend(
+            f"team {team}: {error}"
+            for error in policy_inputs.queue_record_errors(team_events, args.policy)
+        )
     if args.policy:
-        log["policy_stops_by_team"] = {
-            team: policy_inputs.compare_stops(team_events, args.policy)
+        others = [
+            team
             for team, team_events in by_team.items()
-            if any(event.kind == "batch_follows" for event in team_events)
-        }
+            if policy_inputs.plays_another_policy(team_events, args.policy)
+        ]
+        if others:
+            log["notes"].append(
+                f"teams {others} played another policy than {args.policy}: "
+                "their answers are not computed again"
+            )
+        log |= policy_inputs.compare_answers(by_team, args.policy)
     if (args.state or args.policy) and log["inputs_off_teams"]:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state and not reason:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(
             by_team,
             args.state,
-            Replay(document).meta.get("map"),
+            Replay(document),
             policy_dir=args.policy_table,
             policy_file=args.policy,
         )
@@ -653,6 +674,20 @@ def run(args: argparse.Namespace) -> int:
                 log["errors"].append(
                     f"team {team}: enemy bombers and gunships disagree with replay in "
                     f"{strike_air['mismatches']} of {strike_air['decisions']} decisions"
+                )
+            repeat = report.get("factory_repeat", {})
+            if repeat.get("mismatches"):
+                log["errors"].append(
+                    f"team {team}: a factory's repeat disagrees with replay in "
+                    f"{repeat['mismatches']} of {repeat['decisions']} decisions"
+                )
+            checks = report.get("factory_checks", {})
+            if checks.get("missed"):
+                first = checks["first_missed"]
+                log["errors"].append(
+                    f"team {team}: {checks['missed']} of {checks['due']} checks of factories on "
+                    f"repeat are missing, the first of unit {first['unit']} at frame "
+                    f"{first['frame']}"
                 )
     state_lines = log.pop("live_state_by_team")
     if isinstance(state_lines, str):

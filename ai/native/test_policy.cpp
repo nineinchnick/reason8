@@ -410,6 +410,9 @@ void TestFactoryAnswersAgree(const std::string& path)
 		return;
 	}
 	const bool answersQueues = valid->AnswersChange() || valid->AnswersReplace() || valid->AnswersRepeat();
+	const std::vector<std::string> named = valid->QueueAnswers();
+	EXPECT(named.empty() != answersQueues);
+	EXPECT((std::ranges::find(named, "change") != named.end()) == valid->AnswersChange());
 	for (const char* const answer : {"factory_change", "factory_replace", "factory_repeat"}) {
 		error.clear();
 		const auto changed = PolicyNetwork::FromBytes(Changed(path, [&](Json::Value& header) {

@@ -289,6 +289,19 @@ public:
 	bool AnswersReplace() const { return answersReplace; }
 	bool AnswersRepeat() const { return answersRepeat; }
 
+	/* Those of the three it answers, as the event file and the file's outputs name them. */
+	std::vector<std::string> QueueAnswers() const
+	{
+		std::vector<std::string> given;
+		for (const auto& [name, answers] : {std::pair("change", answersChange), std::pair("replace", answersReplace),
+				 std::pair("repeat", answersRepeat)}) {
+			if (answers) {
+				given.emplace_back(name);
+			}
+		}
+		return given;
+	}
+
 	/* The torso, and every entity's encoding and keys. */
 	Encoded Encode(const PolicyInputs& inputs) const
 	{

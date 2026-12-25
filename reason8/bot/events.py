@@ -79,6 +79,8 @@ KINDS: dict[str, tuple[str, ...]] = {
         "state_format",
         "map_awareness",
         "strike_air",
+        "factory_repeat",
+        "queue_answers",
     ),
     "factory_counts": ("file", "unit_types"),
     "start_position": ("map", "x", "z", "position", "role", "usual_spots", "distance", "reach"),
