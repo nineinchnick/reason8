@@ -794,6 +794,49 @@ class IdleRows:
     idle_offset: int
 
 
+class OwnUnitInputs:
+    """The inputs that count a team's own units and their build power, from its view: what the
+    decision table and the library have at that frame."""
+
+    def __init__(self, inputs: Inputs, builder_info: Mapping[str, tuple[str, float]]) -> None:
+        columns = {name: position for position, name in enumerate(inputs.numeric)}
+        prefix = "own_done_"
+        self.roles = {
+            name.removeprefix(prefix) for name in inputs.numeric if name.startswith(prefix)
+        }
+        types = len(inputs.unit_types)
+        self.done_column = np.full(types, -1, dtype=np.int32)
+        self.building_column = np.full(types, -1, dtype=np.int32)
+        self.power_column = np.full(types, -1, dtype=np.int32)
+        self.power = np.zeros(types, dtype=np.float32)
+        self.team_power_column = columns.get("team_build_power", -1)
+        for type_index, unit_name in enumerate(inputs.unit_types):
+            role = unit_role(unit_name)
+            role = role if role in self.roles else OTHER
+            self.done_column[type_index] = columns.get(f"own_done_{role}", -1)
+            self.building_column[type_index] = columns.get(f"own_building_{role}", -1)
+            kind, power = builder_info.get(unit_name, ("", 0.0))
+            if power > 0.0:
+                self.power[type_index] = power
+                self.power_column[type_index] = columns.get(f"team_build_power_{kind}", -1)
+
+    def count_into(self, row: np.ndarray, units: Mapping[str, np.ndarray]) -> None:
+        """Add the team's units in a view to `row`, the numeric inputs of one sample."""
+        own = units["side"] == OWN
+        types = np.clip(units["type"][own], 0, self.power.size - 1)
+        done = types[units["finished"][own]]
+        building = types[~units["finished"][own]]
+        for columns, amounts in (
+            (self.done_column[done], 1.0),
+            (self.building_column[building], 1.0),
+            (self.power_column[done], self.power[done]),
+        ):
+            kept = columns >= 0
+            np.add.at(row, columns[kept], np.broadcast_to(amounts, kept.shape)[kept])
+        if self.team_power_column >= 0:
+            row[self.team_power_column] = self.power[done].sum(dtype=np.float64)
+
+
 def idle_checkpoint_samples(
     checkpoints: Sequence[IdleCheckpoint],
     *,
@@ -825,24 +868,8 @@ def idle_checkpoint_samples(
     factory_kind_idx = kind_index[builders.FACTORY]
     map_index = {name: position for position, name in enumerate(inputs.maps)}
 
-    # Precompute unit_type index -> (role_done_col, role_building_col, builder_kind, build_power).
-    roles = {
-        name.removeprefix("own_done_") for name in inputs.numeric if name.startswith("own_done_")
-    }
-    type_done_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
-    type_building_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
-    type_bp_kind_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
-    type_bp = np.zeros(len(inputs.unit_types), dtype=np.float32)
-    team_bp_col = numeric_index.get("team_build_power", -1)
-    for type_idx, unit_name in enumerate(inputs.unit_types):
-        role = unit_role(unit_name)
-        role_key = role if role in roles else OTHER
-        type_done_col[type_idx] = numeric_index.get(f"own_done_{role_key}", -1)
-        type_building_col[type_idx] = numeric_index.get(f"own_building_{role_key}", -1)
-        info = builder_info.get(unit_name)
-        if info is not None and info[1] > 0.0:
-            type_bp[type_idx] = info[1]
-            type_bp_kind_col[type_idx] = numeric_index.get(f"team_build_power_{info[0]}", -1)
+    own_units = OwnUnitInputs(inputs, builder_info)
+    roles = own_units.roles
 
     # Index player metadata and order history from normal steps (without mutating OrderHistory).
     ordered_cols = [name for name in inputs.numeric if name.startswith("ordered_")]
@@ -914,7 +941,6 @@ def idle_checkpoint_samples(
         if key not in views:
             views = {key: game.at(*key)}
         view = views[key]
-        units = view.units
 
         entity_arrays(view, (checkpoint.x, checkpoint.z), type_moves, arrays, sample)
         arrays["orders_what"][sample, 0] = stay_idle_idx
@@ -970,29 +996,7 @@ def idle_checkpoint_samples(
 
         num_row[scalar_columns] = scalar_values[checkpoint_index]
 
-        # Own unit counts and build power from view.units (exact parity with table.py / C++).
-        own_mask = units["side"] == OWN
-        if own_mask.any():
-            own_types = np.clip(units["type"][own_mask], 0, len(inputs.unit_types) - 1)
-            own_finished = units["finished"][own_mask]
-            total_bp = 0.0
-            for unit_type, is_done in zip(own_types, own_finished, strict=True):
-                if is_done:
-                    col = type_done_col[unit_type]
-                    if col >= 0:
-                        num_row[col] += 1.0
-                    bp = float(type_bp[unit_type])
-                    if bp > 0.0:
-                        total_bp += bp
-                        bp_col = type_bp_kind_col[unit_type]
-                        if bp_col >= 0:
-                            num_row[bp_col] += bp
-                else:
-                    col = type_building_col[unit_type]
-                    if col >= 0:
-                        num_row[col] += 1.0
-            if team_bp_col >= 0:
-                num_row[team_bp_col] = total_bp
+        own_units.count_into(num_row, view.units)
 
         idle.numeric[idle_row] = signed_log(np.nan_to_num(num_row)).astype(np.float16)
 
