@@ -3,8 +3,9 @@
 The files the bot's library reads the army's general from, the network that
 places the army by class with `army_control=general`. What the general does in
 a game is in [`in-game.md`](in-game.md#placing-the-army-by-class). The code is
-`tools/export_army_general.py`, `tools/export_army_orders.py`,
-`ai/native/GeneralController.h` and `ai/native/ArmyOrders.h`. The ONNX files
+`tools/export_army_general.py`, `tools/export_army_general_push.py`,
+`tools/export_army_orders.py`, `ai/native/GeneralController.h`,
+`ai/native/GeneralNetwork.h` and `ai/native/ArmyOrders.h`. The ONNX files
 carry none of the exporter's debug text (`doc_string`, `metadata_props`),
 which holds paths of the exporting machine. `provenance.json` in the folder
 says [how the general was made](shipped-models.md#how-a-model-was-made). The
@@ -47,6 +48,47 @@ listing `kinds`, `labels`, per-kind `thresholds` (each in `[0.5, 1.0)`),
 `bot_cap_20m`, `bot_bucket_cap`, `bot_refill_frames`, `team_bucket_cap`, and
 `team_refill_frames`. Models exported without `--pings` omit both the output
 and the `pings` manifest key.
+
+### A general that decides pushes
+
+A format 3 general can also decide when the player pushes and at which enemy
+start. It is still one `general.onnx`. The manifest then has a `push` object
+with the `cut`, the chance from which the player pushes. The network applies
+the cut itself. The manifest repeats it so that the library can check it.
+
+The network answers one moment at a time:
+
+| tensor        | direction | type and shape           | holds                                                      |
+| ------------- | --------- | ------------------------ | ---------------------------------------------------------- |
+| `inputs`      | in        | float, 1 x 116 x 12 x 12 | every channel the library makes                            |
+| `on_map`      | in        | float, 1 x 144           | 1 for a cell of the map, else 0                            |
+| `last_target` | in        | int64, 1                 | the start pushed at the last tick, -1 for none             |
+| `shares`      | out       | float, 1 x 9 x 3 x 144   | shares, not logarithms, of the push when the player pushes |
+| `push_chance` | out       | float, 1                 | the chance that the player pushes                          |
+| `push_target` | out       | int64, 1                 | the cell of the start pushed at, -1 for none               |
+| `ping_logits` | out       | float, 1 x 3 x 144       | as for a plain general                                     |
+
+The network works out what the whole side shares, such as the ratio of the
+armies, from `inputs`. The library therefore adds nothing the team could not
+see. A start is a cell of the player's own grid, which is turned so that the
+player's start is in the low corner.
+
+`last_target` is the push of the last 30-second tick, as in training. It is -1
+at the start of a game and after a tick at which the player held. A decision
+between two ticks, after a sighting or a loss, is told the same target and
+does not change it. A tick without an army makes no decision and changes
+nothing.
+
+`tools.export_army_general_push` makes the folder from the network, the
+answers PyTorch gave for some moments and the plain general it was trained on
+top of. It takes that general's tables, retreat and ping settings, and checks
+that the network answers the same as that general wherever the player holds.
+It removes what the exporter noted of the exporting machine from the network,
+and `general.source` keeps the SHA-256 of the file it was given.
+
+The library cannot read the cut inside the network. The commands that export,
+build with, promote or check such a general compare it with the manifest's,
+and the network's inputs and outputs with the table's.
 
 ## Format 4
 

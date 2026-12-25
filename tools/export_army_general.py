@@ -50,7 +50,7 @@ import torch
 from torch import nn
 
 from reason8 import paths
-from reason8.army import general
+from reason8.army import general, general_push
 from reason8.army.general_data import (
     KNOWLEDGE_SETTINGS,
     MOMENT_KINDS,
@@ -69,7 +69,6 @@ SYNTHETIC = Path(__file__).resolve().parents[1] / "tests" / "models" / "army_gen
 INPUTS = ("inputs", "on_map")
 OUTPUTS = ("log_shares",)
 OUTPUTS_WITH_PINGS = ("log_shares", "ping_logits")
-PING_LABELS = ("Bot: Need help", "Bot: Enemy weak here", "Bot: Enemy coming")
 DEFAULT_PING_THRESHOLDS = (0.5, 0.65, 0.9)
 DEFAULT_PING_LIMITER = {
     "bot_cap_20m": 12,
@@ -298,7 +297,7 @@ def base_manifest(
             {
                 "pings": {
                     "kinds": list(general.PING_KINDS),
-                    "labels": list(PING_LABELS),
+                    "labels": list(general.PING_LABELS),
                     "thresholds": [float(t) for t in ping_thresholds],
                     **DEFAULT_PING_LIMITER,
                 }
@@ -453,6 +452,11 @@ def check(directory: Path) -> dict:
             raise ValueError(f"{entry['file']}: SHA-256 differs from the manifest")
     vectors = json.loads((directory / "vectors.json").read_text())
     network = evaluator(directory / manifest["general"]["file"])
+    if not vectors["general"]:
+        raise ValueError("general: no vectors to check")
+    cut = general_push.check_bundle(directory)
+    if cut is not None:
+        return {"general": check_pushing(network, vectors["general"], cut)}
     has_pings = "ping_logits" in manifest["general"]["outputs"]
     worst = 0.0
     for case in vectors["general"]:
@@ -480,6 +484,34 @@ def check(directory: Path) -> dict:
                 raise ValueError("general: invalid reference ping logits")
             worst = max(worst, difference(ping_logits[ping_mask], expected_pings[ping_mask]))
     return {"general": require(worst, "general", TOLERANCE)}
+
+
+def check_pushing(network, vectors: list[dict], cut: float) -> float:
+    """`check` for a general that also decides pushes (`tools.export_army_general_push`)."""
+    worst = 0.0
+    for case in vectors:
+        contract = general_push.INPUTS | general_push.OUTPUTS
+        if missing := contract.keys() - case.keys():
+            raise ValueError(f"general: a vector without {sorted(missing)}")
+        saved = {name: tensor(case[name]) for name in contract}
+        given = {name: saved[name] for name in general_push.INPUTS}
+        for name, wanted in general_push.INPUTS.items():
+            general_push.require_tensor(name, given[name], wanted)
+        # the reference has to be an answer too: a number that is none compares as equal
+        expected = general_push.read_answer(saved, given, cut=cut)
+        found = general_push.answer(
+            network, given["inputs"], given["on_map"], int(given["last_target"][0]), cut=cut
+        )
+        if found.target != expected.target:
+            raise ValueError("general: ONNX pushes at another start than PyTorch")
+        on_map = given["on_map"][0] > 0
+        worst = max(
+            worst,
+            difference(found.shares, expected.shares),
+            difference(found.chance, expected.chance),
+            difference(found.ping_logits[:, on_map], expected.ping_logits[:, on_map]),
+        )
+    return require(worst, "general", TOLERANCE)
 
 
 def validate_predictions(log_shares: np.ndarray, on_map: np.ndarray) -> np.ndarray:

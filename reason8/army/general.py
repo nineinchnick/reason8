@@ -42,6 +42,8 @@ HORIZONS = (0, 30 * SECOND, 60 * SECOND, 120 * SECOND)
 MOMENT_KINDS = ("ping", "help", "threat", "big", "loss", "sighting", "arrival")
 #: What the general's learned pings predict per cell (`11_ping_targets.sql`).
 PING_KINDS = ("need_help", "enemy_weak", "enemy_coming")
+#: The label of each kind on the map, which the library compares with its own.
+PING_LABELS = ("Bot: Need help", "Bot: Enemy weak here", "Bot: Enemy coming")
 EVENT_CHANNELS = tuple(
     f"event_{kind}"
     for kind in ("ping", "help", "threat", "ally_threat", "big", "loss", "sighting", "arrival")

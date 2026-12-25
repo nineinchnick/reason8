@@ -662,6 +662,10 @@ def _validate_army_general(source: Path, *, allow_no_vectors: bool) -> Candidate
     for entry in _manifest_model_files(manifest):
         name, size, digest = _verify_manifest_file(source, manifest_path, entry, seen=verified)
         verified[name] = (size, digest)
+    if "push" in manifest:
+        from reason8.army import general_push
+
+        general_push.check_bundle(source)
 
     vectors_path = _validate_general_vectors(
         source, manifest_path, manifest, verified=verified, allow_no_vectors=allow_no_vectors

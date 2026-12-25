@@ -487,7 +487,8 @@ def assemble(
 
 
 def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
-    """Check the hashes of all files the general loads, including the retreat trees."""
+    """Check the hashes of all files the general loads, including the retreat trees, and that a
+    general that decides pushes is the one its manifest describes."""
     manifest_path = directory / ARMY_GENERAL_MANIFEST
     if not manifest_path.is_file():
         raise SystemExit(f"no army general at {directory}: {ARMY_GENERAL_MANIFEST} missing")
@@ -515,6 +516,13 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
             raise SystemExit(f"{target}: SHA-256 differs from the manifest")
         files[f"{ARMY_GENERAL}/{name}"] = content
         listed[name] = {"bytes": len(content), "sha256": entry["sha256"]}
+    if "push" in manifest:
+        from reason8.army import general_push
+
+        try:
+            general_push.check_bundle(directory)
+        except ValueError as error:
+            raise SystemExit(f"{directory}: {error}") from error
     return files, {"name": directory.name, "format": ARMY_GENERAL_FORMAT, "files": listed}
 
 
