@@ -797,16 +797,16 @@ private:
 	}
 
 	/* The network answers a grid of the size its manifest names: run once at
-	 * the start on a grid of zeros, so that a bundle whose network reads
-	 * another size is refused at once instead of failing at its first
-	 * decision, which would leave the army without a general for the game. */
+	 * the start on this map without a unit on it, so that a bundle whose network
+	 * reads another size is refused at once instead of failing at its first
+	 * decision, which would leave the army without a general for the game. The map
+	 * itself is there because a pushing general averages over its cells. */
 	bool NetworkAnswers()
 	{
-		const Grid inputs(channelIndex.size() * CELLS, 0.f);
-		const std::vector<std::uint8_t> onMap(CELLS, 1);
+		const Grid inputs = Selected(general::Inputs(View{}, layout, mapPlanes), channelIndex);
 		GeneralNetwork::Answer answer;
 		std::string error;
-		if (!network.Run(inputs, onMap, answer, error)) {
+		if (!network.Run(inputs, MapMask(), PushMemory::NONE, answer, error)) {
 			Notice("general_unreadable", "the army general does not answer a grid of its manifest's inputs: " + error);
 			return false;
 		}
@@ -815,6 +815,15 @@ private:
 			return false;
 		}
 		return true;
+	}
+
+	std::vector<std::uint8_t> MapMask() const
+	{
+		std::vector<std::uint8_t> onMap(CELLS);
+		for (int cell = 0; cell < CELLS; ++cell) {
+			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
+		}
+		return onMap;
 	}
 
 	/* Learned pings obey only the AI option `team_pings` and the "never visible
@@ -939,8 +948,8 @@ private:
 	void LogModels()
 	{
 		const std::string folder = Folder();
-		Event(events::Kind::general_models)
-			.Str("folder", MODELS_DIR)
+		events::Event line = Event(events::Kind::general_models);
+		line.Str("folder", MODELS_DIR)
 			.Str("manifest_sha256", HashOf(folder + "/" + MANIFEST_FILE).sha256)
 			.Str("general_sha256", manifest["general"]["sha256"].asString())
 			.Str("starts", startsFromSpots ? "map_spots" : "script")
@@ -950,6 +959,9 @@ private:
 			.Num("retreat_cut", learnedOn ? retreatCut.value : 0.f)
 			.Str("retreat_cut_source", learnedOn ? retreatCut.source : "off")
 			.Bool("log_inputs", logInputs);
+		if (network.Pushes()) {
+			line.Num("push_cut", network.PushCut());
+		}
 	}
 
 	void LogExploring() const
@@ -1637,16 +1649,17 @@ private:
 		view.economy.largestEnemyArmy = largestEnemyArmy;
 		const Grid every = general::Inputs(view, layout, mapPlanes);
 		const Grid inputs = Selected(every, channelIndex);
-		std::vector<std::uint8_t> onMap(CELLS);
-		for (int cell = 0; cell < CELLS; ++cell) {
-			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
-		}
+		const std::vector<std::uint8_t> onMap = MapMask();
+		const int lastTarget = pushMemory.Last();
 		GeneralNetwork::Answer answer;
 		std::string error;
-		if (!network.Run(inputs, onMap, answer, error)) {
+		if (!network.Run(inputs, onMap, lastTarget, answer, error)) {
 			ready = false;
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
 			return;
+		}
+		if (answer.push) {
+			pushMemory.Answered(tick, answer.push->target);
 		}
 		if (hasPings) {
 			if (answer.pingsValid) {
@@ -1687,6 +1700,9 @@ private:
 			decision.Int("explore_block", block->index)
 				.Bool("explore_control", block->control)
 				.Items("explore_draw", block->draw);
+		}
+		if (answer.push) {
+			LogPush(decision, *answer.push, lastTarget);
 		}
 		decision.Array("classes");
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
@@ -1729,6 +1745,19 @@ private:
 			logged.Int("moment", stateFrame).Str("grid", Base64(bytes));
 			LogEnemies(logged, view);
 		}
+	}
+
+	/* The grid is turned to each player's own start, so teammates who push at one start
+	 * name other cells: its place on the map tells that they agree. */
+	void LogPush(events::Event& decision, const GeneralNetwork::Push& push, int lastTarget) const
+	{
+		decision.Num("push_chance", push.chance).Int("push_last", lastTarget).Int("push_target", push.target);
+		if (push.target == PushMemory::NONE) {
+			return;
+		}
+		float x = 0.f, z = 0.f;
+		layout.Centre(push.target, x, z);
+		decision.Num("push_x", x).Num("push_z", z);
 	}
 
 	/* Each enemy of the view as the library placed it, for `bot check` to compare unit by
@@ -2362,6 +2391,7 @@ private:
 	learned_pings::Config pingConfig;
 	learned_pings::BotLimiter botPingLimiter;
 	GeneralNetwork network;
+	PushMemory pushMemory;
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
 	std::vector<Start> starts;
