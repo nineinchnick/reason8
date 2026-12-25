@@ -11,6 +11,7 @@
 #include "EnemyUnits.h"
 #include "Events.h"
 #include "GeneralExplore.h"
+#include "GeneralFocus.h"
 #include "GeneralInputs.h"
 #include "GeneralPings.h"
 #include "Governor.h"
@@ -602,6 +603,9 @@ private:
 			return false;
 		}
 		placedClasses = manifest["classes"].size();
+		if (!LoadFocus(folder)) {
+			return false;
+		}
 		ReadKinds(classes);
 		for (const Json::Value& spot : maps["metal_spots"][mapName]) {
 			spots.push_back({spot[0].asFloat(), spot[1].asFloat()});
@@ -632,6 +636,22 @@ private:
 	} catch (const std::exception& exception) {
 		Notice("general_unreadable", std::string("invalid model data: ") + exception.what());
 		return false;
+	}
+
+	/* The network that decides pushes, when the manifest has one: without it the
+	 * player acts on the general's plan as it is. */
+	bool LoadFocus(const std::string& folder)
+	{
+		if (!manifest.isMember("focus")) {
+			return true;
+		}
+		std::string error;
+		if (!focus.emplace().Load(folder, manifest["focus"], static_cast<int>(channelIndex.size()), placedClasses, error)) {
+			focus.reset();
+			Notice("general_unreadable", "cannot read the army general's focus: " + error);
+			return false;
+		}
+		return true;
 	}
 
 	void ReadKinds(const Json::Value& classes)
@@ -982,8 +1002,8 @@ private:
 	void LogModels()
 	{
 		const std::string folder = Folder();
-		Event(events::Kind::general_models)
-			.Str("folder", MODELS_DIR)
+		events::Event models = Event(events::Kind::general_models);
+		models.Str("folder", MODELS_DIR)
 			.Str("manifest_sha256", HashOf(folder + "/" + MANIFEST_FILE).sha256)
 			.Str("general_sha256", manifest["general"]["sha256"].asString())
 			.Str("starts", startsFromSpots ? "map_spots" : "script")
@@ -993,6 +1013,9 @@ private:
 			.Num("retreat_cut", learnedOn ? retreatCut.value : 0.f)
 			.Str("retreat_cut_source", learnedOn ? retreatCut.source : "off")
 			.Bool("log_inputs", logInputs);
+		if (focus) {
+			models.Str("focus_sha256", manifest["focus"]["sha256"].asString()).Num("focus_cut", focus->Cut());
+		}
 	}
 
 	void LogExploring() const
@@ -1702,14 +1725,24 @@ private:
 				Notice("general_pings_failed", "the army general produced invalid ping logits: pings disabled for this game");
 			}
 		}
+		if (focus && tick && !focus->Decide(inputs, onMap, error)) {
+			focus.reset();
+			Notice("general_focus_failed", "the army general's focus failed: " + error + "; no more pushes this game");
+		}
 		std::vector<std::array<float, CELLS>> acted(placedClasses);
+		std::vector<std::array<float, CELLS>> unpushed;  // the general's own shares, during a push
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			// the class's second horizon: 60 s
-			const float* played = shares.data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
-			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
+			const std::span<const float, CELLS> played(
+				shares.data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS, CELLS);
+			acted[static_cast<std::size_t>(armyClass)] = Shares(played.data(), mapPlanes);
+			if (focus && focus->Pushes()) {
+				unpushed.push_back(acted[static_cast<std::size_t>(armyClass)]);
+				acted[static_cast<std::size_t>(armyClass)] = Shares(focus->Shifted(armyClass, played).data(), mapPlanes);
+			}
 		}
 		const std::optional<explore::Block> block = explore::BlockAt(exploreMode, exploreSeed, Team(), stateFrame);
-		std::vector<std::array<float, CELLS>> planned;  // the general's own shares, where a draw shifts them
+		std::vector<std::array<float, CELLS>> planned;  // the shares before a draw shifts them
 		if (block && !block->control) {
 			planned = acted;
 			explore::ShiftPlan(acted, *block, every, mapPlanes);
@@ -1733,6 +1766,9 @@ private:
 				.Bool("explore_control", block->control)
 				.Items("explore_draw", block->draw);
 		}
+		if (focus) {
+			LogFocus(decision, focus->Last(), tick);
+		}
 		decision.Array("classes");
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			long units = 0;
@@ -1749,6 +1785,9 @@ private:
 					.Items("acted", acted[static_cast<std::size_t>(armyClass)]);
 				if (!planned.empty() && explore::Explores(armyClass)) {
 					decision.Items("planned", planned[static_cast<std::size_t>(armyClass)]);
+				}
+				if (!unpushed.empty()) {
+					decision.Items("unpushed", unpushed[static_cast<std::size_t>(armyClass)]);
 				}
 				decision.End();
 			}
@@ -1773,6 +1812,16 @@ private:
 			events::Event logged = Event(events::Kind::general_inputs, frame);
 			logged.Int("moment", stateFrame).Str("grid", Base64(bytes));
 			LogEnemies(logged, view);
+		}
+	}
+
+	/* The cell the player pushes at, -1 for none, and at a tick what the focus
+	 * was told and answered. */
+	static void LogFocus(events::Event& decision, const GeneralFocus::Decision& answer, bool tick)
+	{
+		decision.Int("focus_target", answer.target);
+		if (tick) {
+			decision.Int("focus_last", answer.last).Num("focus_chance", answer.chance);
 		}
 	}
 
@@ -2407,6 +2456,7 @@ private:
 	learned_pings::Config pingConfig;
 	learned_pings::BotLimiter botPingLimiter;
 	OnnxModel network;
+	std::optional<GeneralFocus> focus;
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
 	std::vector<Start> starts;

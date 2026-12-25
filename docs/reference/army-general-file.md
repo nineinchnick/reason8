@@ -48,6 +48,40 @@ listing `kinds`, `labels`, per-kind `thresholds` (each in `[0.5, 1.0)`),
 `team_refill_frames`. Models exported without `--pings` omit both the output
 and the `pings` manifest key.
 
+### The focus
+
+A general of format 3 may bring a second network that decides
+[pushes at one place](in-game.md#pushing-at-one-place).
+`reason8.army.focus.add_to_bundle` writes it into the general's folder as
+`focus.onnx` and adds `focus` to the manifest. The general's own file does not
+change, so two generals with the same `general.onnx` can play differently: the
+SHA-256 of `manifest.json` tells them apart.
+
+The network takes `inputs` (the channels the general reads, `cells`, `static`
+and `global` in that order), `on_map` and `last_target` (one row per moment, 1
+in the cell of the push until now, zeros for none). It answers `log_chances`,
+one for no push and one for each cell, and `shifts`, what a push at the
+likeliest cell adds to each class's log-shares. The shifts depend on that cell
+alone.
+
+`focus` in the manifest holds:
+
+- `file` and `sha256` of the network, and the names of its `inputs` and
+  `outputs`;
+- `cut`, between 0 and 1: the player pushes when the cells' chances add up to
+  it or more;
+- `vectors`: the file with whole games played by PyTorch,
+  `focus_vectors.json`, its `sha256` and the `tolerance`. An installed bot
+  does not have this file;
+- `provenance`: how the network was made and how well it trained. Nothing
+  reads it in a game.
+
+The library refuses a general whose focus has other names, bytes or sizes. It
+also refuses an answer that is not finite where it has to be or whose chances
+do not add up to one. `reason8.army.focus.check` plays the vectors again with
+ONNX's own evaluator, and `ai/native/test_army_general.cpp` with the library's
+code, both with the network's own memory of the last target.
+
 ## Format 4
 
 The network that decides the player's orders to the army

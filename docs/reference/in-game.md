@@ -1455,14 +1455,37 @@ dispatch, the controller retries once at base. If the engine rejects a
 deferred order or the retry fails, the unit rejoins matching immediately. It
 stays eligible for placement for 30 seconds before another retreat can start.
 
+#### Pushing at one place
+
+A general may bring a second small network, its focus. It decides if the
+player pushes, which means massing the army at one cell, and at which cell.
+The general spreads each class on its own and does not decide this. Without a
+focus the player acts on the general's plan as it is.
+
+Every 30 seconds the focus reads what the general reads and the cell the
+player pushed at until then. It gives a chance to each cell and to no push at
+all. When the cells' chances add up to at least the cut in the general's
+manifest, the player pushes at the likeliest cell. The network then moves each
+class's shares towards that cell, and the steps above turn them into orders.
+
+The network starts a push, keeps it, moves it or ends it. The library adds no
+rule: no lead, minute, length or choice of target. It only remembers the last
+target, which is none when the game starts. A decision after an event between
+two of these ticks keeps the last target, because the network was trained on
+the ticks alone. Pings and retreats do not change.
+
+The manifest names the focus in `focus`: its file and SHA-256, inputs, outputs
+and cut. The library refuses a general whose focus it cannot read. When the
+focus fails during a game, the player goes on with the general's plan.
+
 #### Trying other plans
 
 The AI option `general_explore=blocks` is for collecting games that compare
 plans, not for play. It is off by default, and the player then acts on the
-general's plan as it is. From 12:00 to 44:00 it cuts the game into blocks of
-four minutes. Half of them, drawn at random, are controls and keep the plan.
-In the others one draw of five numbers shifts the plan at every decision of
-the block:
+general's plan and its pushes. From 12:00 to 44:00 it cuts the game into
+blocks of four minutes. Half of them, drawn at random, are controls and keep
+the plan. In the others one draw of five numbers shifts the plan at every
+decision of the block:
 
 - forward or back;
 - towards or away from the enemy starts not yet cleared and the cells around

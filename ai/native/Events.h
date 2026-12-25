@@ -101,10 +101,10 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(control_totals, "taken left gone held_at_end withdrawn foreign_orders foreign_settings move_failed gestures " \
 		"orders_given") \
 	KIND(general_models, "folder manifest_sha256 general_sha256 starts across_team across_spot clamp_game_time " \
-		"retreat_cut retreat_cut_source log_inputs") \
+		"retreat_cut retreat_cut_source log_inputs focus_sha256 focus_cut") \
 	KIND(general_explore, "mode seed strengths block_frames first_frame end_frame") \
 	KIND(general_decision, "moment tick kinds clamped army_metal army_units explore_block explore_control explore_draw " \
-		"classes orders " \
+		"focus_target focus_last focus_chance classes orders " \
 		"kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
 	KIND(general_inputs, "moment grid enemies remembered") \
 	KIND(general_threat, "moment threat_frame own x z metal enemies") \

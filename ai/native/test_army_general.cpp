@@ -1,10 +1,11 @@
 /* Tests of the army's general (tools/export_army_general.py,
  * tools/export_army_orders.py, docs/reference/army-general-file.md): its
  * networks against the test vectors through ONNX Runtime (OnnxModel.h,
- * ArmyOrders.h), and its inputs, moments and matching (GeneralInputs.h).
- * ai/native/test.sh compiles and runs it on tests/models/army_general and
- * tests/models/army_orders, small random networks of formats 3 and 4; give it
- * the folder of a real export to check that one too:
+ * ArmyOrders.h, GeneralFocus.h), and its inputs, moments and matching
+ * (GeneralInputs.h). ai/native/test.sh compiles and runs it on
+ * tests/models/army_general and tests/models/army_orders, small random networks
+ * of formats 3 and 4, and tests/models/general_focus, a random focus without a
+ * general; give it the folder of a real export to check that one too:
  *
  *   ./test_army_general tests/models/army_general <data dir>/models/army_general_v4
  *
@@ -16,6 +17,7 @@
 
 #include "ArmyOrders.h"
 #include "ArmyState.h"
+#include "GeneralFocus.h"
 #include "GeneralInputs.h"
 #include "GeneralPings.h"
 #include "SightMap.h"
@@ -564,10 +566,181 @@ void TestOrdersCalls(const std::string& folder, const Json::Value& manifest, con
 	EXPECT(!network.Destinations(none, {}, {}, logShares, error));
 }
 
+/* Each game of the vectors, tick by tick: the focus's own memory has to lead it
+ * to PyTorch's targets, and its file to PyTorch's chances and shifts. */
+void TestFocusGames(const std::string& folder, const Json::Value& manifest)
+{
+	const Json::Value& entry = manifest["focus"];
+	const int channels = static_cast<int>(manifest["channels"]["cells"].size() + manifest["channels"]["static"].size()
+		+ manifest["channels"]["global"].size());
+	const int classes = static_cast<int>(manifest["classes"].size());
+	Json::Value vectors;
+	OnnxModel network;
+	std::string error;
+	if (!ReadJson(folder + "/" + entry["vectors"]["file"].asString(), vectors)
+		|| !network.Load(folder + "/" + entry["file"].asString(), error)) {
+		Fail("cannot read the focus or its vectors: " + error);
+		return;
+	}
+	const double tolerance = entry["vectors"]["tolerance"].asDouble();
+	double worstChance = 0., worstShift = 0., worstLogChance = 0., slowest = 0.;
+	int ticks = 0, pushes = 0;
+	bool valid = true;
+	for (const Json::Value& game : vectors["games"]) {
+		reason8::GeneralFocus focus;
+		if (!focus.Load(folder, entry, channels, classes, error)) {
+			Fail("cannot load the focus: " + error);
+			return;
+		}
+		EXPECT(!focus.Pushes());
+		std::vector<std::uint8_t> onMap;
+		for (const Json::Value& cell : game["on_map"]) {
+			onMap.push_back(static_cast<std::uint8_t>(cell.asInt()));
+		}
+		std::vector<float> all;
+		for (const Json::Value& value : game["inputs"]) {
+			all.push_back(value.asFloat());
+		}
+		const std::size_t each = static_cast<std::size_t>(channels) * CELLS;
+		EXPECT(all.size() == each * game["ticks"].size());
+		int last = reason8::GeneralFocus::NO_PUSH;
+		for (Json::ArrayIndex tick = 0; tick < game["ticks"].size(); ++tick) {
+			const Json::Value& expected = game["ticks"][tick];
+			const std::vector<float> inputs(all.begin() + static_cast<std::ptrdiff_t>(each * tick),
+				all.begin() + static_cast<std::ptrdiff_t>(each * (tick + 1)));
+			const auto started = std::chrono::steady_clock::now();
+			if (!focus.Decide(inputs, onMap, error)) {
+				Fail("the focus did not run: " + error);
+				return;
+			}
+			slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+			const reason8::GeneralFocus::Decision& decision = focus.Last();
+			EXPECT(decision.last == last);
+			EXPECT(decision.target == expected["target"].asInt());
+			EXPECT(focus.Pushes() == (decision.target != reason8::GeneralFocus::NO_PUSH));
+			worstChance = std::max(worstChance, std::fabs(decision.chance - expected["chance"].asDouble()));
+			const std::array<float, CELLS> even{};
+			for (int armyClass = 0; armyClass < classes; ++armyClass) {
+				const std::array<float, CELLS> moved = focus.Shifted(armyClass, even);
+				for (int cell = 0; cell < CELLS; ++cell) {
+					const double wanted = expected["shifts"][static_cast<Json::ArrayIndex>(armyClass * CELLS + cell)].asDouble();
+					worstShift = std::max(worstShift, std::fabs(moved[static_cast<std::size_t>(cell)] - wanted));
+				}
+			}
+			std::vector<float> lastTarget(CELLS, 0.f);
+			if (last >= 0) {
+				lastTarget[static_cast<std::size_t>(last)] = 1.f;
+			}
+			std::vector<std::vector<float>> outputs;
+			EXPECT(network.Run({OnnxModel::Tensor("inputs", inputs, {1, channels, SIDE, SIDE}),
+								   OnnxModel::Bools("on_map", onMap, {1, CELLS}),
+								   OnnxModel::Tensor("last_target", lastTarget, {1, CELLS})},
+				{"log_chances"}, outputs, error));
+			Json::Value wanted;
+			wanted["values"] = expected["log_chances"];
+			const std::vector<float> logChances = Values(wanted);
+			worstLogChance = std::max(worstLogChance,
+				Difference(std::span<const float>(outputs.at(0)).subspan(1), std::span<const float>(logChances).subspan(1), onMap, valid));
+			worstLogChance = std::max(worstLogChance,
+				Difference(std::span<const float>(outputs.at(0)).first(1), std::span<const float>(logChances).first(1), valid));
+			last = decision.target;
+			++ticks;
+			pushes += focus.Pushes();
+		}
+	}
+	EXPECT(valid);
+	EXPECT(ticks > 0);
+	if (!(std::max({worstChance, worstShift, worstLogChance}) <= tolerance)) {
+		Fail(folder + ": the focus differs from PyTorch by " + std::to_string(std::max({worstChance, worstShift, worstLogChance})));
+	}
+	std::printf("test_army_general: %s: focus, %d ticks, %d of them pushing: largest differences chance %.2g, log-chance %.2g, "
+		"shift %.2g; slowest %.2f ms\n", folder.c_str(), ticks, pushes, worstChance, worstLogChance, worstShift, slowest);
+}
+
+/* A manifest the focus was not exported with is refused, and leaves none loaded. */
+void TestFocusRefusals(const std::string& folder, const Json::Value& manifest)
+{
+	const Json::Value& entry = manifest["focus"];
+	const int channels = static_cast<int>(manifest["channels"]["cells"].size() + manifest["channels"]["static"].size()
+		+ manifest["channels"]["global"].size());
+	const int classes = static_cast<int>(manifest["classes"].size());
+	const auto refused = [&](const Json::Value& changed, int readChannels, int placedClasses) {
+		reason8::GeneralFocus focus;
+		std::string error;
+		return !focus.Load(folder, changed, readChannels, placedClasses, error) && !error.empty();
+	};
+	EXPECT(!refused(entry, channels, classes));
+	EXPECT(refused(Json::Value(true), channels, classes));
+	EXPECT(refused(entry, channels + 1, classes));
+	EXPECT(refused(entry, channels, classes + 1));
+	const auto with = [&entry](const char* key, const Json::Value& value) {
+		Json::Value changed = entry;
+		changed[key] = value;
+		return changed;
+	};
+	for (const Json::Value& cut : {Json::Value(), Json::Value(true), Json::Value("0.5"), Json::Value(0.), Json::Value(1.)}) {
+		EXPECT(refused(with("cut", cut), channels, classes));
+	}
+	EXPECT(refused(with("sha256", std::string(64, '0')), channels, classes));
+	EXPECT(refused(with("file", "missing.onnx"), channels, classes));
+	EXPECT(refused(with("inputs", entry["outputs"]), channels, classes));
+	EXPECT(refused(with("outputs", entry["inputs"]), channels, classes));
+
+	reason8::GeneralFocus focus;
+	std::string error;
+	EXPECT(focus.Load(folder, entry, channels, classes, error));
+	const std::vector<float> tooFew(static_cast<std::size_t>(CELLS), 0.f);
+	EXPECT(!focus.Decide(tooFew, std::vector<std::uint8_t>(CELLS, 1), error) && !focus.Pushes());
+}
+
+/* A network whose chances add up to one at the zeros it is loaded with, and to
+ * more or less with an input above or below zero: an answer that is no
+ * distribution is refused, and the player keeps the last target and shifts. */
+void TestFocusDistribution(const std::string& folder, const Json::Value& manifest)
+{
+	const Json::Value& entry = manifest["unnormalized"];
+	const int channels = entry["channels"].asInt();
+	reason8::GeneralFocus focus;
+	std::string error;
+	if (!focus.Load(folder, entry, channels, 1, error)) {
+		Fail("cannot load the unnormalized focus: " + error);
+		return;
+	}
+	const std::vector<std::uint8_t> onMap(CELLS, 1);
+	const std::vector<float> zeros(static_cast<std::size_t>(channels) * CELLS, 0.f);
+	EXPECT(focus.Decide(zeros, onMap, error) && focus.Pushes());
+	const reason8::GeneralFocus::Decision before = focus.Last();
+	const std::array<float, CELLS> even{};
+	const std::array<float, CELLS> movedBefore = focus.Shifted(0, even);
+	for (const float input : {0.1f, -0.1f, 1000.f, std::numeric_limits<float>::quiet_NaN()}) {
+		std::vector<float> inputs = zeros;
+		inputs[0] = input;
+		error.clear();
+		EXPECT(!focus.Decide(inputs, onMap, error) && !error.empty());
+		EXPECT(focus.Last().last == before.last && focus.Last().target == before.target && focus.Last().chance == before.chance);
+		EXPECT(focus.Shifted(0, even) == movedBefore);
+	}
+	EXPECT(focus.Decide(zeros, onMap, error) && focus.Last().last == before.target);
+}
+
 void TestFolder(const std::string& folder)
 {
 	Json::Value manifest, vectors;
-	if (!ReadJson(folder + "/manifest.json", manifest) || !ReadJson(folder + "/vectors.json", vectors)) {
+	if (!ReadJson(folder + "/manifest.json", manifest)) {
+		return;
+	}
+	if (manifest.isMember("focus")) {
+		TestFocusGames(folder, manifest);
+		TestFocusRefusals(folder, manifest);
+	}
+	if (manifest.isMember("unnormalized")) {
+		TestFocusDistribution(folder, manifest);
+	}
+	if (!manifest.isMember("format")) {
+		EXPECT(manifest.isMember("focus"));
+		return;
+	}
+	if (!ReadJson(folder + "/vectors.json", vectors)) {
 		return;
 	}
 	if (manifest["format"].asString() != reason8::ArmyOrders::FORMAT) {

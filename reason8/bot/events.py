@@ -301,6 +301,8 @@ KINDS: dict[str, tuple[str, ...]] = {
         "retreat_cut",
         "retreat_cut_source",
         "log_inputs",
+        "focus_sha256",
+        "focus_cut",
     ),
     "general_explore": (
         "mode",
@@ -320,6 +322,9 @@ KINDS: dict[str, tuple[str, ...]] = {
         "explore_block",
         "explore_control",
         "explore_draw",
+        "focus_target",
+        "focus_last",
+        "focus_chance",
         "classes",
         "orders",
         "kept",

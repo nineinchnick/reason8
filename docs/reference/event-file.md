@@ -183,13 +183,14 @@ The file and the AIs:
   `log_inputs`), and the army general's `general_missing`, `general_unknown`,
   `general_unreadable`, `general_no_spots`, `general_no_start`,
   `general_no_start_spots`, `general_no_front`, `general_no_ground`,
-  `general_ground_mismatch`, `general_failed`, `general_retreat_unreadable`,
-  `general_retreat_unknown` and `general_explore_unknown` (all but
-  `general_no_spots`, `general_no_front` and `general_no_ground` fail
-  `reason8 bot check`). For `construction_interrupted`, the text gives the
-  builder, the source of the move (`player` or `unknown`) and how many queued
-  sites it replaced. Older runs can also report `barb_recovery` when a
-  movement failure cleared a construction queue.
+  `general_ground_mismatch`, `general_failed`, `general_focus_failed`,
+  `general_retreat_unreadable`, `general_retreat_unknown` and
+  `general_explore_unknown` (all but `general_no_spots`, `general_no_front`
+  and `general_no_ground` fail `reason8 bot check`). For
+  `construction_interrupted`, the text gives the builder, the source of the
+  move (`player` or `unknown`) and how many queued sites it replaced. Older
+  runs can also report `barb_recovery` when a movement failure cleared a
+  construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
@@ -585,7 +586,9 @@ The bot's own control of the whole army, with the AI option
   (`across_team` with the script's starts, `across_spot` with the map's spots,
   -1 otherwise), time clamp and input logging settings. `retreat_cut` gives
   the effective cut at startup. `retreat_cut_source` is `option`, `manifest`
-  or `off` (cut zero).
+  or `off` (cut zero). A general with a
+  [focus](army-general-file.md#the-focus) also gives its hash (`focus_sha256`)
+  and the cut the library pushes from (`focus_cut`).
 
 `general_explore`
 : Only with `general_explore=blocks`, once at the start: the `mode`, the
@@ -605,6 +608,14 @@ The bot's own control of the whole army, with the AI option
   control block). Where the draw shifts a class's shares, `classes[].planned`
   holds the general's own and `classes[].acted` the shifted ones the player
   acts on.
+: With a focus also the cell the player pushes at (`focus_target`, row times
+  12 plus column, -1 for no push). At a 30 s tick it adds the target the
+  network was told (`focus_last`) and the chance it gave a push
+  (`focus_chance`, 0 to 1). During a push `classes[].unpushed` holds the
+  general's own shares. `classes[].acted` holds the pushed ones, or
+  `classes[].planned` when a draw of `general_explore=blocks` shifted them
+  further. After the notice `general_focus_failed` the lines have none of
+  these fields.
 
 `general_gesture_resolved`
 : How many orders the governor eventually sent, replaced or lost with their
