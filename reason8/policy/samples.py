@@ -1193,7 +1193,7 @@ def part_samples(
         policy_scan.filter(pl.col("kind") == "factory")
         .select(
             *("match_id", "player_slot", "frame", "seq", "builder_id", "unit", "count"),
-            "batch_index",
+            *("alt", "inserted", "batch_index"),
         )
         .collect()
     )

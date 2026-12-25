@@ -19,7 +19,9 @@ input checks (`reason8.bot.policy_inputs`) match the C++ library with zero drift
 Factory queues are played back using the engine's finish-based rule: a queued unit stays
 in the factory's queue while under construction and is removed when finished (not when
 started). A factory on repeat puts it back at the end of its queue instead, so it stays
-busy; ``factory_repeat`` is that state of the deciding factory itself. Idle intervals of
+busy, except for units the player ordered with Alt, which the engine builds next and once.
+A right click takes units out from the back of the queue, with Alt from its front.
+``factory_repeat`` is that state of the deciding factory itself. Idle intervals of
 finished factories emit ``stay_idle`` checkpoints every 30 s (900 frames) starting 15 s
 (450 frames) after the factory goes idle, whenever no build order or destruction arrives
 within the next 30 s, deterministically subsampled 1-in-5 with sample weight 5.0.
@@ -72,6 +74,15 @@ _RANK_STARTED = 2
 _RANK_BUILT = 3
 _RANK_IDLE = 4
 _RANK_DEATH = 5
+
+#: The orders to a factory by where the engine puts the units. A plain click adds them at the
+#: end. An Alt click adds them behind the unit under construction, built once, when the
+#: factory is on repeat, and at the front when it is not. BAR's quota widget inserts its
+#: units at the front, built once.
+_ORDER = "order"
+_ORDER_NEXT = "order_next"
+_ORDER_INSERTED = "order_inserted"
+_ORDER_KINDS = frozenset({_ORDER, _ORDER_NEXT, _ORDER_INSERTED})
 
 
 @dataclass(frozen=True)
@@ -247,7 +258,8 @@ def play_back_factories(
     `events` is the state-v8 ``events`` table of one game (``frame``, ``kind``,
     ``unit_id``, ``unit_def``, ``team``, ``builder``, ``x``, ``z``).
     `factory_orders` holds the factory build orders (``frame``, ``builder_id``, ``unit``,
-    ``count``; negative ``count`` removes queued units).
+    ``count``; negative ``count`` removes queued units; ``alt`` and ``inserted``, if given,
+    tell where in the queue the units go or come from, `_ORDER_KINDS`).
     `factory_defs` names the factory unit definitions (raw or current names).
     `repeats`, if given, holds ``REPEAT`` commands (``frame``, ``factory``, ``on``).
     Orders and switches of one frame are played in the order of their ``seq``, the replay's
@@ -381,12 +393,12 @@ def play_back_factories(
             record_team(old_team, frame)
             record_factory(factory_id, frame, owner=-1, state=_NOT_COUNTED)
             continue
-        elif kind == "order":
+        elif kind in _ORDER_KINDS:
             if count > 0:
                 close_idle(factory, frame)
-                factory.queue[unit_type] += count
+                factory.add_units(unit_type, count, kind)
             elif count < 0:
-                factory.queue[unit_type] = max(0, factory.queue[unit_type] + count)
+                factory.take_out(unit_type, -count, from_front=kind == _ORDER_NEXT)
                 if factory.finished and not factory.is_busy() and factory.idle_since is None:
                     factory.idle_since = frame
         elif kind == "repeat":
@@ -397,8 +409,7 @@ def play_back_factories(
             factory.active_builds.add(child_id)
         elif kind == "built":
             factory.active_builds.discard(child_id)
-            if not factory.repeat and factory.queue[unit_type] > 0:
-                factory.queue[unit_type] -= 1
+            factory.finish_unit(unit_type)
             if factory.finished and not factory.is_busy() and factory.idle_since is None:
                 factory.idle_since = frame
         elif kind == "built_destroyed":
@@ -448,6 +459,12 @@ def play_back_factories(
     )
 
 
+@dataclass(slots=True)
+class _QueuedUnit:
+    type: str
+    once: bool = False  # repeat does not put it back
+
+
 class _FactoryState:
     __slots__ = (
         "unit_id",
@@ -480,12 +497,39 @@ class _FactoryState:
         self.z = z
         self.finished = False
         self.repeat = False
-        self.queue: Counter[str] = Counter()
+        self.queue: list[_QueuedUnit] = []  # with the unit under construction, the first
         self.active_builds: set[int] = set()
         self.idle_since: int | None = None
 
     def is_busy(self) -> bool:
-        return bool(self.active_builds) or any(count > 0 for count in self.queue.values())
+        return bool(self.active_builds or self.queue)
+
+    def add_units(self, unit_type: str, count: int, kind: str) -> None:
+        """Queue `count` units where an order of `kind` puts them (`_ORDER_KINDS`). Whether
+        an Alt click's are built once depends on the repeat at the click, not later."""
+        if kind == _ORDER:
+            self.queue.extend(_QueuedUnit(unit_type) for _ in range(count))
+            return
+        behind_current = kind == _ORDER_NEXT and self.repeat
+        once = kind == _ORDER_INSERTED or self.repeat
+        place = 1 if behind_current and self.queue else 0
+        self.queue[place:place] = [_QueuedUnit(unit_type, once=once) for _ in range(count)]
+
+    def take_out(self, unit_type: str, count: int, *, from_front: bool) -> None:
+        """Take up to `count` units of a type out of the queue."""
+        places = [place for place, unit in enumerate(self.queue) if unit.type == unit_type]
+        for place in reversed(places[:count] if from_front else places[-count:]):
+            del self.queue[place]
+
+    def finish_unit(self, unit_type: str) -> None:
+        """Take the unit just built off the queue. Repeat puts it back at the end."""
+        for place, unit in enumerate(self.queue):
+            if unit.type != unit_type:
+                continue
+            del self.queue[place]
+            if self.repeat and not unit.once:
+                self.queue.append(unit)
+            return
 
 
 def _remove_counts(
@@ -674,8 +718,11 @@ def _collect_factory_events(
     #: The player's commands, each after its place in the replay's stream.
     commands: list[tuple[int, _FactoryEvent]] = []
     if factory_orders.height > 0 and all_factory_ids:
-        for frame, builder_id, unit, count, sequence in factory_orders.select(
-            "frame", "builder_id", "unit", "count", _sequence_of(factory_orders)
+        for frame, builder_id, unit, count, sequence, alt, inserted in factory_orders.select(
+            *("frame", "builder_id", "unit", "count"),
+            _column_or(factory_orders, "seq", 0),
+            _column_or(factory_orders, "alt", False),
+            _column_or(factory_orders, "inserted", False),
         ).iter_rows():
             if builder_id is None or unit is None or count is None:
                 continue
@@ -688,7 +735,7 @@ def _collect_factory_events(
                     (
                         int(frame),
                         _RANK_ORDER,
-                        "order",
+                        _order_kind(alt, inserted),
                         fid,
                         -1,
                         "",
@@ -703,7 +750,7 @@ def _collect_factory_events(
 
     if repeats is not None and repeats.height > 0 and all_factory_ids:
         for frame, factory_id, on, sequence in repeats.select(
-            "frame", "factory", "on", _sequence_of(repeats)
+            "frame", "factory", "on", _column_or(repeats, "seq", 0)
         ).iter_rows():
             if factory_id is None:
                 continue
@@ -735,5 +782,11 @@ def _collect_factory_events(
     return collected
 
 
-def _sequence_of(commands: pl.DataFrame) -> pl.Expr:
-    return pl.col("seq") if "seq" in commands.columns else pl.lit(0).alias("seq")
+def _order_kind(alt: bool, inserted: bool) -> str:
+    if not alt:
+        return _ORDER
+    return _ORDER_INSERTED if inserted else _ORDER_NEXT
+
+
+def _column_or(rows: pl.DataFrame, name: str, default: int | bool) -> pl.Expr:
+    return pl.col(name) if name in rows.columns else pl.lit(default).alias(name)

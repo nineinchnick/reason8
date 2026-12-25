@@ -242,6 +242,79 @@ def test_repeat_outlives_an_empty_queue_but_not_the_factory(next_unit):
     assert timeline.repeat_states[10] == [True, False]
 
 
+@pytest.mark.parametrize(("alt", "busy"), [(True, 0), (False, 1)])
+def test_a_factory_on_repeat_builds_what_was_ordered_with_alt_once(alt, busy):
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+            (310, "created", 301, "armpw", 0, 10, 0.0, 0.0),
+            (400, "finished", 301, "armpw", 0, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders([(300, 10, "armpw", 1)]).with_columns(alt=pl.lit(alt)),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=1000,
+        repeats=_repeats([(250, 10, True)]),
+    )
+    assert timeline.counts_at(0, 350) == (1, 0)
+    assert timeline.counts_at(0, 450) == (busy, 1 - busy)
+
+
+def _counts_after_one_unit(orders: pl.DataFrame, repeats: pl.DataFrame) -> tuple[int, int]:
+    """The busy and idle factories once a lab has finished an armpw it began at 310."""
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+            (310, "created", 301, "armpw", 0, 10, 0.0, 0.0),
+            (400, "finished", 301, "armpw", 0, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        orders,
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=1000,
+        repeats=repeats,
+    )
+    assert timeline.counts_at(0, 350) == (1, 0)
+    return timeline.counts_at(0, 450)
+
+
+@pytest.mark.parametrize(
+    ("alt_removal", "left"),
+    [
+        (False, (1, 0)),  # from the back: the repeating armpw under construction stays
+        (True, (0, 1)),  # from the front: only the armpw built once is left
+    ],
+)
+def test_a_right_click_takes_units_from_the_back_and_with_alt_from_the_front(alt_removal, left):
+    orders = _orders([(300, 10, "armpw", 1), (305, 10, "armpw", 1), (306, 10, "armpw", -1)])
+    orders = orders.with_columns(alt=pl.Series([False, True, alt_removal]))
+    assert _counts_after_one_unit(orders, _repeats([(250, 10, True)])) == left
+
+
+@pytest.mark.parametrize(("switch_seq", "left"), [(1, (0, 1)), (3, (1, 0))])
+def test_an_alt_click_is_built_once_only_when_repeat_was_on_before_it(switch_seq, left):
+    orders = _orders([(300, 10, "armpw", 1)]).with_columns(alt=True, seq=2)
+    repeats = _repeats([(300, 10, True)]).with_columns(seq=switch_seq)
+    assert _counts_after_one_unit(orders, repeats) == left
+
+
+def test_a_quota_widget_s_unit_is_built_once_and_first():
+    orders = _orders([(300, 10, "armpw", 1), (305, 10, "armpw", 1), (306, 10, "armpw", -1)])
+    orders = orders.with_columns(
+        alt=pl.Series([False, True, False]), inserted=pl.Series([False, True, False])
+    )
+    # the player's right click took the repeating unit, which stands behind the widget's
+    assert _counts_after_one_unit(orders, _repeats([(250, 10, True)])) == (0, 1)
+
+
 def test_an_enemy_takes_a_factory_without_its_repeat():
     events = _events(
         [
