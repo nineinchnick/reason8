@@ -186,20 +186,30 @@ def strike_air_scalars(
 ) -> tuple[float, float, float]:
     """The `STRIKE_AIR_NUMERIC` scalars of a builder at `builder` from its team's full
     view."""
-    types = units["type"]
-    seen = (units["side"] == ENEMY) & units["in_sight"].astype(bool, copy=False)
-    seen &= (types >= 0) & (types < type_strike_air.size)
-    apparent = types[seen] if enemy_types_by_id is None else enemy_types_by_id[types[seen]]
-    strikes = type_strike_air[apparent]
+    striking = strike_air_units(units, type_strike_air, enemy_types_by_id)
     distance = np.hypot(
-        units["x"][seen][strikes].astype(np.float64) - builder[0],
-        units["z"][seen][strikes].astype(np.float64) - builder[1],
+        units["x"][striking].astype(np.float64) - builder[0],
+        units["z"][striking].astype(np.float64) - builder[1],
     )
     return (
         float(distance.min(initial=NO_STRIKE_AIR_DISTANCE)),
         float(np.sum(distance < STRIKE_AIR_NEAR)),
         float(np.sum(distance < STRIKE_AIR_FAR)),
     )
+
+
+def strike_air_units(
+    units: Mapping[str, np.ndarray],
+    type_strike_air: np.ndarray,
+    enemy_types_by_id: np.ndarray | None = None,
+) -> np.ndarray:
+    """Which of a team's `units` are enemy bombers or gunships in its sight."""
+    types = units["type"]
+    seen = (units["side"] == ENEMY) & units["in_sight"].astype(bool, copy=False)
+    seen &= (types >= 0) & (types < type_strike_air.size)
+    apparent = types[seen] if enemy_types_by_id is None else enemy_types_by_id[types[seen]]
+    seen[seen] = type_strike_air[apparent]
+    return seen
 
 
 def strike_air_types(content_dir: Path, game_version: str, unit_types: Sequence[str]) -> np.ndarray:

@@ -1084,6 +1084,16 @@ Units and build power
   from its idle event until the frame after its next order given, carried out
   or not, as the table reads the state of the frame before the order.
 
+Enemy bombers and gunships
+: For a policy that reads them, how far the nearest one in sight is from the
+  builder and how many are within 2,000 and 4,000 map units of it, anywhere on
+  the map. The entities below list only the units nearest to the builder. An
+  aircraft on radar only, or out of sight, does not count. One the game marks
+  neutral, such as a bomber on its pad, does. Fighters, scouts, transports and
+  a carrier's drones are other aircraft. An aircraft is where the team last
+  saw it when the export wrote its place, about once a second. One that came
+  into sight since then is where it did.
+
 Checked against training
 : `reason8 bot check` with `--infolog` and `--state`
   (`reason8/bot/model_inputs.py`) computes the inputs of every logged decision
@@ -1128,9 +1138,11 @@ By the model's state format
   file without a state format uses the snapshot-based view (format 7).
 : In format 8, a finished unit that moves is where the export's last position
   line saw it, with that line's health. The library takes the same positions
-  every 30 frames between the snapshots. A finished structure has the health
-  the export's health lines leave known, which the library reads every 30
-  frames.
+  every 30 frames between the snapshots. An enemy that came into sight since
+  the last line is where the engine has it now, at most a second's movement
+  from where it came in, which is its place in the samples. A finished
+  structure has the health the export's health lines leave known, which the
+  library reads every 30 frames.
 : A structure with no line yet has full health when it is the team's or an
   ally's, as the table has it from when it is finished. An enemy's that came
   into sight since has the health the engine tells.
@@ -1201,6 +1213,19 @@ order targets by this count. Radar alone gives no unit type. An enemy decoy
 contributes the type and cost Recoil shows to an opponent. Allies see the
 actual unit. When preparing training samples, use a fresh output directory if
 the existing chunks predate this disguise rule.
+
+When the policy reads how near enemy bombers and gunships are, the check
+compares those numbers as well (`strike_air_scalars`). Any difference fails
+the check, and so does a decision without them when the policy reads them. The
+policy file given with `--policy` says that, or else the library's line about
+the model. These differences pass:
+
+- A distance may be 16 map units off. The game tells an AI where an enemy's
+  middle is, and the export writes its base, which is a few units beside it
+  when the aircraft banks. An aircraft that close to 2,000 or 4,000 may be
+  counted on either side.
+- One shot down in the state frame or the frame before may still count
+  (`just_destroyed_decisions`).
 
 ### Answering threats
 

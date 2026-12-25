@@ -230,6 +230,44 @@ inline GlobalAwarenessScalars ComputeGlobalAwarenessScalars(const std::vector<Gl
 	return result;
 }
 
+/* Enemy bombers and gunships in sight, by their distance from the builder
+ * (reason8.context.global_awareness.strike_air_scalars). */
+constexpr double STRIKE_AIR_NEAR = 2000.0;
+constexpr double STRIKE_AIR_FAR = 4000.0;
+constexpr double NO_STRIKE_AIR_DISTANCE = 20000.0;  // none in sight, or farther than this
+constexpr const char* STRIKE_AIR_DISTANCE = "enemy_strike_air_distance";
+
+/* Whether a unit type is a bomber or a gunship. BAR puts fighters, scouts and
+ * transports in other unit groups than these. A carrier's drones are left out:
+ * they come and go with the carrier. */
+inline bool IsStrikeAir(bool canFly, const std::string& unitGroup, const std::string& name)
+{
+	return canFly && (unitGroup == "weapon" || unitGroup == "emp" || unitGroup == "sub")
+		&& name.find("drone") == std::string::npos;
+}
+
+struct StrikeAirScalars {
+	double distance = NO_STRIKE_AIR_DISTANCE;  // of the nearest
+	int withinNear = 0;
+	int withinFar = 0;
+
+	/* One in sight, (dx, dz) from the builder. */
+	void See(double dx, double dz)
+	{
+		const double away = std::hypot(dx, dz);
+		distance = std::min(distance, away);
+		withinNear += away < STRIKE_AIR_NEAR ? 1 : 0;
+		withinFar += away < STRIKE_AIR_FAR ? 1 : 0;
+	}
+
+	void Fill(Inputs& inputs) const
+	{
+		inputs.Set(STRIKE_AIR_DISTANCE, distance);
+		inputs.Set("enemy_strike_air_within_2000", withinNear);
+		inputs.Set("enemy_strike_air_within_4000", withinFar);
+	}
+};
+
 /* The team's earlier orders, the model's and BARb's, for the order history of
  * the next decision. Each order counts once (a decision of the bot is one
  * order; a player's drag counts each building); a run of orders of one answer

@@ -25,6 +25,7 @@ with the positions each second and structures' health of format 8, or without.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import itertools
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -56,6 +57,10 @@ RADAR_FLICKER_DECISIONS = 1
 #: A place within this many map units of the export's is the same: units that move are
 #: where the last snapshot saw them in both, but the export rounds places to whole units.
 PLACE_TOLERANCE = 2
+#: How far an enemy aircraft may be from its place in the export, in map units. The game tells
+#: an AI where an enemy's middle is and the export writes its base. Banking moves the two
+#: apart, by up to 9 in 376 decisions of a game with a bomber or gunship in sight.
+STRIKE_AIR_TOLERANCE = 16
 #: Metal and energy within this share are the same (the library stores halves).
 AMOUNT_TOLERANCE = 0.01
 #: A metal spot of BARb's within this of one of the map metadata's is that spot.
@@ -137,6 +142,7 @@ def _entities_from_tables(
     lines = entities.game_timelines(game, format_8=format_8)
     # the build progress of the team's structures, as the policy's samples have it
     lines["builds"] = entities.build_rows(game["units"])
+    lines["entries"] = entities.entry_rows(game["visibility"])
     teams = {
         int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row.get("gaia")
     }
@@ -439,6 +445,122 @@ def compare_global_awareness_scalars(
     }
 
 
+def compare_strike_air_scalars(
+    lines: Iterable[Event | str],
+    game: entities.GameEntities,
+    team: int,
+    type_strike_air: np.ndarray,
+    enemy_types_by_id: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Compare how near enemy bombers and gunships are in ``inputs`` lines with the state
+    export at each decision's state frame, from the place the ``decision`` line before gives
+    the builder.
+
+    A distance may be `STRIKE_AIR_TOLERANCE` off, and an aircraft that close to a count's limit
+    may be on either side of it. One shot down as the team was read may still count, as in
+    `compare_global_awareness_scalars`."""
+    nearest, *counts = global_awareness.STRIKE_AIR_NUMERIC
+    limits = (global_awareness.STRIKE_AIR_NEAR, global_awareness.STRIKE_AIR_FAR)
+
+    def distances(state_frame: int, builder: tuple[float, float]) -> dict[int, float]:
+        units = game.units_at(state_frame, team)
+        striking = global_awareness.strike_air_units(units, type_strike_air, enemy_types_by_id)
+        return dict(
+            zip(
+                units["unit_id"][striking].tolist(),
+                np.hypot(
+                    units["x"][striking].astype(np.float64) - builder[0],
+                    units["z"][striking].astype(np.float64) - builder[1],
+                ).tolist(),
+                strict=True,
+            )
+        )
+
+    def agrees(logged: Mapping[str, float], away: Sequence[float]) -> bool:
+        expected = min([global_awareness.NO_STRIKE_AIR_DISTANCE, *away])
+        return abs(logged[nearest] - expected) <= STRIKE_AIR_TOLERANCE and all(
+            sum(distance < limit - STRIKE_AIR_TOLERANCE for distance in away)
+            <= logged[name]
+            <= sum(distance < limit + STRIKE_AIR_TOLERANCE for distance in away)
+            for name, limit in zip(counts, limits, strict=True)
+        )
+
+    decisions = in_sight = just_destroyed = 0
+    largest = 0.0
+    mismatches = []
+    builder: tuple[int, int, tuple[float, float]] | None = None
+    for event in engine_log.records(lines, engine_log.next_order):
+        if event.kind == "decision" and (place := _logged_place(event)):
+            builder = (event.frame, event.unit, place)
+        if event.kind != "inputs":
+            continue
+        decisions += 1
+        state_frame = max(event.frame - 1, 0)
+        # LogInputs omits numeric zero. A missing model input is explicitly null.
+        logged = {
+            name: math.nan if (value := event.inputs.get(name, 0)) is None else float(value)
+            for name in global_awareness.STRIKE_AIR_NUMERIC
+        }
+        if builder is None or builder[:2] != (event.frame, event.unit):
+            mismatches.append(
+                {
+                    "state_frame": state_frame,
+                    "unit": event.unit,
+                    "live": logged,
+                    "replay": "no decision tells where the builder is",
+                }
+            )
+            continue
+        now = distances(state_frame, builder[2])
+        in_sight += bool(now)
+        if agrees(logged, list(now.values())):
+            if now:
+                largest = max(
+                    largest,
+                    abs(
+                        logged[nearest]
+                        - min(global_awareness.NO_STRIKE_AIR_DISTANCE, *now.values())
+                    ),
+                )
+            continue
+        gone = (game.until_frame <= state_frame) & (
+            game.until_frame > state_frame - JUST_DESTROYED_FRAMES
+        )
+        before = distances(state_frame - JUST_DESTROYED_FRAMES, builder[2])
+        disputed = [before[unit] for unit in game.unit_id[gone].tolist() if unit in before]
+        if any(
+            agrees(logged, [*now.values(), *units])
+            for count in range(1, MAX_EXPLAINING_UNITS + 1)
+            for units in itertools.combinations(disputed, count)
+        ):
+            just_destroyed += 1
+            continue
+        mismatches.append(
+            {
+                "state_frame": state_frame,
+                "unit": event.unit,
+                "live": logged,
+                "replay": {unit: round(distance, 1) for unit, distance in now.items()},
+            }
+        )
+    return {
+        "decisions": decisions,
+        "decisions_with_one_in_sight": in_sight,
+        "largest_distance_difference": round(largest, 3),
+        "just_destroyed_decisions": just_destroyed,
+        "mismatches": len(mismatches),
+        "first_mismatch": mismatches[0] if mismatches else None,
+    }
+
+
+def _logged_place(event: Event) -> tuple[float, float] | None:
+    """Where a ``decision`` says its builder is, None when it does not."""
+    try:
+        return float(event.x), float(event.z)
+    except TypeError, ValueError:
+        return None
+
+
 def _given_to_the_enemy(
     game: entities.GameEntities, team: int, state_events: pl.DataFrame | None
 ) -> dict[int, int]:
@@ -556,6 +678,38 @@ def uses_map_awareness(records: Sequence[Event], policy_file: Path | None = None
     return "ally_air" in export.read_header(policy_file)["inputs"]["numeric"]
 
 
+def reads_strike_air(records: Sequence[Event], policy_file: Path | None = None) -> bool:
+    """Whether a team's policy reads how near enemy bombers and gunships are. The file it
+    played says so, or else the library when it read the file: a library that then leaves the
+    numbers out must not pass for a policy without them. Older logs say neither."""
+    nearest = global_awareness.STRIKE_AIR_NUMERIC[0]
+    header = _played_header(records, policy_file)
+    if header is not None:
+        return nearest in header["inputs"]["numeric"]
+    model = _policy_model(records)
+    if model is not None and model.strike_air is not None:
+        return bool(model.strike_air)
+    return any(event.kind == "inputs" and nearest in event.inputs for event in records)
+
+
+def _policy_model(records: Sequence[Event]) -> Event | None:
+    """The line in which the library says which policy the team plays."""
+    return next((line for line in records if line.kind == "model" and line.role == "policy"), None)
+
+
+def _played_header(records: Sequence[Event], policy_file: Path | None) -> dict[str, Any] | None:
+    """The header of `policy_file`, or None when the team played another file."""
+    if policy_file is None:
+        return None
+    from reason8.policy import export
+
+    model = _policy_model(records)
+    if model is not None and model.sha256 is not None:
+        if model.sha256 != hashlib.sha256(policy_file.read_bytes()).hexdigest():
+            return None
+    return export.read_header(policy_file)
+
+
 def compare_game(
     lines_by_team: Mapping[int, Sequence[Event | str]],
     state: Path,
@@ -586,10 +740,16 @@ def compare_game(
         for team, found in by_team.items()
         if any(event.kind == "inputs" for event in found) and uses_map_awareness(found, policy_file)
     }
+    strike_air_teams = {
+        team
+        for team, found in by_team.items()
+        if any(event.kind == "inputs" for event in found) and reads_strike_air(found, policy_file)
+    }
     by_team = {
         team: found
         for team, found in by_team.items()
-        if team in awareness_teams or any(event.kind == "entities" for event in found)
+        if team in awareness_teams | strike_air_teams
+        or any(event.kind == "entities" for event in found)
     }
     formats = {team: events.state_format(lines_by_team[team], "policy") for team in by_team}
     raw_game = _read_state_tables(state) if by_team else None
@@ -615,17 +775,19 @@ def compare_game(
     costs: np.ndarray | None = None
     can_fly: np.ndarray | None = None
     armed: np.ndarray | None = None
+    strike_air: np.ndarray | None = None
     enemy_types_by_id = None
     factory_defs: set[str] = set()
     ally_teams: dict[int, int] = {}
     until_frame = 0
-    if (has_v5 or awareness_teams) and raw_game is not None:
+    if (has_v5 or awareness_teams or strike_air_teams) and raw_game is not None:
         game_ver = str(raw_game["game"]["game"][0])
         bar_dir = content_dir or (data_dir() / "bar")
         costs = factory_state.unit_metal_costs(bar_dir, game_ver, vocabulary)
-        if awareness_teams:
+        if awareness_teams or strike_air_teams:
             enemy_types_by_id = global_awareness.visible_enemy_types(bar_dir, game_ver, vocabulary)
             can_fly, armed = global_awareness.unit_awareness_traits(bar_dir, game_ver, vocabulary)
+            strike_air = global_awareness.strike_air_types(bar_dir, game_ver, vocabulary)
         if has_v5:
             bt = pl.read_parquet(directory / "builder_types.parquet")
             factory_defs = set(
@@ -686,6 +848,10 @@ def compare_game(
             )
             if awareness_result["decisions"] > 0:
                 entry["global_awareness_scalars"] = awareness_result
+        if team in strike_air_teams and strike_air is not None:
+            entry["strike_air_scalars"] = compare_strike_air_scalars(
+                found, games[formats[team]], team, strike_air, enemy_types_by_id
+            )
         results[team] = entry
     return results
 

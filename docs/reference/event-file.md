@@ -200,7 +200,8 @@ The file and the AIs:
   policy's and the army model's `state_format`, the state format of the
   entities the library gives it ([`in-game.md`](in-game.md#the-entities)). The
   policy's `map_awareness` flag says whether it reads the twelve map inputs
-  even if every logged value is zero. For older event files the checker uses
+  even if every logged value is zero, and `strike_air` whether it reads how
+  near enemy bombers and gunships are. For older event files the checker uses
   logged field names or the supplied policy file.
 
 `factory_counts`

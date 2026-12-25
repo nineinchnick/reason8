@@ -373,3 +373,135 @@ def test_a_missing_input_fails_even_when_a_destroyed_unit_would_explain_the_rest
     live = _logged(**ALLY_AIRCRAFT) | {"enemy_seen_air": None}
     found = _map_differences([(5, "armhawk", 1, 0, 100)], [live])
     assert "enemy_seen_air" in found["first_mismatch"]
+
+
+STRIKE_TYPES = ["armcom", "armthund", "armfig"]
+
+
+def _strike_air_differences(units, live, sight=None, entries=(), written=0):
+    """What the check makes of decisions at frame 101 of a builder at (1000, 1000), against
+    the enemy `units` (id, type, x, z, last frame) with their places `written` then, all in
+    sight unless `sight` is given, and the `entries` (id, frame, x, z) into it."""
+
+    def frame(name, rows):
+        return pl.DataFrame(rows, schema=entities.TIMELINES[name], orient="row")
+
+    rows = [(0, 1, "armcom", 0, 1000, 1000, 0, 0, None, True)]
+    rows += [(0, unit, name, 2, x, z, 0, 0, end, True) for unit, name, x, z, end in units]
+    seen = sight or [(unit, "los", 0) for unit, *_ in units]
+    tables = {
+        "units": frame("units", rows),
+        "sight": frame("sight", [(0, unit, 0, kind, start, None) for unit, kind, start in seen]),
+        "places": frame(
+            "places", [(0, unit, written, x, z, None, None) for unit, _, x, z, _ in units]
+        ),
+        "entries": pl.DataFrame(
+            [(0, unit, 0, True, start, x, z) for unit, start, x, z in entries],
+            schema=entities.ENTRY_SCHEMA,
+            orient="row",
+        ),
+        **{name: frame(name, []) for name in ("features", "reclaim", "work")},
+    }
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    game = entities.GameEntities(tables, {0: 0, 2: 1}, spots, STRIKE_TYPES, [])
+    names = ("distance", "within_2000", "within_4000")
+    records = []
+    for unit, values in enumerate(live):
+        inputs = {
+            f"enemy_strike_air_{name}": value
+            for name, value in zip(names, values, strict=True)
+            if value != 0
+        }
+        records += [
+            events.make("decision", team=0, frame=101, unit=unit, x=1000.0, z=1000.0),
+            events.make("inputs", team=0, frame=101, unit=unit, inputs=inputs),
+        ]
+    return policy_inputs.compare_strike_air_scalars(
+        records, game, 0, np.array([False, True, False])
+    )
+
+
+def test_strike_aircraft_agree_with_the_export_but_for_their_middle():
+    units = [(5, "armthund", 1000, 2500, None), (6, "armfig", 1000, 1100, None)]
+    found = _strike_air_differences(units, [(1508.0, 1, 1), (1520.0, 1, 1), (1500.0, 0, 1)])
+    assert found["decisions"] == found["decisions_with_one_in_sight"] == 3
+    assert found["mismatches"] == 2
+    assert found["first_mismatch"]["replay"] == {5: 1500.0}
+
+
+def test_a_strike_aircraft_on_a_limit_may_be_on_either_side():
+    units = [(5, "armthund", 1000, 3000, None)]
+    found = _strike_air_differences(units, [(1999.6, 1, 1), (2000.4, 0, 1), (2000.4, 0, 0)])
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["unit"] == 2
+
+
+def test_strike_aircraft_on_radar_only_are_not_told():
+    units = [(5, "armthund", 1000, 2500, None)]
+    found = _strike_air_differences(units, [(20000.0, 0, 0), (1500.0, 1, 1)], [(5, "radar", 0)])
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["unit"] == 1
+
+
+def test_a_strike_aircraft_is_where_it_came_into_sight_until_its_next_place():
+    # the export has a place at frame 90, 1500 away, from before the team saw the aircraft
+    units = [(5, "armthund", 1000, 2500, None)]
+    entered = {"sight": [(5, "los", 95)], "entries": [(5, 95, 1000, 2000)]}
+    found = _strike_air_differences(units, [(1000.0, 1, 1), (1500.0, 1, 1)], written=90, **entered)
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["replay"] == {5: 1000.0}
+    # a place written since is one the team saw
+    found = _strike_air_differences(units, [(1000.0, 1, 1), (1500.0, 1, 1)], written=96, **entered)
+    assert found["first_mismatch"]["replay"] == {5: 1500.0}
+
+
+def test_strike_air_left_out_of_the_inputs_is_a_mismatch():
+    """The logger leaves zeros out, so a distance that is not there is a distance of 0."""
+    found = _strike_air_differences([], [(0, 0, 0), (20000.0, 0, 0)])
+    assert found["decisions"] == 2
+    assert found["mismatches"] == 1
+    assert found["first_mismatch"]["live"]["enemy_strike_air_distance"] == 0
+
+
+@pytest.mark.parametrize(
+    "place", [None, {"x": 1000.0}, {"z": 1000.0}, {"x": [1000.0], "z": 1000.0}, {"x": 1, "z": "?"}]
+)
+def test_strike_air_without_the_place_of_its_builder_is_a_mismatch(place):
+    records = [events.make("inputs", team=0, frame=101, unit=3, inputs={})]
+    if place is not None:
+        records.insert(0, events.make("decision", team=0, frame=101, unit=3, **place))
+    found = policy_inputs.compare_strike_air_scalars(records, None, 0, np.zeros(1, bool))
+    assert "no decision" in found["first_mismatch"]["replay"]
+
+
+def test_the_model_says_whether_strike_air_is_read_not_the_logged_inputs(tmp_path):
+    from reason8.policy import export
+
+    inputs = events.make("inputs", role="policy", inputs={"metal": 1.0})
+    says = {flag: events.make("model", role="policy", strike_air=flag) for flag in (True, False)}
+    assert policy_inputs.reads_strike_air([says[True], inputs])
+    assert not policy_inputs.reads_strike_air([says[False], inputs])
+    assert not policy_inputs.reads_strike_air([inputs])
+
+    model, definition = export.synthetic_model()
+    definition = {
+        **definition,
+        "numeric": [*definition["numeric"][1:], "enemy_strike_air_distance"],
+    }
+    path = tmp_path / "played.r8onnx"
+    export.write_file(path, model, definition, {"name": "test", "skill_quantiles": {}})
+    # the file counts even when the library did not see the input in it
+    assert policy_inputs.reads_strike_air([says[False], inputs], path)
+    # unless the team played another one
+    other = events.make("model", role="policy", strike_air=False, sha256="0" * 64)
+    assert not policy_inputs.reads_strike_air([other, inputs], path)
+
+
+@pytest.mark.parametrize(("destroyed", "mismatches"), [(99, 0), (100, 0), (98, 1)])
+def test_a_strike_aircraft_shot_down_as_the_team_was_read_may_still_count(destroyed, mismatches):
+    units = [(5, "armthund", 1000, 2500, destroyed), (6, "armthund", 1000, 4500, None)]
+    found = _strike_air_differences(units, [(3500.0, 0, 1), (1500.0, 1, 2)])
+    assert found["mismatches"] == mismatches
+    assert found["just_destroyed_decisions"] == 1 - mismatches

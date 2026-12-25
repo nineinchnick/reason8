@@ -138,6 +138,26 @@ void TestLiveEntities()
 	arrived.x = 500.f;
 	reason8::PlaceAsSeen(arrived, 299, seen.Find(8));
 	EXPECT(arrived.x == 500.f && arrived.ageFrames == 0 && arrived.health == policy::HEALTH_UNKNOWN);
+	// an enemy that came into sight since its last written place is where it did, until
+	// the next; one the team has had in sight for longer is where it was written
+	reason8::SightEntries entries;
+	entries.Enter(8, 285, 30.f, 40.f);
+	arrived.id = 8;
+	const auto placed = [&](const reason8::SeenPlaces::Seen* written) {
+		arrived.x = 500.f;
+		arrived.z = 600.f;
+		entries.Place(arrived, written);
+		return arrived.x == 30.f && arrived.z == 40.f;
+	};
+	EXPECT(placed(nullptr) && placed(seen.Find(8)));
+	seen.Position(8, 285, 11.f, 21.f, 90);
+	EXPECT(!placed(seen.Find(8)) && arrived.x == 500.f);
+	entries.Enter(8, 290, 30.f, 40.f);
+	EXPECT(placed(seen.Find(8)));
+	seen.Line(8, 291, 12.f, 22.f);
+	EXPECT(!placed(seen.Find(8)));
+	entries.Forget(8);
+	EXPECT(!placed(nullptr));
 	// a finished structure has the health of its last health line, for a model of
 	// format 8 only; before its first, what the game says now, if it says
 	reason8::PlaceAsSeen(structure, 299, nullptr, true, 37);

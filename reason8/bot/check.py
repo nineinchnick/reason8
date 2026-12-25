@@ -648,6 +648,12 @@ def run(args: argparse.Namespace) -> int:
                 log["errors"].append(
                     f"team {team} map inputs disagree with replay: {', '.join(differences)}"
                 )
+            strike_air = report.get("strike_air_scalars", {})
+            if strike_air.get("mismatches"):
+                log["errors"].append(
+                    f"team {team}: enemy bombers and gunships disagree with replay in "
+                    f"{strike_air['mismatches']} of {strike_air['decisions']} decisions"
+                )
     state_lines = log.pop("live_state_by_team")
     if isinstance(state_lines, str):
         log["live_state_by_team"] = state_lines

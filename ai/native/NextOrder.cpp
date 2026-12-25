@@ -21,6 +21,7 @@
 #include "SharingLive.h"
 #include "SiteSearch.h"
 #include "Timing.h"
+#include "UnitClasses.h"
 
 #include "CircuitAI.h"
 #include "map/InfluenceMap.h"
@@ -373,6 +374,7 @@ struct UnitFacts {
 	bool moves = false;
 	bool canFly = false;
 	bool isArmed = false;
+	bool isStrikeAir = false;  // a bomber or gunship (IsStrikeAir)
 	float buildPower = 0.f;
 	float metalCost = 0.f;
 	int policyType = -1;      // its index among the policy's unit types
@@ -1384,11 +1386,13 @@ public:
 		const int frame = engine->Game_getCurrentFrame(Id());
 		dyingUnits.Destroyed(enemyId, frame);
 		seen.Forget(enemyId);
+		strikeAirEntries.Forget(enemyId);
 		enemyExtractors.Forget(enemyId);
 	}
 
 	/* An enemy entered the ally team's sight: remember extractors even when no
-	 * builder happens to decide while they are visible. */
+	 * builder happens to decide while they are visible, and where a bomber or
+	 * gunship came from. */
 	void EnemyEnterLOS(int enemyId)
 	{
 		if (!on || !circuit->IsInitialized()) {
@@ -1408,12 +1412,16 @@ public:
 		if (defId < 0) {
 			return;
 		}
+		float position[3];
 		if (FactsOf(defId).isExtractor) {
-			float position[3];
 			engine->Unit_getPos(Id(), enemyId, position);
 			enemyExtractors.Seen(enemyId, position[0], position[2]);
 		} else {
 			enemyExtractors.Forget(enemyId);
+		}
+		if (FactsOf(defId).isStrikeAir) {
+			engine->Unit_getPos(Id(), enemyId, position);
+			strikeAirEntries.Enter(enemyId, frame, position[0], position[2]);
 		}
 	}
 
@@ -1430,6 +1438,7 @@ public:
 			return;
 		}
 		enemyExtractors.LeftSight(enemyId, engine->Game_getCurrentFrame(Id()));
+		strikeAirEntries.Forget(enemyId);
 	}
 
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
@@ -1443,6 +1452,7 @@ public:
 		dyingUnits.Forget(unitId);
 		enemyExtractors.Forget(unitId);
 		seen.Forget(unitId);
+		strikeAirEntries.Forget(unitId);
 		worked.erase(unitId);
 		rezbotWaits.erase(unitId);
 		stuckBuilders.Forget(unitId);
@@ -3950,6 +3960,7 @@ private:
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat()).Bool("map_awareness", hasMapAwareness);
+		event.Bool("strike_air", hasStrikeAir);
 		event.Int("weights", found->Weights())
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
@@ -3988,6 +3999,7 @@ private:
 			}
 			hasSkill = hasSkill || name == "skill";
 			hasMapAwareness = hasMapAwareness || name == "ally_air";
+			hasStrikeAir = hasStrikeAir || name == STRIKE_AIR_DISTANCE;
 			inputNames.emplace_back(name, false);
 		}
 		for (const auto& [name, values] : loaded->Categorical()) {
@@ -4252,6 +4264,9 @@ private:
 		facts.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
 		facts.canFly = engine->UnitDef_isAbleToFly(Id(), defId);
 		facts.isArmed = engine->UnitDef_getWeaponMounts(Id(), defId) > 0;
+		if (hasStrikeAir && facts.canFly) {
+			facts.isStrikeAir = IsStrikeAir(facts.canFly, CustomParameters(engine, Id(), defId)["unitgroup"], facts.name);
+		}
 		facts.buildPower = engine->UnitDef_getBuildSpeed(Id(), defId);
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
@@ -4297,6 +4312,45 @@ private:
 			const UnitFacts& facts = FactsOf(defId);
 			const bool enemy = engine->Unit_getAllyTeam(Id(), id) != allyTeam;
 			units.push_back({enemy, true, facts.moves, facts.canFly, facts.isArmed, static_cast<double>(facts.metalCost)});
+		}
+	}
+
+	/* The ids of enemy bombers and gunships in sight that the engine lists as
+	 * neutral only: under construction, on the pad or crashing. */
+	std::vector<int> NeutralStrikeAir(int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(UnitIdsBuffer().size());
+		ids.resize(std::max(engine->getNeutralUnits(Id(), ids.data(), static_cast<int>(ids.size())), 0));
+		const int team = circuit->GetTeamId();
+		const int allyTeam = engine->Game_getMyAllyTeam(Id());
+		const int gaia = engine->Game_getTeams(Id()) - 1;  // BAR appends Gaia after the playing teams
+		std::erase_if(ids, [&](int id) {
+			const bool visible = NeutralMapContact(engine->Unit_getTeam(Id(), id), team, gaia,
+				dyingUnits.IsDying(id, stateFrame)) == NeutralContact::VISIBLE;
+			const int defId = visible ? engine->Unit_getDef(Id(), id) : -1;
+			return defId < 0 || engine->Unit_getAllyTeam(Id(), id) == allyTeam || !FactsOf(defId).isStrikeAir;
+		});
+		return ids;
+	}
+
+	void AppendNeutralStrikeAir(std::vector<LiveUnit>& units, int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		for (int id : NeutralStrikeAir(stateFrame)) {
+			LiveUnit unit;
+			unit.id = id;
+			unit.defId = engine->Unit_getDef(Id(), id);
+			unit.side = policy::ENEMY;
+			unit.inSight = true;
+			unit.moves = true;
+			unit.finished = !engine->Unit_isBeingBuilt(Id(), id);
+			float position[3];
+			engine->Unit_getPos(Id(), id, position);
+			unit.x = position[0];
+			unit.z = position[2];
+			PlaceAsSeen(unit, stateFrame, seen.Find(id), PolicyEachSecond());
+			units.push_back(unit);
 		}
 	}
 
@@ -4449,6 +4503,17 @@ private:
 			AppendNeutralMapUnits(awarenessUnits, stateFrame);
 		}
 		ComputeGlobalAwarenessScalars(awarenessUnits).Fill(inputs);
+		if (hasStrikeAir) {
+			StrikeAirScalars strikeAir;
+			AppendNeutralStrikeAir(liveUnits, stateFrame);
+			for (LiveUnit& unit : liveUnits) {
+				if (unit.side == policy::ENEMY && unit.inSight && unit.defId >= 0 && FactsOf(unit.defId).isStrikeAir) {
+					strikeAirEntries.Place(unit, seen.Find(unit.id));
+					strikeAir.See(static_cast<double>(unit.x) - builder.x, static_cast<double>(unit.z) - builder.z);
+				}
+			}
+			strikeAir.Fill(inputs);
+		}
 
 		if (hasSkill && !std::isnan(skill)) {
 			inputs.Set("skill", skill);
@@ -4857,6 +4922,22 @@ private:
 					static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
 			}
 		}
+		if (hasStrikeAir) {
+			for (int id : NeutralStrikeAir(frame)) {
+				float position[3];
+				engine->Unit_getPos(Id(), id, position);
+				present.insert(id);
+				const int health = HealthPercent(id, engine->Unit_getHealth(Id(), id));
+				const bool beingBuilt = engine->Unit_isBeingBuilt(Id(), id);
+				if (whole) {
+					const float progress = beingBuilt ? engine->Unit_getBuildProgress(Id(), id) : 1.f;
+					seen.Snapshot(id, frame, position[0], position[2], health,
+						static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
+				} else if (!beingBuilt) {
+					seen.Position(id, frame, position[0], position[2], health);
+				}
+			}
+		}
 		enemyExtractors.PresentInSight(enemiesInSight, frame);
 		if (whole) {
 			seen.Retain(present);  // a position line forgets none: the next snapshot does
@@ -5083,6 +5164,8 @@ private:
 	std::set<std::string> types;  // the unit types of own_done_<type>
 	bool hasSkill = false;
 	bool hasMapAwareness = false;
+	bool hasStrikeAir = false;
+	SightEntries strikeAirEntries;  // of enemy bombers and gunships
 	double skill = std::numeric_limits<double>::quiet_NaN();
 	std::string skillSource;
 	int decisions = 0;

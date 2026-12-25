@@ -13,6 +13,7 @@
 #include "OrderBook.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -643,6 +644,40 @@ void V5ScalarsAndHistoryNormalizationMatchPython()
 	EXPECT(filled.Number("ordered_reclaim") != nullptr && *filled.Number("ordered_reclaim") == 1.0);
 	EXPECT(filled.Number("ordered_other") != nullptr && *filled.Number("ordered_other") == 0.0);
 	EXPECT(reason8::IsJob("reclaim_unit"));
+}
+
+void OnlyBombersAndGunshipsAreStrikeAircraft()
+{
+	using reason8::IsStrikeAir;
+	constexpr bool FLIES = true;
+	EXPECT(IsStrikeAir(FLIES, "weapon", "armthund"));
+	EXPECT(IsStrikeAir(FLIES, "emp", "armstil"));
+	EXPECT(IsStrikeAir(FLIES, "sub", "armlance"));
+	EXPECT(!IsStrikeAir(FLIES, "aa", "armfig"));
+	EXPECT(!IsStrikeAir(FLIES, "util", "armpeep"));
+	EXPECT(!IsStrikeAir(FLIES, "", "armatlas"));
+	EXPECT(!IsStrikeAir(!FLIES, "weapon", "armpw"));
+	EXPECT(!IsStrikeAir(FLIES, "weapon", "armdronecarryland"));
+}
+
+void StrikeAirScalarsMatchPython()
+{
+	const auto read = [](const reason8::StrikeAirScalars& scalars) {
+		reason8::Inputs filled;
+		scalars.Fill(filled);
+		return std::array<double, 3>{NumberOf(filled, "enemy_strike_air_distance"),
+			NumberOf(filled, "enemy_strike_air_within_2000"), NumberOf(filled, "enemy_strike_air_within_4000")};
+	};
+	reason8::StrikeAirScalars scalars;
+	EXPECT((read(scalars) == std::array<double, 3>{20000.0, 0.0, 0.0}));
+	scalars.See(20000.0, 5000.0);  // farther than the distance of none in sight
+	EXPECT((read(scalars) == std::array<double, 3>{20000.0, 0.0, 0.0}));
+	scalars.See(0.0, -4000.0);  // on the wider limit: outside it
+	EXPECT((read(scalars) == std::array<double, 3>{4000.0, 0.0, 0.0}));
+	scalars.See(1200.0, 1600.0);  // 2000 away, on the nearer limit
+	EXPECT((read(scalars) == std::array<double, 3>{2000.0, 0.0, 1.0}));
+	scalars.See(-900.0, 1200.0);
+	EXPECT((read(scalars) == std::array<double, 3>{1500.0, 1.0, 2.0}));
 }
 
 void NeutralMapContactsFollowOwnershipUntilDestruction()
@@ -1526,6 +1561,8 @@ int main()
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();
+	OnlyBombersAndGunshipsAreStrikeAircraft();
+	StrikeAirScalarsMatchPython();
 	NeutralMapContactsFollowOwnershipUntilDestruction();
 	NeutralUnitsOfTheEnemyAreKeptByTheirAllyTeam();
 	GlobalAwarenessScalarsMatchPython();
