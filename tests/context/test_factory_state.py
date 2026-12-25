@@ -242,6 +242,42 @@ def test_repeat_outlives_an_empty_queue_but_not_the_factory(next_unit):
     assert timeline.repeat_states[10] == [True, False]
 
 
+@pytest.mark.parametrize(
+    ("clicks", "emptied"),
+    [
+        ([(1000, "armpw", -2), (1010, "armrock", -1), (1020, "armck", 3)], [1010]),
+        # the units of the visit itself do not count, whichever is given first
+        ([(1000, "armpw", 1), (1010, "armpw", -2), (1020, "armrock", -1)], []),
+        ([(1000, "armck", 1), (1010, "armpw", -2), (1020, "armrock", -1)], [1020]),
+        ([(1000, "armpw", -2)], []),
+        # a later visit finds what the first one left
+        ([(1000, "armpw", -2), (1070, "armrock", -1)], [1070]),
+    ],
+)
+def test_a_visit_empties_the_queue_it_found(clicks, emptied):
+    events = _events(
+        [
+            (100, "created", 10, "armlab", 0, None, 0.0, 0.0),
+            (200, "finished", 10, "armlab", 0, None, 0.0, 0.0),
+        ]
+    )
+    timeline = factory_state.play_back_factories(
+        events,
+        _orders(
+            [
+                (300, 10, "armpw", 2),
+                (300, 10, "armrock", 1),
+                *[(frame, 10, unit, count) for frame, unit, count in clicks],
+            ]
+        ),
+        factory_defs={"armlab"},
+        ally_teams={0: 0},
+        until_frame=2000,
+        repeats=_repeats([(250, 10, True)]),
+    )
+    assert timeline.emptied_frames.get(10, []) == emptied
+
+
 @pytest.mark.parametrize(("alt", "busy"), [(True, 0), (False, 1)])
 def test_a_factory_on_repeat_builds_what_was_ordered_with_alt_once(alt, busy):
     events = _events(

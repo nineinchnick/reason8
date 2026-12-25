@@ -766,21 +766,37 @@ def test_same_view_different_builders_and_income_sources():
     assert got["ally_combat_metal"] == 48
 
 
-def looks_at_a_factory(
-    looks: list[list[int]], switches: list[tuple[int, bool]]
-) -> list[tuple[int, int]]:
-    """The repeat read before and left after each look, given the frames of its orders."""
-    orders = pl.DataFrame(
-        [(1, 0, batch, frame) for batch, frames in enumerate(looks) for frame in frames],
+def factory_clicks(batches: list[list[int]], taking_out: tuple[int, ...] = ()) -> pl.DataFrame:
+    """Orders to one factory given the frames of each batch; those `taking_out` remove."""
+    return pl.DataFrame(
+        [
+            (1, 0, batch, frame, -1 if batch in taking_out else 1)
+            for batch, frames in enumerate(batches)
+            for frame in frames
+        ],
         schema=sample_scalars_sql.FACTORY_ORDER_SCHEMA,
         orient="row",
     )
+
+
+def looks_at_a_factory(
+    looks: list[list[int]],
+    switches: list[tuple[int, bool]],
+    names: tuple[str, ...] = ("factory_repeat", sample_scalars_sql.REPEAT_AFTER),
+    *,
+    taking_out: tuple[int, ...] = (),
+    emptied: list[int] | None = None,
+    busy_since: int | None = None,
+) -> list[tuple[int, ...]]:
+    """What is read before and left after each look, given the frames of its orders."""
+    orders = factory_clicks(looks, taking_out)
+    adding = [(batch, frames[0]) for batch, frames in enumerate(looks) if batch not in taking_out]
     rows = pl.DataFrame(
         {
-            "team": [0] * len(looks),
-            "state_frame": [frames[0] - 1 for frames in looks],
-            "builder_id": [1] * len(looks),
-            "batch_index": list(range(len(looks))),
+            "team": [0] * len(adding),
+            "state_frame": [frame - 1 for _, frame in adding],
+            "builder_id": [1] * len(adding),
+            "batch_index": [batch for batch, _ in adding],
         }
     ).with_columns(builder_x=None, builder_z=None, step_income=1.0)
     timeline = factory_state.FactoryTimeline(
@@ -789,6 +805,9 @@ def looks_at_a_factory(
         [],
         repeat_frames={1: [f for f, _ in switches]},
         repeat_states={1: [s for _, s in switches]},
+        factory_frames={1: [busy_since]} if busy_since is not None else {},
+        factory_states={1: [(0, 1)]} if busy_since is not None else {},
+        emptied_frames={1: emptied or []},
     )
     none = np.zeros(1, bool)
     traits = sample_scalars_sql.unit_traits(none, np.zeros(1), none, none, none, np.arange(1))
@@ -800,7 +819,7 @@ def looks_at_a_factory(
     with views_sql.connect() as connection:
         views_sql.table_of(connection, "view_units", units)
         found = sample_scalars_sql.game_scalars(connection, 1, rows, traits, timeline, None, orders)
-    return found.select("factory_repeat", sample_scalars_sql.REPEAT_AFTER).rows()
+    return found.select(names).rows()
 
 
 @pytest.mark.parametrize(
@@ -824,16 +843,139 @@ def test_a_switch_between_two_close_looks_counts_once(switch):
     assert left == found == (switch <= 1070)
 
 
-def test_the_repeat_is_a_label_of_the_last_order_kept():
+@pytest.mark.parametrize(
+    ("batches", "taking_out", "emptied", "expected"),
+    [
+        ([[1000], [2000]], (), [], [0, 0]),
+        ([[990], [1000], [2000]], (0,), [990], [1, 0]),  # out, then in
+        ([[1000], [1050], [2000]], (1,), [1050], [1, 0]),  # in, then out
+        ([[1000], [1050], [1100]], (1,), [1050], [0, 1]),  # told of the look that follows
+        ([[900], [1000]], (0,), [900], [0]),  # another visit
+        ([[990], [1000]], (0,), [], [0]),  # only some of the queue taken out
+    ],
+)
+def test_a_look_replaces_the_queue_emptied_next_to_it(batches, taking_out, emptied, expected):
+    found = looks_at_a_factory(
+        batches,
+        [],
+        (sample_scalars_sql.REPLACES_QUEUE,),
+        taking_out=taking_out,
+        emptied=emptied,
+        busy_since=500,
+    )
+    assert [replaces for (replaces,) in found] == expected
+
+
+def test_only_a_look_at_a_queue_can_replace_it():
+    names = (sample_scalars_sql.REPLACES_QUEUE,)
+    assert looks_at_a_factory([[1000], [2000]], [], names, busy_since=1500) == [(-1,), (0,)]
+
+
+def test_a_look_that_first_takes_units_out_is_seen_as_before():
+    clicks = factory_clicks([[990, 995], [1010, 1020], [2000]], taking_out=(0,))
+    clicks = clicks.with_columns(match_id=pl.lit(7, pl.Int64))
+    orders = pl.DataFrame(
+        {
+            "match_id": [7] * 4,
+            "player_slot": [0] * 4,
+            "builder_id": [1, 1, 1, None],
+            "batch_index": [1, 1, 2, 3],
+            "state_frame": [1009, 1019, 1999, 2500],
+        }
+    )
+    seen = samples.with_look_states(orders, clicks)
+    assert seen.select("state_frame", samples.STATE_IS_EARLIER).rows() == [
+        (989, True),
+        (989, True),
+        (1999, False),
+        (2500, False),
+    ]
+
+
+def test_a_look_seen_as_before_counts_the_unit_it_cancels():
+    """All inputs of a sample are of one moment: the unit under construction, which the
+    entities still hold, is also in the counts, with the resources of then."""
+    from types import SimpleNamespace
+
+    from reason8.context import entities
+
+    building = {
+        "type": np.array([0, 1, 1, 0]),
+        "side": np.array([entities.OWN] * 3 + [entities.ALLY], np.int8),
+        "finished": np.array([True, True, False, True]),
+    }
+    cancelled = {name: values[[0, 1, 3]] for name, values in building.items()}
+    game = SimpleNamespace(
+        at=lambda frame, _team: SimpleNamespace(units=building if frame < 990 else cancelled)
+    )
+    numeric = ["skill", "time_s", "metal", "metal_income", "own_done_lab", "own_done_pw"]
+    numeric += ["own_building_pw", "ordered_pw", "team_build_power", "team_build_power_factory"]
+    inputs = SimpleNamespace(numeric=numeric, unit_types=["armlab", "armpw"])
+    readings = pl.DataFrame(dict.fromkeys(samples.RESOURCES, [7.0, 8.0]))
+
+    found = samples.earlier_state_inputs(
+        pl.DataFrame({"state_frame": [989, 1009], "team": [0, 0]}),
+        readings,
+        game,
+        inputs,
+        samples.OwnUnitInputs(inputs, {"armlab": ("factory", 100.0)}),
+    )
+
+    names = [numeric[position] for position in samples.state_inputs(inputs)]
+    assert not {"skill", "ordered_pw"} & set(names)
+    before, after = (dict(zip(names, row, strict=True)) for row in found.tolist())
+    assert before == {
+        "time_s": 33.0,
+        "metal": 7.0,
+        "metal_income": 7.0,
+        "own_done_lab": 1.0,
+        "own_done_pw": 1.0,
+        "own_building_pw": 1.0,
+        "team_build_power": 100.0,
+        "team_build_power_factory": 100.0,
+    }
+    assert after["own_building_pw"] == 0
+
+
+def test_a_rewound_look_leaves_out_the_types_other_rows_leave_out():
+    """Counted as other units, a gantry would tell the look from the rows of the table."""
+    from types import SimpleNamespace
+
+    from reason8.context import entities
+
+    inputs = SimpleNamespace(
+        numeric=["own_done_lab", "own_done_other"], unit_types=["armlab", "armgant", "armsonar"]
+    )
+    units = {
+        "type": np.array([0, 1, 2]),
+        "side": np.full(3, entities.OWN, np.int8),
+        "finished": np.ones(3, bool),
+    }
+    live, as_the_table = np.zeros(2), np.zeros(2)
+    samples.OwnUnitInputs(inputs, {}).count_into(live, units)
+    samples.OwnUnitInputs(inputs, {}, uncounted={"gant"}).count_into(as_the_table, units)
+    assert live.tolist() == [1, 2]
+    assert as_the_table.tolist() == [1, 1]
+
+
+def test_what_a_look_left_is_a_label_of_the_last_order_kept():
     arrays = samples._empty(4)
     arrays["orders_what"][0, :3] = 5
     arrays["orders_what"][1, :] = 5
     arrays["orders_what"][2, :1] = 5
-    samples.label_repeat(arrays, 0, np.array([1, 0, -1, 1]))
+    scalars = {
+        sample_scalars_sql.REPEAT_AFTER: [1, 0, -1, 1],
+        sample_scalars_sql.REPLACES_QUEUE: [-1, 1, 0, 1],
+    }
+    samples.label_looks(arrays, 0, pl.DataFrame(scalars))
     expected = np.full((4, samples.SEQUENCE), -1)
     expected[0, 2] = 1
     expected[1, -1] = 0
     np.testing.assert_array_equal(arrays["orders_repeat"], expected)
+    expected[:] = -1
+    expected[1, -1] = 1
+    expected[2, 0] = 0
+    np.testing.assert_array_equal(arrays["orders_replace"], expected)
 
 
 def weighed_looks(rows):

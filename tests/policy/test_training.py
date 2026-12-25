@@ -52,6 +52,7 @@ def synthetic_part(count: int, match_id: int, generator: np.random.Generator) ->
     arrays["orders_target"][:, 2] = samples.MAX_UNITS + generator.integers(0, 30, count)
     arrays["orders_stop"][:, :3] = [0, 0, 1]
     arrays["orders_repeat"][:, 2] = generator.integers(-1, 2, count)
+    arrays["orders_replace"][:, 2] = generator.integers(-1, 2, count)
     arrays["orders_baseline"][:, [0, 2]] = generator.integers(0, 2, (count, 2))
     arrays["match_id"] = np.full(count, match_id, np.int64)
     arrays["player_slot"] = generator.integers(0, 3, count).astype(np.int16)
@@ -102,9 +103,12 @@ def test_a_wider_policy_trains_and_keeps_its_shape(directory, tmp_path):
 
 
 def with_repeat(directory):
-    """`directory` with the settings of samples that tell a factory's repeat."""
+    """`directory` with the settings of samples that tell what looks at factories left."""
     manifest = json.loads((directory / "manifest.json").read_text())
-    manifest["settings"] = {"factory_repeat": {"look_frames": 60}}
+    manifest["settings"] = {
+        "factory_repeat": {"look_frames": 60},
+        "factory_replace": {"look_frames": 60},
+    }
     manifest["inputs"]["numeric"][-1] = "factory_repeat"
     (directory / "manifest.json").write_text(json.dumps(manifest))
     return manifest
@@ -113,7 +117,7 @@ def with_repeat(directory):
 def test_every_loss_is_finite(directory):
     manifest = with_repeat(directory)
     model = training.make_model(manifest, training.Config())
-    names = training.array_names(True, True, factory_repeat=True)
+    names = training.array_names(True, True, factory_repeat=True, factory_replace=True)
     batch = next(
         training.batches(
             training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
@@ -140,35 +144,37 @@ def test_train_and_score(directory, tmp_path, entities):
     assert "top-1 vs tiny" in text  # paired against the first policy scored
 
 
-def test_a_policy_learns_to_leave_a_factory_on_repeat(directory, tmp_path):
+@pytest.mark.parametrize("answer", ["repeat", "replace"])
+def test_a_policy_learns_what_players_do_to_a_queue(directory, tmp_path, answer):
     with_repeat(directory)
     for part in directory.glob("*/part-*"):
-        arrays = np.load(part / "orders_repeat.npy")
+        arrays = np.load(part / f"orders_{answer}.npy")
         wanted = np.load(part / "numeric.npy")[:, 0] > 0.5
         arrays[:, 2] = wanted
-        np.save(part / "orders_repeat.npy", arrays)
-    config = training.Config(name="repeat", epochs=60, batch=40, warmup_steps=2, use_entities=False)
+        np.save(part / f"orders_{answer}.npy", arrays)
+    config = training.Config(name=answer, epochs=60, batch=40, warmup_steps=2, use_entities=False)
     path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
     history = torch.load(path, weights_only=False)["training"]["history"]
-    assert history[-1]["validation"]["repeat"] < 0.4 < history[0]["validation"]["repeat"]
+    assert history[-1]["validation"][answer] < 0.4 < history[0]["validation"][answer]
     text = scoring.score(directory, [path], "validation", rounds=20)
-    assert "### Factories on repeat" in text
+    assert "replaced the queue" in text
 
 
-def test_the_repeat_counts_only_where_it_is_labelled(directory):
+@pytest.mark.parametrize("answer", ["repeat", "replace"])
+def test_what_a_look_left_counts_only_where_it_is_labelled(directory, answer):
     manifest = with_repeat(directory)
     model = training.make_model(manifest, training.Config(use_entities=False))
     masks = training.mask_table(manifest, torch.device("cpu"))
-    names = training.array_names(False, True, factory_repeat=True)
+    names = training.array_names(False, True, factory_repeat=True, factory_replace=True)
     parts = training.parts_of(directory, "train")[:1]
     batch = next(training.batches(parts, names, 40, np.random.default_rng(0), 1, shuffle=False))
     batch = training.with_strategy_kept(batch, 1.0, 1.0)
-    found = training.losses(model, batch, masks)["repeat"]
-    labelled = batch["orders_repeat"] >= 0
+    found = training.losses(model, batch, masks)[answer]
+    labelled = batch[f"orders_{answer}"] >= 0
     assert found.count == labelled.sum() < labelled.shape[0]
-    logits = model(batch)["repeat"][labelled]
+    logits = model(batch)[answer][labelled]
     expected = torch.nn.functional.binary_cross_entropy_with_logits(
-        logits, batch["orders_repeat"][labelled].float()
+        logits, batch[f"orders_{answer}"][labelled].float()
     )
     torch.testing.assert_close(found.mean, expected)
 
@@ -176,15 +182,17 @@ def test_the_repeat_counts_only_where_it_is_labelled(directory):
 def test_policies_without_the_repeat_stay_as_they_were(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     model = training.make_model(manifest, training.Config())
-    assert "factory_repeat" not in model.shape.to_json()
-    assert not any(name.startswith("repeat") for name in model.state_dict())
-    assert "orders_repeat" not in training.array_names(True, True)
+    assert not {"factory_repeat", "factory_replace"} & set(model.shape.to_json())
+    assert not any(name.startswith(("repeat", "replace")) for name in model.state_dict())
+    assert not {"orders_repeat", "orders_replace"} & set(training.array_names(True, True))
 
 
-def test_export_refuses_a_policy_the_library_cannot_play(directory, tmp_path):
+@pytest.mark.parametrize("answer", ["factory_repeat", "factory_replace"])
+def test_export_refuses_a_policy_the_library_cannot_play(directory, tmp_path, answer):
     from reason8.policy import export
 
     manifest = with_repeat(directory)
+    manifest["settings"] = {answer: {"look_frames": 60}}
     model = training.make_model(manifest, training.Config(use_strategy=False))
     with pytest.raises(ValueError, match="cannot switch a factory's repeat"):
         export.write_file(tmp_path / "policy.r8onnx", model, manifest["inputs"], {})

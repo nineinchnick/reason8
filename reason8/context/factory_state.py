@@ -41,6 +41,7 @@ import numpy as np
 import polars as pl
 
 from reason8.context.entities import OWN
+from reason8.context.policy import FACTORY_LOOK_FRAMES
 from reason8.game.unitdefs import game_unit_defs
 from reason8.game.versions import current_unit_name
 from reason8.openings.extract import unit_role
@@ -83,6 +84,7 @@ _ORDER = "order"
 _ORDER_NEXT = "order_next"
 _ORDER_INSERTED = "order_inserted"
 _ORDER_KINDS = frozenset({_ORDER, _ORDER_NEXT, _ORDER_INSERTED})
+_VISITS = _ORDER_KINDS | {"repeat"}
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,9 @@ class FactoryTimeline:
     #: Per factory, the frames its repeat changed and what it was from then on.
     repeat_frames: dict[int, list[int]] = field(default_factory=dict)
     repeat_states: dict[int, list[bool]] = field(default_factory=dict)
+    #: Per factory, the frames at which the player had taken out all the units a visit found
+    #: in its queue.
+    emptied_frames: dict[int, list[int]] = field(default_factory=dict)
 
     def counts_at(
         self, team: int, state_frame: int, *, exclude_unit_id: int | None = None
@@ -278,6 +283,7 @@ def play_back_factories(
     idle_intervals: list[IdleInterval] = []
     repeat_frames: dict[int, list[int]] = {}
     repeat_states: dict[int, list[bool]] = {}
+    emptied_frames: dict[int, list[int]] = {}
 
     def record_team(team: int, frame: int) -> None:
         counts = (team_busy[team], team_idle[team])
@@ -369,6 +375,8 @@ def play_back_factories(
         old_team = factory.team
         was_finished = factory.finished
         was_busy = factory.is_busy()
+        if kind in _VISITS:
+            factory.visit(frame)
 
         if kind == "finished":
             factory.finished = True
@@ -398,7 +406,8 @@ def play_back_factories(
                 close_idle(factory, frame)
                 factory.add_units(unit_type, count, kind)
             elif count < 0:
-                factory.take_out(unit_type, -count, from_front=kind == _ORDER_NEXT)
+                if factory.take_out(unit_type, -count, from_front=kind == _ORDER_NEXT):
+                    emptied_frames.setdefault(factory_id, []).append(frame)
                 if factory.finished and not factory.is_busy() and factory.idle_since is None:
                     factory.idle_since = frame
         elif kind == "repeat":
@@ -456,6 +465,7 @@ def play_back_factories(
         factory_states=factory_states,
         repeat_frames=repeat_frames,
         repeat_states=repeat_states,
+        emptied_frames=emptied_frames,
     )
 
 
@@ -463,6 +473,7 @@ def play_back_factories(
 class _QueuedUnit:
     type: str
     once: bool = False  # repeat does not put it back
+    found: bool = False  # the last visit found it in the queue
 
 
 class _FactoryState:
@@ -476,6 +487,7 @@ class _FactoryState:
         "finished",
         "repeat",
         "queue",
+        "visited",
         "active_builds",
         "idle_since",
     )
@@ -498,6 +510,7 @@ class _FactoryState:
         self.finished = False
         self.repeat = False
         self.queue: list[_QueuedUnit] = []  # with the unit under construction, the first
+        self.visited: int | None = None
         self.active_builds: set[int] = set()
         self.idle_since: int | None = None
 
@@ -515,11 +528,15 @@ class _FactoryState:
         place = 1 if behind_current and self.queue else 0
         self.queue[place:place] = [_QueuedUnit(unit_type, once=once) for _ in range(count)]
 
-    def take_out(self, unit_type: str, count: int, *, from_front: bool) -> None:
-        """Take up to `count` units of a type out of the queue."""
+    def take_out(self, unit_type: str, count: int, *, from_front: bool) -> bool:
+        """Take up to `count` units of a type out of the queue. Whether the last of those the
+        visit found there was among them."""
         places = [place for place, unit in enumerate(self.queue) if unit.type == unit_type]
-        for place in reversed(places[:count] if from_front else places[-count:]):
+        taken = places[:count] if from_front else places[-count:]
+        took_found = any(self.queue[place].found for place in taken)
+        for place in reversed(taken):
             del self.queue[place]
+        return took_found and not any(unit.found for unit in self.queue)
 
     def finish_unit(self, unit_type: str) -> None:
         """Take the unit just built off the queue. Repeat puts it back at the end."""
@@ -530,6 +547,13 @@ class _FactoryState:
             if self.repeat and not unit.once:
                 self.queue.append(unit)
             return
+
+    def visit(self, frame: int) -> None:
+        """Note what the queue holds when a player comes back to the factory."""
+        if self.visited is None or frame - self.visited > FACTORY_LOOK_FRAMES:
+            for unit in self.queue:
+                unit.found = True
+        self.visited = frame
 
 
 def _remove_counts(

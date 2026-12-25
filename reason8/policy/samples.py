@@ -24,9 +24,9 @@ the orders
     `SEQUENCE` of them: each one's answer, what its target is among the entities, its
     metal spot, its anchor and grid cell and facing, where it is, and whether another
     order of the batch follows; for a look at a factory also whether the player left it on
-    repeat, with its last order. The nearest-candidate baselines of
-    docs/research/policy-table.md are computed here on the full entity set, so that the
-    policy and the baselines are scored on the same orders.
+    repeat and whether the look took the place of the queue it found, with its last order.
+    The nearest-candidate baselines of docs/research/policy-table.md are computed here on
+    the full entity set, so that the policy and the baselines are scored on the same orders.
 
 A place is an anchor plus a cell: the anchor is the candidate nearest to the place (in the
 larger of the two axis distances) among the builder, the previous order of the batch, the
@@ -49,7 +49,7 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -222,6 +222,9 @@ POLICY_COLUMNS = [
     "batch_size",
     "in_batch",
 ]
+#: Whether the state of an order is read earlier than right before it (`with_look_states`).
+STATE_IS_EARLIER = "state_is_earlier"
+LOOK_KEY = ["match_id", "player_slot", "builder_id", "batch_index"]
 STEP_COLUMNS = [
     *PLAYER,
     "split",
@@ -513,6 +516,7 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_has_place": np.zeros(sequence, np.uint8),
         "orders_stop": np.full(sequence, -1, np.int8),
         "orders_repeat": np.full(sequence, -1, np.int8),
+        "orders_replace": np.full(sequence, -1, np.int8),
         "orders_baseline": np.full(sequence, -1, np.int8),
         "batch_size": np.zeros(count, np.int16),
         "sample_weight": np.ones(count, np.float32),
@@ -754,13 +758,93 @@ def game_samples(
             previous = where
 
 
-def label_repeat(arrays: dict[str, np.ndarray], first: int, after: np.ndarray) -> None:
-    """Give the last order kept of each sample from row `first` on the repeat its look at a
-    factory left (`after`: 0 or 1, -1 for a sample without one)."""
-    what = arrays["orders_what"][first : first + after.size]
-    rows = np.flatnonzero((after >= 0) & (what[:, 0] >= 0))
-    last = (what[rows] >= 0).sum(axis=1) - 1
-    arrays["orders_repeat"][first + rows, last] = after[rows]
+def with_look_states(orders: pl.DataFrame, factory_orders: pl.DataFrame) -> pl.DataFrame:
+    """`orders` with the state of a look that first takes units out read before it does.
+    The factory stops what it is building when that is taken out, so the state after it
+    would show that the queue is being replaced. `STATE_IS_EARLIER` marks those orders:
+    their rows of the decision table hold the state after it (`earlier_state_inputs`)."""
+    batches = pl.concat(
+        [
+            sample_scalars_sql.factory_batches(rows)
+            .filter("adds", "takes_first")
+            .select(
+                pl.lit(match_id, pl.Int64).alias("match_id"),
+                "player_slot",
+                "builder_id",
+                "batch_index",
+                looked_at=pl.col("first_frame") - 1,
+            )
+            for (match_id,), rows in factory_orders.group_by("match_id", maintain_order=True)
+        ]
+        or [pl.DataFrame(schema={**orders.select(LOOK_KEY).schema, "looked_at": pl.Int32})]
+    )
+    return (
+        orders.join(
+            batches.cast(dict(orders.select(LOOK_KEY).schema)),
+            on=LOOK_KEY,
+            how="left",
+            maintain_order="left",
+            validate="m:1",
+        )
+        .with_columns(
+            pl.min_horizontal("state_frame", "looked_at").alias("state_frame"),
+            (pl.col("looked_at") < pl.col("state_frame"))
+            .fill_null(value=False)
+            .alias(STATE_IS_EARLIER),
+        )
+        .drop("looked_at")
+    )
+
+
+def state_inputs(inputs: Inputs) -> list[int]:
+    """The places among the numeric inputs of those the decision table reads from the game's
+    state before an order. The other ones are the player's own orders up to it, which a look
+    that takes units out first does not change, or do not vary: the builder and the skill."""
+    prefixes = ("own_done_", "own_building_", "team_build_power")
+    return [
+        position
+        for position, name in enumerate(inputs.numeric)
+        if name == "time_s" or name in RESOURCES or name.startswith(prefixes)
+    ]
+
+
+def earlier_state_inputs(
+    moments: pl.DataFrame, scalars: pl.DataFrame, game, inputs: Inputs, own_units: OwnUnitInputs
+) -> np.ndarray:
+    """The `state_inputs` at the `state_frame` of each of `moments` (with ``team``), as the
+    idle factories' samples have them: `scalars` has the last reading of the resources."""
+    numeric = np.zeros((moments.height, len(inputs.numeric)), np.float32)
+    counted: dict[tuple[int, int], np.ndarray] = {}
+    for row, moment in enumerate(moments.select("state_frame", "team").iter_rows()):
+        if moment not in counted:
+            units = np.zeros(len(inputs.numeric), np.float32)
+            own_units.count_into(units, game.at(*moment).units)
+            counted[moment] = units
+        numeric[row] = counted[moment]
+    for name in RESOURCES:
+        if name in inputs.numeric:
+            numeric[:, inputs.numeric.index(name)] = scalars[name].to_numpy()
+    if "time_s" in inputs.numeric:
+        # the state is that of the frame before the player acts
+        numeric[:, inputs.numeric.index("time_s")] = (
+            moments["state_frame"].to_numpy() + 1
+        ) / GAME_SPEED
+    return numeric[:, state_inputs(inputs)]
+
+
+def label_looks(arrays: dict[str, np.ndarray], first: int, scalars: pl.DataFrame) -> None:
+    """Give the last order kept of each sample from row `first` on what its look at a factory
+    did besides its orders: the repeat it left and whether it replaced the queue (`scalars`:
+    0 or 1, -1 for a sample without one)."""
+    what = arrays["orders_what"][first : first + scalars.height]
+    for name, label in (
+        ("orders_repeat", sample_scalars_sql.REPEAT_AFTER),
+        ("orders_replace", sample_scalars_sql.REPLACES_QUEUE),
+    ):
+        done = scalars[label].to_numpy()
+        rows = np.flatnonzero((done >= 0) & (what[:, 0] >= 0))
+        last = (what[rows] >= 0).sum(axis=1) - 1
+        arrays[name][first + rows, last] = done[rows]
 
 
 def weigh_factory_looks(arrays: dict[str, np.ndarray], first: int, steps: pl.DataFrame) -> None:
@@ -796,9 +880,16 @@ class IdleRows:
 
 class OwnUnitInputs:
     """The inputs that count a team's own units and their build power, from its view: what the
-    decision table and the library have at that frame."""
+    library has at that frame. The library counts every type without an input of its own as
+    `OTHER`. `uncounted` are the types the decision table counts in columns the inputs do not
+    include instead: a sample that stands next to its rows leaves them out as they do."""
 
-    def __init__(self, inputs: Inputs, builder_info: Mapping[str, tuple[str, float]]) -> None:
+    def __init__(
+        self,
+        inputs: Inputs,
+        builder_info: Mapping[str, tuple[str, float]],
+        uncounted: Collection[str] = (),
+    ) -> None:
         columns = {name: position for position, name in enumerate(inputs.numeric)}
         prefix = "own_done_"
         self.roles = {
@@ -812,9 +903,10 @@ class OwnUnitInputs:
         self.team_power_column = columns.get("team_build_power", -1)
         for type_index, unit_name in enumerate(inputs.unit_types):
             role = unit_role(unit_name)
-            role = role if role in self.roles else OTHER
-            self.done_column[type_index] = columns.get(f"own_done_{role}", -1)
-            self.building_column[type_index] = columns.get(f"own_building_{role}", -1)
+            if role not in uncounted:
+                role = role if role in self.roles else OTHER
+                self.done_column[type_index] = columns.get(f"own_done_{role}", -1)
+                self.building_column[type_index] = columns.get(f"own_building_{role}", -1)
             kind, power = builder_info.get(unit_name, ("", 0.0))
             if power > 0.0:
                 self.power[type_index] = power
@@ -1178,6 +1270,12 @@ def part_samples(
         for name in dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical])
         if name in part_schema
     ]
+    counted = "own_done_"
+    uncounted = {
+        name.removeprefix(counted)
+        for name in part_schema
+        if name.startswith(counted) and name not in inputs.numeric
+    }
     raw_steps = (
         pl.read_parquet(part, columns=columns)
         .filter(pl.col("step_idx").is_not_null())
@@ -1201,6 +1299,7 @@ def part_samples(
         )
         .collect()
     )
+    orders = with_look_states(orders, factory_orders)
     game_meta = {
         int(row["match_id"]): row
         for row in pl.read_parquet(
@@ -1235,6 +1334,7 @@ def part_samples(
         int(match_id): set(group["player_slot"].unique().to_list())
         for (match_id,), group in steps.group_by("match_id")
     }
+    games_with_earlier_states = set(orders.filter(STATE_IS_EARLIER)["match_id"].unique())
     idle_moment_rows: list[tuple[int, int, int, int, float, float]] = []
     for match_id in games:
         meta = game_meta[match_id]
@@ -1275,14 +1375,14 @@ def part_samples(
             )
         ]
         idle_by_game[match_id] = checkpoints
-        if checkpoints:
+        if checkpoints or match_id in games_with_earlier_states:
             resources_by_game[match_id] = pl.read_parquet(
                 state_tables.table_path(stem, "resources"), columns=["team", "frame", *RESOURCES]
             )
-            for cp in checkpoints:
-                idle_moment_rows.append(
-                    (match_id, max(cp.frame - 1, 0), cp.team, cp.unit_id, cp.x, cp.z)
-                )
+        for cp in checkpoints:
+            idle_moment_rows.append(
+                (match_id, max(cp.frame - 1, 0), cp.team, cp.unit_id, cp.x, cp.z)
+            )
 
     # Keep one row per sample for builder-specific counts, but request each view only once.
     keys = [*PLAYER, "decision_index"]
@@ -1290,7 +1390,9 @@ def part_samples(
     step_rows = (
         steps.select(*keys, income.cast(pl.Float32).fill_null(0).alias("step_income"))
         .join(
-            orders.select(*keys, "state_frame", *sample_scalars_sql.BUILDER_SCHEMA),
+            orders.select(
+                *keys, "state_frame", STATE_IS_EARLIER, *sample_scalars_sql.BUILDER_SCHEMA
+            ),
             on=keys,
             how="left",
             maintain_order="left",
@@ -1304,7 +1406,9 @@ def part_samples(
                 pl.col(name).cast(dtype)
                 for name, dtype in sample_scalars_sql.BUILDER_SCHEMA.items()
             ],
-            "step_income",
+            # without an income of its own a sample takes the last reading at its state
+            pl.when(~pl.col(STATE_IS_EARLIER).fill_null(value=False)).then("step_income"),
+            pl.col(STATE_IS_EARLIER).fill_null(value=False),
         )
     )
     idle_rows = pl.DataFrame(
@@ -1331,6 +1435,7 @@ def part_samples(
     connection = views_sql.connect(sql_threads, sql_memory, temporary)
     arrays = _empty(total_count)
     step_scalars: list[pl.DataFrame] = []
+    earlier_states: list[tuple[np.ndarray, np.ndarray]] = []
     idle_numeric = np.zeros((idle_count, len(inputs.numeric)), dtype=np.float16)
     idle_categorical = np.zeros((idle_count, len(inputs.categorical)), dtype=np.int16)
     idle_meta = {
@@ -1398,7 +1503,18 @@ def part_samples(
             arrays,
             offset,
         )
-        label_repeat(arrays, offset, own_scalars[sample_scalars_sql.REPEAT_AFTER].to_numpy())
+        label_looks(arrays, offset, own_scalars)
+        own_rows = sample_rows.filter(pl.col("match_id") == mid).head(game_steps.height)
+        earlier = own_rows[STATE_IS_EARLIER].arg_true()
+        if earlier.len():
+            values = earlier_state_inputs(
+                own_rows[earlier],
+                own_scalars[earlier],
+                game,
+                inputs,
+                OwnUnitInputs(inputs, builder_info_by_game.get(game_ver, {}), uncounted),
+            )
+            earlier_states.append((offset + earlier.to_numpy(), values))
         weigh_factory_looks(
             arrays,
             offset,
@@ -1436,6 +1552,9 @@ def part_samples(
 
     steps = steps.with_columns(pl.concat(step_scalars).get_columns())
     base_vector = vector_arrays(steps, inputs)
+    for rows, values in earlier_states:
+        encoded = signed_log(np.nan_to_num(values)).astype(np.float16)
+        base_vector["numeric"][np.ix_(rows, state_inputs(inputs))] = encoded
     base_meta = meta_arrays(steps, inputs)
     first_reclaim_unit = arrays["orders_kind"][:normal_count, 0] == RECLAIM_UNIT
     if first_reclaim_unit.any():
@@ -1682,6 +1801,7 @@ def prepare(
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "strike_air_numeric": list(STRIKE_AIR_NUMERIC),
             "factory_repeat": {"look_frames": FACTORY_LOOK_FRAMES},
+            "factory_replace": {"look_frames": FACTORY_LOOK_FRAMES},
             "factory_look_weight": "orders",
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,

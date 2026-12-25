@@ -20,7 +20,7 @@ facing and the stop answer
 a factory's repeat
     for policies that answer it: how often players and the policy leave a factory on repeat
     after a look at it, and how well the policy finds the looks in which they switch it,
-    against leaving it as it was.
+    against leaving it as it was. For those that answer it, which looks replace the queue.
 
 Intervals are 95% from resampling whole games (`reason8.models.evaluate`).
 """
@@ -95,7 +95,10 @@ def predict(
     (arrays of the strategy for every sample, `drawn_strategies`) in place of the
     samples' own."""
     names = training.array_names(
-        model.shape.use_entities, model.shape.use_strategy, model.shape.factory_repeat
+        model.shape.use_entities,
+        model.shape.use_strategy,
+        model.shape.factory_repeat,
+        model.shape.factory_replace,
     )
     names = list(dict.fromkeys([*names, "what"]))
     found: dict[str, list[np.ndarray]] = {}
@@ -135,6 +138,9 @@ def predict(
             if model.shape.factory_repeat:
                 keep("repeat_probability", torch.sigmoid(out["repeat"].float()))
                 keep("orders_repeat", data["orders_repeat"])
+            if model.shape.factory_replace:
+                keep("replace_probability", torch.sigmoid(out["replace"].float()))
+                keep("orders_replace", data["orders_replace"])
             keep("facing_top", out["facing"].float().argmax(-1))
             keep("orders_what_true", what)
             for name in ("orders_kind", "orders_stop", "orders_facing", "orders_dx", "orders_dz"):
@@ -423,19 +429,27 @@ def repeat_report(
     found: Mapping[str, np.ndarray], before: np.ndarray, started: np.ndarray
 ) -> list[str]:
     """How often factories are left on repeat, and precision, recall and F1 of the policy's
-    likelier answer: for leaving a factory on, and for the looks that switch it on or off.
+    likelier answer: for leaving a factory on, for the looks that switch it on or off and, if
+    the policy answers it, for those that replace the queue they found.
     `before` says which samples' factories were on repeat already, and `started` which are
     the first of their look: each look counts once, however many orders it has."""
     looks, orders = np.nonzero((found["orders_repeat"] >= 0) & started[:, None])
     truth = found["orders_repeat"][looks, orders] > 0
     chosen = found["repeat_probability"][looks, orders] > 0.5
     before = before[looks]
-    rows = []
-    for label, wanted, given in (
+    answers = [
         ("left on repeat", truth, chosen),
         ("switched on", truth & ~before, chosen & ~before),
         ("switched off", ~truth & before, ~chosen & before),
-    ):
+    ]
+    if "replace_probability" in found:
+        # labelled only where the look found a queue
+        queued = found["orders_replace"][looks, orders] >= 0
+        replaced = found["orders_replace"][looks, orders] > 0
+        replaces = found["replace_probability"][looks, orders] > 0.5
+        answers.append(("replaced the queue", replaced, replaces & queued))
+    rows = []
+    for label, wanted, given in answers:
         precision, recall, f1 = precision_recall_f1(wanted, given)
         rows.append(
             [label, int(wanted.sum()), int(given.sum()), *map(_percent, (precision, recall, f1))]

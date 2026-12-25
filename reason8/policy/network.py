@@ -37,6 +37,9 @@ with the previous order of the batch (its answer and where it was) and gives:
 ``repeat``
     with `Shape.factory_repeat`, for the last order of a look at a factory, whether the
     player leaves the factory on repeat, whatever it was before.
+``replace``
+    with `Shape.factory_replace`, for the same order, whether the look takes the place of
+    the queue it found: the player takes the old units out.
 
 The heads after ``what`` are given the answer (in training the player's, in the game the
 one drawn), and ``cell`` the anchor.
@@ -98,6 +101,7 @@ class Shape:
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     scaled_pointers: bool = False
     factory_repeat: bool = False  # whether a factory is left on repeat is an answer too
+    factory_replace: bool = False  # and whether its new units take the place of its queue
 
     def to_json(self) -> dict:
         document = asdict(self)
@@ -110,6 +114,8 @@ class Shape:
             del document["attention_spots"]
         if not self.factory_repeat:
             del document["factory_repeat"]
+        if not self.factory_replace:
+            del document["factory_replace"]
         return document
 
     def widened(self, width: float) -> Shape:
@@ -321,6 +327,8 @@ class Policy(nn.Module):
             )
         if shape.factory_repeat:
             self.repeat = nn.Linear(shape.torso, 1)
+        if shape.factory_replace:
+            self.replace = nn.Linear(shape.torso, 1)
 
     def set_normalisation(self, mean: torch.Tensor, scale: torch.Tensor) -> None:
         self.numeric_mean.copy_(mean)
@@ -458,6 +466,8 @@ class Policy(nn.Module):
         }
         if self.shape.factory_repeat:
             out["repeat"] = self.repeat(given).squeeze(-1)
+        if self.shape.factory_replace:
+            out["replace"] = self.replace(given).squeeze(-1)
         if not self.shape.use_entities:
             return out
         units_key = self.unit_key(entities["units"])

@@ -1,5 +1,6 @@
 -- An order reads its factory's repeat as the look at the factory found it, and is labelled
--- with what the look left (`factory_looks`). A factory without orders, idle, reads it now.
+-- with what the look left (`factory_looks`), and with whether it took the place of the queue
+-- it found, if any. A factory without orders reads its repeat now.
 -- Look up the latest factory state by unit first. Checking ownership in the
 -- join would carry a factory's old state past a transfer or destruction.
 with history as (
@@ -25,7 +26,9 @@ repeat_reads as (
     select
         sample.sample_index,
         sample.builder_id,
+        sample.team,
         look.after_frame,
+        look.replaces,
         coalesce(look.before_frame, sample.state_frame) as before_frame
     from sample_rows as sample
     left join factory_looks as look
@@ -39,12 +42,19 @@ repeats as (
         look.sample_index,
         coalesce(before.repeating, false)::integer as factory_repeat,
         if(look.after_frame is null, -1, coalesce(after.repeating, false)::integer)
-            as factory_repeat_after
+            as factory_repeat_after,
+        case
+            when look.replaces then 1
+            when look.after_frame is not null and found.owner = look.team and found.state = 1 then 0
+            else -1
+        end as replaces_queue
     from repeat_reads as look
     asof left join factory_repeats as before
         on before.unit_id = look.builder_id and before.frame <= look.before_frame
     asof left join factory_repeats as after
         on after.unit_id = look.builder_id and after.frame <= look.after_frame
+    asof left join factory_states as found
+        on found.unit_id = look.builder_id and found.frame <= look.before_frame
 )
 
 select
@@ -59,6 +69,7 @@ select
     strike.enemy_strike_air_within_4000,
     repeats.factory_repeat,
     repeats.factory_repeat_after,
+    repeats.replaces_queue,
     history.* exclude (sample_index, team, frame, busy, idle, builder_state)
 from history
 join repeats using (sample_index)

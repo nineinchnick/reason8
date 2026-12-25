@@ -283,10 +283,10 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
     shape = model.shape
     if shape.use_strategy or not shape.use_entities:
         raise ValueError("ONNX export supports policies with entities and without strategy only")
-    if shape.factory_repeat:
+    if shape.factory_repeat or shape.factory_replace:
         raise ValueError(
-            "The library cannot switch a factory's repeat yet, nor does it compute the inputs "
-            "of a policy that does. Export a policy without it."
+            "The library cannot switch a factory's repeat or replace its queue yet, nor does it "
+            "compute the inputs of a policy that does. Export a policy without these answers."
         )
     model = model.cpu().eval()
     empty = samples._empty(1)

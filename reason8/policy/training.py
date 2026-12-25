@@ -3,10 +3,10 @@
 The samples (`reason8.policy.samples`) are read a few chunks of games at a time, shuffled
 together and fed to the GPU from a thread, so that the network never waits on the disk.
 Each head is trained only where it applies (`losses`): the answer and the stop answer for
-every order of a batch, the repeat for the last order of a look at a factory, the target
-for jobs whose target is among the entities, the spot for extractors, the anchor, cell and
-facing for other structures. The heads after the answer are given the player's answer, and
-the cell the anchor the place is labelled with.
+every order of a batch, the repeat and the replaced queue for the last order of a look at a
+factory, the target for jobs whose target is among the entities, the spot for extractors,
+the anchor, cell and facing for other structures. The heads after the answer are given the
+player's answer, and the cell the anchor the place is labelled with.
 
 The strategy is dropped at random, as in AlphaStar's training: the opening and factories
 are kept with probability `Config.keep_opening`, the roles at minutes 10 and 20 with
@@ -61,7 +61,7 @@ ORDERS = [
 #: The kinds of orders whose target is a unit or a feature.
 UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR, samples.RECLAIM_UNIT)
 FEATURE_TARGETS = (samples.RESURRECT, samples.RECLAIM_FEATURE)
-HEADS = ("what", "stop", "facing", "repeat", "target", "spot", "anchor", "cell")
+HEADS = ("what", "stop", "facing", "repeat", "replace", "target", "spot", "anchor", "cell")
 LOSS_WEIGHTINGS = ("uniform", "frequency", "sqrt")
 
 
@@ -126,13 +126,19 @@ class Config:
         return document
 
 
-def array_names(use_entities: bool, use_strategy: bool, factory_repeat: bool = False) -> list[str]:
+def array_names(
+    use_entities: bool,
+    use_strategy: bool,
+    factory_repeat: bool = False,
+    factory_replace: bool = False,
+) -> list[str]:
     return [
         *VECTOR,
         *(STRATEGY if use_strategy else []),
         *(ENTITIES if use_entities else []),
         *ORDERS,
         *(["orders_repeat"] if factory_repeat else []),
+        *(["orders_replace"] if factory_replace else []),
     ]
 
 
@@ -456,11 +462,10 @@ def losses(
     found["stop"] = _binary_cross_entropy(out["stop"], stop, valid, order_weights)
     facing = batch["orders_facing"].long()
     found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
-    if model.shape.factory_repeat:
-        repeat = batch["orders_repeat"].float()
-        found["repeat"] = _binary_cross_entropy(
-            out["repeat"], repeat, valid & (repeat >= 0), order_weights
-        )
+    for name in ("repeat", "replace"):
+        if name in out:
+            done = batch[f"orders_{name}"].float()
+            found[name] = _binary_cross_entropy(out[name], done, valid & (done >= 0), order_weights)
     if anchor_model is not None:
         with torch.no_grad():
             anchor_out = anchor_model(batch)
@@ -537,6 +542,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_spots=config.attention_spots,
         scaled_pointers=config.scaled_pointers,
         factory_repeat="factory_repeat" in manifest.get("settings", {}),
+        factory_replace="factory_replace" in manifest.get("settings", {}),
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
@@ -660,7 +666,12 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
         :: max(1, len(all_validation_parts) // config.validation_parts)
     ][: config.validation_parts]
     model = make_model(manifest, config)
-    names = array_names(config.use_entities, config.use_strategy, model.shape.factory_repeat)
+    names = array_names(
+        config.use_entities,
+        config.use_strategy,
+        model.shape.factory_repeat,
+        model.shape.factory_replace,
+    )
     train_samples = sum(
         np.load(part / "orders_what.npy", mmap_mode="r").shape[0] for part in train_parts
     )
