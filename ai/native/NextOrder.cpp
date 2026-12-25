@@ -1134,17 +1134,9 @@ public:
 	void Start(CCircuitUnit* unit, IUnitTask* task)
 	{
 		const auto found = orders.find(unit->GetId());
-		if (found == orders.end() || found->second.task != task) {
-			return;
+		if (found != orders.end() && found->second.task == task) {
+			SendOrders(unit, found->second);
 		}
-		OwnOrder& order = found->second.order;
-		const int priority = PriorityOrder(order, found->second.batch);
-		if (order.command != Command::WAIT && !Send(unit, order, 0, priority == 0)) {
-			found->second.endAt = circuit->GetLastFrame();  // its target went away since it was chosen
-			return;
-		}
-		SendBatch(unit, found->second.batch, priority - 1);
-		CommandsOnTheirWay(order, found->second.batch, QueuedCommands(unit->GetId()));
 	}
 
 	/* The orders of the batch, queued after the first in the same frame: one
@@ -1629,6 +1621,18 @@ private:
 	private:
 		NextOrders* orders;
 	};
+
+	void SendOrders(CCircuitUnit* unit, Given& given)
+	{
+		OwnOrder& order = given.order;
+		const int priority = PriorityOrder(order, given.batch);
+		if (order.command != Command::WAIT && !Send(unit, order, 0, priority == 0)) {
+			given.endAt = circuit->GetLastFrame();  // its target went away since it was chosen
+			return;
+		}
+		SendBatch(unit, given.batch, priority - 1);
+		CommandsOnTheirWay(order, given.batch, QueuedCommands(unit->GetId()));
+	}
 
 	OwnOrder NewOrder(CCircuitUnit* unit, const std::string& answer) const
 	{
@@ -2790,6 +2794,13 @@ private:
 		auto* task = new OwnOrderTask(unit->GetManager(), this);  // its first reference is ours
 		Given& given = orders[order.unitId];
 		given = {order, task, -1, batch, 0, {}};
+		Record(order, batch);
+		return task;
+	}
+
+	/* The orders decided, for the history, the claims and the events. */
+	void Record(const OwnOrder& order, const std::vector<OwnOrder>& batch)
+	{
 		std::vector<std::string> answers;
 		for (const OwnOrder& queued : batch) {
 			answers.push_back(queued.answer);
@@ -2811,7 +2822,6 @@ private:
 		for (std::size_t index = 0; index < batch.size(); ++index) {
 			OrderEvent(batch[index], static_cast<int>(index) + 2);
 		}
-		return task;
 	}
 
 	/* The order given (`position` 1) or queued after it as the batch's
