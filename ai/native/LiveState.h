@@ -35,6 +35,10 @@ namespace reason8 {
  * Spring.GetTeamResources give a widget. */
 void RegisterLiveState(asIScriptEngine* engine, int skirmishAIId);
 
+/* Forgets the state and the first contact of an AI. Called after the AI is
+ * deleted, whose scripts are bound to them. */
+void ReleaseLiveState(int skirmishAIId);
+
 /* Called with every unit-damaged event of the AI (its own units only), before
  * BARb sees it: notes the team's first contact. A hit counts when the attacker
  * is an enemy unit, or a weapon whose unit the AI cannot see (its allies' are

@@ -105,16 +105,19 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_engine_test(test_empty_wait SOURCES "${NATIVE_DIR}/Events.cpp")
 	add_engine_test(test_enemy_units USES_JSON)
 	add_engine_test(test_friendly_frames USES_JSON)
+	add_engine_test(test_live_state USES_JSON SOURCES "${NATIVE_DIR}/Events.cpp")
+	# AngelScript casts each method it binds to one common type.
+	target_compile_options(test_live_state PRIVATE -Wno-cast-function-type)
 
 	# These run our files that use BARb's own on small stand-ins for them
 	# (BarbFakes.h), so BARb's sources are not among their include folders.
 	set(FAKES_DIR "${CMAKE_BINARY_DIR}/fakes")
 	foreach(
 		header
-		CircuitAI.h map/MapManager.h module/BuilderManager.h module/FactoryManager.h
+		CircuitAI.h OOAICallback.h WrappOOAICallback.h circuit/CircuitAI.h map/MapManager.h module/BuilderManager.h module/FactoryManager.h
 		module/MilitaryManager.h setup/SetupManager.h spring/SpringMap.h task/IdleTask.h
 		task/UnitTask.h terrain/TerrainData.h terrain/TerrainManager.h unit/CircuitDef.h
-		unit/CircuitUnit.h util/math/Geometry.h
+		unit/CircuitUnit.h util/Profiler.h util/math/Geometry.h
 	)
 		file(CONFIGURE OUTPUT "${FAKES_DIR}/${header}" CONTENT "#include \"BarbFakes.h\"\n" @ONLY)
 	endforeach()
@@ -135,6 +138,15 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 			"${NATIVE_DIR}/OnnxPolicy.cpp"
 		ARGS "${FIXTURE_ROOT}/army_general"
 	)
+
+	# BARb's own file with AIExport.patch on it, as build.sh leaves it. A copy,
+	# because an include in quotes looks next to the file first.
+	foreach(file AIExport.cpp AIExport.h)
+		configure_file("${RECOIL_DIR}/AI/Skirmish/BARb/src/${file}" "${CMAKE_BINARY_DIR}/patched/${file}" COPYONLY)
+	endforeach()
+	add_barb_test(test_ai_export USES_JSON SOURCES "${CMAKE_BINARY_DIR}/patched/AIExport.cpp")
+	target_include_directories(test_ai_export PRIVATE "${CMAKE_BINARY_DIR}/patched")
+	target_compile_definitions(test_ai_export PRIVATE BUILDING_AI BUILDING_SKIRMISH_AI)
 	set(ENGINE_TESTS_WITH_ONNX_RUNTIME test_army_control)
 endif()
 
