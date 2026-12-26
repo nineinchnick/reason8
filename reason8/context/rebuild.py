@@ -2,16 +2,19 @@
 
 Usage::
 
-    uv run reason8 context rebuild            # all five steps, in order
-    uv run reason8 context rebuild --only policy   # stop before the army's steps
+    uv run reason8 context rebuild            # all but the army model's samples, in order
+    uv run reason8 context rebuild --only policy   # stop before the army table
+    uv run reason8 context rebuild --only army     # the army model's samples and their tables
     uv run reason8 context rebuild --memory 24 --workers 8
     uv run reason8 context rebuild --sample games.parquet --suffix=-sample   # a trial
 
 The steps, each built from the ones before: the decision table (`reason8.context.table`,
 context_v4), the policy table (`reason8.context.policy`, policy_v2), the neural policy's
 samples (`reason8.policy.samples`), the army table (`reason8.context.army`, army_v5) and
-the army model's samples (`reason8.army.samples`). Before reuse the rebuild checks
-the inputs and calculation that produced them. Use a fresh suffix for changed inputs.
+the army model's samples (`reason8.army.samples`). Only the threat responder, which is off
+by default, learns from the last, so they are built only when asked for (`LEFT_OUT`). Before
+reuse the rebuild checks the inputs and calculation that produced each step. Use a fresh
+suffix for changed inputs.
 
 ``--memory`` is what the processes of a step may take together, in GB: the steps that join
 games in several processes run as many as fit in it by the peak one was measured to take
@@ -64,6 +67,12 @@ from reason8.paths import data_dir, partition
 from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
 
+#: The steps a rebuild does not make, by what ``--only`` names (None without it).
+LEFT_OUT = {
+    None: ("army samples",),
+    "policy": ("army", "army samples"),
+    "army": ("policy samples",),
+}
 #: The most memory a worker of each step took on whole games, in GB, with the default
 #: chunk sizes (docs/research/tables-of-format-8.md): measured on 60 games, for the policy
 #: table on the heaviest chunks of the 2,986 games but one, for the army samples on their
@@ -106,13 +115,15 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
     sample = pl.read_parquet(args.sample)
     build_decisions(args, paths, sample, log)
     build_policy_table(args, paths, sample, log)
-    build_policy_samples(args, paths, log)
+    if "policy samples" not in LEFT_OUT[args.only]:
+        build_policy_samples(args, paths, log)
 
 
 def rebuild_army(args: argparse.Namespace, log) -> None:
     paths = names(args.suffix)
     build_army_table(args, paths, army_analysis.prepare_classes(data_dir(), paths["policy"]), log)
-    build_army_samples(args, paths, log)
+    if "army samples" not in LEFT_OUT[args.only]:
+        build_army_samples(args, paths, log)
 
 
 def build_decisions(
@@ -448,8 +459,10 @@ def add_build_options(parser: argparse.ArgumentParser) -> None:
     """The options of what is built, which `workflow plan` takes too."""
     parser.add_argument(
         "--only",
-        choices=("policy",),
-        help="stop after the policy's samples, before the army table and its samples",
+        choices=tuple(only for only in LEFT_OUT if only is not None),
+        help="policy: stop after the policy's samples, before the army table; army: the army "
+        "model's samples, which the default rebuild leaves out, and the tables they need, "
+        "without the policy's samples",
     )
     parser.add_argument(
         "--memory", type=float, default=16, help="GB the steps' processes may take (default 16)"
@@ -476,7 +489,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"[{time.monotonic() - started:7.0f} s] {message}", file=sys.stderr, flush=True)
 
     rebuild_policy(args, log)
-    if args.only != "policy":
+    if "army" not in LEFT_OUT[args.only]:
         rebuild_army(args, log)
     log("done")
     return 0

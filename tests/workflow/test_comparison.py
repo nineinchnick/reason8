@@ -203,6 +203,7 @@ def test_equal_rows_renew_the_records_without_a_rebuild(changed_code, commands):
     assert record["inputs"]["code"] == "edited"
     assert {decision.action for decision in plan.make_plan(args).decisions.values()} <= {
         Action.REUSE,
+        Action.LEFT_OUT,
         Action.NOT_TRACKED,
     }
 

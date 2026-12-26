@@ -36,15 +36,15 @@ from reason8.workflow.records import Action, Decision
 from reason8.workflow.steps import Step
 
 _CODE = ("its code in reason8/",)
-#: The names of the steps `declared` gives, in the order the rebuild runs them.
+#: The names of the steps `declared` gives, in the order the rebuild runs them. Those a
+#: rebuild leaves out follow from its ``--only`` (`reason8.context.rebuild.LEFT_OUT`).
 REBUILD_STEPS = ("decisions", "policy", "policy samples", "army", "army samples")
-#: The steps `context rebuild --only policy` runs.
-POLICY_STEPS = ("decisions", "policy", "policy samples")
 
 
 def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
     """The rebuild's steps, in the order it runs them, for its options `args` and the games
-    of `sample`. One ``context rebuild`` makes them all and writes their records."""
+    of `sample`. One ``context rebuild`` makes those its ``--only`` does not leave out
+    and writes their records."""
     outputs = rebuild.names(args.suffix)
     games = clean.dataset_dir() / clean.GAMES_FILE
     players = clean.dataset_dir() / clean.PLAYERS_FILE
