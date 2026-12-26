@@ -4,13 +4,13 @@ How strong the bot is, and how that is measured. Every version plays complete
 games without graphics against BARb, the AI that ships with the game
 ([decision](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
 
-| question                                   | answer                                                                                          |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| does it win when BARb has the same limits? | 33 of 48 full games won, none lost, with [its own army control](#phase-3-against-barblimited)   |
-| does it win against stock BARb?            | not shown yet: the next [milestone](../../README.md#roadmap)                                    |
-| does it build as much as BARb?             | yes until 10:00, [92% at 20:00](#phase-2-production) over three maps                            |
-| does it make enough army?                  | yes by 20:00 (99%), [late at 10:00](#phase-2-production) (74%)                                  |
-| does it open like a person?                | a program tells it apart in [59% to 63%](#three-map-opening-check) of openings; 50% is guessing |
+| question                                   | answer                                                                                              |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| does it win against stock BARb?            | 17 of 48 full games won, 1 lost, 30 drawn, with [its own army control](#phase-3-against-stock-barb) |
+| does it win when BARb has the same limits? | 33 of 48 full games won, none lost, with [an earlier general](#phase-3-against-barblimited)         |
+| does it build as much as BARb?             | yes until 10:00, [92% at 20:00](#phase-2-production) over three maps                                |
+| does it make enough army?                  | yes by 20:00 (99%), [late at 10:00](#phase-2-production) (74%)                                      |
+| does it open like a person?                | a program tells it apart in [59% to 63%](#three-map-opening-check) of openings; 50% is guessing     |
 
 The first half of this page has the results, the second half the method. The
 commands are in [`workflows.md`](workflows.md#paired-evaluation-games) and the
@@ -31,6 +31,64 @@ with the AI option `army_control`:
 Full games end when a commander dies. Report wins over all starts alongside
 wins among decisive games. A game that reaches the time limit counts in the
 first number only.
+
+### Phase 3 against stock BARb
+
+**The general `army_general_v5` passed the second milestone, exactly on its
+line.** It won 17 of 48 starts, 35.4%, and lost 1. The
+[roadmap](../../README.md#roadmap) requires at least 35%, which is 17 wins.
+Builders and factories followed the policy
+`neural_policy_v4_attention_stage2_outcomes533_v4_t2only`. Two things limit
+what this shows:
+
+- **The true win rate may be below 35%.** The 95% Wilson interval is 23.4% to
+  49.6%.
+- **One health check failed, in the baseline.** The rule set beforehand asked
+  for 46 of 48 games per general without a fault or a decision over 50 ms.
+  `army_general_v5` had 48. The general it was compared with had 45, because
+  of 24 builder decisions of 57 to 100 ms after 38:00. The maintainer accepted
+  the miss. Both ran the same builder code, so it can happen to either. The
+  slowest builder decision of `army_general_v5` took 48.2 ms.
+
+The lead over the baseline is firmer than the win rate. On the same starts the
+same placement network without pushes won 5, lost 4 and drew 39. 14 starts
+were won only with `army_general_v5` and 2 only without it (sign test, p =
+0.004). Of the games that somebody won, it took 17 of 18 (94.4%) and the
+baseline 5 of 9 (55.6%). The two also differed in the retreat cut, 0.50
+against 0.80, so the games do not say how much each change adds.
+
+The table counts the starting commanders, eight a side.
+
+| Starts            | `v5` W-L-D | Without pushes W-L-D | `v5` commanders killed / lost | Without pushes killed / lost |
+| ----------------- | ---------: | -------------------: | ----------------------------: | ---------------------------: |
+| All               |    17-1-30 |               5-4-39 |                      194 / 78 |                     59 / 124 |
+| All That Glitters |      9-0-7 |               3-1-12 |                       79 / 17 |                      31 / 37 |
+| Rosetta           |     4-1-11 |               2-2-12 |                       51 / 50 |                      20 / 60 |
+| Supreme Isthmus   |     4-0-12 |               0-1-15 |                       64 / 11 |                       8 / 27 |
+| Armada            |    10-1-13 |               4-2-18 |                       90 / 45 |                      41 / 46 |
+| Cortex            |     7-0-17 |               1-2-21 |                      104 / 33 |                      18 / 78 |
+
+- **Draws are what is missing for the exit gate.** 30 of 48 starts reached
+  45:00. In 16 of them no enemy commander died.
+- **Every win included a push.** It pushed in 43 of 48 starts, first at 21:00
+  in the median, and won 17 of those 43.
+- **It leads on standing metal** with 99% of BARb's at 10:00, 121% at 20:00
+  and 159% at 30:00. The baseline had 97%, 110% and 119%.
+- **It still loses more army than it destroys**: 0.70 enemy army metal per
+  metal lost over whole games, 0.66 with scouts. The baseline had 0.57 and
+  0.54.
+- **Rosetta is the weakest map.** It lost 50 commanders there, against 17 on
+  All That Glitters and 11 on Supreme Isthmus.
+
+Each of the seeds 601-604 covered both slots and both faction orders on all
+three maps, under default human limits with commander victory and a cap of
+45:00. Both games of a start ran on the same host. All 384 teams of each
+version kept within the governor's limits. The network was chosen after 12
+other starts, where it won 7, so quote the 17 of 48.
+
+`eval scoreboard` counts every commander that died, also one that joined a
+side after the start. It gives 195 killed and 78 lost for `army_general_v5`,
+and 59 and 125 for the baseline.
 
 ### Phase 3 against BARbLimited
 

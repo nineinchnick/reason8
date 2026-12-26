@@ -238,8 +238,11 @@ Milestones (commander victory, default limits, all three maps)
     the lower end of the 95% confidence interval above 40%. *Passed* by the
     general that places the whole army
     ([results](docs/reference/evaluation.md#phase-3-against-barblimited)).
-  - Win at least **35%** against stock BARb. Count every start in both
-    milestones, including games stopped at the time limit.
+  - Win at least **35%** against stock BARb. *Passed*, exactly on the line, by
+    a general that also decides when to push: 17 of 48 starts
+    ([results](docs/reference/evaluation.md#phase-3-against-stock-barb)).
+  - Count every start in both milestones, including games stopped at the time
+    limit.
 
 Exit gate (BARb's military manager off, default limits, all three maps)
 : - Win at least **50%** of starts against stock BARb.
