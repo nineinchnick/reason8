@@ -36,7 +36,7 @@ from queue import SimpleQueue
 
 from reason8.headless import run as headless_run
 from reason8.headless import setup, tables
-from reason8.headless.state import STATE_SUFFIX, state_path
+from reason8.headless.state import STATE_SUFFIX, EndRecordError, state_path
 from reason8.paths import require_partitioned
 from reason8.replays import sdfz
 
@@ -187,7 +187,13 @@ def _submit_replays(
             if target.exists() or tables.converted(target):
                 needs_tables = target.exists() and not tables.converted(target)
                 if needs_tables:
-                    tables.convert(target)
+                    try:
+                        tables.convert(target)
+                    except EndRecordError as error:
+                        finished.put(
+                            (replay, {"target": replay.name, "ok": False, "error": str(error)})
+                        )
+                        continue
                 finished.put(
                     (
                         replay,

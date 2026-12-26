@@ -569,9 +569,25 @@ and models. The runner reads those files directly because a build manifest can
 be out of date. Each game keeps its start script, engine log, replay
 (`run/demos/`) and state file.
 
-If inputs differ or a nonempty game folder lacks a verifiable result, the
-command stops and leaves the folder intact. Choose a fresh output directory
-for a changed run. Move an unfinished game aside to replay just that game.
+A game counts only when its export ends as a game can. The rules may end it at
+or before the time cap, with one winner, a shared victory or none, and such a
+victory counts on the cap's own frame too. A game that the cap itself cuts off
+has no winner. A shutdown before the cap, a missing end record, a winner that
+did not play or an engine that stopped short of the exported end make the game
+failed, and `result.json` says why (`end_problem`). So does an end record that
+the widget cannot write: a second one, one without whole numbers for its frame
+and winners, or one that names a winner twice. A damaged line of the state
+does too, unless it is a last line that was cut off. Such a state file is not
+converted into tables.
+
+A resumed run and `eval scoreboard` read the export again. They refuse a saved
+game whose end record or tables are gone, unreadable or different from
+`result.json`. Deleting the raw state file is fine while its tables remain.
+
+If inputs differ, a saved game fails that check, or a nonempty game folder
+lacks a verifiable result, the command stops and leaves the folder intact.
+Choose a fresh output directory for a changed run. Move an unfinished game
+aside to replay just that game.
 
 After a run, `games.json` lists the requested games. The team table and
 reports cover this selection even if other seeds or maps remain on disk.

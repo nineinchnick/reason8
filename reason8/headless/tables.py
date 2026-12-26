@@ -120,7 +120,7 @@ from pathlib import Path
 
 import polars as pl
 
-from reason8.headless.state import read_lines
+from reason8.headless.state import EndRecordError, check_end_records, read_lines
 from reason8.paths import find_files
 
 STATE_SUFFIXES = (".jsonl.gz", ".jsonl")
@@ -635,7 +635,7 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
     """The tables of one game from the lines of its state file (`reason8.headless.state`)."""
     rows: dict[str, list[tuple]] = {table: [] for table in TABLES if table != "game"}
     header: dict = {}
-    end: dict | None = None
+    ends: list[dict] = []
     names: dict[str, str] = {}
     last_frame = 0
     resources: dict[int, list[tuple]] = {}
@@ -651,7 +651,8 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
     for record in records:
         kind = record["t"]
         frame = record.get("f")
-        if frame is not None:
+        # an end record's frame is only checked after the loop, and counts by itself
+        if frame is not None and kind != "end":
             last_frame = max(last_frame, frame)
         if kind == "header":
             header = record
@@ -823,8 +824,14 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
                 (stats_row[0], record["team"], *stats_row[1:]) for stats_row in record["rows"]
             ]
         elif kind == "end":
-            end = record
+            ends.append(record)
 
+    # here, since the game table keeps one end, with its values cast
+    try:
+        check_end_records(ends)
+    except EndRecordError as error:
+        raise EndRecordError(f"{replay}: {error}") from error
+    end = ends[0] if ends else None
     rows["resources"] = [row for frame_rows in resources.values() for row in frame_rows]
     rows["units"] = [row for frame_rows in units.values() for row in frame_rows]
     feature_columns = [column for column in TABLE_SCHEMAS["features"] if column != "replay"]

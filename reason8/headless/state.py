@@ -44,7 +44,7 @@ import argparse
 import gzip
 import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from reason8.paths import partitioned_path
@@ -97,6 +97,27 @@ BULK_PREFIXES = ('{"t":"s"', '{"t":"r"', '{"t":"p"', '{"t":"pall"', '{"t":"dev"'
 SNAPSHOT_UNIT_FIELDS = ("unit_id", "unit_def_id", "team", "x", "z", "health_pct", "build_pct")
 
 
+class EndRecordError(ValueError):
+    """A state file whose end records cannot say how the game ended."""
+
+
+def check_end_records(ends: Sequence[Mapping]) -> None:
+    """Raise EndRecordError unless `ends`, the end records of one state file, are what the
+    widget writes: at most one, with a frame and a list of winning ally teams as whole
+    numbers, none of them twice. A file without one is of a game that did not end."""
+    if len(ends) > 1:
+        raise EndRecordError(f"{len(ends)} end records, not one")
+    for end in ends:
+        frame, winners = end.get("f"), end.get("winners")
+        # `type` rather than `isinstance`: JSON's true is no frame and no team
+        if type(frame) is not int or frame < 0:
+            raise EndRecordError(f"the end record's frame is {frame!r}")
+        if not isinstance(winners, list) or any(type(team) is not int for team in winners):
+            raise EndRecordError(f"the end record's winners are {winners!r}")
+        if len(set(winners)) != len(winners):
+            raise EndRecordError(f"the end record's winners {winners} name an ally team twice")
+
+
 def state_path(out_dir: Path, replay: Path) -> Path:
     """Where the state of a replay is kept: the replay's name, as JSON lines, gzipped, in the
     date partition of the replay (`reason8.paths.partitioned_path`)."""
@@ -107,7 +128,8 @@ def read_lines(path: str | Path, snapshots: bool = False) -> Iterator[dict]:
     """The lines of a state file (plain or .gz) as they were written.
 
     Snapshot and resource lines are most of a file and are skipped unless asked for. A
-    last line that was cut off (the engine was killed) is left out.
+    last line that was cut off (the engine was killed) is left out. Raises EndRecordError
+    for any other line that cannot be read, as the records after it cannot be vouched for.
     """
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rt", encoding="utf-8") as file:
@@ -116,9 +138,15 @@ def read_lines(path: str | Path, snapshots: bool = False) -> Iterator[dict]:
                 not snapshots and line.startswith(BULK_PREFIXES)
             ):
                 continue
-            if not line.endswith("}\n"):
-                return
-            yield json.loads(line)
+            if line.isspace():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                if not line.endswith("\n"):
+                    return  # cut off as the engine was killed while writing it
+                raise EndRecordError(f"a line of the state cannot be read: {error}") from error
+            yield record
 
 
 def read_records(path: str | Path, snapshots: bool = False) -> Iterator[dict]:

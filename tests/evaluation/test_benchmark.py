@@ -663,7 +663,7 @@ def test_sql_uses_owner_at_cutoff_and_distinguishes_damage_repair_and_reclaim(tm
     assert production["t3_army_after20_per_game"] == 100
 
 
-def saved_game(directory, seed, *, content=None, options=None):
+def saved_game(directory, seed, *, content=None, options=None, end_frame=18000):
     identity = {
         **(content or installed()),
         "game": "BAR test",
@@ -679,12 +679,12 @@ def saved_game(directory, seed, *, content=None, options=None):
     }
     folder = directory / str(seed)
     folder.mkdir(parents=True)
-    state = {"complete": True, "end_reason": "shutdown", "last_frame": 18000, "winners": []}
+    state = {"complete": True, "end_reason": "shutdown", "last_frame": end_frame, "winners": []}
     pl.DataFrame([state]).write_parquet(folder / "state.game.parquet")
     result = {
         "ok": True,
         "identity": identity,
-        "run": {"exit_code": 0, "timed_out": False, "desyncs": []},
+        "run": {"exit_code": 0, "timed_out": False, "desyncs": [], "frames": end_frame},
         "teams": [
             {
                 "team": t,
@@ -696,7 +696,7 @@ def saved_game(directory, seed, *, content=None, options=None):
         ],
         "outcome": {
             "winner_ai": "draw",
-            "end_frame": 18000,
+            "end_frame": end_frame,
             "winning_ally_teams": [],
             "end_reason": "shutdown",
         },
@@ -730,7 +730,15 @@ def test_a_damaged_state_file_is_named(tmp_path, capsys):
     assert cli.main(["eval", "scoreboard", str(tmp_path)]) == 1
     message = capsys.readouterr().err
     assert str(tmp_path / "1") in message
-    assert "incomplete state" in message
+    assert "state.game.parquet cannot be read or has no end record" in message
+
+
+def test_a_game_that_shut_down_before_its_cap_is_not_scored(tmp_path, capsys):
+    saved_game(tmp_path, 1, end_frame=900)
+    assert cli.main(["eval", "scoreboard", str(tmp_path)]) == 1
+    message = capsys.readouterr().err
+    assert str(tmp_path / "1") in message
+    assert "shutdown at frame 900, not at the cap at frame 18000" in message
 
 
 def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkeypatch, capsys):

@@ -75,7 +75,12 @@ from reason8.game.package import find_game_package
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
 from reason8.headless import tables
-from reason8.headless.state import read_records
+from reason8.headless.state import (
+    EndRecordError,
+    check_end_records,
+    read_lines,
+    read_records,
+)
 from reason8.openings.contact import first_contact, read_fights
 from reason8.openings.extract import OPENING_SECONDS
 
@@ -264,56 +269,123 @@ def read_outcome(state_path: Path, ais: Sequence[str] | None = None) -> dict | N
     """Read the ``{"t": "end", ...}`` record from `state_path` (or its converted Parquet
     ``game`` table when present) without parsing every snapshot line.
 
-    Returns ``None`` when the file is missing, unreadable, or has no end record.
+    Returns ``None`` when the file is missing, unreadable, or has no end record that says
+    how the game ended.
     """
-    source = _state_source(state_path)
-    end_reason: str | None = None
-    end_frame: int | None = None
-    winning_ally_teams: list[int] = []
+    try:
+        end = _read_end(_state_source(state_path))
+    except EndRecordError:
+        return None
+    return None if end is None else _outcome(end, ais)
+
+
+def _read_end(source: Path) -> dict | None:
+    """The end record of a state file, or what its converted ``game`` table keeps of it;
+    None when there is none to read. Raises EndRecordError for one that cannot be right."""
     if source.suffix == ".parquet":
         try:
-            row = pl.read_parquet(source).row(0, named=True)
+            rows = pl.read_parquet(source)
         except OSError, pl.exceptions.PolarsError:
             return None
+        if rows.height != 1:
+            raise EndRecordError(f"{rows.height} rows in the game table, not one")
+        row = rows.row(0, named=True)
         if not row.get("complete"):
             return None
-        end_reason = row.get("end_reason")
-        end_frame = int(row["last_frame"])
-        winning_ally_teams = [int(team) for team in (row.get("winners") or [])]
+        ends = [
+            {
+                "f": row.get("last_frame"),
+                "reason": row.get("end_reason"),
+                "winners": row.get("winners"),
+            }
+        ]
     else:
-        if not state_path.is_file():
+        if not source.is_file():
             return None
-        opener = gzip.open if state_path.name.endswith(".gz") else open
-        record: dict | None = None
         try:
-            with opener(state_path, "rt", encoding="utf-8") as handle:
-                for line in handle:
-                    if '"t":"end"' not in line and '"t": "end"' not in line:
-                        continue
-                    try:
-                        parsed = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(parsed, dict) and parsed.get("t") == "end":
-                        record = parsed
+            # every line, as the conversion reads them, so that both refuse the same ones
+            ends = [
+                record
+                for record in read_lines(source, snapshots=True)
+                if isinstance(record, dict) and record.get("t") == "end"
+            ]
         except OSError, EOFError, zlib.error, UnicodeDecodeError:
             return None
-        if record is None or "f" not in record:
-            return None
-        end_reason = record.get("reason")
-        end_frame = int(record["f"])
-        winning_ally_teams = [int(team) for team in (record.get("winners") or [])]
+    check_end_records(ends)
+    return ends[0] if ends else None
 
+
+def _outcome(end: Mapping, ais: Sequence[str] | None) -> dict:
+    winners = end["winners"]
     if ais is not None:
-        winner_ai: str | None = resolve_winner_ai(winning_ally_teams, ais)
+        winner_ai: str | None = resolve_winner_ai(winners, ais)
     else:
-        winner_ai = "draw" if len(winning_ally_teams) != 1 else None
+        winner_ai = "draw" if len(winners) != 1 else None
     return {
-        "end_reason": end_reason,
-        "end_frame": end_frame,
-        "winning_ally_teams": winning_ally_teams,
+        "end_reason": end.get("reason"),
+        "end_frame": end["f"],
+        "winning_ally_teams": winners,
         "winner_ai": winner_ai,
     }
+
+
+def export_problem(game_dir: Path, result: Mapping) -> str | None:
+    """Why a saved game cannot be counted, or None: it ended as no game can, or its export
+    is gone, cannot be read or ends otherwise than the saved `result` says."""
+    if problem := end_problem(result):
+        return problem
+    state_path = game_dir / STATE_NAME
+    # the lines as written and the tables converted from them, whichever are kept
+    exports = [
+        path for path in (state_path, tables.table_path(state_path, "game")) if path.is_file()
+    ]
+    if not exports:
+        return f"the export is gone: no {STATE_NAME} and no tables of it"
+    for export in exports:
+        try:
+            end = _read_end(export)
+        except EndRecordError as error:
+            return f"{export.name}: {error}"
+        if end is None:
+            return f"{export.name} cannot be read or has no end record"
+        if _outcome(end, result["identity"]["ais"]) != result["outcome"]:
+            return f"{export.name} ends otherwise than {RESULT_NAME} says"
+    return None
+
+
+def end_problem(result: Mapping) -> str | None:
+    """Why a game's result cannot be counted by how it ended, or None.
+
+    The rules end a game at or before its time cap (``gameover``). A game that reaches the
+    cap has no winner, and the exporter records ``shutdown``, as the engine quits, or
+    ``maxframe``, its own limit. Before the cap, those two mean that something cut the game
+    short.
+    """
+    outcome = result.get("outcome")
+    if outcome is None:
+        return "the export has no end record"
+    cap = result["identity"]["frames"]
+    reason, frame = outcome["end_reason"], outcome["end_frame"]
+    winners = outcome["winning_ally_teams"]
+    if not set(winners) <= set(range(len(result["identity"]["ais"]))):
+        return f"the winners {winners} name an ally team that did not play"
+    match reason:
+        case "gameover":
+            if frame < 0:
+                return f"game over at the negative frame {frame}"
+            if frame > cap:
+                return f"game over at frame {frame}, after the cap at frame {cap}"
+        case "shutdown" | "maxframe":
+            if frame != cap:
+                return f"{reason} at frame {frame}, not at the cap at frame {cap}"
+            if winners:
+                return f"{reason} at the cap names the winners {winners}"
+        case _:
+            return f"unknown end reason {reason!r}"
+    simulated = result["run"].get("frames")
+    if simulated is None or simulated < frame:
+        return f"the engine ran to frame {simulated}, but the export ends at frame {frame}"
+    return None
 
 
 def result_paths(out_dir: Path, *, filename: str = RESULT_NAME) -> list[Path]:
@@ -606,7 +678,15 @@ def verified_result(
 
 
 def _resume(game_dir: Path, identity: dict) -> dict | None:
-    return verified_result(game_dir, identity, fields=("map", "seed", "ais"), measurements="teams")
+    result = verified_result(
+        game_dir, identity, fields=("map", "seed", "ais"), measurements="teams"
+    )
+    if result is not None and result["ok"] and (problem := export_problem(game_dir, result)):
+        raise SystemExit(
+            f"Cannot resume {game_dir}: {problem}. "
+            "Use a fresh output directory or move the old game aside."
+        )
+    return result
 
 
 def play_game(
@@ -669,35 +749,42 @@ def play_game(
     }
     if full_game:
         result["full_game"] = True
+    unconverted = None
     if state.is_file():
         with state.open("rb") as source, gzip.open(game_dir / STATE_NAME, "wb") as target:
             shutil.copyfileobj(source, target)
         state.unlink()
-        tables.convert(game_dir / STATE_NAME)
-        measures = team_measures(game_dir / STATE_NAME, unit_defs)
-        teams = []
-        for team, (ally_team, position) in enumerate(team_positions(inputs.layout)):
-            if team in measures:
-                teams.append(
-                    {
-                        "map": map_name,
-                        "seed": spec.seed,
-                        "game": spec.game,
-                        "team": team,
-                        "ally_team": ally_team,
-                        "ai": spec.ais[ally_team],
-                        "faction": spec.sides[ally_team],
-                        "position": position,
-                        **measures[team],
-                    }
-                )
-        result["teams"] = teams
-        outcome = read_outcome(game_dir / STATE_NAME, ais=spec.ais)
-        if outcome is not None:
-            result["outcome"] = outcome
+        try:
+            tables.convert(game_dir / STATE_NAME)
+        except EndRecordError as error:
+            unconverted = str(error)
+        else:
+            measures = team_measures(game_dir / STATE_NAME, unit_defs)
+            teams = []
+            for team, (ally_team, position) in enumerate(team_positions(inputs.layout)):
+                if team in measures:
+                    teams.append(
+                        {
+                            "map": map_name,
+                            "seed": spec.seed,
+                            "game": spec.game,
+                            "team": team,
+                            "ally_team": ally_team,
+                            "ai": spec.ais[ally_team],
+                            "faction": spec.sides[ally_team],
+                            "position": position,
+                            **measures[team],
+                        }
+                    )
+            result["teams"] = teams
+            outcome = read_outcome(game_dir / STATE_NAME, ais=spec.ais)
+            if outcome is not None:
+                result["outcome"] = outcome
     shutil.rmtree(game_dir / "run" / "cache", ignore_errors=True)
     ok = played["exit_code"] == 0 and not played["timed_out"] and not played["desyncs"]
-    result["ok"] = ok and bool(result.get("teams"))
+    if problem := unconverted or end_problem(result):
+        result["end_problem"] = problem
+    result["ok"] = ok and bool(result.get("teams")) and problem is None
     result_path.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     return result
 
@@ -1049,7 +1136,8 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
         with print_lock:
             print(
                 f"{prefix}{task.spec.name} {'ok' if result['ok'] else 'FAILED'}: "
-                f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
+                f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB"
+                + (f", {result['end_problem']}" if "end_problem" in result else ""),
                 flush=True,
             )
         return task, result

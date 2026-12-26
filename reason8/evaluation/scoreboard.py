@@ -124,8 +124,8 @@ def load_arm(directory: Path) -> dict:
             run = result["run"]
             if not result["ok"] or run["exit_code"] or run["timed_out"] or run["desyncs"]:
                 raise ValueError("failed game")
-            if result["outcome"] != games.read_outcome(path.parent / "state.game.parquet", ais):
-                raise ValueError("incomplete state or outcome differs from the game export")
+            if problem := games.export_problem(path.parent, result):
+                raise ValueError(problem)
             teams = result["teams"]
             if (
                 len({t["team"] for t in teams}) != 16
