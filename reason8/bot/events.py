@@ -22,7 +22,7 @@ import dataclasses
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -794,9 +794,6 @@ class GameEvents:
             if event.team >= 0:
                 teams.setdefault(event.team, []).append(event)
         return dict(sorted(teams.items()))
-
-    def of_kind(self, *kinds: str) -> Iterator[Event]:
-        return (event for event in self.events if event.kind in kinds)
 
     def summary(self) -> dict[str, Any]:
         """Where the records came from and what could not be read: for a check's output."""

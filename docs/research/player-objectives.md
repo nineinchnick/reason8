@@ -66,17 +66,16 @@ to that minute, and a game counts at a minute only while it still runs.
 ## What the game marks
 
 BAR's team stats gadget (`luarules/gadgets/api_teamstats.lua`, read at commit
-`347a2958` of 2026-11-29) keeps, per team, the moments its charts mark
-(`MILESTONES`): the first unit of tech 2 and of tech 3, the first advanced
-extractor (`moho`), converter, advanced converter, fusion (a tech 2 plant
-making 500 energy or more) and advanced fusion (2,500), geothermal plant,
-radar tower, construction turret (`nano`), aircraft, ship, nuke silo,
-antinuke, long-range cannon; the first kill and the first loss; every enemy
-commander killed and every own commander lost; nukes launched and landed;
-strikes; and the team's death. The player card
-(`luaui/Include/teamstats_model.lua`) lists them with their game time, leaving
-out the economy's smaller steps and strikes that cost less than a quarter of
-what they hit.
+`347a2958` of 2026-11-29) keeps, per team, the moments its charts mark: the
+first unit of tech 2 and of tech 3, the first advanced extractor (`moho`),
+converter, advanced converter, fusion (a tech 2 plant making 500 energy or
+more) and advanced fusion (2,500), geothermal plant, radar tower, construction
+turret (`nano`), aircraft, ship, nuke silo, antinuke, long-range cannon; the
+first kill and the first loss; every enemy commander killed and every own
+commander lost; nukes launched and landed; strikes; and the team's death. The
+player card (`luaui/Include/teamstats_model.lua`) lists them with their game
+time, leaving out the economy's smaller steps and strikes that cost less than
+a quarter of what they hit.
 
 A **strike** is an enemy's kills on a team no more than 20 s apart. A side of
 the team, its economy (economy buildings, labs, builders and utilities,

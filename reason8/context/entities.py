@@ -79,10 +79,8 @@ ID_TABLE = 1 << 22
 
 # sides of a unit seen from a team (`GameEntities.at`)
 OWN, ALLY, ENEMY = 0, 1, 2
-SIDES = ("own", "ally", "enemy")
 # who has a metal spot
 FREE, TAKEN_OWN, TAKEN_ALLY, TAKEN_ENEMY = 0, 1, 2, 3
-SPOT_STATES = ("free", "own", "ally", "enemy")
 #: The type of an enemy unit seen on radar only.
 RADAR_BLIP = "<radar>"
 
@@ -551,8 +549,9 @@ class TeamView:
     without work lines).
     ``features``: ``feature_id``, ``x``, ``z``, ``metal``, ``energy`` (left, as far as the
     reclaim lines tell), ``wreck_of`` (type index, -1 for features that are not wrecks).
-    ``spots``: ``spot``, ``x``, ``z``, ``metal``, ``state`` (`SPOT_STATES`: whose
-    extractor is on it, an enemy's only once the team has seen it).
+    ``spots``: ``spot``, ``x``, ``z``, ``metal``, ``state`` (`FREE`, or `TAKEN_OWN`,
+    `TAKEN_ALLY`, `TAKEN_ENEMY` by whose extractor is on it, an enemy's only once the
+    team has seen it).
     """
 
     units: dict[str, np.ndarray]

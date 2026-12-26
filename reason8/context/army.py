@@ -189,8 +189,6 @@ RELATIVE = (
     "units",  # where the units are
     "open",  # none of these
 )
-#: The kinds of what a step points at.
-TARGET_KINDS = ("place", "unit", "area", "feature", "state", "none")
 
 _FLOAT = np.float64
 
@@ -292,7 +290,8 @@ def resolve_targets(
     game: analysis.Game, found: pl.DataFrame, class_of: dict[str, str]
 ) -> pl.DataFrame:
     """`found` (`gesture_table`) with what each gesture points at, at the frame before it:
-    ``target_kind`` (`TARGET_KINDS`), for a unit its id, side, class, type and whether the
+    ``target_kind`` (``place``, ``unit``, ``area``, ``feature``, ``state`` for an order that
+    only sets a state, or ``none``), for a unit its id, side, class, type and whether the
     team had it in sight, on radar, or saw it before; ``point_x``, ``point_z``, the place
     or the target unit's place; ``build_class`` for a build order."""
     n = found.height

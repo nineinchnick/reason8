@@ -68,8 +68,6 @@ FACTIONS = {"arm": "Armada", "cor": "Cortex", "leg": "Legion"}
 #: The usual metal spots, and with them the bot's start positions, come from games of two
 #: teams of this many players (`reason8.bot.build.TEAM_SIZE`).
 TEAM_SIZE = 8
-#: Numbers closer than this are the same (the log writes 9 significant digits).
-TOLERANCE = 1e-4
 
 
 def unit_type(unit: str) -> str:
@@ -369,12 +367,6 @@ def start_of(
         )
         found["position"], found["role"] = point.id, point.role
     return found
-
-
-def same(logged: Any, expected: Any) -> bool:
-    if isinstance(logged, float) and isinstance(expected, float):
-        return math.isclose(logged, expected, rel_tol=TOLERANCE, abs_tol=TOLERANCE)
-    return logged == expected
 
 
 def compare(

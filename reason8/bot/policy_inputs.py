@@ -117,21 +117,6 @@ def _read_state_tables(state: Path) -> dict[str, pl.DataFrame]:
     return tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
 
 
-def game_entities(
-    state: Path,
-    vocabulary: Sequence[str],
-    extractors: Sequence[str],
-    spots: pl.DataFrame,
-    format_8: bool = False,
-) -> entities.GameEntities:
-    """The entities of the game whose state is `state` (a state file or one of its tables),
-    with the unit types `vocabulary` and the map's metal spots `spots` (``spot``, ``x``,
-    ``z``, ``metal``), as the policy table makes them from a re-simulated replay: with
-    `format_8` as from state format 8, else as format 7 placed units."""
-    game = _read_state_tables(state)
-    return _entities_from_tables(game, vocabulary, extractors, spots, format_8=format_8)
-
-
 def _entities_from_tables(
     game: Mapping[str, pl.DataFrame],
     vocabulary: Sequence[str],

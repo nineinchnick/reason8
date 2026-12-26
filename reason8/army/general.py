@@ -1398,14 +1398,6 @@ class General(nn.Module):
             inputs = inputs.index_select(1, self.channel_index)
         return self.forward_read_all(inputs, on_map)
 
-    def forward_read(
-        self, inputs: torch.Tensor, on_map: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """`forward_births` of inputs that hold only the network's `channels`, in their
-        order, as the library gives them."""
-        placed, births, _ = self.forward_read_all(inputs, on_map)
-        return placed, births
-
     def forward_read_all(
         self, inputs: torch.Tensor, on_map: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:

@@ -52,17 +52,6 @@ from reason8.paths import partitioned_path
 #: The state of a replay is kept as date=<date>/<replay name>.jsonl.gz (see `reason8 headless
 #: batch`).
 STATE_SUFFIX = ".jsonl.gz"
-SNAPSHOT_TEAM_FIELDS = (
-    "team",
-    "metal",
-    "metal_storage",
-    "metal_income",
-    "metal_expense",
-    "energy",
-    "energy_storage",
-    "energy_income",
-    "energy_expense",
-)
 EVENT_KINDS = (
     "created",
     "finished",
@@ -89,12 +78,10 @@ EVENT_KINDS = (
 #: From this format on resources are lines of their own ("r") and snapshots leave out
 #: finished units that cannot move (the header lists their types as "static").
 RESOURCE_LINES_FORMAT = 5
-SNAPSHOT_KINDS = ("s", "r", "p")
 #: The lines that `read_lines` skips without `snapshots`: snapshots, resources, the
 #: positions of format 8, and the lines a measuring run of the widget adds (every damage
 #: event, every unit's position).
 BULK_PREFIXES = ('{"t":"s"', '{"t":"r"', '{"t":"p"', '{"t":"pall"', '{"t":"dev"')
-SNAPSHOT_UNIT_FIELDS = ("unit_id", "unit_def_id", "team", "x", "z", "health_pct", "build_pct")
 
 
 def state_path(out_dir: Path, replay: Path) -> Path:

@@ -125,7 +125,9 @@ def _untracked(args: argparse.Namespace) -> list[Step]:
         ),
         Step(
             name="health report",
-            command="no command yet",
+            command=f"reason8 workflow health --policy {models}/<name>.pt "
+            f"--army {models}/army_general_<name>/ --retreat {models}/army_general_<name>/ "
+            "--out <report>.md",
             reads={"models": (f"{models}/<name>.pt", f"{models}/army_general_<name>/")},
             writes=(),
             after=("builders' trainings", "army trainings"),

@@ -698,12 +698,6 @@ def measure_again_many(
     }
 
 
-def measure_again(out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frame: int) -> pl.DataFrame:
-    """The team rows of the selected games, measured again from the kept state
-    files at the same frame for every team."""
-    return measure_again_many(out_dir, unit_defs, [at_frame])[at_frame]
-
-
 def collect(out_dir: Path) -> pl.DataFrame:
     """The team rows of the selected games in `out_dir`."""
     rows = []

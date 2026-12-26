@@ -227,9 +227,7 @@ def check_replay(
     return results
 
 
-#: How the library says that it logs no inputs, and what the check says then when a
-#: comparison was asked for.
-INPUTS_OFF = "the inputs of decisions are not logged"
+#: What the check says when a comparison was asked for and the library logged no inputs.
 NO_INPUTS = (
     "the AI ran with the option log_inputs off (the default outside evaluation games), so "
     "the log has no inputs or entities of the builders' decisions and no inputs of the army's; "
