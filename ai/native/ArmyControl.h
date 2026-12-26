@@ -33,7 +33,8 @@
  *            as the controller (GeneralController.h). A general that cannot
  *            play this game, because its files do not read or it does not know
  *            the map or the number of players, takes no unit: BARb's military
- *            manager commands the army as in `barb`.
+ *            manager commands the army as in `barb`. One that fails during the
+ *            game gives its units back, and BARb commands the army from then on.
  *
  * Every line goes to the engine log with the prefix
  * "Reason8 army control: team <id>: ". */
@@ -133,6 +134,10 @@ class ArmyController {
 public:
 	virtual ~ArmyController() = default;
 	virtual void Update(int frame, ArmyControl& control) = 0;
+	/* Whether it still gives orders, asked after each update. When it does not, the
+	 * control task gives its units back to BARb and takes no more: they would stand
+	 * where their last order left them. */
+	virtual bool CanCommand() const { return true; }
 	/* An order the controller gave to a unit of the task goes to the engine now:
 	 * at once, or later when the governor held it. */
 	virtual void OrderSent(int /*unitId*/, int /*frame*/) {}

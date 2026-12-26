@@ -168,6 +168,9 @@ public:
 	void Update(int frame)
 	{
 		CloseMinutes(frame);
+		if (handedBack) {
+			return;
+		}
 		circuit::CMilitaryManager* military = circuit->GetMilitaryManager();
 		if (task == nullptr) {
 			task = new ControlTask(military, this);  // its first reference is ours
@@ -192,12 +195,17 @@ public:
 		}
 		if (controller) {
 			controller->Update(frame, *this);
+			if (!controller->CanCommand()) {
+				HandBack(frame);
+			}
 		}
 	}
 
 	void UnitCreated(int unitId)
 	{
-		created.insert(unitId);
+		if (!handedBack) {
+			created.insert(unitId);
+		}
 		UnitChanged(unitId, UnitChange::CREATED);
 	}
 
@@ -373,6 +381,28 @@ private:
 		}
 	}
 
+	/* The controller gives no more orders: its units go back to BARb's idle task,
+	 * which gives each a fighting task as it does a new unit's. What the governor
+	 * still holds of the controller's orders would only cross BARb's. */
+	void HandBack(int frame)
+	{
+		CheckOwned(frame);
+		handedBack = true;
+		created.clear();
+		const std::set<int> units = std::move(owned);
+		owned.clear();  // what BARb sends them from here on is its own to send
+		int withdrawn = 0;
+		for (const int unitId : units) {
+			withdrawn += GovernorWithdrawOrders(Id(), unitId);
+			task->RemoveAssignee(circuit->GetTeamUnit(unitId));
+		}
+		totals.withdrawn += withdrawn;
+		minute.withdrawn += withdrawn;
+		Log("the controller gives no more orders: " + std::to_string(units.size()) + " units go back to BARb's military "
+			+ "manager, which commands the army from now on; " + std::to_string(withdrawn)
+			+ " orders withdrawn from the governor");
+	}
+
 	/* A command that goes to the engine now: one to a unit of the task that
 	 * the controller did not give came from elsewhere. */
 	void CommandSent(int frame, int topic, const void* data, bool marked)
@@ -431,6 +461,7 @@ private:
 	std::unique_ptr<ArmyController> controller;
 	std::set<int> owned;                        // the units in the task
 	std::unordered_set<int> created;            // created, not finished yet
+	bool handedBack = false;                    // BARb commands the army again
 	int rejectedUnit = -1;  // the engine can reject synchronously inside CmdMoveTo
 	int lastSweep = -1;
 	int foreignLogged = 0;

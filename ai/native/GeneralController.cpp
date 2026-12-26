@@ -217,8 +217,8 @@ public:
 		}
 	}
 
-	/* Whether it can play this game. */
-	bool Ready() const { return ready; }
+	/* Whether it can play this game, and has not failed since. */
+	bool CanCommand() const override { return ready; }
 
 	void Update(int frame, ArmyControl& control) override
 	{
@@ -2437,7 +2437,7 @@ private:
 std::unique_ptr<ArmyController> MakeGeneralController(CCircuitAI* circuit)
 {
 	auto general = std::make_unique<GeneralController>(circuit);
-	if (!general->Ready()) {
+	if (!general->CanCommand()) {
 		return nullptr;
 	}
 	return general;
