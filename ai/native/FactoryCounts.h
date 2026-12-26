@@ -93,8 +93,6 @@ public:
 		return BoundedUnits(values[std::min(phase, values.size() - 1)]);
 	}
 
-	int Units() const { return static_cast<int>(means.size()); }
-
 private:
 	std::vector<double> phases;
 	std::unordered_map<std::string, std::vector<double>> means;

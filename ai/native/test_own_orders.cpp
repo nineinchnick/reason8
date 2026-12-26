@@ -1189,7 +1189,6 @@ void ProactiveRetreatMatchesBarbRecoveryGuards()
 
 void ABuilderWorkingOnALargeTargetIsNotStuck()
 {
-	using reason8::AnyOrderInWorkReach;
 	using reason8::WithinWorkReach;
 	using reason8::WorkReach;
 	constexpr float buildDistance = 112.f;
@@ -1229,19 +1228,6 @@ void ABuilderWorkingOnALargeTargetIsNotStuck()
 	EXPECT(WorkReach(-10.f, -50.f, -5.f) == 0.f);
 	EXPECT(WithinWorkReach(176.f, 0.f, 0.f, 0.f, buildDistance, -50.f, margin));
 	EXPECT(!WithinWorkReach(177.f, 0.f, 0.f, 0.f, buildDistance, -50.f, margin));
-	// batch orders with mixed target radii: working on any order in the batch counts
-	OwnOrder smallOrder;
-	smallOrder.x = 0.f;
-	smallOrder.z = 0.f;
-	smallOrder.targetRadius = smallRadius;
-	OwnOrder largeQueued;
-	largeQueued.x = 0.f;
-	largeQueued.z = 500.f;
-	largeQueued.targetRadius = largeRadius;
-	EXPECT(AnyOrderInWorkReach(smallOrder, {largeQueued}, 0.f, 260.f, buildDistance, margin));
-	EXPECT(!AnyOrderInWorkReach(smallOrder, {largeQueued}, 0.f, 205.f, buildDistance, margin));
-	EXPECT(AnyOrderInWorkReach(smallOrder, {largeQueued}, 0.f, 195.f, buildDistance, margin));
-	EXPECT(!AnyOrderInWorkReach(smallOrder, {largeQueued}, 1000.f, 1000.f, buildDistance, margin));
 }
 
 void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()

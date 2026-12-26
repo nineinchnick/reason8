@@ -192,7 +192,6 @@ struct EntitySlots {
 	std::array<int, policy::MAX_UNITS> unitIds{};
 	std::array<float, policy::MAX_UNITS * 2> unitPlaces{};
 	std::array<int, policy::MAX_FEATURES> featureIds{};
-	std::array<float, policy::MAX_FEATURES * 2> featurePlaces{};
 	std::array<int, policy::MAX_SPOTS> spotIndices{};
 	std::array<float, policy::MAX_SPOTS * 2> spotPlaces{};
 
@@ -284,8 +283,6 @@ inline void FillEntities(PolicyInputs& inputs, EntitySlots& slots, float centreX
 	for (int slot = 0; slot < slots.features; ++slot) {
 		const LiveFeature& feature = features[nearestFeatures[slot]];
 		slots.featureIds[slot] = feature.id;
-		slots.featurePlaces[2 * slot] = feature.x;
-		slots.featurePlaces[2 * slot + 1] = feature.z;
 		inputs.featuresDx[slot] = policy::Offset(feature.x - centreX);
 		inputs.featuresDz[slot] = policy::Offset(feature.z - centreZ);
 		inputs.featuresMetal[slot] = policy::ToHalf(std::max(feature.metal, 0.f));

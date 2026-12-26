@@ -142,10 +142,6 @@ public:
 /* Reads the AI option; in `player` and `general` modes starts taking the army. */
 void StartArmyControl(circuit::CCircuitAI* circuit);
 
-/* The army of an AI in `player` and `general` modes, null otherwise or before BARb's
- * managers exist. */
-ArmyControl* FindArmyControl(int skirmishAIId);
-
 /* Hands the AI's army to `controller`, which replaces any earlier one. */
 void SetArmyController(int skirmishAIId, std::unique_ptr<ArmyController> controller);
 

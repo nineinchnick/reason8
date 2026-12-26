@@ -469,11 +469,6 @@ void StartArmyControl(CCircuitAI* circuit)
 	}
 }
 
-ArmyControl* FindArmyControl(int skirmishAIId)
-{
-	return Find(skirmishAIId);
-}
-
 void SetArmyController(int skirmishAIId, std::unique_ptr<ArmyController> controller)
 {
 	const auto found = armies.find(skirmishAIId);

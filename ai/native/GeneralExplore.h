@@ -9,7 +9,7 @@
  * From FIRST_FRAME to END_FRAME the player's game is cut into blocks of BLOCK_FRAMES.
  * Half the blocks are controls and keep the general's plan. In the others five numbers
  * from a bell curve, clipped to MOST_DRAWN, shift the plan of every explored class in the
- * directions of SHIFT_NAMES, at every decision of the block.
+ * directions of Shift, at every decision of the block.
  *
  * Nothing here needs the engine. GPL-2.0-or-later. */
 
@@ -42,8 +42,6 @@ constexpr double MOST_DRAWN = 2.;
 
 /* The four maps a shift favours or avoids, then the plan's own concentration. */
 enum Shift { FORWARD, UNCLEARED_STARTS, TOWER_REACH, ENEMY_FORCE, CONCENTRATION, SHIFTS };
-inline constexpr std::array<const char*, SHIFTS> SHIFT_NAMES = {
-	"forward", "uncleared_starts", "tower_reach", "enemy_force", "concentration"};
 constexpr int MAP_SHIFTS = CONCENTRATION;
 /* How far one unit of each draw goes: on the 48 saved games of `army_general_v6` against
  * stock BARb it moves the 60 s prediction 512 map units, half a cell, on average. For

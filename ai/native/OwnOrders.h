@@ -716,18 +716,6 @@ inline bool WithinWorkReach(float builderX, float builderZ, float targetX, float
 	return deltaX * deltaX + deltaZ * deltaZ <= reach * reach;
 }
 
-/* Whether a builder at (builderX, builderZ) is within working reach of
- * `first` or any order in `batch`, using each order's stored position and
- * `targetRadius`. */
-inline bool AnyOrderInWorkReach(const OwnOrder& first, const std::vector<OwnOrder>& batch,
-	float builderX, float builderZ, float buildDistance, float margin)
-{
-	const auto isNear = [&](const OwnOrder& order) {
-		return WithinWorkReach(builderX, builderZ, order.x, order.z, buildDistance, order.targetRadius, margin);
-	};
-	return isNear(first) || std::ranges::any_of(batch, isNear);
-}
-
 /* Whether `order`'s builder has made no progress for STUCK_FRAMES at `frame`:
  * it is at (x, z) and `working` tells whether it uses or makes resources (it
  * builds, repairs or reclaims). Moving or working is progress. */

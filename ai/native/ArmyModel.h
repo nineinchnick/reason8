@@ -90,10 +90,7 @@ constexpr int GRID = 16;
 constexpr int CELL = 64;
 constexpr int HALF_GRID = GRID * CELL / 2;
 constexpr int CELLS = GRID * GRID;
-constexpr int ANCHOR_THREAT = 0;
-constexpr int ANCHOR_BASE = 1;
-constexpr int ANCHOR_UNITS = 2;
-constexpr int ANCHOR_ORDERS = 3;
+/* The threat, the player's base, the chosen units and their current orders. */
 constexpr int SPECIAL_ANCHORS = 4;
 /* The groups of entities, in the order the network pools them. */
 enum Group { GROUP_ARMY, GROUP_ENEMIES, GROUP_HURT, GROUP_REMEMBERED, GROUP_ALLIES, GROUP_THREATS, GROUPS };
@@ -250,10 +247,7 @@ public:
 	const std::string& Name() const { return name; }
 	const std::vector<std::string>& NumericNames() const { return numericNames; }
 	const std::vector<std::pair<std::string, std::vector<std::string>>>& Categorical() const { return categorical; }
-	const std::vector<std::string>& UnitTypes() const { return unitTypes; }
 	const std::vector<std::string>& Classes() const { return classes; }
-	const std::map<std::string, double>& SkillQuantiles() const { return skillQuantiles; }
-	bool UsesGroup(army::Group group) const { return uses[group]; }
 	int RadarType() const { return radarType; }
 	/* The index of a unit type; the radar blip's for a type it does not know, -1
 	 * for none. */
@@ -269,11 +263,6 @@ public:
 	int ClassOf(int type) const
 	{
 		return type >= 0 && type < static_cast<int>(typeClass.size()) ? typeClass[type] : -1;
-	}
-	int ClassIndex(const std::string& className) const
-	{
-		const auto found = std::ranges::find(classes, className);
-		return found == classes.end() ? -1 : static_cast<int>(found - classes.begin());
 	}
 	/* The code of a category of the vector's input `column`: its index, or the
 	 * number of categories for one not among them (as the samples encode it). */
@@ -783,10 +772,6 @@ private:
 					+ std::to_string(unitTypes.size()) + " unit types";
 				return false;
 			}
-			const Json::Value& quantiles = header["skill_quantiles"];
-			for (const std::string& key : quantiles.getMemberNames()) {
-				skillQuantiles[key] = quantiles[key].asDouble();
-			}
 		} catch (const std::exception& exception) {
 			error = std::string("malformed army model file: ") + exception.what();
 			return false;
@@ -893,7 +878,6 @@ private:
 	std::vector<int> typeClassOfRow;  // of every row of the type embedding, from the tensor
 	std::vector<std::string> classes;
 	int radarType = 0;
-	std::map<std::string, double> skillQuantiles;
 };
 
 }  // namespace reason8
