@@ -128,7 +128,7 @@ SIGHT_SCHEMA = {
     "ally_team": pl.Int16,
     "sense": pl.Enum(SENSES),
     "from_frame": pl.Int32,
-    "until_frame": pl.Int32,  # null: until the unit's end or the end of the state
+    "until_frame": pl.Int32,  # the frame after the unit's destruction in it; null: the state's end
 }
 POSITION_SCHEMA = {
     "match_id": pl.Int64,
@@ -297,18 +297,77 @@ def build_rows(snapshots: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def sight_rows(visibility: pl.DataFrame) -> pl.DataFrame:
+def sight_rows(
+    visibility: pl.DataFrame,
+    events: pl.DataFrame,
+    teams: pl.DataFrame,
+    snapshots: pl.DataFrame,
+    coverage: pl.DataFrame,
+) -> pl.DataFrame:
     """The ``sight`` timeline: the stretches each unit spent in each ally team's sight and
-    radar, from the ``visibility`` lines (entering and leaving)."""
-    key = ["replay", "unit_id", "ally_team", "sense"]
-    lines = visibility.with_columns(pl.col("replay").cast(pl.String)).sort(*key, "frame")
+    radar, from the ``visibility`` lines (entering and leaving) and the unit `events`.
+    `teams` has each team's ``ally_team``. The export writes no leaving for three ends:
+
+    - a unit destroyed in sight, whose id the engine gives to a new unit later: the stretch
+      ends the frame after the destruction, so that one that ended in the frame of it is
+      one the unit left;
+    - a unit that becomes the ally team's own: the stretch ends as it changes hands, and
+      the unit is announced anew if it becomes an enemy's again in sight;
+    - a unit that changes hands among the enemy just as it leaves (`_without_unseen`, which
+      reads its places in the `snapshots` and the `coverage`)."""
+    handovers = _handovers(events, teams)
+    viewers = teams.select(pl.col("ally_team").cast(pl.Int16)).unique()
+    destroyed = events.filter(pl.col("kind") == "destroyed").select(
+        pl.col("replay").cast(pl.String),
+        "unit_id",
+        pl.col("frame").alias("end_frame"),
+        (pl.col("frame") + 1).alias("ended_until"),
+    )
+    joined = handovers.select(
+        "replay",
+        "unit_id",
+        pl.col("frame").alias("end_frame"),
+        pl.col("frame").alias("ended_until"),
+        pl.col("to_ally_team").alias("ally_team"),
+    )
+    unit = ["replay", "unit_id", "ally_team"]
+    ends = (
+        pl.concat(
+            [destroyed.join(viewers, how="cross"), joined.select(*destroyed.columns, "ally_team")]
+        )
+        .group_by(*unit, "end_frame")
+        .agg(pl.col("ended_until").min())
+        .sort("end_frame")
+    )
+    key = ["replay", "unit_id", "ally_team", "sense", "end_frame"]
+    lines = (
+        visibility.with_columns(
+            pl.col("replay").cast(pl.String), pl.col("ally_team").cast(pl.Int16)
+        )
+        .sort("frame", maintain_order=True)
+        # a line of the frame of a destruction or of a change of hands was written before it
+        .join_asof(
+            ends,
+            left_on="frame",
+            right_on="end_frame",
+            by=unit,
+            strategy="forward",
+            coalesce=False,
+            check_sortedness=False,
+        )
+        .sort(*key, "frame", maintain_order=True)
+    )
     stretch = (~pl.col("entered")).shift(1, fill_value=True).over(key) & pl.col("entered")
-    return (
+    rows = (
         lines.with_columns(stretch.cum_sum().over(key).alias("_stretch"))
         .group_by(*key, "_stretch")
         .agg(
             pl.col("frame").filter(pl.col("entered")).min().alias("from_frame"),
-            pl.col("frame").filter(~pl.col("entered")).max().alias("until_frame"),
+            pl.col("frame")
+            .filter(~pl.col("entered"))
+            .max()
+            .fill_null(pl.col("ended_until").first())
+            .alias("until_frame"),
         )
         .filter(pl.col("from_frame").is_not_null())
         .select(
@@ -319,8 +378,134 @@ def sight_rows(visibility: pl.DataFrame) -> pl.DataFrame:
             pl.col("from_frame").cast(pl.Int32),
             pl.col("until_frame").cast(pl.Int32),
         )
-        .sort("replay", "unit_id", "from_frame")
     )
+    return _without_unseen(rows, handovers, snapshots, coverage).sort(
+        "replay", "unit_id", "from_frame"
+    )
+
+
+def _handovers(events: pl.DataFrame, teams: pl.DataFrame) -> pl.DataFrame:
+    """Each unit's changes of hands, one a frame, with its place and the ally teams it went
+    from and to: a unit given on twice in one frame went from its first owner to its last."""
+    ally_team = teams.select(
+        pl.col("replay").cast(pl.String),
+        pl.col("team").cast(pl.Int16),
+        pl.col("ally_team").cast(pl.Int16),
+    )
+    return (
+        events.filter(pl.col("kind") == "given")
+        .group_by(pl.col("replay").cast(pl.String), "unit_id", "frame", maintain_order=True)
+        .agg(
+            pl.col("from_team").first().cast(pl.Int16),
+            pl.col("team").last().cast(pl.Int16),
+            pl.col("x", "z").last().cast(pl.Int32),
+        )
+        .join(ally_team.rename({"ally_team": "to_ally_team"}), on=["replay", "team"], how="left")
+        .join(
+            ally_team.rename({"team": "from_team", "ally_team": "from_ally_team"}),
+            on=["replay", "from_team"],
+            how="left",
+        )
+    )
+
+
+def _without_unseen(
+    rows: pl.DataFrame, handovers: pl.DataFrame, snapshots: pl.DataFrame, coverage: pl.DataFrame
+) -> pl.DataFrame:
+    """The stretches of sight `rows` without what an ally team could not see after a unit
+    changed hands among its enemies. The engine works out anew who sees such a unit, and
+    neither it nor the export says so when nobody does, nor when the unit comes back into
+    sight. The ``coverage`` grid tells: when the square the unit stands in is dark at the first
+    sample after the change, the unit was gone with it, until the first sample that shows
+    its square. Without a sample before the stretch ends, or without the grid (before state
+    format 8), the stretch goes on, as the unit was in sight until the change."""
+    changed = (
+        rows.with_row_index("_stretch")
+        .join(
+            handovers.select(
+                "replay",
+                pl.col("unit_id").cast(pl.Int32),
+                pl.col("frame").alias("changed_frame"),
+                "x",
+                "z",
+                "from_ally_team",
+                "to_ally_team",
+            ),
+            on=["replay", "unit_id"],
+        )
+        .filter(
+            pl.col("ally_team") != pl.col("from_ally_team"),
+            pl.col("ally_team") != pl.col("to_ally_team"),
+            pl.col("changed_frame") > pl.col("from_frame"),
+            pl.col("until_frame").is_null() | (pl.col("changed_frame") < pl.col("until_frame")),
+        )
+    )
+    if changed.is_empty():
+        return rows
+    places = snapshots.select(
+        pl.col("replay").cast(pl.String),
+        pl.col("unit_id").cast(pl.Int32),
+        "frame",
+        pl.col("x").alias("snapshot_x"),
+        pl.col("z").alias("snapshot_z"),
+    ).join(changed, on=["replay", "unit_id"], how="semi")
+    samples = coverage.with_columns(pl.col("replay").cast(pl.String))
+    # a unit off the map is seen in the square at its edge, as in the engine
+    row_count = 4 * pl.col("los").str.len_bytes().cast(pl.Int32) // pl.col("columns")
+    square = pl.col("row") * pl.col("columns") + pl.col("column")
+    digits = [
+        pl.col(sense).str.slice(square // 4, 1).str.to_integer(base=16)
+        for sense in ("los", "radar")
+    ]
+    seen = [(digit // 2 ** (3 - square % 4)) % 2 == 1 for digit in digits]
+    looks = (
+        changed.join(samples, on=["replay", "ally_team"])
+        .filter(
+            pl.col("frame") > pl.col("changed_frame"),
+            pl.col("until_frame").is_null() | (pl.col("frame") < pl.col("until_frame")),
+        )
+        .join(places, on=["replay", "unit_id", "frame"], how="left")
+        .with_columns(
+            # a structure is in no snapshot: it stands where it changed hands
+            (pl.coalesce("snapshot_x", "x") // pl.col("cell"))
+            .clip(0, pl.col("columns") - 1)
+            .alias("column"),
+            (pl.coalesce("snapshot_z", "z") // pl.col("cell")).clip(0, row_count - 1).alias("row"),
+        )
+        .with_columns(
+            pl.when(pl.col("sense") == "los")
+            .then(seen[0])
+            .otherwise(seen[0] | seen[1])
+            .alias("seen")
+        )
+        .sort("frame")
+    )
+    gaps = (
+        looks.group_by("_stretch", "changed_frame")
+        .agg(
+            pl.col("seen").first().alias("stayed"),
+            pl.col("frame").filter(pl.col("seen")).first().alias("back_frame"),
+        )
+        .filter(~pl.col("stayed"))
+        .sort("_stretch", "changed_frame")
+        # changes of hands with no sight of the unit between them make one gap
+        .unique(["_stretch", "back_frame"], keep="first", maintain_order=True)
+    )
+    numbered = rows.with_row_index("_stretch")
+    until_gone = gaps.group_by("_stretch").agg(pl.col("changed_frame").first())
+    before = numbered.join(until_gone, on="_stretch", how="left").with_columns(
+        until_frame=pl.coalesce("changed_frame", "until_frame")
+    )
+    after = (
+        gaps.with_columns(pl.col("changed_frame").shift(-1).over("_stretch").alias("_gone_again"))
+        .filter(pl.col("back_frame").is_not_null())
+        .join(numbered, on="_stretch")
+        .with_columns(
+            from_frame=pl.col("back_frame"),
+            until_frame=pl.coalesce("_gone_again", "until_frame"),
+        )
+    )
+    return pl.concat([before.select(rows.columns), after.select(rows.columns)])
 
 
 def health_rows(health: pl.DataFrame, units: pl.DataFrame, versions: pl.DataFrame) -> pl.DataFrame:
@@ -379,6 +564,7 @@ def timelines(
     work: pl.DataFrame,
     moving: pl.DataFrame,
     match_ids: pl.DataFrame,
+    teams: pl.DataFrame,
     positions: pl.DataFrame | None = None,
     health: pl.DataFrame | None = None,
     versions: pl.DataFrame | None = None,
@@ -386,11 +572,11 @@ def timelines(
 ) -> dict[str, pl.DataFrame]:
     """The timelines (`TIMELINES`) of a chunk of games from their state tables. `moving`
     says which unit types move (``replay``, ``unit_def``, ``moves``), `match_ids` gives each
-    ``replay`` its ``match_id``. `positions`, `health` and `coverage` are the tables of
-    state format 8, and `versions` the state format of each replay (``replay``,
-    ``version``); without them, or for games of an earlier format, those timelines are
-    empty. `positions` may have ``match_id`` instead of ``replay`` (`position_rows`): a
-    game has hundreds of thousands of them."""
+    ``replay`` its ``match_id`` and `teams` each ``team`` its ``ally_team``. `positions`,
+    `health` and `coverage` are the tables of state format 8, and `versions` the state
+    format of each replay (``replay``, ``version``); without them, or for games of an
+    earlier format, those timelines are empty. `positions` may have ``match_id`` instead of
+    ``replay`` (`position_rows`): a game has hundreds of thousands of them."""
     units = unit_rows(events, moving)
     if positions is None:
         positions = pl.DataFrame(schema=POSITION_SCHEMA)
@@ -404,7 +590,7 @@ def timelines(
         "places": place_rows(events, snapshots, units),
         "features": feature_rows(features),
         "reclaim": reclaim.with_columns(pl.col("replay").cast(pl.String)),
-        "sight": sight_rows(visibility),
+        "sight": sight_rows(visibility, events, teams, snapshots, coverage),
         "work": work.with_columns(pl.col("replay").cast(pl.String)),
         "health": health_rows(health, units, versions),
         "coverage": coverage.with_columns(pl.col("replay").cast(pl.String)),
@@ -461,6 +647,7 @@ def game_timelines(
         found["work"],
         moving,
         pl.DataFrame({"replay": [rows["replay"][0]], "match_id": [match_id]}),
+        rows.select("replay", "teams").explode("teams").unnest("teams"),
         positions=found.get("positions") if format_8 else None,
         health=found.get("health") if format_8 else None,
         versions=rows.select("replay", "version"),

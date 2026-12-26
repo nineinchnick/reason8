@@ -2,6 +2,7 @@
 
 import numpy as np
 import polars as pl
+import pytest
 
 from reason8.context import entities
 from reason8.context.entities import TIMELINES, GameEntities
@@ -94,6 +95,187 @@ def test_health_rows_put_full_health_at_the_finish_of_format_8_structures():
     rows = entities.health_rows(health, units, versions)
     # replay b is of format 7: nothing; the line of the finishing frame wins
     assert rows.select("replay", "unit_id", "frame", "health_pct").rows() == [("a", 1, 30, 80)]
+
+
+def sight_of(visibility, events, *, snapshots=(), coverage=()):
+    """`sight_rows` for viewers of ally teams 0 (team 0) and 1 (teams 1 and 2)."""
+    replay = pl.lit("r").alias("replay")
+    visibility, events = (rows.cast({"unit_id": pl.Int32}) for rows in (visibility, events))
+    for name in ("team", "from_team", "x", "z"):
+        if name not in events.columns:
+            events = events.with_columns(pl.lit(None, pl.Int32).alias(name))
+    return entities.sight_rows(
+        visibility,
+        events,
+        pl.DataFrame({"team": [0, 1, 2], "ally_team": [0, 1, 1]}).with_columns(replay),
+        pl.DataFrame(
+            list(snapshots),
+            schema=dict.fromkeys(("unit_id", "frame", "x", "z"), pl.Int32),
+            orient="row",
+        ).with_columns(replay),
+        pl.DataFrame(
+            [(0, frame, 100, 4, los, radar) for frame, los, radar in coverage],
+            schema=dict.fromkeys(("ally_team", "frame", "cell", "columns"), pl.Int32)
+            | {"los": pl.String, "radar": pl.String},
+            orient="row",
+        ).with_columns(replay),
+    )
+
+
+def test_a_stretch_of_sight_ends_with_the_unit():
+    lines = [
+        (1, "los", True, 10),
+        (1, "los", False, 20),
+        (1, "los", True, 30),  # destroyed in sight at 40: the export writes no leaving
+        (1, "radar", True, 5),
+        (1, "los", True, 100),  # a new unit under the id
+        (1, "los", False, 110),
+        (2, "los", True, 10),
+        (2, "los", False, 40),  # leaves sight in the frame it is destroyed
+        (2, "radar", True, 10),
+        (3, "los", True, 40),  # comes into sight in the frame it is destroyed
+        (4, "los", True, 10),
+    ]
+    visibility = pl.DataFrame(
+        lines, schema=["unit_id", "sense", "entered", "frame"], orient="row"
+    ).with_columns(replay=pl.lit("r"), ally_team=pl.lit(0))
+    events = pl.DataFrame(
+        [(1, "created", 0), (1, "destroyed", 40), (1, "created", 90)]
+        + [(2, "destroyed", 40), (3, "destroyed", 40)],
+        schema=["unit_id", "kind", "frame"],
+        orient="row",
+    ).with_columns(replay=pl.lit("r"))
+    found = sight_of(visibility, events)
+    assert found.sort("unit_id", "sense", "from_frame").select(
+        "unit_id", "sense", "from_frame", "until_frame"
+    ).rows() == [
+        (1, "los", 10, 20),
+        (1, "los", 30, 41),
+        (1, "los", 100, 110),
+        (1, "radar", 5, 41),
+        (2, "los", 10, 40),
+        (2, "radar", 10, 41),
+        (3, "los", 40, 41),
+        (4, "los", 10, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("given", "lines", "snapshots", "coverage", "found"),
+    [
+        pytest.param(
+            [(200, 1, 0)],
+            [(True, 10), (True, 400), (False, 500)],
+            [],
+            [(150, "80", "00"), (300, "80", "00")],
+            [(10, 200), (400, 500)],
+            id="to the viewer: until then, and again once told",
+        ),
+        pytest.param(
+            [(200, 1, 2)],
+            [(True, 10), (False, 700)],
+            [],
+            [(300, "80", "00"), (450, "00", "00"), (600, "80", "00")],
+            [(10, 700)],
+            id="between enemies, in sight at the next sample",
+        ),
+        pytest.param(
+            [(200, 1, 2)],
+            [(True, 10)],
+            [],
+            [(150, "80", "00"), (300, "00", "80"), (450, "00", "00")],
+            [(10, 200)],
+            id="between enemies, out of sight",
+        ),
+        pytest.param(
+            [(200, 1, 2), (320, 2, 1), (620, 1, 2)],
+            [(True, 10), (False, 1000)],
+            [],
+            [(300, "00", "00"), (450, "00", "00"), (600, "80", "00"), (750, "00", "00")]
+            + [(900, "80", "00")],
+            [(10, 200), (600, 620), (900, 1000)],
+            id="between enemies three times, back twice",
+        ),
+        pytest.param(
+            [(200, 1, 2)],
+            [(True, 10)],
+            [(1, 300, 210, 110)],
+            [(300, "02", "00")],
+            [(10, None)],
+            id="between enemies, in sight where it walked",
+        ),
+        pytest.param(
+            [(200, 1, 2)],
+            [(True, 10), (False, 290)],
+            [],
+            [(150, "00", "00"), (300, "00", "00")],
+            [(10, 290)],
+            id="between enemies, left before a sample",
+        ),
+        pytest.param(
+            [(200, 1, 2)], [(True, 10)], [], [], [(10, None)], id="between enemies, without a grid"
+        ),
+        pytest.param(
+            [(200, 1, 0), (200, 0, 2)],
+            [(True, 10)],
+            [],
+            [(300, "00", "00")],
+            [(10, 200)],
+            id="through the viewer in one frame",
+        ),
+    ],
+)
+def test_a_stretch_of_sight_across_a_change_of_hands(given, lines, snapshots, coverage, found):
+    visibility = pl.DataFrame(
+        lines, schema={"entered": pl.Boolean, "frame": pl.Int32}, orient="row"
+    ).with_columns(replay=pl.lit("r"), unit_id=pl.lit(1), ally_team=pl.lit(0), sense=pl.lit("los"))
+    events = pl.DataFrame(
+        [(1, "given", *row, 50, 50) for row in given],
+        schema=["unit_id", "kind", "frame", "from_team", "team", "x", "z"],
+        orient="row",
+    ).with_columns(replay=pl.lit("r"))
+    rows = sight_of(visibility, events, snapshots=snapshots, coverage=coverage)
+    assert rows.select("from_frame", "until_frame").rows() == found
+
+
+@pytest.mark.parametrize(
+    ("place", "lit", "dark"),
+    [
+        # a grid of 4 x 2 squares of 100 map units: a digit a row
+        pytest.param((50, 200), "08", "f7", id="below the last row"),
+        pytest.param((400, 50), "10", "ef", id="right of the last column"),
+        pytest.param((450, 250), "01", "fe", id="past the corner"),
+        pytest.param((-20, -20), "80", "7f", id="before the first square"),
+    ],
+)
+def test_a_unit_off_the_map_is_seen_in_the_square_at_its_edge(place, lit, dark):
+    visibility = pl.DataFrame(
+        [("los", True, 10)], schema=["sense", "entered", "frame"], orient="row"
+    ).with_columns(replay=pl.lit("r"), unit_id=pl.lit(1), ally_team=pl.lit(0))
+    events = pl.DataFrame(
+        [(1, "given", 200, 1, 2, *place)],
+        schema=["unit_id", "kind", "frame", "from_team", "team", "x", "z"],
+        orient="row",
+    ).with_columns(replay=pl.lit("r"))
+    for grid, until in ((lit, None), (dark, 200)):
+        rows = sight_of(visibility, events, coverage=[(300, grid, "00")])
+        assert rows["until_frame"].to_list() == [until]
+
+
+def test_a_unit_on_radar_across_a_change_of_hands_is_there_while_the_grid_has_it():
+    visibility = pl.DataFrame(
+        [("los", True, 10), ("radar", True, 5)], schema=["sense", "entered", "frame"], orient="row"
+    ).with_columns(replay=pl.lit("r"), unit_id=pl.lit(1), ally_team=pl.lit(0))
+    events = pl.DataFrame(
+        [(1, "given", 200, 1, 2, 50, 50)],
+        schema=["unit_id", "kind", "frame", "from_team", "team", "x", "z"],
+        orient="row",
+    ).with_columns(replay=pl.lit("r"))
+    rows = sight_of(visibility, events, coverage=[(300, "00", "80")])
+    assert rows.select("sense", "from_frame", "until_frame").rows() == [
+        ("radar", 5, None),
+        ("los", 10, 200),
+    ]
 
 
 def test_sighted_since_reads_the_coverage_grid():

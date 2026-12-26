@@ -671,7 +671,7 @@ def join_chunk(
     del commands, orders
     lives = builders.unit_lives(events).collect()
     rows = resolve_unit_targets(rows, lives, teams)
-    del lives, teams
+    del lives
     features = read("features")
     rows = target_status(resolve_feature_targets(rows, features))
     snapshots = read("units").filter(pl.col("frame") <= span_frames)
@@ -722,6 +722,7 @@ def join_chunk(
         read("work"),
         moving,
         chunk.select("replay", "match_id"),
+        teams.rename({"team_ally_team": "ally_team"}),
         positions=positions,
         health=read("health").filter(pl.col("frame") <= span_frames),
         versions=game_rows.select(pl.col("replay").cast(pl.String), "version"),
