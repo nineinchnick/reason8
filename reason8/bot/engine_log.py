@@ -739,7 +739,8 @@ def army(team: int, text: str) -> Event | None:
     return None
 
 
-# --- the pings to the team (ArmyAnswers.cpp, TeamPings.h)
+# --- the pings to the team. Only logs of older libraries hold these lines: a fixed rule that
+# pinged about fights wrote them.
 PINGED = re.compile(
     r'frame (\d+): (need_help|held|lost) "([^"]*)" at (\S+) (\S+) for fight (\d+) of threat (\d+) '
     r"(\w+), (\S+) s after it began"

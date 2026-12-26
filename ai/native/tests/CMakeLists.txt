@@ -89,7 +89,7 @@ add_native_test(
 add_native_test(test_general_explore USES_JSON ARGS "${FIXTURE_ROOT}/general_explore.json")
 add_native_test(test_army_state USES_JSON ARGS "${FIXTURE_ROOT}/army_losses.json")
 add_native_test(test_enemy_sightings USES_JSON)
-add_native_test(test_team_pings USES_JSON)
+add_native_test(test_team_pings)
 add_native_test(test_script_starts USES_JSON)
 
 if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")

@@ -26,12 +26,9 @@
  * Every line goes to the engine log with the prefix
  * "Reason8 army: team <id>: ".
  *
- * The same threats, followed with the army model on or off, make the bot's
- * pings to its team (TeamPings.h): a marker on the map where a big fight goes
- * badly ("Need help"), and where one ended held or lost, within limits shared
- * by the bots of a process. The AI option `team_pings` (on by default) turns
- * them off. Without the army model the unit classes come from the engine's
- * unit defs. Their lines have the prefix "Reason8 pings: team <id>: ". */
+ * The threats and what the team remembers of the enemy are also followed with
+ * the army model off, for the army's general (GeneralController.cpp). Without
+ * the army model the unit classes come from the engine's unit defs. */
 
 #ifndef REASON8_ARMY_ANSWERS_H
 #define REASON8_ARMY_ANSWERS_H
