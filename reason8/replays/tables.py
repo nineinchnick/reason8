@@ -12,9 +12,9 @@ refuses a document with a field it has no column for, so that nothing is dropped
 `replay_headers` the part of them that the games and players tables hold, for the passes that
 read a game's setup through `Replay`.
 
-A pass reads the tables of some days with `open_source` (or one table with `scan`). Every
-file holds the layout `VERSION` in its metadata; a day whose files hold another one is not
-read, and is rebuilt when its replays are parsed again.
+A pass reads the tables of some days with `open_source`. Every file
+holds the layout `VERSION` in its metadata; a day whose files hold another one is not read,
+and is rebuilt when its replays are parsed again.
 
 Writing: the rows of each replay are staged in ``tables/_staging/<day>/`` until the day's
 replays are done (`update_days`); then every table of the day is streamed into a temporary
@@ -45,9 +45,7 @@ from reason8.replays.replay import (
     CTRL_MULTIPLIER,
     FORMAT,
     SHIFT_MULTIPLIER,
-    BuildOrder,
     Replay,
-    Team,
 )
 
 #: The area of the data directory the tables are kept in.
@@ -421,11 +419,6 @@ def option_bits(labels: Iterable[str] | None) -> int:
     return sum(OPTION[label] for label in labels)
 
 
-def option_labels(bits: int | None) -> tuple[str, ...]:
-    """The option names of `bits`, in the order the parsed JSON lists them."""
-    return tuple(name for bit, name in OPTION_BITS if (bits or 0) & bit)
-
-
 def raw_params(command: Mapping[str, Any]) -> list[Any]:
     """The parameters of a command (None for NaN); for an INSERT, as the replay holds them."""
     if "inner" in command:
@@ -724,11 +717,6 @@ def _json_number(value: float | None) -> int | float | None:
     return value
 
 
-def _round(value: float | None) -> float | None:
-    """A float32 parameter back to the value the JSON keeps (2 decimals)."""
-    return None if value is None else round(value, 2)
-
-
 def _action(value: str | None) -> str | int | None:
     """An action as the document has it: its name, or the number of one without a name."""
     if value is not None and value.lstrip("-").isdigit():
@@ -972,43 +960,6 @@ def tables_dir() -> Path:
     return data_dir() / AREA
 
 
-def table_files(
-    table: str,
-    directory: Path | None = None,
-    since: date | None = None,
-    until: date | None = None,
-) -> list[Path]:
-    directory = directory or tables_dir()
-    if not directory.is_dir():
-        return []
-    return sorted(
-        path
-        for partition_directory in directory.glob(PARTITION_PREFIX + "*")
-        if partition_directory.is_dir()
-        and partition_in_range(partition_directory.name, since, until)
-        for path in partition_directory.glob(f"*.{table}{SUFFIX}")
-    )
-
-
-def scan(
-    table: str,
-    directory: Path | None = None,
-    *,
-    since: date | None = None,
-    until: date | None = None,
-) -> pl.LazyFrame:
-    """A lazy frame of one table over the days ``since`` (inclusive) .. ``until`` (exclusive).
-
-    The frame has a ``date`` column from the partitions. Filters on ``frame`` skip the row
-    groups (about two minutes of a game each) they rule out. Unlike `open_source`, it does
-    not check the layout version of the files.
-    """
-    files = table_files(table, directory, since, until)
-    if not files:
-        return pl.LazyFrame(schema={**SCHEMAS[table], "date": pl.Date()})
-    return pl.scan_parquet(files, hive_partitioning=True, hive_schema={"date": pl.Date()})
-
-
 def build_order_frame(commands: pl.LazyFrame, until_frame: int | None = None) -> pl.LazyFrame:
     """The BUILD commands of a commands frame with the columns of `BuildOrder`.
 
@@ -1033,77 +984,6 @@ def build_order_frame(commands: pl.LazyFrame, until_frame: int | None = None) ->
         & (options & INTERNAL != 0)
         & (pl.col("insert_options").fill_null(0) & CTRL != 0),
     )
-
-
-def build_orders_from(frame: pl.DataFrame) -> dict[str, list[BuildOrder]]:
-    """`BuildOrder`s per replay from the rows of `build_order_frame`, in stream order."""
-    orders: dict[str, list[BuildOrder]] = defaultdict(list)
-    for row in frame.sort("replay", maintain_order=True).iter_rows(named=True):
-        structure = row["kind"] == "structure"
-        orders[row["replay"]].append(
-            BuildOrder(
-                frame=row["frame"],
-                team=row["team"],
-                player=row["player"],
-                unit=row["unit"],
-                kind=row["kind"],
-                via=row["via"],
-                builders=tuple(row["units"]) if row["units"] is not None else None,
-                x=_round(row["params"][0]) if structure else None,
-                z=_round(row["params"][2]) if structure else None,
-                facing=row["facing"],
-                count=row["count"],
-                queued=row["queued"],
-                inserted=row["inserted"],
-                quota=row["quota"],
-                opts=option_labels(row["options"]),
-            )
-        )
-    return dict(orders)
-
-
-def build_orders(
-    directory: Path | None = None,
-    *,
-    since: date | None = None,
-    until: date | None = None,
-    replays: Iterable[str] | None = None,
-    team: int | None = None,
-    until_frame: int | None = None,
-) -> dict[str, list[BuildOrder]]:
-    """Replay -> its build orders, equal to ``Replay.build_orders(team, until_frame)``.
-
-    Replays without build orders are left out.
-    """
-    commands = scan(COMMANDS, directory, since=since, until=until)
-    if replays is not None:
-        commands = commands.filter(pl.col("replay").is_in(list(replays)))
-    if team is not None:
-        commands = commands.filter(pl.col("team") == team)
-    frame = build_order_frame(commands, until_frame).collect()
-    return build_orders_from(frame)
-
-
-def teams_from(players: pl.DataFrame) -> dict[str, dict[int, Team]]:
-    """Replay -> team id -> `Team`, from rows of the players table, as `Replay.teams()`."""
-    by_replay: dict[str, dict[int, Team]] = defaultdict(dict)
-    for row in players.sort("replay", "slot").iter_rows(named=True):
-        if row["role"] == "spectator":
-            continue
-        is_ai = row["role"] == "ai"
-        teams = by_replay[row["replay"]]
-        previous = teams.get(row["team_id"])
-        player_ids = () if is_ai else (previous.player_ids if previous else ())
-        has_start = row["start_x"] is not None
-        teams[row["team_id"]] = Team(
-            team_id=row["team_id"],
-            ally_team_id=row["ally_team_id"],
-            faction=row["faction"],
-            is_ai=is_ai,
-            player_ids=player_ids if is_ai else player_ids + (row["player_id"],),
-            start_pos=(row["start_x"], row["start_z"]) if has_start else None,
-        )
-    return {replay: dict(sorted(teams.items())) for replay, teams in by_replay.items()}
 
 
 @dataclass
