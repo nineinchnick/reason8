@@ -3,7 +3,6 @@
 #include "ArmyAnswers.h"
 
 #include "ArmyControl.h"
-#include "GeneralController.h"
 
 #include "Events.h"
 #include "Sha256.h"
@@ -200,6 +199,14 @@ public:
 				.Str("text", std::string("unknown value of the AI option army_control: ") + option);
 		}
 		const std::string path = Folder() + "/" + ARMY_FILE;
+		const bool generalAsked = mode == ArmyControlMode::GENERAL;
+		mode = PlayedArmyControl(mode, OwnControllerHasArmy(Id()));
+		if (generalAsked && mode == ArmyControlMode::BARB) {
+			const char* const text = "off: the army's general cannot play this game; BARb's military manager keeps the army";
+			Log(text);
+			Event(events::Kind::notice).Str("code", "army_off").Str("text", text);
+			return false;
+		}
 		if (mode == ArmyControlMode::PLAYER || mode == ArmyControlMode::GENERAL) {
 			const std::string value = mode == ArmyControlMode::PLAYER ? "player" : "general";
 			general = mode == ArmyControlMode::GENERAL;
@@ -1915,7 +1922,6 @@ ArmyAnswers* Find(int skirmishAIId)
 void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 {
 	StartArmyControl(circuit);
-	StartGeneralController(circuit);
 	armies[circuit->GetSkirmishAIId()] = std::make_unique<ArmyAnswers>(circuit, world);
 }
 

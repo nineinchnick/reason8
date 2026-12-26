@@ -3,6 +3,7 @@
 #include "ArmyControl.h"
 
 #include "Events.h"
+#include "GeneralController.h"
 #include "Governor.h"
 
 #include "CircuitAI.h"
@@ -462,24 +463,33 @@ void StartArmyControl(CCircuitAI* circuit)
 	const int id = circuit->GetSkirmishAIId();
 	ArmyControlMode mode;
 	ParseArmyControl(EngineCallback(id)->SkirmishAI_OptionValues_getValueByKey(id, ARMY_CONTROL_OPTION), mode);
-	if (mode == ArmyControlMode::PLAYER) {
-		armies[id] = std::make_unique<PlayerArmy>(circuit, "player");
-	} else if (mode == ArmyControlMode::GENERAL) {
-		armies[id] = std::make_unique<PlayerArmy>(circuit, "general");
+	// before any unit is taken: units taken for a general that gives no orders would stand still
+	std::unique_ptr<ArmyController> general;
+	if (mode == ArmyControlMode::GENERAL) {
+		general = MakeGeneralController(circuit);
 	}
+	switch (PlayedArmyControl(mode, general != nullptr)) {
+		case ArmyControlMode::PLAYER:
+			armies[id] = std::make_unique<PlayerArmy>(circuit, "player");
+			break;
+		case ArmyControlMode::GENERAL:
+			armies[id] = std::make_unique<PlayerArmy>(circuit, "general");
+			armies[id]->SetController(std::move(general));
+			break;
+		case ArmyControlMode::BARB:
+		case ArmyControlMode::THREATS:
+			break;
+	}
+}
+
+bool OwnControllerHasArmy(int skirmishAIId)
+{
+	return armies.contains(skirmishAIId);
 }
 
 ArmyControl* FindArmyControl(int skirmishAIId)
 {
 	return Find(skirmishAIId);
-}
-
-void SetArmyController(int skirmishAIId, std::unique_ptr<ArmyController> controller)
-{
-	const auto found = armies.find(skirmishAIId);
-	if (found != armies.end()) {
-		found->second->SetController(std::move(controller));
-	}
 }
 
 void ArmyControlUpdate(int skirmishAIId, int frame)

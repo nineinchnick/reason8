@@ -1417,6 +1417,14 @@ threats are off in these modes. Team pings run only under
   `control_totals`). `reason8 bot check` reports a unit that left, an order
   from elsewhere, and an AI that took the army but wrote no totals (it did not
   end cleanly) as errors.
+- **When the general cannot play.** A general exported with start spots knows
+  only the maps in its `maps.json`, with the numbers of players listed there.
+  On another map, in a game of another size or with files it cannot read, the
+  library takes no unit and BARb commands the army for the whole game. The
+  event file then has the reason, such as `general_no_start_spots`, and
+  `army_off`. `reason8 bot check` and `eval scenario` fail such a game,
+  because the army was not commanded by what the options asked for. Set
+  `army_control=barb` to have BARb command it on purpose.
 
 ### Placing the army by class
 
