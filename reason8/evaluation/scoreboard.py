@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -101,6 +102,37 @@ def load_arm(directory: Path) -> dict:
     plan_path = directory / benchmark.PLAN
     plan = json.loads(plan_path.read_text()) if plan_path.exists() else None
     raw = directory / "raw" if (directory / "raw").is_dir() else directory
+    exported = []  # (folder, result) of the games whose exports have to back them
+    try:
+        arm = _read_games(raw, exported)
+    except Exception:
+        check_exports(exported)  # an earlier game's export is reported first
+        raise
+    check_exports(exported)
+    if not arm:
+        raise ValueError(f"{directory}: no games")
+    if plan is not None:
+        expected = {tuple(start["key"]): start["content"] for start in plan["starts"]}
+        if arm.keys() != expected.keys():
+            raise ValueError(
+                f"{directory}: collected starts differ from plan ({len(arm)} of {len(expected)})"
+            )
+        for key, (folder, result) in arm.items():
+            ident = result["identity"]
+            if (
+                benchmark.fingerprint({k: ident[k] for k in CONTENT}) != expected[key]
+                or ident["options"][ident["ais"].index("Reason8")] != plan["options"]
+                or ident["game"] != plan["game"]
+                or ident["full_game"] != plan["full_game"]
+                or ident["frames"] != round(plan["minutes"] * games.FRAMES_PER_MINUTE)
+            ):
+                raise ValueError(f"{folder}: inputs differ from plan")
+    return arm
+
+
+def _read_games(raw: Path, exported: list[tuple[Path, dict]]) -> dict:
+    """The games under `raw` by their start. Each goes to `exported`, for its export to
+    be checked, before anything that only its teams or the other games can refuse."""
     arm = {}
     reference = None
     maps = {}
@@ -122,8 +154,7 @@ def load_arm(directory: Path) -> dict:
             run = result["run"]
             if not result["ok"] or run["exit_code"] or run["timed_out"] or run["desyncs"]:
                 raise ValueError("failed game")
-            if problem := games.export_problem(path.parent, result):
-                raise ValueError(problem)
+            exported.append((path.parent, result))
             teams = result["teams"]
             if (
                 len({t["team"] for t in teams}) != 16
@@ -148,25 +179,19 @@ def load_arm(directory: Path) -> dict:
             arm[key] = (path.parent, result)
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise ValueError(f"{path}: {error}") from error
-    if not arm:
-        raise ValueError(f"{directory}: no games")
-    if plan is not None:
-        expected = {tuple(start["key"]): start["content"] for start in plan["starts"]}
-        if arm.keys() != expected.keys():
-            raise ValueError(
-                f"{directory}: collected starts differ from plan ({len(arm)} of {len(expected)})"
-            )
-        for key, (folder, result) in arm.items():
-            ident = result["identity"]
-            if (
-                benchmark.fingerprint({k: ident[k] for k in CONTENT}) != expected[key]
-                or ident["options"][ident["ais"].index("Reason8")] != plan["options"]
-                or ident["game"] != plan["game"]
-                or ident["full_game"] != plan["full_game"]
-                or ident["frames"] != round(plan["minutes"] * games.FRAMES_PER_MINUTE)
-            ):
-                raise ValueError(f"{folder}: inputs differ from plan")
     return arm
+
+
+def check_exports(saved: list[tuple[Path, dict]]) -> None:
+    """Raise ValueError for the first game of `saved` (folder, result) whose export does not
+    back its result."""
+    with closing(games.export_problems(saved)) as problems:
+        for folder, _ in saved:
+            try:
+                if problem := next(problems):
+                    raise ValueError(problem)
+            except (ValueError, KeyError, IndexError, TypeError) as error:
+                raise ValueError(f"{folder / games.RESULT_NAME}: {error}") from error
 
 
 def planned_general(directory: Path) -> dict:

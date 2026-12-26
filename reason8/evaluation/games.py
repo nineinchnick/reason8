@@ -45,13 +45,16 @@ import argparse
 import gzip
 import hashlib
 import json
+import multiprocessing
+import os
 import re
 import shutil
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
 from itertools import zip_longest
@@ -97,6 +100,8 @@ STATE_NAME = "state.jsonl.gz"
 RESULT_NAME = "result.json"
 TEAMS_NAME = "teams.parquet"
 SELECTION_NAME = "games.json"
+#: The most processes that read saved games' exports at once, one game each.
+EXPORT_WORKERS = 8
 SPEED = 100
 SNAPSHOT_SECONDS = 5
 WORKER_THREADS = 1
@@ -266,8 +271,8 @@ def resolve_winner_ai(winning_ally_teams: Sequence[int], ais: Sequence[str]) -> 
 
 
 def read_outcome(state_path: Path, ais: Sequence[str] | None = None) -> dict | None:
-    """Read the ``{"t": "end", ...}`` record from `state_path` (or its converted Parquet
-    ``game`` table when present) without parsing every snapshot line.
+    """Read the ``{"t": "end", ...}`` record from `state_path`, or from its converted
+    Parquet ``game`` table when present.
 
     Returns ``None`` when the file is missing, unreadable, or has no end record that says
     how the game ended.
@@ -327,6 +332,25 @@ def _outcome(end: Mapping, ais: Sequence[str] | None) -> dict:
         "winning_ally_teams": winners,
         "winner_ai": winner_ai,
     }
+
+
+def export_problems(
+    entries: Sequence[tuple[Path, Mapping]], *, max_workers: int = EXPORT_WORKERS
+) -> Generator[str | None]:
+    """`export_problem` of each (game folder, result) of `entries`, in their order.
+
+    Several games are read at once, each in a process of its own, as parsing a state holds
+    the interpreter lock. Closing the generator cancels the pending checks where possible:
+    those already queued to a process still run.
+    """
+    workers = min(len(entries), os.process_cpu_count() or 1, max_workers)
+    if workers <= 1:
+        yield from (export_problem(game_dir, result) for game_dir, result in entries)
+        return
+    # spawned, since a fork would copy the locks held by the threads polars starts
+    context = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(workers, mp_context=context) as pool:
+        yield from pool.map(export_problem, *zip(*entries, strict=True))
 
 
 def export_problem(game_dir: Path, result: Mapping) -> str | None:
@@ -678,15 +702,27 @@ def verified_result(
 
 
 def _resume(game_dir: Path, identity: dict) -> dict | None:
-    result = verified_result(
-        game_dir, identity, fields=("map", "seed", "ais"), measurements="teams"
-    )
-    if result is not None and result["ok"] and (problem := export_problem(game_dir, result)):
-        raise SystemExit(
-            f"Cannot resume {game_dir}: {problem}. "
-            "Use a fresh output directory or move the old game aside."
-        )
+    result = _saved_result(game_dir, identity)
+    if result is not None:
+        _refuse_unbacked({game_dir: result})
     return result
+
+
+def _saved_result(game_dir: Path, identity: dict) -> dict | None:
+    return verified_result(game_dir, identity, fields=("map", "seed", "ais"), measurements="teams")
+
+
+def _refuse_unbacked(saved: Mapping[Path, dict]) -> None:
+    """Exit at the first game, in the order of `saved`, that counted and whose export no
+    longer backs it."""
+    counted = [(game_dir, result) for game_dir, result in saved.items() if result["ok"]]
+    with closing(export_problems(counted)) as problems:
+        for (game_dir, _), problem in zip(counted, problems, strict=True):
+            if problem:
+                raise SystemExit(
+                    f"Cannot resume {game_dir}: {problem}. "
+                    "Use a fresh output directory or move the old game aside."
+                )
 
 
 def play_game(
@@ -1082,30 +1118,35 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
     digest = cache(_sha256)
     content_by_game = {}
     resumed = {}
-    for task in scheduled:
-        spec = task.spec
-        game_dir = (task.out_dir / spec.name).resolve()
-        if game_dir in content_by_game:
-            raise SystemExit(f"Multiple games target {game_dir}. Check --seeds and --map.")
-        content = installed_content(
-            task.engine_dir, data_dir, args.game, spec.map_name, spec.ais, digest
-        )
-        content_by_game[game_dir] = content
-        inputs = _game_inputs(
-            spec,
-            game_dir=game_dir,
-            data_dir=data_dir,
-            engine_dir=task.engine_dir,
-            map_name=spec.map_name,
-            game=args.game,
-            options=task.options,
-            content=content,
-            threads=args.threads,
-            **timing,
-        )
-        existing = _resume(game_dir, inputs.identity)
-        if existing is not None:
-            resumed[game_dir] = existing
+    try:
+        for task in scheduled:
+            spec = task.spec
+            game_dir = (task.out_dir / spec.name).resolve()
+            if game_dir in content_by_game:
+                raise SystemExit(f"Multiple games target {game_dir}. Check --seeds and --map.")
+            content = installed_content(
+                task.engine_dir, data_dir, args.game, spec.map_name, spec.ais, digest
+            )
+            content_by_game[game_dir] = content
+            inputs = _game_inputs(
+                spec,
+                game_dir=game_dir,
+                data_dir=data_dir,
+                engine_dir=task.engine_dir,
+                map_name=spec.map_name,
+                game=args.game,
+                options=task.options,
+                content=content,
+                threads=args.threads,
+                **timing,
+            )
+            existing = _saved_result(game_dir, inputs.identity)
+            if existing is not None:
+                resumed[game_dir] = existing
+    except Exception, SystemExit:
+        _refuse_unbacked(resumed)  # an earlier game's export is what stops the run
+        raise
+    _refuse_unbacked(resumed)
 
     unit_defs = game_unit_defs(data_dir, args.game)
     memory_lock = threading.Lock()

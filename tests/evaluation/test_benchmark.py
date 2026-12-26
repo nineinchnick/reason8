@@ -741,6 +741,65 @@ def test_incomplete_plan_and_mixed_installations_fail_before_scoring(tmp_path):
         score.load_arm(tmp_path)
 
 
+def drop_export(folder):
+    (folder / "state.game.parquet").unlink()
+
+
+def mark_failed(folder):
+    path = folder / "result.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"ok": False}))
+
+
+def drop_a_team(folder):
+    path = folder / "result.json"
+    result = json.loads(path.read_text())
+    path.write_text(json.dumps(result | {"teams": result["teams"][1:]}))
+
+
+@pytest.mark.parametrize(
+    ("damaged", "named"),
+    [
+        ({1: [drop_export], 2: [drop_export]}, "1/result.json: the export is gone"),
+        ({2: [drop_export], 3: [drop_export]}, "2/result.json: the export is gone"),
+        ({1: [drop_export], 2: [mark_failed]}, "1/result.json: the export is gone"),
+        ({1: [mark_failed], 2: [drop_export]}, "1/result.json: failed game"),
+        ({1: [drop_export, drop_a_team]}, "1/result.json: the export is gone"),
+        ({1: [drop_a_team], 2: [drop_export]}, "1/result.json: expected two complete teams"),
+    ],
+)
+def test_the_first_game_in_order_that_cannot_be_scored_is_named(
+    tmp_path, monkeypatch, damaged, named
+):
+    monkeypatch.setattr(games.os, "process_cpu_count", lambda: 4)
+    for seed in (1, 2, 3):
+        saved_game(tmp_path, seed)
+    for seed, damages in damaged.items():
+        for damage in damages:
+            damage(tmp_path / str(seed))
+    with pytest.raises(ValueError, match=named):
+        score.load_arm(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("damage_first", "raised", "named"),
+    [
+        (drop_export, ValueError, "1/result.json: the export is gone"),
+        (lambda _: None, IsADirectoryError, "2/result.json"),
+    ],
+)
+def test_a_later_unreadable_result_does_not_overtake_an_earlier_export(
+    tmp_path, damage_first, raised, named
+):
+    for seed in (1, 2):
+        saved_game(tmp_path, seed)
+    damage_first(tmp_path / "1")
+    result = tmp_path / "2/result.json"
+    result.unlink()
+    result.mkdir()  # found like a result, but cannot be read as one
+    with pytest.raises(raised, match=named):
+        score.load_arm(tmp_path)
+
+
 def test_a_damaged_state_file_is_named(tmp_path, capsys):
     saved_game(tmp_path, 1)
     state = tmp_path / "1/state.game.parquet"
