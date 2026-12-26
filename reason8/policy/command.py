@@ -133,26 +133,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="of the entities that attend, at least this many metal spots, the nearest",
     )
     trainer.add_argument(
-        "--patience",
-        type=int,
-        default=None,
-        help="stop after this many evaluations without a lower validation answer loss",
-    )
-    trainer.add_argument(
-        "--compile",
-        action="store_true",
-        help="compile the network with torch.compile during training",
-    )
-    trainer.add_argument(
         "--loss-weighting",
-        choices=("uniform", "frequency", "sqrt"),
+        choices=("uniform", "sqrt"),
         default=None,
         help="how to weight per-head losses (default: uniform)",
-    )
-    trainer.add_argument(
-        "--scaled-pointers",
-        action="store_true",
-        help="scale pointer dot products by 1/sqrt(query_dim)",
     )
     trainer.add_argument(
         "--overwrite",
@@ -304,7 +288,6 @@ def run(args: argparse.Namespace) -> int:
             ("attention_heads", "attention_heads"),
             ("attention_nearest", "attention_nearest"),
             ("attention_spots", "attention_spots"),
-            ("patience", "patience"),
             ("loss_weighting", "loss_weighting"),
             ("kl_weight", "kl_weight"),
             ("seed", "seed"),
@@ -320,8 +303,6 @@ def run(args: argparse.Namespace) -> int:
         config.action_weights = args.action_weights
         config.use_entities = not args.no_entities
         config.use_strategy = not args.no_strategy
-        config.compile = args.compile
-        config.scaled_pointers = args.scaled_pointers
         path = training.train(args.samples, args.out, config, overwrite=args.overwrite)
         print(path)
         return 0

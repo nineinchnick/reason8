@@ -34,7 +34,6 @@ from reason8.army import command, network, samples
 from reason8.context import sample_lock
 from reason8.openings.dataset import _code_version
 from reason8.policy.training import (
-    LOSS_WEIGHTINGS,
     PREFETCH_DEPTH,
     HeadLoss,
     PinnedBatchPool,
@@ -75,8 +74,6 @@ class Config(command.GroupOptions):
     learning_rate: float = 1e-3
     weight_decay: float = 1e-4
     warmup_steps: int = 1000
-    scaled_pointers: bool = False
-    loss_weighting: str = "uniform"
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 2  # chunks of the validation split the loss is watched on
@@ -84,12 +81,30 @@ class Config(command.GroupOptions):
     #: Evaluations without a lower validation loss of the answer before training stops,
     #: keeping the weights with the lowest; None: train to the end of the schedule.
     patience: int | None = None
-    compile: bool = False
-    cache_validation: bool = True
     seed: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
+
+
+#: Settings that older checkpoints record and this code no longer has, with the value it
+#: always trains with.
+DROPPED_SETTINGS = {
+    "scaled_pointers": False,
+    "loss_weighting": "uniform",
+    "compile": False,
+    "cache_validation": True,
+}
+
+
+def saved_settings(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+    """The settings a checkpoint was trained with, as `Config.to_json` gives them now. A
+    dropped setting with another value stays, so that the training is not resumed."""
+    return {
+        name: value
+        for name, value in checkpoint["config"].items()
+        if name not in DROPPED_SETTINGS or value != DROPPED_SETTINGS[name]
+    }
 
 
 # --- reading the samples
@@ -220,7 +235,6 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.ArmyModel
         numeric=len(inputs["numeric"]),
         categories=tuple(len(values) + 1 for values in inputs["categorical"].values()),
         threat=len(manifest["settings"]["moment_features"]),
-        scaled_pointers=config.scaled_pointers,
         **config.group_flags(),
     )
     return network.ArmyModel(shape, type_classes(inputs))
@@ -312,10 +326,6 @@ def train(
 
 
 def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) -> Path:
-    if config.loss_weighting not in LOSS_WEIGHTINGS:
-        raise ValueError(
-            f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
-        )
     path = out / f"{config.name}.pt"
     checkpoint = out / f"{config.name}.checkpoint.pt"
     if path.exists() and not checkpoint.is_file() and not overwrite:
@@ -371,7 +381,7 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
     out.mkdir(parents=True, exist_ok=True)
     if checkpoint.is_file():
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-        if saved["config"] != config.to_json():
+        if saved_settings(saved) != config.to_json():
             raise RuntimeError(f"{checkpoint} was trained with another config: remove it first")
         model.load_state_dict(saved["model"])
         optimiser.load_state_dict(saved["optimiser"])
@@ -380,7 +390,6 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
         best = saved.get("best", best)
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
-    active_model: Any = torch.compile(model) if config.compile else model
     validation_batches = (
         list(
             batches(
@@ -391,7 +400,7 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
                 shuffle=False,
             )
         )
-        if config.cache_validation and validation_parts
+        if validation_parts
         else None
     )
     pool = PinnedBatchPool(slots=PREFETCH_DEPTH + 4, pin=device.type == "cuda")
@@ -416,8 +425,8 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
             break
         batch = to_device(cpu, device)
         with autocast(device):
-            found = losses(active_model, batch)
-        loss = combine_losses(found, config.loss_weighting)
+            found = losses(model, batch)
+        loss = combine_losses(found)
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

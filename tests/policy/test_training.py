@@ -365,23 +365,6 @@ def test_pinned_batch_pool_gathers_and_copies_without_reallocating():
     assert copied["u"].tolist() == [1, 2, 3]
 
 
-def test_patience_stops_early_and_keeps_lowest_answer_loss_weights(directory, tmp_path):
-    config = training.Config(
-        name="early",
-        epochs=10,
-        batch=32,
-        warmup_steps=1,
-        learning_rate=0.0,  # constant loss so validation never improves after step 1
-        patience=2,
-        evaluations_per_epoch=2,
-        use_entities=False,
-    )
-    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
-    document = torch.load(path, weights_only=False)
-    assert document["training"]["steps"] < int(4 * config.epochs)
-    assert document["training"]["kept_step"] == document["training"]["history"][0]["step"]
-
-
 def test_combine_losses_weights_sparse_heads():
     found = {
         "what": training.HeadLoss(torch.tensor(2.0), torch.tensor(100), torch.tensor(100.0)),
@@ -389,51 +372,22 @@ def test_combine_losses_weights_sparse_heads():
         "facing": training.HeadLoss(torch.tensor(0.0), torch.tensor(0), torch.tensor(0.0)),
     }
     assert torch.isclose(training.combine_losses(found, "uniform"), torch.tensor(6.0))
-    assert torch.isclose(
-        training.combine_losses(found, "frequency"), torch.tensor(2.0 + 4.0 * 0.04)
-    )
     assert torch.isclose(training.combine_losses(found, "sqrt"), torch.tensor(2.0 + 4.0 * 0.2))
     with pytest.raises(ValueError, match="unknown loss_weighting"):
         training.combine_losses(found, "bogus")
 
 
-def test_scaled_pointers_scales_policy_dot_products_without_breaking_legacy_shapes(directory):
+def test_saved_policy_shape_reads_back_and_refuses_scaled_pointers(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
-    unscaled = training.make_model(manifest, training.Config(scaled_pointers=False))
-    scaled = training.make_model(manifest, training.Config(scaled_pointers=True))
-    scaled.load_state_dict(unscaled.state_dict())
-    names = training.array_names(True, True)
-    batch = next(
-        training.batches(
-            training.parts_of(directory, "train"), names, 8, np.random.default_rng(0), 1
-        )
-    )
-    batch = training.with_strategy_kept(batch, 1.0, 1.0)
-    with torch.no_grad():
-        out_unscaled = unscaled(batch)
-        out_scaled = scaled(batch)
-    factor = scaled.shape.query**-0.5
-    spot_valid = batch["spots_state"] >= 0
-    torch.testing.assert_close(
-        out_scaled["spot"][:, 0][spot_valid],
-        out_unscaled["spot"][:, 0][spot_valid] * factor,
-        rtol=1e-5,
-        atol=1e-5,
-    )
-    torch.testing.assert_close(
-        out_scaled["anchor"][:, 0, 0],
-        out_unscaled["anchor"][:, 0, 0] * factor,
-        rtol=1e-5,
-        atol=1e-5,
-    )
-    # legacy shape json without scaled_pointers defaults to False
-    legacy_json = unscaled.shape.to_json()
-    legacy_json.pop("scaled_pointers")
-    assert network.Shape.from_json(legacy_json).scaled_pointers is False
+    shape = training.make_model(manifest, training.Config()).shape
+    saved = {**shape.to_json(), "scaled_pointers": False}
+    assert network.Shape.from_json(saved) == shape
+    with pytest.raises(ValueError, match="scales its pointers"):
+        network.Shape.from_json({**saved, "scaled_pointers": True})
 
 
 def test_runs_ledger_and_overwrite_guard(directory, tmp_path):
-    config = training.Config(name="guarded", epochs=1, batch=32, warmup_steps=1, use_entities=False)
+    config = training.Config(name="guarded", epochs=2, batch=32, warmup_steps=1, use_entities=False)
     out = tmp_path / "models"
     path = training.train(directory, out, config, log=lambda _: None)
     ledger = out / "runs.jsonl"
@@ -442,6 +396,12 @@ def test_runs_ledger_and_overwrite_guard(directory, tmp_path):
     assert len(entries) == 1
     assert entries[0]["kind"] == "policy" and entries[0]["name"] == "guarded"
     assert entries[0]["path"] == str(path)
+    history = torch.load(path, weights_only=False)["training"]["history"]
+    answer_loss = {record["step"]: record["validation"]["what"] for record in history}
+    assert len(answer_loss) > 1
+    assert entries[0]["best_validation_what"] == min(answer_loss.values())
+    assert answer_loss[entries[0]["best_validation_step"]] == min(answer_loss.values())
+    assert entries[0]["kept_step"] == entries[0]["steps"] == history[-1]["step"]
 
     with pytest.raises(FileExistsError, match="--overwrite"):
         training.train(directory, out, config, log=lambda _: None)
