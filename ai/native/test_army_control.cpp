@@ -11,6 +11,7 @@
 #include "ArmyControl.cpp"
 
 #include "ArmyAnswers.h"
+#include "GeneralInputs.h"
 
 #include <algorithm>
 #include <array>
@@ -28,6 +29,9 @@
 #include <vector>
 
 namespace {
+
+using reason8::UnitChange;
+namespace general = reason8::general;
 
 int failures = 0;
 
@@ -335,6 +339,90 @@ void CheckOrdersHeldAtTheFailureAreWithdrawn()
 	EXPECT(Withdrawn("control_minute") == 1);
 }
 
+/* How often the general noted an event of `kind` in the game that ended last. */
+int Happened(general::EventKind kind)
+{
+	int count = 0;
+	for (const std::string& minute : Events("general_minute")) {
+		const std::string key = "\"events\":[";
+		std::istringstream counts(minute.substr(minute.find(key) + key.size()));
+		std::string value;
+		for (int index = 0; index <= kind; ++index) {
+			std::getline(counts, value, ',');
+		}
+		count += std::atoi(value.c_str());
+	}
+	return count;
+}
+
+/* The unit becomes `team`'s, and the AI is told as AIExport.patch tells it. */
+void ChangeHands(int id, int team, UnitChange change)
+{
+	engineUnits[id].team = team;
+	reason8::ArmyControlUnitChanged(AI, id, change);
+}
+
+void CheckAnEnemyGivenToTheTeamOrAnAllyIsForgottenAtOnce()
+{
+	Game game;
+	engineUnits[30] = {ENEMY, RAIDER, 2100.f, 3300.f, false};
+	engineUnits[31] = {ENEMY, RAIDER, 2100.f, 3300.f, false};
+	game.AdvanceTo(45);
+	EXPECT(forgotten.empty());
+	ChangeHands(30, TEAM, UnitChange::RECEIVED);
+	EXPECT((forgotten == std::vector<int>{30}));
+	ChangeHands(31, ALLY, UnitChange::ALLY_RECEIVED);
+	EXPECT((forgotten == std::vector<int>{30, 31}));
+}
+
+/* The engine tells an AI nothing of the capture itself: it asks whether the old owner's
+ * allies are to know before the unit has its new ally team. The unit comes into sight as
+ * the enemy's, and that is all. */
+void CheckAUnitCapturedFromAnAllyIsAnEnemyAtOnce()
+{
+	{
+		Game game;
+		engineUnits[30] = {ALLY, RAIDER, 900.f, 700.f, false};
+		game.AdvanceTo(45);
+		engineUnits[30].team = ENEMY;
+		reason8::ArmyControlEnemySight(AI, 30, true);
+		reason8::ArmyControlEnemySight(AI, 30, false);
+		engineUnits.erase(30);  // out of sight again before the next look
+		game.AdvanceTo(60 * 30 + 2);
+	}
+	EXPECT(Happened(general::SIGHTING) == 1);
+}
+
+/* The engine reuses the ids of units that are gone. A group of finished raiders in a new
+ * place has arrived there, and one whose building starts there has not. */
+void CheckANewUnitIsUnfinishedWhateverHadItsId()
+{
+	constexpr int firstId = 30, endId = 40;
+	constexpr float newX = 2100.f, newZ = 3300.f;
+	for (const bool idsReused : {false, true}) {
+		{
+			Game game;
+			for (int id = firstId; id < endId; ++id) {
+				game.Add(id);
+				reason8::ArmyControlUnitChanged(AI, id, UnitChange::FINISHED);
+			}
+			game.AdvanceTo(TICK - 1);
+			for (int id = firstId; id < endId; ++id) {
+				if (idsReused) {
+					game.Ai().RemoveUnit(id);
+					game.Add(id, newX, newZ);
+					engineUnits[id].beingBuilt = true;
+				} else {
+					engineUnits[id].x = newX;
+					engineUnits[id].z = newZ;
+				}
+			}
+			game.AdvanceTo(2 * TICK);
+		}
+		EXPECT(Happened(general::ARRIVAL) == (idsReused ? 0 : 1));
+	}
+}
+
 }  // namespace
 
 /* The army's memory of the enemy (ArmyAnswers.cpp), which the general reads and corrects. */
@@ -361,6 +449,9 @@ int main(int argc, char** argv)
 
 	CheckAnArmyWhoseGeneralFailsGoesBackToBarb();
 	CheckOrdersHeldAtTheFailureAreWithdrawn();
+	CheckAnEnemyGivenToTheTeamOrAnAllyIsForgottenAtOnce();
+	CheckAUnitCapturedFromAnAllyIsAnEnemyAtOnce();
+	CheckANewUnitIsUnfinishedWhateverHadItsId();
 
 	std::filesystem::remove_all(aiFolder);
 	std::filesystem::remove_all(eventFolder);

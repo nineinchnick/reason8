@@ -115,8 +115,18 @@ public:
 	virtual std::vector<Gesture::Order> Give(const Gesture& gesture) = 0;
 };
 
-/* What happened to a unit of the team, for the controller's roster. */
-enum class UnitChange { CREATED, FINISHED, DESTROYED, GIVEN_AWAY, RECEIVED };
+/* What happened to a unit of the team, for the controller's roster. The engine also
+ * tells an AI what its allies gain from the enemy: ALLY_RECEIVED, of a unit that never
+ * was in the roster but is no enemy any more. It does not tell what they lose to the
+ * enemy: such a unit comes into sight as the enemy's (EnemySight). */
+enum class UnitChange {
+	CREATED,
+	FINISHED,
+	DESTROYED,
+	GIVEN_AWAY,
+	RECEIVED,
+	ALLY_RECEIVED,
+};
 
 /* A hit on a unit of the team: the engine's EVENT_UNIT_DAMAGED. `attackerId` is
  * -1 when no unit did it or the attacker is out of the team's sight. */
@@ -144,7 +154,8 @@ public:
 	virtual void OrderRejected(int /*unitId*/, int /*frame*/) {}
 	/* A unit of the task could not move on: the engine's EVENT_UNIT_MOVE_FAILED. */
 	virtual void MoveFailed(int /*unitId*/, ArmyControl& /*control*/) {}
-	/* A unit of the team was created, finished, destroyed or changed hands. */
+	/* A unit of the team was created, finished, destroyed or changed hands, or
+	 * an ally got one of the enemy's. */
 	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
 	/* An enemy came into or left the team's sight, or died. */
 	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}

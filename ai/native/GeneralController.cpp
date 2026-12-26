@@ -274,9 +274,9 @@ public:
 				engine->Unit_getPos(Id(), unitId, position);
 				known[unitId] = {circuit->GetTeamId(), ExportPlace(position[0]), ExportPlace(position[2]), frame};
 				positions.Forget(unitId);
+				finishedAt.erase(unitId);  // of the unit that had this id before
 				if (change == UnitChange::RECEIVED) {
-					// the engine tells it for a unit given to an ally too, and tells
-					// no enemy leaving sight for a unit that changes hands
+					// the engine tells no enemy leaving sight for a unit that changes hands
 					EnemyGone(unitId, frame, Departure::friendly);
 				}
 				if (change == UnitChange::RECEIVED && !engine->Unit_isBeingBuilt(Id(), unitId)) {
@@ -284,6 +284,9 @@ public:
 				}
 				break;
 			}
+			case UnitChange::ALLY_RECEIVED:
+				EnemyGone(unitId, frame, Departure::friendly);
+				break;
 			case UnitChange::FINISHED:
 				finishedAt[unitId] = frame;
 				break;
@@ -1404,12 +1407,28 @@ private:
 			listedFrame = -1;  // a listing earlier in the frame can have it, as a blip
 			return false;
 		}
+		ForgetFriendLost(enemyId);
 		float position[3];
 		engine->Unit_getPos(Id(), enemyId, position);
 		const float x = ExportPlace(position[0]), z = ExportPlace(position[2]);
 		return sight.Entered(enemyId, frame, x, z, defId, KindOf(defId).commander);
 	}
 
+	/* The engine does not tell that an ally lost a unit to the enemy. When the unit
+	 * comes into sight as the enemy's, the last look can still have it as a friend. */
+	void ForgetFriendLost(int enemyId)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int ownerAllyTeam = engine->Unit_getAllyTeam(Id(), enemyId);
+		if (!sight.IsFriendly(enemyId) || ownerAllyTeam < 0 || engine->Game_isAllied(Id(), ownerAllyTeam, allyTeam)) {
+			return;
+		}
+		sight.Disowned(enemyId);
+		std::erase(friends, enemyId);
+		known.erase(enemyId);
+		finishedAt.erase(enemyId);
+		ForgetLines(enemyId);
+	}
 
 	/* The enemy army the team had in sight at `pastFrame`, where the export placed it
 	 * then (08_knowledge.sql's past_enemy_cells). */
