@@ -18,6 +18,7 @@
 #include "Model.h"
 #include "RetreatInputs.h"
 #include "RetreatOrders.h"
+#include "ScriptStarts.h"
 #include "Sha256.h"
 #include "TeamNews.h"
 #include "TeamPings.h"
@@ -151,36 +152,6 @@ std::string Base64(std::span<const std::uint8_t> bytes)
 	return text;
 }
 
-/* Every team's start in the start script ([teamN] with StartPosX and
- * StartPosZ, as `reason8.bot.game` writes it). */
-std::vector<Start> ScriptStarts(const char* script)
-{
-	std::string text = script == nullptr ? "" : script;
-	std::ranges::transform(text, text.begin(), [](unsigned char c) { return std::tolower(c); });
-	std::vector<Start> starts;
-	const auto valueOf = [&text](std::size_t from, std::size_t to, const std::string& key, double& value) {
-		const std::size_t at = text.find(key, from);
-		if (at == std::string::npos || at >= to) {
-			return false;
-		}
-		value = std::strtod(text.c_str() + at + key.size(), nullptr);
-		return true;
-	};
-	for (std::size_t at = text.find("[team"); at != std::string::npos; at = text.find("[team", at + 1)) {
-		const std::size_t end = std::min(text.find('[', at + 1), text.size());
-		Start start;
-		start.team = std::atoi(text.c_str() + at + 5);
-		double ally = 0., x = 0., z = 0.;
-		if (valueOf(at, end, "allyteam=", ally) && valueOf(at, end, "startposx=", x) && valueOf(at, end, "startposz=", z)) {
-			start.allyTeam = static_cast<int>(ally);
-			start.x = static_cast<float>(x);
-			start.z = static_cast<float>(z);
-			starts.push_back(start);
-		}
-	}
-	return starts;
-}
-
 /* Process-wide ally-team burst token buckets for learned team pings. */
 std::mutex pingTeamsMutex;
 std::map<int, learned_pings::TeamLimiter> pingTeams;
@@ -218,7 +189,7 @@ public:
 		depth = static_cast<float>(engine->Map_getHeight(Id()) * 8);
 		const char* map = engine->Map_getName(Id());
 		mapName = map == nullptr ? "" : map;
-		starts = ScriptStarts(script);
+		starts = ScriptStarts(script == nullptr ? "" : script, [this](int team) { return AllyTeamOf(team); });
 		neutralListed = AlliancesAreMutual(engine, Id());
 		if (!neutralListed) {
 			Log("an alliance goes one way: the general sees no neutral enemy units");
@@ -511,6 +482,13 @@ private:
 	const SSkirmishAICallback* Engine() const { return EngineCallback(Id()); }
 	int Id() const { return circuit->GetSkirmishAIId(); }
 	int Team() const { return circuit->GetTeamId(); }
+
+	/* The ally team of the engine's team `team`, -1 for a number it has no team for:
+	 * the engine reads past its teams when asked about one. */
+	int AllyTeamOf(int team) const
+	{
+		return team >= 0 && team < Engine()->Game_getTeams(Id()) ? Engine()->Game_getTeamAllyTeam(Id(), team) : -1;
+	}
 
 	void Log(const std::string& text) const
 	{
@@ -840,9 +818,7 @@ private:
 		}
 		const char* script = engine->Game_getSetupScript(Id());
 		const PingHost::Seen seen = PingHost::Of(script == nullptr ? "" : script, Team(), allyTeam,
-			[engine, this](int team) {
-				return team >= 0 && team < engine->Game_getTeams(Id()) ? engine->Game_getTeamAllyTeam(Id(), team) : -1;
-			});
+			[this](int team) { return AllyTeamOf(team); });
 		switch (seen) {
 			case PingHost::ALLIES:
 				return ReportPingState(true,
