@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -485,6 +486,85 @@ void EnemyExtractorsAreRememberedOnMetalSpots()
 	EXPECT(spots[0].state == policy::SPOT_OWN);
 	spots = markWith(remembered, {{1000.f, 500.f, policy::SPOT_ALLY}});
 	EXPECT(spots[0].state == policy::SPOT_ALLY);
+}
+
+/* What the next orders read of the units, as they keep it for the rest of a frame. */
+struct UnitsOfAFrame {
+	int frame = reason8::NO_CACHED_FRAME;
+	std::vector<int> units;
+
+	const std::vector<int>& Read(const std::vector<int>& listed, int now, const reason8::DyingUnits& dying)
+	{
+		if (frame != now) {
+			frame = now;
+			units.clear();
+			std::ranges::copy_if(listed, std::back_inserter(units),
+				[&](int unitId) { return reason8::IsAliveFriendly(unitId, now, 100.f, dying); });
+		}
+		return units;
+	}
+};
+
+void AUnitTheTeamGotIsAFriendInTheSameFrame()
+{
+	reason8::DyingUnits dying;
+	reason8::EnemyExtractors enemyExtractors;
+	enemyExtractors.Seen(30, 1000.f, 500.f);
+	enemyExtractors.Seen(31, 2000.f, 500.f);
+	UnitsOfAFrame friends, extractors;
+	EXPECT((friends.Read({10}, 200, dying) == std::vector<int>{10}));
+	EXPECT(extractors.Read({}, 200, dying).empty());
+
+	EXPECT((friends.Read({10, 30}, 200, dying) == std::vector<int>{10}));  // not told yet
+	reason8::BecameFriendly(30, dying, enemyExtractors, friends.frame, extractors.frame);
+	EXPECT((friends.Read({10, 30}, 200, dying) == std::vector<int>{10, 30}));
+	EXPECT((extractors.Read({30}, 200, dying) == std::vector<int>{30}));
+
+	std::vector<reason8::Extractor> remembered;
+	enemyExtractors.AppendTo(remembered);
+	EXPECT(remembered.size() == 1 && remembered[0].x == 2000.f);  // the other one is still the enemy's
+}
+
+void AnExtractorAnAllyLostIsTheEnemysInTheSameFrame()
+{
+	namespace policy = reason8::policy;
+	reason8::DyingUnits dying;
+	reason8::EnemyExtractors enemyExtractors;
+	UnitsOfAFrame friends, alliedExtractors, enemies;
+	const auto spotState = [&](const std::vector<int>& alliedListed) {
+		std::vector<reason8::Extractor> extractors;
+		for (const int unitId : alliedExtractors.Read(alliedListed, 200, dying)) {
+			extractors.push_back({unitId * 100.f, 500.f, policy::SPOT_ALLY});
+		}
+		enemyExtractors.AppendTo(extractors);
+		std::vector<reason8::LiveSpot> spots = {{0, 3000.f, 500.f, 2.f, policy::SPOT_FREE}};
+		reason8::MarkSpots(spots, extractors);
+		return spots[0].state;
+	};
+	EXPECT((friends.Read({10, 30}, 200, dying) == std::vector<int>{10, 30}));
+	EXPECT(enemies.Read({}, 200, dying).empty());
+	EXPECT(spotState({30}) == policy::SPOT_ALLY);
+
+	reason8::EnemyCameIntoSight(enemies.frame, friends.frame, alliedExtractors.frame);
+	enemyExtractors.Seen(30, 3000.f, 500.f);
+	EXPECT((friends.Read({10}, 200, dying) == std::vector<int>{10}));
+	EXPECT((enemies.Read({30}, 200, dying) == std::vector<int>{30}));
+	EXPECT(spotState({}) == policy::SPOT_ENEMY);
+}
+
+void AUnitTheTeamGotIsNotDyingWhateverHadItsId()
+{
+	reason8::DyingUnits dying;
+	reason8::EnemyExtractors enemyExtractors;
+	dying.Destroyed(30, 100);
+	dying.Destroyed(31, 100);
+	UnitsOfAFrame friends;
+	EXPECT(friends.Read({30, 31}, 150, dying).empty());
+
+	reason8::BecameFriendly(30, dying, enemyExtractors, friends.frame);
+	EXPECT((friends.Read({30, 31}, 150, dying) == std::vector<int>{30}));
+	dying.Destroyed(30, 160);  // now it dies itself
+	EXPECT(friends.Read({30, 31}, 161, dying).empty());
 }
 
 void NearestMatchesStableSortIncludingTiesAndLargeInputs()
@@ -1562,6 +1642,9 @@ int main()
 	BudgetRefusalStopsDecisionWithoutHoldingBack();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	EnemyExtractorsAreRememberedOnMetalSpots();
+	AUnitTheTeamGotIsAFriendInTheSameFrame();
+	AnExtractorAnAllyLostIsTheEnemysInTheSameFrame();
+	AUnitTheTeamGotIsNotDyingWhateverHadItsId();
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();
