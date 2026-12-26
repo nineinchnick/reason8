@@ -149,6 +149,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "let paused hosts take work again",
             ),
             (
+                "is-paused",
+                CommandTarget("reason8.jobs.guard"),
+                "tell a script whether a host is paused, by the exit code",
+            ),
+            (
                 "rebalance",
                 CommandTarget("reason8.jobs.rebalance"),
                 "move queued jobs from paused or busy hosts to a resumed host",

@@ -47,6 +47,20 @@ def test_only_matching_jobs_restricted_to_paused_hosts_move(queue, hosts):
         run(queue, "--to", "idle", "set*")
 
 
+def test_a_damaged_record_holds_up_no_other_host(queue, hosts, capsys):
+    resumed = {"paused": False, "since": 1.0}
+    queue.host_state.write_text(json.dumps({"busy": None, "away": resumed, "idle": resumed}))
+    damaged = add_job(queue, "true", name="a", hosts=["busy"])
+    healthy = add_job(queue, "true", name="b", hosts=["away"])
+    assert run(queue, "--from", "away", "--to", "idle", "*") == 0
+    assert state_of(queue, healthy)[1].hosts == ["idle"]
+    assert "busy counts as paused: not a pause record of busy" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="busy is paused"):
+        run(queue, "--from", "idle", "--to", "busy", "*")
+    assert run(queue, "--to", "idle", "*") == 0
+    assert state_of(queue, damaged)[1].hosts == ["idle"]
+
+
 def test_limit_uses_dispatch_order_and_explicit_source_can_be_busy(queue, hosts):
     options = dict(hosts=["busy"], priority="urgent")
     older = add_job(queue, "true", name="a", **options)

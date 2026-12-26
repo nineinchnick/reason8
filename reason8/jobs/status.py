@@ -25,7 +25,14 @@ from itertools import chain
 from reason8.jobs.collection import needs_collection
 from reason8.jobs.dispatcher import add_root_argument, queued_since
 from reason8.jobs.hosts import load_hosts
-from reason8.jobs.queue import PRIORITIES, Job, JobQueue, default_root, start_order
+from reason8.jobs.queue import (
+    PRIORITIES,
+    HostPause,
+    Job,
+    JobQueue,
+    default_root,
+    start_order,
+)
 
 RATE_WINDOW_HOURS = 2
 
@@ -64,7 +71,8 @@ def status_lines(
     finished = queue.jobs("failed")
     failed = [job for job in finished if not job.cancelled]
     done = queue.jobs("done")
-    paused = queue.paused_hosts(hosts.values())
+    pauses = queue.host_pauses(hosts.values())
+    paused = {name for name, pause in pauses.items() if pause.paused}
     statuses = {name: queue.host_status(name) or {} for name in hosts}
     answered = sum(bool(status.get("reachable")) for status in statuses.values())
     pid = queue.dispatcher_pid()
@@ -77,7 +85,7 @@ def status_lines(
         f"queued {len(queued)}{priority_counts(queued)}, done {len(done)},"
         f" failed {len(failed)}, cancelled {len(finished) - len(failed)}",
     ]
-    lines += host_lines(queue, statuses, paused, running, now, verbose)
+    lines += host_lines(statuses, pauses, running, now, verbose)
     if running:
         lines += ["", *running_lines(running, queued, done, failed, now)]
         if verbose:
@@ -97,16 +105,18 @@ def status_lines(
 
 
 def host_lines(
-    queue: JobQueue, statuses: dict, paused: set[str], running: list[Job], now: float, verbose: bool
+    statuses: dict, pauses: dict[str, HostPause], running: list[Job], now: float, verbose: bool
 ) -> list[str]:
     rows = [("host", "state", "seen", "jobs", "RAM free GB", "disk free GB", "GPU MiB", "load")]
     notes = []
-    recorded = queue.read_host_state()
     for name, status in statuses.items():
         jobs = sum(job.host == name for job in running)
-        rows.append(host_row(name, name in paused, status, jobs, now))
-        if name in paused:
-            notes.append(f"  {name} {pause_note(recorded.get(name), now)}")
+        pause = pauses[name]
+        rows.append(host_row(name, pause.paused, status, jobs, now))
+        if pause.damage:
+            notes.append(f"  {name} counts as paused: {pause.damage}")
+        elif pause.paused:
+            notes.append(f"  {name} {pause_note(pause.record, now)}")
         elif status.get("hold") and status.get("reachable"):
             notes.append(f"  {name} starts nothing: {status['hold']}")
         if status and not status.get("reachable"):

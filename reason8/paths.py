@@ -41,6 +41,47 @@ def data_dir() -> Path:
     return REPO_ROOT / "data"
 
 
+def main_checkout(root: Path = REPO_ROOT) -> Path | None:
+    """The checkout that `root` is a linked git worktree of; ``None`` when it is not one.
+
+    Read from git's own files, so that asking starts no process. ``OSError`` or ``ValueError``
+    when they are damaged, cannot be read or point to a repository that is not there."""
+    pointer = root / ".git"
+    if not is_present(pointer) or pointer.is_dir():
+        return None
+    label, _, location = pointer.read_text(encoding="utf-8").strip().partition(": ")
+    if label != "gitdir" or not location:
+        raise ValueError(f"not a git worktree's pointer: {pointer}")
+    git_dir = root / location
+    if not is_present(git_dir):
+        raise FileNotFoundError(f"{pointer} points to a missing folder: {git_dir}")
+    common_file = git_dir / "commondir"
+    if not is_present(common_file):
+        if is_present(git_dir / "objects"):
+            return None  # a submodule, which is a repository of its own
+        raise FileNotFoundError(f"a worktree's folder without its commondir: {git_dir}")
+    common = (git_dir / common_file.read_text(encoding="utf-8").strip()).resolve()
+    if not is_present(common / "objects"):
+        raise FileNotFoundError(f"{common_file} points to no repository: {common}")
+    if (common / "worktrees" / git_dir.name).resolve() != git_dir.resolve():
+        raise ValueError(f"{common_file} points to a repository without this worktree: {common}")
+    # the worktree of a bare repository has no main checkout
+    return common.parent if common.name == ".git" else None
+
+
+def is_present(path: Path) -> bool:
+    """Whether `path` is there. Unlike ``Path.exists``, it raises ``OSError`` when that cannot be
+    told: a folder on the way may not be entered, or a link leads to a disk not mounted."""
+    for place in (path, *path.parents):
+        try:
+            place.lstat()
+        except FileNotFoundError:
+            continue
+        place.stat()
+        return place == path
+    return False
+
+
 def file_date(name: str) -> date | None:
     """The date a file name starts with (``YYYY-MM-DD``), or ``None``."""
     prefix = name[:10]

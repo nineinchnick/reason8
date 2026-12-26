@@ -238,6 +238,45 @@ resumed:
 uv run reason8 jobs pause fractal --by resim-agent --reason "C: under 30 GB, clearing caches"
 ```
 
+A pause stops the queue's own jobs. **Work started by hand checks for itself**
+before its next epoch or chunk. A shell script stops at a pause with
+
+```sh
+uv run reason8 jobs is-paused fractal --assert-running || exit 1
+```
+
+Python code calls `require_unpaused("fractal")` from `reason8.jobs.guard`,
+which raises `HostPaused`. Without `--assert-running` the command exits with 0
+when the host is paused and 1 when it is not.
+
+The check asks the queue in `REASON8_DATA_DIR`. When the variable is not set,
+it asks the main checkout's queue, also from a git worktree that has a queue
+of its own. To ask the worktree's queue instead, name it from the worktree's
+folder:
+
+```sh
+uv run reason8 jobs is-paused fractal --root data/jobs
+REASON8_DATA_DIR=data uv run reason8 jobs is-paused fractal   # the same
+```
+
+It exits with 2, and Python raises `CannotTell`, when it cannot find out:
+
+- `REASON8_DATA_DIR` or `--root` names a folder without a queue;
+- a folder on the way to the queue, or git's record of the worktree, cannot be
+  read;
+- `hosts.toml` does not name the host, or cannot be read. A recorded pause
+  still counts then.
+
+A machine where no queue was named and none is found has nothing to obey. The
+queue's own jobs on another host need no queue there, because the queue stops
+them.
+
+**A host whose pause record is damaged counts as paused**, for the check and
+for the dispatcher: its jobs stop and go back to the queue. When
+`host-state.json` as a whole cannot be read, all hosts count as paused.
+`jobs status` says what is wrong, and
+[the records can be repaired](#repairing-damaged-pause-records).
+
 ```mermaid
 flowchart LR
     Add["reason8 jobs add"] --> Queue["queued/ on Fractal"]
@@ -576,6 +615,33 @@ network card. `wol_command` replaces the sender altogether.
 `reason8 jobs wake HOST` sends a packet on demand, also to a paused host,
 which stays paused. With `--wait` it repeats the packet until the host answers
 or `wol_wait_seconds` pass (exit 1).
+
+### Repairing damaged pause records
+
+**Never delete or move `host-state.json` while the dispatcher runs.** Without
+the file, a host that is not attended counts as resumed, and its jobs start at
+once.
+
+When `jobs status` calls the record of one host damaged, `jobs pause HOST` or
+`jobs resume HOST` writes a new one. When it names the whole file, replace the
+file in one step with one that pauses every host of `hosts.toml`:
+
+```sh
+cd data/jobs   # on Fractal, in the main checkout
+cat > host-state.json.repaired <<END
+{
+  "fractal": {"paused": true, "since": $(date +%s)},
+  "ryzen": {"paused": true, "since": $(date +%s)},
+  "orb": {"paused": true, "since": $(date +%s)},
+  "janmac": {"paused": true, "since": $(date +%s)}
+}
+END
+python3 -m json.tool host-state.json.repaired && mv -fT host-state.json.repaired host-state.json
+```
+
+Then resume only the hosts that may work, for example
+`uv run reason8 jobs resume fractal`. `events.jsonl` still holds every earlier
+pause and resume, with who asked and why.
 
 ### Setting it up
 

@@ -21,17 +21,71 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from reason8.paths import data_dir
+from reason8.paths import data_dir, is_present
 
 STATES = ("queued", "running", "done", "failed")
 # lowest first; a host starts the highest first, and may stop running filler jobs to make
 # room for a job above them
 PRIORITIES = ("filler", "normal", "urgent")
 DEFAULT_PRIORITY = "normal"
+HOST_STATE_FILE = "host-state.json"
+HOSTS_FILE = "hosts.toml"
 
 
 def default_root() -> Path:
     return data_dir() / "jobs"
+
+
+class DamagedHostState(ValueError):
+    """``host-state.json`` does not say whether a host is paused."""
+
+
+def read_host_state(path: Path) -> dict:
+    """The pause records by host, each still to be checked by `pause_record`, so that a damaged
+    record of one host holds up no other."""
+    try:
+        if not is_present(path):
+            return {}
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as error:
+        raise DamagedHostState(f"{path}: {error}") from error
+    if not isinstance(state, dict):
+        raise DamagedHostState(f"{path} holds no records by host")
+    return state
+
+
+def pause_record(state: dict, host_name: str) -> dict | None:
+    """The host's record; ``None`` when nobody has paused or resumed it yet."""
+    if host_name not in state:
+        return None
+    record = state[host_name]
+    if (
+        not isinstance(record, dict)
+        or not isinstance(record.get("paused"), bool)
+        or not is_time(record.get("since"))
+    ):
+        raise DamagedHostState(f"not a pause record of {host_name}: {record!r}")
+    return record
+
+
+def is_time(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        time.localtime(value)
+    except OverflowError, ValueError, OSError:
+        return False
+    return value >= 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class HostPause:
+    """Whether a host is paused, as the queue acts on it."""
+
+    paused: bool
+    record: dict | None = None
+    # why the record cannot be used; the host then counts as paused
+    damage: str | None = None
 
 
 @dataclass(kw_only=True)
@@ -121,7 +175,7 @@ class JobQueue:
         (root / "stage").mkdir(exist_ok=True)
         (root / "cancel").mkdir(exist_ok=True)
         self.events = root / "events.jsonl"
-        self.host_state = root / "host-state.json"
+        self.host_state = root / HOST_STATE_FILE
 
     def add(self, jobs: Iterable[Job]) -> list[Job]:
         added = []
@@ -204,11 +258,25 @@ class JobQueue:
             events.write(line + "\n")
 
     def paused_hosts(self, hosts: Iterable) -> set[str]:
-        """Hosts that are paused; a host with no recorded state is paused when attended."""
-        recorded = self.read_host_state()
-        return {
-            host.name for host in hosts if recorded.get(host.name, {}).get("paused", host.attended)
-        }
+        return {name for name, pause in self.host_pauses(hosts).items() if pause.paused}
+
+    def host_pauses(self, hosts: Iterable) -> dict[str, HostPause]:
+        """By host; one with no recorded state is paused when attended. A damaged record pauses
+        its own host only, so the jobs there can still be stopped and followed."""
+        try:
+            state = self.read_host_state()
+        except DamagedHostState as error:
+            return {host.name: HostPause(paused=True, damage=str(error)) for host in hosts}
+        pauses = {}
+        for host in hosts:
+            try:
+                record = pause_record(state, host.name)
+            except DamagedHostState as error:
+                pauses[host.name] = HostPause(paused=True, damage=str(error))
+                continue
+            paused = host.attended if record is None else record["paused"]
+            pauses[host.name] = HostPause(paused=paused, record=record)
+        return pauses
 
     def set_paused(
         self, names: Iterable[str], paused: bool, reason: str | None = None, by: str | None = None
@@ -228,9 +296,7 @@ class JobQueue:
             self.log("paused" if paused else "resumed", host=name, **change)
 
     def read_host_state(self) -> dict:
-        if not self.host_state.exists():
-            return {}
-        return json.loads(self.host_state.read_text(encoding="utf-8"))
+        return read_host_state(self.host_state)
 
     def write_host_status(self, name: str, status: dict) -> None:
         path = self.root / "hosts" / f"{name}.json"
