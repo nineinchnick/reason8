@@ -36,6 +36,10 @@
 #ifndef REASON8_GENERAL_CONTROLLER_H
 #define REASON8_GENERAL_CONTROLLER_H
 
+#include "ArmyControl.h"
+
+#include <memory>
+
 namespace circuit {
 class CCircuitAI;
 }
@@ -53,9 +57,10 @@ constexpr const char* GENERAL_RETREAT_CUT_OPTION = "general_retreat_cut";
  * plans (GeneralExplore.h); off by default. */
 constexpr const char* GENERAL_EXPLORE_OPTION = "general_explore";
 
-/* Hands the army of an AI in `general` mode to the general; does nothing in
- * the other modes. */
-void StartGeneralController(circuit::CCircuitAI* circuit);
+/* The general of an AI in `general` mode; null, with a notice that says why, when it
+ * cannot play this game: its files do not read, or it does not know the map or the
+ * number of players on it. */
+std::unique_ptr<ArmyController> MakeGeneralController(circuit::CCircuitAI* circuit);
 
 }  // namespace reason8
 

@@ -246,6 +246,9 @@ public:
 		}
 	}
 
+	/* Whether it can play this game. */
+	bool Ready() const { return ready; }
+
 	void Update(int frame, ArmyControl& control) override
 	{
 		if (!ready) {
@@ -533,14 +536,13 @@ private:
 	}
 
 	/* The network, its manifest and its tables; false, with a notice, when one
-	 * is missing or does not read as this library builds its inputs: the army
-	 * then keeps the orders its factories gave it. */
+	 * is missing or does not read as this library builds its inputs. */
 	bool LoadModel() try
 	{
 		const std::string folder = Folder();
 		std::string error;
 		if (!ReadJson(folder + "/" + MANIFEST_FILE, manifest, error)) {
-			Notice("general_missing", "no army general (" + error + "): the army stands where its factories send it");
+			Notice("general_missing", "no army general (" + error + ")");
 			return false;
 		}
 		const Json::Value& settings = manifest["settings"];
@@ -2456,14 +2458,13 @@ private:
 
 }  // namespace
 
-void StartGeneralController(CCircuitAI* circuit)
+std::unique_ptr<ArmyController> MakeGeneralController(CCircuitAI* circuit)
 {
-	const int id = circuit->GetSkirmishAIId();
-	ArmyControlMode mode;
-	ParseArmyControl(EngineCallback(id)->SkirmishAI_OptionValues_getValueByKey(id, ARMY_CONTROL_OPTION), mode);
-	if (mode == ArmyControlMode::GENERAL) {
-		SetArmyController(id, std::make_unique<GeneralController>(circuit));
+	auto general = std::make_unique<GeneralController>(circuit);
+	if (!general->Ready()) {
+		return nullptr;
 	}
+	return general;
 }
 
 }  // namespace reason8

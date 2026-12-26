@@ -15,6 +15,7 @@
  *
  * GPL-2.0-or-later. */
 
+#include "ArmyControl.h"
 #include "ArmyOrders.h"
 #include "ArmyState.h"
 #include "GeneralInputs.h"
@@ -47,8 +48,10 @@
 #include <utility>
 #include <vector>
 
+using reason8::ArmyControlMode;
 using reason8::GeneralNetwork;
 using reason8::OnnxModel;
+using reason8::PlayedArmyControl;
 using reason8::PushMemory;
 using namespace reason8::general;
 
@@ -991,6 +994,24 @@ void TestStarts()
 	EXPECT(map[METAL_SPOTS * CELLS + 1 * SIDE + 1] == RoundToHalf(std::log1p(2.f)));
 	EXPECT(map[FRONT * CELLS + 0] < 0.1f && map[FRONT * CELLS + 9 * SIDE] > 0.9f);
 	EXPECT(Near(WayForward(starts, 0, 1000.f, 1000.f), 0.) && Near(WayForward(starts, 0, 900.f, 9300.f), 1.));
+}
+
+// A general with no start spots for a game's players or map cannot play it, and BARb
+// then commands the army: taken units would stand where their factories send them.
+void TestWhoCommandsTheArmy()
+{
+	const std::vector<StartLayout> pairs = {{.playersPerSide = 2, .sides = {{{{0.f, 0.f}, {9.f, 0.f}}, {{0.f, 99.f}, {9.f, 99.f}}}}}};
+	const std::vector<Start> twoEach = {{0, 0, 0.f, 0.f}, {1, 0, 9.f, 0.f}, {2, 1, 0.f, 99.f}, {3, 1, 9.f, 99.f}};
+	const std::vector<Start> oneEach = {{0, 0, 0.f, 0.f}, {1, 1, 0.f, 99.f}};
+	const auto played = [](std::span<const StartLayout> layouts, std::span<const Start> starts) {
+		return PlayedArmyControl(ArmyControlMode::GENERAL, !EnemySpots(layouts, starts, 0).empty());
+	};
+	EXPECT(played(pairs, twoEach) == ArmyControlMode::GENERAL);
+	EXPECT(played(pairs, oneEach) == ArmyControlMode::BARB);
+	EXPECT(played({}, twoEach) == ArmyControlMode::BARB);
+	for (const ArmyControlMode mode : {ArmyControlMode::BARB, ArmyControlMode::THREATS, ArmyControlMode::PLAYER}) {
+		EXPECT(PlayedArmyControl(mode, false) == mode && PlayedArmyControl(mode, true) == mode);
+	}
 }
 
 // The values reason8.army.general's across_front and _static give for the same starts
@@ -2304,6 +2325,7 @@ int main(int argc, char** argv)
 	TestLayout();
 	TestMirroredStart();
 	TestStarts();
+	TestWhoCommandsTheArmy();
 	TestStartSpots();
 	TestMarkers();
 	TestMarkerEchoes();

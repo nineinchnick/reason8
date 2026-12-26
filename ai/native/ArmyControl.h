@@ -2,7 +2,9 @@
  * (ADR 0006), and in the `player` and `general` modes the units the bot's
  * own controller commands. GPL-2.0-or-later.
  *
- *   barb     BARb's military manager commands the whole army (the default).
+ * Without a value the library takes `barb`.
+ *
+ *   barb     BARb's military manager commands the whole army.
  *   threats  The army model answers threats with the units it chooses
  *            (ArmyAnswers.h); BARb's manager commands the army otherwise.
  *   player   The library takes every mobile unit of BARb's military manager
@@ -26,7 +28,10 @@
  *            unit, when the governor held them past the takeover, and the
  *            stockpile of a mobile stockpiler.
  *   general  The same takeover, with the army's general and its matching
- *            as the controller (GeneralController.h).
+ *            as the controller (GeneralController.h). A general that cannot
+ *            play this game, because its files do not read or it does not know
+ *            the map or the number of players, takes no unit: BARb's military
+ *            manager commands the army as in `barb`.
  *
  * Every line goes to the engine log with the prefix
  * "Reason8 army control: team <id>: ". */
@@ -70,6 +75,12 @@ inline bool ParseArmyControl(const char* value, ArmyControlMode& mode)
 	}
 	mode = ArmyControlMode::BARB;
 	return false;
+}
+
+/* The mode that is played: a general that is not ready leaves the army to BARb. */
+constexpr ArmyControlMode PlayedArmyControl(ArmyControlMode asked, bool generalReady)
+{
+	return asked == ArmyControlMode::GENERAL && !generalReady ? ArmyControlMode::BARB : asked;
 }
 
 /* One kind of order to several units in one frame, each to its own place:
@@ -139,15 +150,16 @@ public:
 	virtual void Release(int /*frame*/) {}
 };
 
-/* Reads the AI option; in `player` and `general` modes starts taking the army. */
+/* Reads the AI option; in `player` mode, and in `general` mode with a general that can
+ * play this game, starts taking the army. */
 void StartArmyControl(circuit::CCircuitAI* circuit);
+
+/* Whether the bot's own controller has the AI's army, from StartArmyControl on. */
+bool OwnControllerHasArmy(int skirmishAIId);
 
 /* The army of an AI in `player` and `general` modes, null otherwise or before BARb's
  * managers exist. */
 ArmyControl* FindArmyControl(int skirmishAIId);
-
-/* Hands the AI's army to `controller`, which replaces any earlier one. */
-void SetArmyController(int skirmishAIId, std::unique_ptr<ArmyController> controller);
 
 /* Called on every frame of an AI, before BARb's own update. */
 void ArmyControlUpdate(int skirmishAIId, int frame);
