@@ -103,11 +103,16 @@ public:
 
 	long Count() const { return static_cast<long>(active.size()); }
 
+	/* The units are others' to command from `frame` on: those still out stay in
+	 * Count, and their time away ends. */
+	void Stop(int frame) { stoppedAt = frame; }
+
 	long Frames(int frame) const
 	{
+		const int until = stoppedAt < 0 ? frame : stoppedAt;
 		long frames = 0;
 		for (const auto& item : active) {
-			frames += frame - item.second.since;
+			frames += until - item.second.since;
 		}
 		return frames;
 	}
@@ -119,6 +124,7 @@ private:
 	};
 	std::unordered_map<int, Entry> active;
 	std::unordered_map<int, int> resumeAt;
+	int stoppedAt = -1;
 };
 
 }  // namespace reason8::retreat

@@ -376,7 +376,7 @@ RECORD_CHECKS = (
 #: The fields of the bot's own army control at the end of a game (``control_totals``).
 CONTROL_TOTALS = events.KINDS["control_totals"]
 #: Notices that leave the army without its controller (or without its answers) for the
-#: rest of the game.
+#: rest of the game, or for one decision (``general_failed``, until the third in a row).
 FAILED_ARMY_NOTICES = frozenset(
     {
         "army_control_unknown",

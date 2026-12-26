@@ -630,7 +630,8 @@ The bot's own control of the whole army, with the AI option
 : With learned retreat, final counts of checks, units rated, retreats started,
   returned, lost, failed at dispatch or after retry and still out,
   unit-seconds away, trigger, cut, `mean_ms` and `max_ms`. Timing includes
-  checks with no eligible unit.
+  checks with no eligible unit. When the general gave the army back to BARb,
+  the counts are those of that moment.
 
 `slow_retreat`
 : A retreat check that took more than 50 ms, by part: reading the task's units
