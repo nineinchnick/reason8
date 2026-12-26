@@ -85,7 +85,7 @@ const Tally& Start(const SSkirmishAICallback& engine)
 	sent.clear();
 	observed.clear();
 	InstallGovernor(AI, &engine);
-	SetCommandObserver(AI, [](int, int topic, const void*, bool) { observed.push_back(topic); });
+	SetCommandObserver(AI, [](int, const UnitCommand& command, const void*, bool) { observed.push_back(command.topic); });
 	return governors.at(AI)->throttle->Total();
 }
 

@@ -100,12 +100,12 @@ public:
 		Log(std::string(mode) + ": the bot's own controller commands every mobile unit of BARb's military manager");
 		Event(events::Kind::army_control).Str("mode", mode);
 		SetCommandObserver(Id(),
-			[this](int frame, int topic, const void* data, bool marked) { CommandSent(frame, topic, data, marked); },
-			[this](int frame, int topic, const void* data) {
-				if (!IsQueuedOrder(topic)) {
+			[this](int frame, const UnitCommand& command, const void*, bool marked) { CommandSent(frame, command, marked); },
+			[this](int frame, const UnitCommand& command) {
+				if (!IsQueuedOrder(command.topic)) {
 					return;
 				}
-				rejectedUnit = static_cast<const SStopUnitCommand*>(data)->unitId;
+				rejectedUnit = command.unitId;
 				if (controller) {
 					controller->OrderRejected(rejectedUnit, frame);
 				}
@@ -405,20 +405,20 @@ private:
 
 	/* A command that goes to the engine now: one to a unit of the task that
 	 * the controller did not give came from elsewhere. */
-	void CommandSent(int frame, int topic, const void* data, bool marked)
+	void CommandSent(int frame, const UnitCommand& command, bool marked)
 	{
-		const int unitId = static_cast<const SStopUnitCommand*>(data)->unitId;
+		const int unitId = command.unitId;
 		if (!owned.contains(unitId)) {
 			return;
 		}
 		if (marked) {
-			if (controller && IsQueuedOrder(topic)) {
+			if (controller && IsQueuedOrder(command.topic)) {
 				controller->OrderSent(unitId, frame);
 			}
 			return;
 		}
 		CloseMinutes(frame);  // a held command can go out before this frame's update
-		const bool order = IsQueuedOrder(topic);
+		const bool order = IsQueuedOrder(command.topic);
 		if (order) {
 			++totals.foreignOrders;
 			++minute.foreignOrders;
@@ -428,7 +428,7 @@ private:
 		}
 		if (foreignLogged < FOREIGN_LOGGED) {
 			++foreignLogged;
-			Event(events::Kind::control_foreign, frame).Int("unit", unitId).Int("topic", topic).Bool("order", order);
+			Event(events::Kind::control_foreign, frame).Int("unit", unitId).Int("topic", command.topic).Bool("order", order);
 		}
 	}
 
