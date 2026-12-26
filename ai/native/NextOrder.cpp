@@ -2225,12 +2225,7 @@ private:
 				// the engine gives none for aircraft
 				const std::unique_ptr<springai::MoveData> move(circuit->GetCircuitDef(id)->GetDef()->GetMoveData());
 				if (move != nullptr) {
-					exits.Add({
-						.width = move->GetXSize(),
-						.maxSlope = move->GetMaxSlope(),
-						.depth = move->GetDepth(),
-						.travel = static_cast<Travel>(move->GetSpeedModClass()),
-					});
+					exits.Add(MoveClassOf(*move));
 				}
 			}
 			for (const MoveClass& move : exits.products) {
@@ -2238,6 +2233,16 @@ private:
 			}
 		}
 		return exits.products.empty() ? nullptr : &exits;
+	}
+
+	static MoveClass MoveClassOf(springai::MoveData& move)
+	{
+		return {
+			.width = move.GetXSize(),
+			.maxSlope = move.GetMaxSlope(),
+			.depth = move.GetDepth(),
+			.travel = static_cast<Travel>(move.GetSpeedModClass()),
+		};
 	}
 
 	/* Which terrain types stop units that travel this way. Read once: BAR's Lua
