@@ -21,9 +21,12 @@ required:
   folder `models/NAME/`, or `none`.
 
 `NAME` is a name in the data directory's `models/`, without a path or file
-extension. Installing an army model or general does not turn it on: BARb
-commands the army until a game sets the AI option `army_control` to `threats`
-or `general`.
+extension. A build with an army general lets it command the army, unless a
+game sets the AI option `army_control` to something else. On a map or with a
+number of players the general does not know, BARb commands it
+([when the general cannot play](in-game.md#the-bots-own-army-control)). In a
+build without one, BARb commands the army. Installing an army model does not
+turn it on: that takes `army_control=threats`.
 
 ## Try another model
 

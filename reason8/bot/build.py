@@ -102,6 +102,9 @@ POLICY = "reason8/policy.r8onnx"  # ONNX Runtime neural policy bundle
 CHEATING_MARKER = "reason8/honours_cheating"
 # around the AI options that only BARbLimited's menu has, in ai/Reason8/AIOptions.lua
 LIMITS_ONLY_OPTIONS = ("\t-- BARbLimited only: begin\n", "\t-- BARbLimited only: end\n")
+# the default of the AI option army_control in ai/Reason8/AIOptions.lua
+ARMY_CONTROL_DEFAULT = re.compile(r"(key = 'army_control',[^{}]*?\bdef = )'barb'")
+GENERAL_RETREAT_DEFAULT = re.compile(r"(key = 'general_retreat',[^{}]*?\bdef = )'learned'")
 ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0006)
 ARMY_GENERAL_MANIFEST = "manifest.json"
 # the test vectors stay out of the AI folder: only the build's checks read them
@@ -314,9 +317,23 @@ def file_sha256(path: Path) -> str | None:
     return sha256(path.read_bytes()) if path.is_file() else None
 
 
-def ai_options(text: str, limits_only: bool) -> str:
+def ai_options(
+    text: str, *, limits_only: bool, holds_general: bool, holds_retreat: bool = False
+) -> str:
     """The AI's options: BARbLimited keeps the lines that only its menu has, Reason8 drops
-    them."""
+    them. The general has the army by default in a build that holds one, and no other build
+    asks for a general it does not hold. A general without the learned retreat's trees plays
+    without them by default: asking for them would fail `reason8 bot check`."""
+    if holds_general:
+        text, changed = ARMY_CONTROL_DEFAULT.subn(r"\g<1>'general'", text)
+        if changed != 1:
+            raise SystemExit("AIOptions.lua has no army_control option with the default barb")
+        if not holds_retreat:
+            text, changed = GENERAL_RETREAT_DEFAULT.subn(r"\g<1>'off'", text)
+            if changed != 1:
+                raise SystemExit(
+                    "AIOptions.lua has no general_retreat option with the default learned"
+                )
     begin, end = LIMITS_ONLY_OPTIONS
     start, stop = text.find(begin), text.find(end)
     if start < 0 or stop < start:
@@ -365,8 +382,10 @@ def assemble(
     it); `short_name` installs the AI under another name. `roles` are the start positions'
     roles (`position_roles`), for the model's inputs; `policy` the neural policy's file,
     which our library plays (None only with `limits_only`). `army_model` is
-    the army model's file, with which our library answers threats (None: BARb's military
-    manager keeps the army). `army_general` holds the general and its retreat model.
+    the army model's file, with which our library answers threats when a game sets
+    `army_control=threats` (None: a game cannot ask for that). `army_general` holds the
+    general and its retreat model, and has the army unless a game sets `army_control` (None:
+    BARb's military manager has it).
     """
     files: dict[str, bytes] = {}
 
@@ -416,9 +435,17 @@ def assemble(
             + ", ".join(drifted)
             + f". Carry the changes over and update {BASE_NAME} (or pass --allow-base-drift)."
         )
-    files["AIOptions.lua"] = ai_options(files["AIOptions.lua"].decode("utf-8"), limits_only).encode(
-        "utf-8"
-    )
+    general_files, general_facts = {}, None
+    if army_general is not None and not limits_only:
+        general_files, general_facts = army_general_files(army_general)
+        files.update(general_files)
+    files["AIOptions.lua"] = ai_options(
+        files["AIOptions.lua"].decode("utf-8"),
+        limits_only=limits_only,
+        holds_general=general_facts is not None,
+        holds_retreat=general_facts is not None
+        and holds_learned_retreat(general_files[f"{ARMY_GENERAL}/{ARMY_GENERAL_MANIFEST}"]),
+    ).encode("utf-8")
     if limits_only:
         short_name = short_name or LIMITS_ONLY_NAME
         files[CHEATING_MARKER] = b"BARbLimited: our library takes BARb's AI option cheating\n"
@@ -450,10 +477,6 @@ def assemble(
         content = army_model.read_bytes()
         files[ARMY_MODEL] = content
         army_facts = {"name": army_model.stem, "bytes": len(content), "sha256": sha256(content)}
-    general_facts = None
-    if army_general is not None and not limits_only:
-        general_files, general_facts = army_general_files(army_general)
-        files.update(general_files)
     live_state = library is not None and library.live_state
     files[f"script/{profile}/{LIVE_STATE}"] = live_state_script(live_state).encode("utf-8")
 
@@ -473,7 +496,7 @@ def assemble(
         "factory_counts_sha256": file_sha256(factory_counts_path),
         # the neural policy, or None with --limits-only
         "policy": policy_facts,
-        # the army model, or None: BARb's military manager keeps the army
+        # the army model for army_control=threats, or None
         "army_model": army_facts,
         # the army's general, or None
         "army_general": general_facts,
@@ -524,6 +547,11 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
         except ValueError as error:
             raise SystemExit(f"{directory}: {error}") from error
     return files, {"name": directory.name, "format": ARMY_GENERAL_FORMAT, "files": listed}
+
+
+def holds_learned_retreat(manifest: bytes) -> bool:
+    """Whether the general's manifest names the learned retreat's trees and units."""
+    return {"trees", "units"} <= json.loads(manifest).get("retreat", {}).keys()
 
 
 def model_files(manifest: Mapping, key: str = "") -> list[Mapping]:

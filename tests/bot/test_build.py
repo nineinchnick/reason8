@@ -274,7 +274,57 @@ def test_a_patch_goes_on_the_pinned_source_whatever_the_checkout_holds(tmp_path)
 
 def test_ai_options_need_the_limits_only_markers():
     with pytest.raises(SystemExit, match="BARbLimited's only"):
-        build.ai_options("local options = {}\n", limits_only=False)
+        build.ai_options("local options = {}\n", limits_only=False, holds_general=False)
+
+
+def option_default(files: dict[str, bytes], key: str) -> str:
+    options = files["AIOptions.lua"].decode()
+    return re.search(rf"key = '{key}',[^{{}}]*?\bdef = '([^']+)'", options)[1]
+
+
+def test_only_a_build_with_a_general_gives_it_the_army_by_default(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    inputs = make_inputs(tmp_path, stock_hash)
+    general = REPO_ROOT / "tests" / "models" / "army_general"
+    with_general, _ = build.assemble(**inputs, army_general=general)
+    assert option_default(with_general, "army_control") == "general"
+    without, _ = build.assemble(**inputs)
+    assert option_default(without, "army_control") == "barb"
+    # BARbLimited is BARb's own play, also when a general is named
+    limited, _ = build.assemble(**inputs, army_general=general, limits_only=True)
+    assert option_default(limited, "army_control") == "barb"
+
+
+def test_a_general_without_retreat_trees_does_not_ask_for_them(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    inputs = make_inputs(tmp_path, stock_hash)
+    general = tmp_path / "general"
+    shutil.copytree(REPO_ROOT / "tests" / "models" / "army_general", general)
+    without_trees, _ = build.assemble(**inputs, army_general=general)
+    assert option_default(without_trees, "general_retreat") == "off"
+
+    manifest = json.loads((general / "manifest.json").read_text())
+    manifest["retreat"] = {"cut": 0.8}
+    for part in ("trees", "units"):
+        (general / f"retreat_{part}.json").write_bytes(b"{}")
+        manifest["retreat"][part] = {
+            "file": f"retreat_{part}.json",
+            "sha256": hashlib.sha256(b"{}").hexdigest(),
+        }
+    (general / "manifest.json").write_text(json.dumps(manifest))
+    with_trees, _ = build.assemble(**inputs, army_general=general)
+    assert option_default(with_trees, "general_retreat") == "learned"
+
+
+@pytest.mark.parametrize(
+    ("option", "default"), [("army_control", "barb"), ("general_retreat", "learned")]
+)
+def test_a_general_needs_the_options_that_let_it_play(option, default):
+    text = (SOURCE / "AIOptions.lua").read_text()
+    options = re.sub(rf"(key = '{option}',[^{{}}]*?\bdef = )'{default}'", r"\1'other'", text)
+    assert options != text
+    with pytest.raises(SystemExit, match=option):
+        build.ai_options(options, limits_only=False, holds_general=True)
 
 
 def test_assemble_stops_when_the_stock_script_changed(tmp_path):

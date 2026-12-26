@@ -148,8 +148,9 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    game;
 7. an optional army general (`--army-general`), copied to
    `reason8/army_general/` with its manifest, unit-class and map tables, and
-   optional learned retreat trees. The AI option `army_control=general`
-   enables it in a game.
+   optional learned retreat trees. In a build that holds one, `general` is the
+   default of the AI option `army_control`. Any other build keeps `barb`.
+   Learned retreat is on by default only when the general has the trees.
 
 The generated tables are rows of strings that the scripts split on read.
 
@@ -1209,7 +1210,7 @@ bot answers threats to it with the army model of
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 (`ai/native/ArmyAnswers.cpp`), all its open threats together, while BARb's
 military manager keeps the army otherwise. Without the file, or with the
-option at `barb` (the default), BARb's manager keeps the whole army.
+option at `barb`, BARb's manager keeps the whole army.
 
 The model
 
@@ -1428,11 +1429,12 @@ threats are off in these modes. Team pings run only under
 
 ### Placing the army by class
 
-With `bot build --army-general MODEL` and `army_control=general`, a network
-decides where the army goes. It predicts where each class of unit will stand
-in 60 seconds. Every 30 seconds, and after events such as a ping, a sighting
-or a loss, it divides each class's metal among 1024-unit cells of the map. It
-reads the team's units, allies, recent events and visible or radar contacts.
+In a build with an army general (`bot build --army-general MODEL`), a network
+decides where the army goes unless the AI option `army_control` says
+otherwise. It predicts where each class of unit will stand in 60 seconds.
+Every 30 seconds, and after events such as a ping, a sighting or a loss, it
+divides each class's metal among 1024-unit cells of the map. It reads the
+team's units, allies, recent events and visible or radar contacts.
 [`army-general-file.md`](army-general-file.md) says what a general's file
 holds and what the library reads from it.
 
