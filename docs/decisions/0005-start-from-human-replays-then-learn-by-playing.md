@@ -56,7 +56,14 @@ policy) so the bot keeps human-like strategies:
    training losses so high-leverage macro, factory and defence choices are not
    drowned out by routine widget clicks; fine-tune on top-performing winning
    games; and add a value head (predicting win probability or five-minute
-   economy lead) to rerank or weight candidate actions.
+   economy lead) to rerank or weight candidate actions. Causal outcome shaping
+   may also change the builders' orders from minute 0:00: the bot logs the
+   random draws it makes among orders, so how its games go after different
+   draws shows what a choice causes, not only what goes with winning. The new
+   probabilities may move from the policy anchored to human replays only up to
+   a small KL budget (such as 0.02 nats; KL measures how far one model's
+   probabilities are from another's). Each such change still reports the
+   checks of how human the openings look.
 2. **Mid-game branches for the army**
    ([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)):
    continue real 8v8 games between AIs from chosen moments and train the army
