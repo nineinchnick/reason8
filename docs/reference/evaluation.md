@@ -454,26 +454,39 @@ all three maps gives 12 starts. For 48, use `--seeds 111-114`. As in
 111, use `111-111`.
 
 ```sh
-uv run reason8 eval benchmark --dry-run --host orb --priority normal \
-    --data-dir data/bar --host-data-dir '~/data/bar-resim' \
+uv run reason8 eval benchmark --dry-run --host orb --host ryzen --priority normal \
     --engine-dir data/bar/engine-variants/reason8 \
-    --host-engine-dir '~/src/reason8/data/bar/engine-variants/reason8' \
     --game "Beyond All Reason test-32018-ad135b9" \
     --maps all --seeds 111-111 --opponent BARb --full-game --minutes 45 \
     --out data/eval/candidate
 ```
 
-Install the same engines, bots, game and maps on both hosts first. On each
-host that plays games, run `uv run reason8 maps fetch` once for the
-recommended start positions.
+Install the same game and maps on every host first, and set `REASON8_BAR_DIR`
+in each host's `environment` in `hosts.toml` (otherwise workers default to
+`$REASON8_DATA_DIR/bar`). On each host that plays games, run
+`uv run reason8 maps fetch` once for the recommended start positions.
 
 The dry run reads the local files and prints the plan with the exact queue
-commands. Remove `--dry-run` to submit the current commit. The queue runs one
-game per job with 8 GB and one thread more than `--threads`. The worker checks
-its files against the plan before play, and the dispatcher collects each
-result under the same relative path in the data directory. Choose a fresh
-`--out` there. A game that failed moves to `failed/` beside `raw/`, and the
-job's next attempt plays it again.
+commands. Remove `--dry-run` to submit the current commit. Repeat `--host` to
+let any of those hosts pull games from the shared queue. Unless
+`--host-engine-dir` is given, each job uses `--stage-verified` to hash the
+entire `--engine-dir` tree, sync it to a content-hashed folder under the
+host's data folder (`data_directory` / `REASON8_DATA_DIR`), and publish it
+atomically so concurrent games share it safely; keep the source engine tree
+unchanged on Fractal until all games in the benchmark have finished —
+including not launching local games from that same engine folder, which can
+write files such as `springsettings.cfg` and change the digest (every attempt
+hashes the source before checking the host's marker, so stage from a frozen
+copy if you plan to reuse or rebuild the source folder). Pass
+`--host-data-dir` or `--host-engine-dir` only to override a host's
+`REASON8_BAR_DIR` or reuse a pre-installed engine folder (explicit relative
+`--host-engine-dir` paths resolve from the worker's working directory as
+before). The queue runs one game per job with 8 GB and one thread more than
+`--threads`. Before play, the worker verifies the headless executable,
+selected AI folders, game package, map, and state widget against the plan, and
+the dispatcher collects each result under the same relative path in the data
+directory. Choose a fresh `--out` there. A game that failed moves to `failed/`
+beside `raw/`, and the job's next attempt plays it again.
 
 For local games, omit `--host` and both `--host-*-dir` flags. They run one at
 a time. After a stop or a failed game, repeat the command: it goes on with the

@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import shlex
 import shutil
 from functools import cache
@@ -16,7 +17,8 @@ from pathlib import Path
 from reason8 import paths
 from reason8.bot import build
 from reason8.evaluation import games
-from reason8.jobs import add, queue
+from reason8.jobs import add, queue, stage
+from reason8.jobs import hosts as job_hosts
 
 FACTIONS = (("Armada", "Cortex"), ("Cortex", "Armada"))
 # what a build with a general and its retreat trees plays by default (ai/Reason8/AIOptions.lua)
@@ -32,7 +34,12 @@ PLAN = "benchmark.json"
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--data-dir", type=Path, required=True, help="installed game and maps")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="installed game and maps (default: REASON8_BAR_DIR or <data>/bar)",
+    )
     parser.add_argument("--engine-dir", type=Path, required=True, help="engine with both AIs")
     parser.add_argument("--game", required=True, help="installed game version")
     parser.add_argument("--out", type=Path, required=True, help="fresh folder under data for jobs")
@@ -43,13 +50,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--full-game", action="store_true", help="commander victory")
     parser.add_argument("--minutes", type=float, help="game length or full-game cap")
     games.add_threads_argument(parser)
-    parser.add_argument("--host", help="queue on this host instead of playing locally")
+    parser.add_argument(
+        "--host",
+        action="append",
+        default=[],
+        help="queue on this host instead of playing locally (repeat for multiple hosts)",
+    )
     parser.add_argument("--host-data-dir", type=Path, help="game and maps path on the worker")
     parser.add_argument("--host-engine-dir", type=Path, help="matching engine path on the worker")
     parser.add_argument("--priority", choices=queue.PRIORITIES, default=queue.DEFAULT_PRIORITY)
     parser.add_argument("--dry-run", action="store_true", help="print the plan without writing it")
     parser.add_argument("--index", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--expected", help=argparse.SUPPRESS)
+    parser.add_argument("--staged-engine", action="store_true", help=argparse.SUPPRESS)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -57,8 +70,11 @@ def run(args: argparse.Namespace) -> int:
     minutes, timeout = games.resolve_timing(args.minutes, None, full_game=args.full_game)
     if not math.isfinite(minutes) or minutes <= 0 or args.opponent == "Reason8":
         raise SystemExit("Choose a positive duration and a different opponent.")
-    engine = args.engine_dir.expanduser().resolve()
-    data = args.data_dir.expanduser().resolve()
+    engine_path = args.engine_dir.expanduser()
+    if args.staged_engine and not engine_path.is_absolute():
+        engine_path = paths.data_dir() / engine_path
+    engine = engine_path.resolve()
+    data = (args.data_dir or default_data_dir()).expanduser().resolve()
     options = games.parse_options([*default_options(engine), *args.ai_option])
     digest = cache(games._sha256)
     content = {}
@@ -90,18 +106,28 @@ def run(args: argparse.Namespace) -> int:
     }
     jobs = []
     if args.host:
-        jobs = job_arguments(args, plan["starts"])
+        if args.host_engine_dir is None and args.out.expanduser().resolve().is_relative_to(engine):
+            raise SystemExit("--out cannot be inside --engine-dir when staging the engine")
+        jobs = job_arguments(args, plan["starts"], engine=engine)
         plan["jobs"] = [shlex.join(["reason8", "jobs", "add", *job]) for job in jobs]
     if args.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
-    if args.index is None:
-        write_plan(args.out / PLAN, plan)
+    parsed_jobs = []
     if jobs:
         parser = argparse.ArgumentParser()
         add.add_arguments(parser)
-        for job in jobs:
-            add.run(parser.parse_args(job))
+        parsed_jobs = [parser.parse_args(job) for job in jobs]
+        root = queue.default_root()
+        configured = job_hosts.load_hosts(root / "hosts.toml")
+        for parsed in parsed_jobs:
+            add.validate_hosts(configured, parsed)
+            add.make_jobs(parsed, parsed.commit, 0.0)
+    if args.index is None:
+        write_plan(args.out / PLAN, plan)
+    if parsed_jobs:
+        for parsed in parsed_jobs:
+            add.run(parsed)
         return 0
 
     return play(
@@ -227,7 +253,26 @@ def fingerprint(content: dict) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def job_arguments(args: argparse.Namespace, planned: list[dict]) -> list[list[str]]:
+def default_data_dir() -> Path:
+    if configured := os.environ.get("REASON8_BAR_DIR"):
+        return Path(configured)
+    return paths.data_dir() / "bar"
+
+
+def staged_engine_target(engine: Path) -> tuple[str, str]:
+    try:
+        digest, _ = stage.manifest_digest(engine)
+    except stage.StageSourceMissing as error:
+        raise SystemExit(str(error)) from error
+    return f"staged/engines/{engine.name}-{digest[:12]}", digest
+
+
+def job_arguments(
+    args: argparse.Namespace,
+    planned: list[dict],
+    *,
+    engine: Path,
+) -> list[list[str]]:
     try:
         target = args.out.resolve().relative_to(paths.data_dir().resolve())
     except ValueError as error:
@@ -235,25 +280,32 @@ def job_arguments(args: argparse.Namespace, planned: list[dict]) -> list[list[st
     if not target.parts:
         raise SystemExit("Choose a subdirectory for --out.")
     commit = add.resolve_commit("HEAD")
-    command = [
-        "reason8",
-        "eval",
-        "benchmark",
-        "--data-dir",
-        str(args.host_data_dir or args.data_dir.expanduser().resolve()),
-        "--engine-dir",
-        str(args.host_engine_dir or args.engine_dir.expanduser().resolve()),
-        "--game",
-        args.game,
-        "--seeds",
-        args.seeds,
-        "--maps",
-        args.maps,
-        "--opponent",
-        args.opponent,
-        "--threads",
-        str(args.threads),
-    ]
+    hosts = list(dict.fromkeys(args.host))
+    host_flags = [flag for host in hosts for flag in ("--host", host)]
+    command = ["reason8", "eval", "benchmark"]
+    if args.host_data_dir is not None:
+        command.extend(["--data-dir", str(args.host_data_dir)])
+    stage_flags: list[str] = []
+    if args.host_engine_dir is not None:
+        command.extend(["--engine-dir", str(args.host_engine_dir)])
+    else:
+        staged, digest = staged_engine_target(engine)
+        command.extend(["--engine-dir", staged, "--staged-engine"])
+        stage_flags = ["--stage-verified", str(engine), staged, digest]
+    command.extend(
+        [
+            "--game",
+            args.game,
+            "--seeds",
+            args.seeds,
+            "--maps",
+            args.maps,
+            "--opponent",
+            args.opponent,
+            "--threads",
+            str(args.threads),
+        ]
+    )
     if args.full_game:
         command.append("--full-game")
     if args.minutes is not None:
@@ -266,8 +318,7 @@ def job_arguments(args: argparse.Namespace, planned: list[dict]) -> list[list[st
         worker = [*command, "--index", str(index), "--expected", start["content"], "--out", folder]
         jobs.append(
             [
-                "--host",
-                args.host,
+                *host_flags,
                 "--priority",
                 args.priority,
                 "--commit",
@@ -281,6 +332,7 @@ def job_arguments(args: argparse.Namespace, planned: list[dict]) -> list[list[st
                 str(args.threads + 1),  # the bots and the engine's other threads take the rest
                 "--memory-gb",
                 "8",
+                *stage_flags,
                 "--collect",
                 folder,
                 folder,
