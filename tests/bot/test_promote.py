@@ -181,10 +181,12 @@ def _write_provenance(model: Path, *, command: str = "reason8 policy export v5.p
     return record
 
 
-def _write_benchmark(path: Path, **sha256: str) -> Path:
-    """A report of `eval scoreboard --json`, as far as promotion reads it."""
+def _write_benchmark(path: Path, *, installed: dict | None = None, **played: str) -> Path:
+    """A report of `eval scoreboard --json`, as far as promotion reads it: games that loaded
+    `played`, from an installation that also held `installed`."""
     candidate = {
-        "sha256": {"engine": "e" * 64, **sha256},
+        "sha256": {"engine": "e" * 64, "library": "b" * 64, **(installed or {}), **played},
+        "played": played,
         "opponent": "BARbLimited",
         "seeds": [105, 106],
         "checks": {"games": 48, "passed": 47, "failed": ["/home/alice/eval/raw/03"]},
@@ -471,11 +473,94 @@ def test_promote_installs_the_record_with_the_benchmark_at_its_end(tmp_path, mon
     assert "Provenance: 2 stages (already in place)" in capsys.readouterr().out
 
 
+def _general_roles(general: Path) -> dict[str, str]:
+    return {
+        "general": _sha256((general / "general.onnx").read_bytes()),
+        "general_manifest": _sha256((general / "manifest.json").read_bytes()),
+    }
+
+
+def test_promote_refuses_the_games_of_another_bundle_with_the_same_network(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    played = _make_army_general_dir(tmp_path / "played")
+    other = _make_army_general_dir(tmp_path / "other", with_retreat=False)
+    report = _write_benchmark(tmp_path / "scores.json", **_general_roles(played))
+    with pytest.raises(ValueError, match="games did not play this army_general"):
+        promote.promote(kind=promote.ARMY_GENERAL_KIND, source=other, benchmark=report)
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("role", ["general", "general_manifest"])
+def test_promote_asks_for_both_the_network_and_the_manifest_of_a_general(
+    tmp_path, monkeypatch, role
+):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    general = _make_army_general_dir(tmp_path / "v5")
+    played = _general_roles(general) | {role: "0" * 64}
+    report = _write_benchmark(tmp_path / "scores.json", **played)
+    with pytest.raises(ValueError, match="games did not play this army_general"):
+        promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=report)
+
+
+@pytest.mark.parametrize(
+    ("played", "problem"),
+    [
+        ({"policy": "0" * 64}, r"played \['policy'\] other than they installed"),
+        ({"engine": "0" * 64}, r"unsupported played roles \['engine'\]"),
+        ({"library": "b" * 64}, r"unsupported played roles \['library'\]"),
+        ({"army_model": "0" * 64}, r"unsupported played roles \['army_model'\]"),
+        ({"general": "1" * 64}, "only half of an army general"),
+        ({"general_manifest": "1" * 64}, "only half of an army general"),
+    ],
+)
+def test_promote_refuses_a_report_that_contradicts_itself(tmp_path, monkeypatch, played, problem):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "v5.r8onnx")
+    report = _write_benchmark(tmp_path / "scores.json", policy=_sha256(policy.read_bytes()))
+    scores = json.loads(report.read_text())
+    scores["candidate"]["played"] |= played
+    if played.keys() & {"general", "general_manifest"}:
+        scores["candidate"]["sha256"] |= played
+    report.write_text(json.dumps(scores))
+    with pytest.raises(ValueError, match=problem):
+        promote.promote(kind=promote.POLICY_KIND, source=policy, benchmark=report)
+    assert not (tmp_path / "data").exists()
+
+
+def test_promote_takes_no_benchmark_for_an_army_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    army = _make_army_model_file(tmp_path / "army_v7.r8army")
+    report = _write_benchmark(tmp_path / "scores.json", policy="1" * 64)
+    with pytest.raises(ValueError, match="does not show that an army model played"):
+        promote.promote(kind=promote.ARMY_MODEL_KIND, source=army, benchmark=report)
+    assert not (tmp_path / "data").exists()
+
+
+def test_promote_refuses_an_installed_general_that_no_game_played(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    general = _make_army_general_dir(tmp_path / "v5")
+    report = _write_benchmark(
+        tmp_path / "scores.json", installed=_general_roles(general), policy="1" * 64
+    )
+    with pytest.raises(ValueError, match="games did not play this army_general"):
+        promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=report)
+
+
+def test_promote_refuses_a_report_that_does_not_say_what_was_played(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    policy = _make_policy_file(tmp_path / "v5.r8onnx")
+    report = _write_benchmark(tmp_path / "scores.json", policy=_sha256(policy.read_bytes()))
+    scores = json.loads(report.read_text())
+    del scores["candidate"]["played"]
+    report.write_text(json.dumps(scores))
+    with pytest.raises(ValueError, match="score them again"):
+        promote.promote(kind=promote.POLICY_KIND, source=policy, benchmark=report)
+
+
 def test_promote_adds_a_benchmark_to_an_installed_model(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     general = _make_army_general_dir(tmp_path / "data" / "models" / "v5")
-    network = _sha256((general / "general.onnx").read_bytes())
-    report = _write_benchmark(tmp_path / "scores.json", general=network)
+    report = _write_benchmark(tmp_path / "scores.json", **_general_roles(general))
     result = promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=report)
     assert (result.action, result.provenance_action) == ("already in place", "copied")
     installed = provenance.load(general / "provenance.json")
@@ -486,8 +571,7 @@ def test_promote_adds_a_benchmark_to_an_installed_model(tmp_path, monkeypatch):
 def test_promote_installs_a_general_whose_only_record_is_its_benchmark(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     general = _make_army_general_dir(tmp_path / "army_general_v5")
-    network = _sha256((general / "general.onnx").read_bytes())
-    report = _write_benchmark(tmp_path / "scores.json", general=network)
+    report = _write_benchmark(tmp_path / "scores.json", **_general_roles(general))
     result = promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=report)
     installed = provenance.load(result.destination / "provenance.json")
     assert [stage.stage for stage in installed.stages] == ["benchmark"]
@@ -550,7 +634,7 @@ def test_promote_refuses_a_record_or_a_benchmark_of_another_model(tmp_path, monk
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     policy = _make_policy_file(tmp_path / "v5.r8onnx")
     report = _write_benchmark(tmp_path / "scores.json", policy="0" * 64)
-    with pytest.raises(ValueError, match="games were played with another policy"):
+    with pytest.raises(ValueError, match="games did not play this policy"):
         promote.promote(kind=promote.POLICY_KIND, source=policy, benchmark=report)
     report.write_text('{"baseline": {}}')
     with pytest.raises(ValueError, match="not a report of `eval scoreboard --json`"):

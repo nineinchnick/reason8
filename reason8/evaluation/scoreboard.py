@@ -196,6 +196,7 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
     gantries = Counter(gantry_chosen=0, gantry_placed=0)
     failed = []
     governors = 0
+    played = None
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         checks = [pool.submit(check_game, folder, args.cache) for folder, _ in arm.values()]
         for (folder, result), future in zip(arm.values(), checks, strict=True):
@@ -204,7 +205,9 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
             teams = {t["team"] for t in result["teams"] if t["ai"] == "Reason8"}
             hashes = benchmark.build_hashes(identity)
             options = identity["options"][side]
-            builders, orders = read_events(folder, teams, hashes, options=options)
+            builders, orders, loaded = read_events(folder, teams, hashes, options=options)
+            # only what every game loaded was played by the arm
+            played = loaded if played is None else played & loaded
             gantries.update(orders)
             check = future.result()
             log = check["log"]
@@ -228,6 +231,7 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
             )
     return {
         "sha256": hashes,
+        "played": {role: hashes[role] for role in sorted(played)},
         "opponent": identity["ais"][1 - side],
         "options": options,
         "seeds": sorted({key[1] for key in arm}),
@@ -247,8 +251,10 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
 
 def read_events(
     folder: Path, teams: set[int], hashes: dict, *, options: dict
-) -> tuple[list, Counter]:
-    found = {"policy": set(), "general": set()}
+) -> tuple[list, Counter, set[str]]:
+    """The builders' decision times, the gantry orders, and the roles of `hashes` whose file
+    every team loaded."""
+    found = {"policy": set(), "general": set(), "general_manifest": set()}
     builders = {}
     orders = Counter()
     for path in event_files(folder):
@@ -262,10 +268,13 @@ def read_events(
                 if team not in teams:
                     continue
                 match event:
-                    case {"kind": "model", "role": "policy", "sha256": digest}:
-                        role = "policy"
-                    case {"kind": "general_models", "general_sha256": digest}:
-                        role = "general"
+                    case {"kind": "model", "role": "policy"}:
+                        loaded = {"policy": event.get("sha256")}
+                    case {"kind": "general_models"}:
+                        loaded = {
+                            "general": event.get("general_sha256"),
+                            "general_manifest": event.get("manifest_sha256"),
+                        }
                         if (
                             options.get("general_retreat") == "learned"
                             and "general_retreat_cut" in options
@@ -284,12 +293,13 @@ def read_events(
                         continue
                     case _:
                         continue
-                if digest != hashes[role]:
-                    raise ValueError(f"{path}: team {team} {role} SHA-256 mismatch")
-                found[role].add(team)
+                for role, digest in loaded.items():
+                    if digest != hashes[role]:
+                        raise ValueError(f"{path}: team {team} {role} SHA-256 mismatch")
+                    found[role].add(team)
     for role, seen in {**found, "builder": set(builders)}.items():
         # Under another army control the general stays unloaded and logs nothing.
-        if role == "general" and options.get("army_control") != "general":
+        if role.startswith("general") and options.get("army_control") != "general":
             continue
         if seen != teams:
             raise ValueError(f"{folder}: missing {role} events for teams {sorted(teams - seen)}")
@@ -300,7 +310,8 @@ def read_events(
     ):
         if int(team) in builders:
             builders[int(team)]["mean_ms"] = float(mean)
-    return list(builders.values()), orders
+    attested = {role for role, seen in found.items() if seen == teams}
+    return list(builders.values()), orders, attested
 
 
 def latency(samples: list[dict]) -> dict:
@@ -463,7 +474,8 @@ def markdown(scores: dict) -> str:
         },
     )
     section("options", "Reason8 options")
-    section("sha256", "SHA-256")
+    section("sha256", "Installed SHA-256")
+    section("played", "Played SHA-256")
     return "\n".join(lines)
 
 

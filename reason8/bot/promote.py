@@ -49,6 +49,9 @@ ARMY_GENERAL_VECTORS = "vectors"
 POLICY_KIND = "policy"
 ARMY_MODEL_KIND = "army_model"
 ARMY_GENERAL_KIND = "army_general"
+GENERAL_ROLES = frozenset({"general", "general_manifest"})
+#: The roles `eval scoreboard` can say a benchmark's teams played.
+ATTESTED_ROLES = GENERAL_ROLES | {"policy"}
 
 POLICY_MAGIC = b"R8ONNX01"
 POLICY_FORMAT = "reason8.neural-policy-onnx/1"
@@ -79,6 +82,9 @@ class CandidateCheck:
     format: str
     source: Path
     files: dict[str, tuple[int, str]]
+    #: What the teams of a benchmark must have loaded to have played this model, as
+    #: `eval scoreboard` names it.
+    played_roles: dict[str, str]
     vectors: Path | None
     checkpoint: Path | None = None
 
@@ -474,6 +480,7 @@ def _benchmark_stage(report: Path, checked: CandidateCheck) -> Stage:
         document = json.loads(report.read_bytes())
         scores = document["candidate"]
         hashes = scores["sha256"]
+        installed = {role: hashes[role] for role in ("engine", "library")}
         overall = scores["results"]["Overall"]
         low, high = overall["wilson95"]
         checks = scores["checks"]
@@ -481,12 +488,11 @@ def _benchmark_stage(report: Path, checked: CandidateCheck) -> Stage:
         opponent = scores["opponent"]
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{report}: not a report of `eval scoreboard --json`") from error
-    if not {digest for _, digest in checked.files.values()} & set(hashes.values()):
-        raise ValueError(f"{report}: its games were played with another {checked.kind}")
-    # by role, not by file name: the same games can be added again to the renamed policy
-    played = [Artifact(name=role, sha256=digest) for role, digest in hashes.items()]
-    if checked.identity.sha256 not in hashes.values():
-        played.append(checked.identity)
+    played = _played_digests(report, scores.get("played"), hashes)
+    if checked.kind == ARMY_MODEL_KIND:
+        raise ValueError(f"{report}: a benchmark does not show that an army model played")
+    if any(played.get(role) != digest for role, digest in checked.played_roles.items()):
+        raise ValueError(f"{report}: its games did not play this {checked.kind}")
     games = checks["games"]
     code = document.get("code") or {}
     return Stage(
@@ -495,7 +501,10 @@ def _benchmark_stage(report: Path, checked: CandidateCheck) -> Stage:
         command=document.get("command"),
         commit=code.get("commit"),
         dirty=bool(code.get("dirty")),
-        inputs=tuple(played),
+        # by role, not by file name: the same games can be added again to the renamed policy
+        inputs=tuple(
+            Artifact(name=role, sha256=digest) for role, digest in (installed | played).items()
+        ),
         outputs=(provenance.describe_file(report),),
         summary=(
             f"{overall['wins']}-{overall['losses']}-{overall['draws']} (W-L-D) in {games} games "
@@ -504,6 +513,19 @@ def _benchmark_stage(report: Path, checked: CandidateCheck) -> Stage:
             f"replay checks passed: {checks['passed']} of {games}"
         ),
     )
+
+
+def _played_digests(report: Path, played: object, installed: Mapping) -> dict[str, str]:
+    """The report's `played` files, when the report agrees with itself about them."""
+    if not isinstance(played, dict):
+        raise ValueError(f"{report}: does not say what its games played, score them again")
+    if unsupported := sorted(played.keys() - ATTESTED_ROLES):
+        raise ValueError(f"{report}: names unsupported played roles {unsupported}")
+    if differing := sorted(role for role in played if played[role] != installed.get(role)):
+        raise ValueError(f"{report}: its games played {differing} other than they installed")
+    if len(GENERAL_ROLES & played.keys()) == 1:
+        raise ValueError(f"{report}: names only half of an army general as played")
+    return played
 
 
 def _validate_policy(
@@ -552,6 +574,7 @@ def _validate_policy(
         format=POLICY_FORMAT,
         source=source,
         files={source.name: (len(data), _sha256(data))},
+        played_roles={"policy": _sha256(data)},
         vectors=vectors_path,
         checkpoint=checkpoint_path,
     )
@@ -618,6 +641,8 @@ def _validate_army_model(
         format=ARMY_MODEL_FORMAT,
         source=source,
         files={source.name: (len(data), _sha256(data))},
+        # `eval scoreboard` attests no army model, so no report can name one
+        played_roles={},
         vectors=vectors_path,
     )
 
@@ -675,6 +700,10 @@ def _validate_army_general(source: Path, *, allow_no_vectors: bool) -> Candidate
         format=ARMY_GENERAL_FORMAT,
         source=source,
         files=verified,
+        played_roles={
+            "general": manifest["general"]["sha256"],
+            "general_manifest": _sha256(manifest_bytes),
+        },
         vectors=vectors_path,
     )
 

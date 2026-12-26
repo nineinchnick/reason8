@@ -11,11 +11,12 @@ import polars as pl
 import pytest
 
 from reason8 import cli, paths
-from reason8.bot import build, provenance
+from reason8.bot import build, promote, provenance
 from reason8.evaluation import benchmark, games
 from reason8.evaluation import scoreboard as score
 from reason8.jobs import queue, stage
 from reason8.jobs.hosts import Host
+from tests.bot.test_promote import _make_army_general_dir
 from tests.evaluation.test_games import install_fake_ai
 
 RETREAT_TREES = {"trees": {"file": "trees.json"}, "units": {"file": "units.json"}}
@@ -72,6 +73,7 @@ def installed():
                     "libSkirmishAI.so": "e" * 64,
                     "reason8/policy.r8onnx": "f" * 64,
                     "reason8/army_general/general.onnx": "1" * 64,
+                    "reason8/army_general/manifest.json": "4" * 64,
                 }
             },
         },
@@ -154,6 +156,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(
         "library": "e" * 64,
         "policy": "f" * 64,
         "general": "1" * 64,
+        "general_manifest": "4" * 64,
     }
     assert len(plan["jobs"]) == len(plan["starts"]) == 4
     assert plan["options"]["general_retreat_cut"] == "0.65"
@@ -516,19 +519,25 @@ def test_every_team_must_load_the_installed_models(tmp_path):
     path = events / "test_Reason8.jsonl"
     records = [
         {"team": 2, "kind": "model", "role": "policy", "sha256": "f" * 64},
-        {"team": 2, "kind": "general_models", "general_sha256": "1" * 64},
+        {
+            "team": 2,
+            "kind": "general_models",
+            "general_sha256": "1" * 64,
+            "manifest_sha256": "4" * 64,
+        },
         {"team": 2, "kind": "decision_times", "final": True, "max_ms": 8},
         {"team": 2, "kind": "decision", "outcome": "model_chose", "answer": "armshltx"},
         {"team": 2, "kind": "order", "answer": "armshltx"},
     ]
     path.write_text("".join(json.dumps(r) + "\n" for r in records))
     hashes = benchmark.build_hashes(installed())
-    builders, orders = score.read_events(tmp_path, {2}, hashes, options={})
+    builders, orders, played = score.read_events(tmp_path, {2}, hashes, options={})
     assert builders[0]["mean_ms"] == 5
     assert orders == {"gantry_chosen": 1, "gantry_placed": 1}
+    assert played == {"policy", "general", "general_manifest"}
     with pytest.raises(ValueError, match="missing policy"):
         score.read_events(tmp_path, {2, 3}, hashes, options={})
-    for role in ("policy", "general"):
+    for role in ("policy", "general", "general_manifest"):
         with pytest.raises(ValueError, match=f"{role} SHA-256"):
             score.read_events(tmp_path, {2}, {**hashes, role: "wrong"}, options={})
 
@@ -543,8 +552,9 @@ def test_the_general_must_load_only_where_it_commands_the_army(tmp_path):
     ]
     (events / "test_Reason8.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
     hashes = benchmark.build_hashes(installed())
-    builders, _ = score.read_events(tmp_path, {2}, hashes, options={"army_control": "barb"})
+    builders, _, played = score.read_events(tmp_path, {2}, hashes, options={"army_control": "barb"})
     assert len(builders) == 1
+    assert played == {"policy"}
     with pytest.raises(ValueError, match="missing general"):
         score.read_events(tmp_path, {2}, hashes, options={"army_control": "general"})
 
@@ -653,7 +663,7 @@ def test_sql_uses_owner_at_cutoff_and_distinguishes_damage_repair_and_reclaim(tm
     assert production["t3_army_after20_per_game"] == 100
 
 
-def saved_game(directory, seed, *, content=None):
+def saved_game(directory, seed, *, content=None, options=None):
     identity = {
         **(content or installed()),
         "game": "BAR test",
@@ -661,7 +671,7 @@ def saved_game(directory, seed, *, content=None):
         "seed": seed,
         "ais": ["Reason8", "BARb"],
         "sides": ["Armada", "Cortex"],
-        "options": [{}, {}],
+        "options": options or [{}, {}],
         "settings": {},
         "frames": 18000,
         "full_game": False,
@@ -750,7 +760,9 @@ def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkey
         lambda *args: {"end": {"us": {"commanders": 1}, "them": {"commanders": 2}}},
     )
     monkeypatch.setattr(
-        score, "read_events", lambda *args, **kwargs: ([{"decisions": 1, "max_ms": 8}], {})
+        score,
+        "read_events",
+        lambda *args, **kwargs: ([{"decisions": 1, "max_ms": 8}], {}, {"policy"}),
     )
 
     def check(folder, cache):
@@ -776,8 +788,104 @@ def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkey
         "reason8 eval scoreboard <candidate> --baseline <baseline> --jobs 1 --json <summary.json>"
     )
     assert scores["code"] == provenance.code_version()
+    assert scores["candidate"]["played"] == {"policy": "f" * 64}
     assert scores["candidate"]["pings"] == {"total": 2, "need_help": 2}
     assert scores["candidate"]["periods"]["end"]["commanders"]["Map"] == [1, 2]
+
+
+@pytest.fixture
+def scored(tmp_path, monkeypatch):
+    """Scores two games of an installed general with the event logs the given teams wrote,
+    without replays or state, and returns the path of the saved report."""
+    monkeypatch.setattr(score, "unit_table", lambda data, identity: None)
+    monkeypatch.setattr(
+        score,
+        "game_scores",
+        lambda *args: {"end": {"us": {"commanders": 0}, "them": {"commanders": 0}}},
+    )
+    monkeypatch.setattr(
+        score,
+        "check_game",
+        lambda folder, cache: {
+            "ok": True,
+            "log": {
+                "pings": None,
+                "governor_by_team": {str(t): {"ok": True} for t in range(8)},
+                "general_times_by_team": {},
+                "general_retreats_by_team": {},
+            },
+        },
+    )
+
+    def run(*, options, loaded, content=None):
+        content = content or installed()
+        directory = tmp_path / "run"
+        for seed, general_loaded in enumerate(loaded, start=1):
+            saved_game(directory, seed, content=content, options=[options, {}])
+            write_team_events(directory / str(seed), content, general_loaded=general_loaded)
+        report = tmp_path / "scores.json"
+        assert cli.main(["eval", "scoreboard", str(directory), "--json", str(report)]) == 0
+        return report
+
+    return run
+
+
+def write_team_events(folder, content, *, general_loaded):
+    hashes = benchmark.build_hashes(content)
+    events = folder / "run/reason8/events"
+    events.mkdir(parents=True)
+    (folder / "run/infolog.txt").touch()
+    records = []
+    for team in range(8):
+        records.append({"team": team, "kind": "model", "role": "policy", "sha256": "f" * 64})
+        records.append(
+            {"team": team, "kind": "decision_times", "final": True, "decisions": 1, "max_ms": 8}
+        )
+        if general_loaded:
+            records.append(
+                {
+                    "team": team,
+                    "kind": "general_models",
+                    "general_sha256": hashes["general"],
+                    "manifest_sha256": hashes["general_manifest"],
+                }
+            )
+    (events / "test_Reason8.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+
+
+@pytest.mark.parametrize(
+    ("options", "loaded", "played"),
+    [
+        (
+            {"army_control": "general"},
+            (True, True),
+            {"policy", "general", "general_manifest"},
+        ),
+        ({"army_control": "barb"}, (False, False), {"policy"}),
+        ({}, (True, False), {"policy"}),  # one game did not load the general
+    ],
+)
+def test_the_report_names_only_what_every_game_played(scored, options, loaded, played):
+    candidate = json.loads(scored(options=options, loaded=loaded).read_text())["candidate"]
+    assert candidate["played"].keys() == played
+    assert candidate["sha256"].keys() > played
+
+
+def test_a_report_promotes_the_general_that_played_and_no_other_bundle(
+    scored, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    played = _make_army_general_dir(tmp_path / "played")
+    other = _make_army_general_dir(tmp_path / "other", with_retreat=False)
+    content = installed()
+    files = content["bots"]["Reason8"]["files_sha256"]
+    for name in ("general.onnx", "manifest.json"):
+        files[f"reason8/army_general/{name}"] = games._sha256(played / name)
+    report = scored(options={"army_control": "general"}, loaded=(True,), content=content)
+
+    with pytest.raises(ValueError, match="games did not play this army_general"):
+        promote.promote(kind=promote.ARMY_GENERAL_KIND, source=other, benchmark=report)
+    promote.promote(kind=promote.ARMY_GENERAL_KIND, source=played, benchmark=report)
 
 
 def test_latency_uses_decision_counts_and_preserves_missing_quantiles():

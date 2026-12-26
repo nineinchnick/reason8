@@ -502,7 +502,12 @@ def test_every_command_from_the_samples_to_the_release_is_published(
         "command": provenance.sanitize_command(scoreboard),
         "code": provenance.code_version(),
         "candidate": {
-            "sha256": {"policy": sha256(POLICY)},
+            "sha256": {
+                "engine": sha256(b"engine"),
+                "library": sha256(b"library"),
+                "policy": sha256(POLICY),
+            },
+            "played": {"policy": sha256(POLICY)},
             "opponent": "BARb",
             "seeds": [111],
             "checks": {"games": 48, "passed": 48},

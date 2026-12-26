@@ -518,12 +518,14 @@ matching the candidate's maps, seeds, AI slots and factions. The engine, game,
 maps, opponent and game settings must match across arms.
 
 The scorer checks every replay, two at a time unless `--jobs` says otherwise.
-It compares the policy and general hashes in every Reason8 team's log with the
-installed files recorded for the game, and runs `bot check` with a 50 ms
-limit. It returns a failure status when any check fails. It keeps the results
-in `scoreboard-checks/` in the data directory and reuses them while the
-replay, the logs and the checker stay the same. `--cache DIR` puts them
-elsewhere.
+It compares the policy, the general's network and the general's manifest that
+every Reason8 team's log names with the installed files recorded for the game,
+and runs `bot check` with a 50 ms limit. The report lists the installed hashes
+and, apart from them, the hashes that all teams of all games loaded, which are
+the models the games played. It returns a failure status when any check fails.
+It keeps the results in `scoreboard-checks/` in the data directory and reuses
+them while the replay, the logs and the checker stay the same. `--cache DIR`
+puts them elsewhere.
 
 Read the scoreboard as follows.
 

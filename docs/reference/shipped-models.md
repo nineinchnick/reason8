@@ -83,7 +83,12 @@ is `reason8.provenance/1`:
 
 - `--provenance FILE` takes another file.
 - `--benchmark FILE` adds the result of `eval scoreboard --json FILE`. It is
-  refused when the games were played with another model.
+  refused unless the games played this very model. A policy counts under any
+  name. An army general needs both its network and its `manifest.json`, so
+  another bundle with the same network is refused, and so is a general that
+  was installed while BARb commanded the army. A report of the army model is
+  always refused, since the scoreboard does not yet say whether games played
+  it.
 - The provenance must name the candidate's SHA-256, for an army general that
   of its `manifest.json`. After you export a model again by hand, remove the
   old file.

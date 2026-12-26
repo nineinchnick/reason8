@@ -237,6 +237,8 @@ def start_key(spec: games.GameSpec) -> list:
 
 
 def build_hashes(content: dict) -> dict:
+    """The installed files a game attests, by role. A general is its network and its manifest,
+    which names the tables and trees it plays with."""
     files = content["bots"]["Reason8"]["files_sha256"]
     library = next((name for name in games.library.LIBRARY_NAMES.values() if name in files), None)
     if library is None:
@@ -246,6 +248,7 @@ def build_hashes(content: dict) -> dict:
         "library": files[library],
         "policy": files["reason8/policy.r8onnx"],
         "general": files["reason8/army_general/general.onnx"],
+        "general_manifest": files["reason8/army_general/manifest.json"],
     }
 
 
