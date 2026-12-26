@@ -249,8 +249,11 @@ Milestones (commander victory, default limits, all three maps)
 
 Exit gate (BARb's military manager off, default limits, all three maps)
 : - Win at least **50%** of starts against stock BARb.
-  - Match or beat BARb's share of combat value destroyed and lose no more
-    extractors per threat in `eval fights` and scripted scenarios.
+  - Against `BARbLimited`, which is BARb under the same human-like limits,
+    match or beat its share of combat value destroyed and lose no more
+    extractors per threat than it does. Check both in `eval fights` and in 8v8
+    mid-game branches: real games between AIs, continued from a chosen moment
+    ([ADR 0019](docs/decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 ### Phase 4: Human-like lobby play, team coordination and upkeep
 
