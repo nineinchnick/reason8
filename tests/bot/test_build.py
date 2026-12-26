@@ -485,6 +485,33 @@ def test_build_uses_shipped_models_outside_checkout(tmp_path, monkeypatch):
     assert build.find_army_general(args.army_general) is None
 
 
+def test_a_limits_only_build_needs_no_model_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "data" / "models").mkdir(parents=True)
+    manifest = tmp_path / "shipped_models.toml"
+    manifest.write_text(
+        'format = "reason8.shipped-models/1"\n'
+        'policy = "policy"\narmy_model = "responder"\narmy_general = "general"\n'
+    )
+    monkeypatch.setattr(shipped_models, "MANIFEST", manifest)
+    inputs = make_inputs(tmp_path, hashlib.sha256(b"// stock factory\n").hexdigest())
+    engine_dir = tmp_path / "recoil_test"
+    shutil.copytree(inputs["base_ai_dir"], engine_dir / build.BASE_AI)
+    monkeypatch.setattr(build, "find_engine", lambda data_dir, engine: engine_dir)
+    monkeypatch.setattr(build, "find_game_package", lambda data_dir, game: tmp_path / "game")
+    monkeypatch.setattr(build, "read_package", lambda *_: inputs["game_side"])
+    command = ["bot", "build", "--data-dir", "bar", "--game", "test", "--library", "stock"]
+    command += ["--source", str(inputs["source_dir"]), "--skirmish-dir", str(tmp_path / "ai")]
+
+    assert cli.main([*command, "--limits-only"]) == 0
+    facts = json.loads(capsys.readouterr().out)
+    assert facts["short_name"] == build.LIMITS_ONLY_NAME
+    assert facts["policy"] is facts["army_model"] is facts["army_general"] is None
+    # any other build still stops without them
+    with pytest.raises(SystemExit, match="no policy"):
+        cli.main(command)
+
+
 def test_candidate_overrides_leave_shipped_models_unchanged(tmp_path, monkeypatch):
     manifest = tmp_path / "shipped_models.toml"
     manifest.write_text(

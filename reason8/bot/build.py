@@ -609,8 +609,8 @@ def build(args: argparse.Namespace) -> dict:
         short_name=args.short_name,
         roles=position_roles(load_map_list()),
         policy=None if args.limits_only else find_policy(args.policy),
-        army_model=find_army_model(args.army_model),
-        army_general=find_army_general(args.army_general),
+        army_model=None if args.limits_only else find_army_model(args.army_model),
+        army_general=None if args.limits_only else find_army_general(args.army_general),
     )
     facts = {"engine": engine_dir.name, "game": args.game, **facts}
 
