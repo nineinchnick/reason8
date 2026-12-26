@@ -83,8 +83,6 @@ int DrawReaction(const string& in kind)
 	if (!areReactionsRead)
 		ReadReactions();
 	SReaction@ row = CurrentReaction(kind);
-	if (row is null && kind == "commander")
-		@row = CurrentReaction("builder");  // an older reactions.json counts commanders as builders
 	if (row is null || row.quantiles.length() == 0)
 		return 0;
 	const float seconds = row.quantiles[AiRandom(0, int(row.quantiles.length()) - 1)];
@@ -221,9 +219,7 @@ int DrawBatch(const string& in kind)
 {
 	if (!areReactionsRead)
 		ReadReactions();
-	int index = batchKinds.find(kind);
-	if (index < 0 && kind == "commander")
-		index = batchKinds.find("builder");  // an older reactions.json, as in DrawReaction
+	const int index = batchKinds.find(kind);
 	if (index < 0)
 		return 1;
 	const int mean = int(batchMeans[index] + 0.5f);

@@ -45,7 +45,7 @@ void CheckAReleasedAiLeavesNothingBehind()
 	StartGame(TEAMMATE);
 	HitByTheEnemy(AI);
 	HitByTheEnemy(TEAMMATE);
-	EXPECT(reason8::states.at(AI)->FirstContact() == "armpw by corak");
+	EXPECT(reason8::contacts.at(AI).hit == "armpw by corak");
 
 	reason8::ReleaseLiveState(AI);
 	EXPECT(!reason8::states.contains(AI));

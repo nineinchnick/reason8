@@ -1,10 +1,9 @@
 /*
  * Reason8: what the scripts of the Reason8 AI share: splitting the tables that
- * reason8/bot/build.py generates, and the log.
+ * reason8/bot/build.py generates.
  *
  * What the scripts report (the state, the reaction delays, the start position,
- * the first contact) goes to the library's event file (live_state.as); Log
- * writes a line for people to the engine log, with the prefix "Reason8 bot:".
+ * the first contact) goes to the library's event file (live_state.as).
  */
 
 #include "../../define.as"
@@ -31,11 +30,6 @@ array<string> Split(const string& in text, const string& in separator)
 		start = uint(found) + separator.length();
 	}
 	return parts;
-}
-
-void Log(const string& in message)
-{
-	AiLog("Reason8 bot: team " + ai.teamId + ": " + message);
 }
 
 }  // namespace Reason8
