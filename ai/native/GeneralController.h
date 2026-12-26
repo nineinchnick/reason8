@@ -41,11 +41,9 @@ class CCircuitAI;
 
 namespace reason8 {
 
-/* `learned` sends a hit unit whose risk of dying, by the trees in the
- * general's folder, is at or above the cut back to a haven, out of the
- * matching until it is repaired; on by default. */
-constexpr const char* GENERAL_RETREAT_OPTION = "general_retreat";
-/* The learned retreat's cut: empty takes the manifest's. */
+/* A hit unit whose risk of dying, by the trees in the general's folder, is at
+ * or above the cut goes back to a haven, out of the matching until it is
+ * repaired. Empty takes the manifest's cut; above 1 no unit goes back. */
 constexpr const char* GENERAL_RETREAT_CUT_OPTION = "general_retreat_cut";
 /* `blocks` shifts the plan at random for minutes at a time, to collect games that compare
  * plans (GeneralExplore.h); off by default. */

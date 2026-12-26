@@ -205,9 +205,6 @@ public:
 		const SSkirmishAICallback* engine = Engine();
 		const char* inputs = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
-		const char* retreatMode = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_OPTION);
-		learnedOn = retreatMode == nullptr || *retreatMode == '\0' || std::strcmp(retreatMode, "learned") == 0;
-		unknownRetreat = retreatMode != nullptr && *retreatMode != '\0' && !learnedOn && std::strcmp(retreatMode, "off") != 0;
 		const char* script = engine->Game_getSetupScript(Id());
 		const std::optional<explore::Mode> explored =
 			explore::ModeOf(engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_EXPLORE_OPTION));
@@ -224,13 +221,10 @@ public:
 			Log("an alliance goes one way: the general sees no neutral enemy units");
 		}
 		ready = LoadModel() && SetUpMap() && NetworkAnswers();
-		if (unknownRetreat) {
-			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
-		}
 		if (!explored) {
 			Notice("general_explore_unknown", "unknown value of the AI option general_explore: the general's plan is played as it is");
 		}
-		learnedOn = learnedOn && ready && LoadRetreat();
+		learnedOn = ready && HasRetreat() && LoadRetreat();
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
 			subscribed = true;
@@ -1842,6 +1836,15 @@ private:
 		}
 	}
 
+	bool HasRetreat()
+	{
+		if (manifest.isMember("retreat")) {
+			return true;
+		}
+		Log("the general's folder has no retreat trees: no unit goes back");
+		return false;
+	}
+
 	/* The learned retreat's trees and unit table (the manifest's `retreat`),
 	 * the cut and the starts; false, with a notice, when one is missing or the
 	 * trees read other inputs than this library builds: no unit is then sent
@@ -2434,7 +2437,6 @@ private:
 	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0, retreatsFailed = 0;
 	long long retreatFrames = 0;
 	bool learnedOn = false;
-	bool unknownRetreat = false;
 	ArmyTrees retreatTrees;
 	retreat::Cut retreatCut;
 	std::unordered_map<int, retreat::UnitType> retreatTypes;  // by unit def

@@ -6,7 +6,7 @@ its training's queries build from the same game's state export.
     uv run python -m tools.learned_retreat_parity EXTRACT --trees MODEL/retreat_trees.json
 
 RESULTS is a folder whose `games` holds games of `reason8 eval games` played with
-`general_retreat=learned` and `log_inputs=on`: the general then logs the row and risk of
+`army_control=general` and `log_inputs=on`: the general then logs the row and risk of
 every unit it rated (`general_retreat_inputs`). The rows at whole seconds are matched
 with the queries' hit seconds of the same unit; for each input, the matched rows that
 differ and the largest difference are reported, and the rows either side has alone. The

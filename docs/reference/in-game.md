@@ -1523,10 +1523,11 @@ to the same cell alone. The rest get one group of attack-moves to cell centres
 through the command governor.
 
 Every half second the retreat trees rate ground and naval units hit in the
-last second. With the default `general_retreat=learned`, a risk of at least
-`general_retreat_cut=0.80` sends the unit to BARb's closest haven or the base.
-A retreating unit rejoins above 98% health. Use `general_retreat=off` to play
-without retreat, including with a general-only export. See the
+last second. A risk at or above the cut in the general's manifest sends the
+unit to BARb's closest haven or the base. A retreating unit rejoins above 98%
+health. The AI option `general_retreat_cut` sets another cut; above 1, no unit
+goes back. Without retreat trees in its folder, the general plays without
+retreat. See the
 [training commands and evidence](../research/learned-retreat.md).
 
 Only accepted orders take units out of matching. If the move fails after

@@ -4,6 +4,7 @@ import json
 import shlex
 import subprocess
 from collections import Counter
+from contextlib import nullcontext
 from itertools import product
 from pathlib import Path
 
@@ -12,8 +13,10 @@ import pytest
 
 from reason8 import cli
 from reason8.bot import provenance
+from reason8.bot.game import team_game_script
 from reason8.evaluation import benchmark, games
 from reason8.evaluation import scoreboard as score
+from reason8.game.maps import Layout, SpawnPoint
 from reason8.jobs import queue
 from tests.evaluation.test_games import install_fake_ai
 
@@ -242,6 +245,37 @@ def test_a_value_the_option_does_not_take_stops_the_plan(local_run, tmp_path):
     assert not (tmp_path / "run").exists()
 
 
+def test_an_empty_cut_reaches_the_queued_games(local_run, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(benchmark.add, "resolve_commit", lambda ref: "abcd")
+    queued = ["--host", "orb", "--ai-option", "general_retreat_cut="]
+    assert local_run(options=[*queued, "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["options"]["general_retreat_cut"] == ""
+    worker = shlex.split(shlex.split(plan["jobs"][0])[-1])[1:]
+    given = []
+
+    def play(spec, **kwargs):
+        given.append(kwargs["options"])
+        return {"ok": True}
+
+    monkeypatch.setattr(games, "play_game", play)
+    assert cli.main(worker) == 0
+    assert given == [plan["options"]]
+    script = team_game_script(
+        map_name="Some Map",
+        game="BAR test",
+        layout=Layout(1, 1, ((SpawnPoint(id="P1", x=1, z=2, role=None),),)),
+        ais=("Reason8", "BARb"),
+        sides=("Armada", "Cortex"),
+        seed=111,
+        frames=900,
+        options=given[0],
+    )
+    assert "army_control=general;" in script
+    assert "general_retreat_cut" not in script  # the AI then takes its manifest's cut
+
+
 def test_win_interval_counts_time_limits_as_nonwins():
     rows = [
         {"winner": winner, "map": "Map", "faction": "Cortex"}
@@ -281,6 +315,39 @@ def test_every_team_must_load_the_installed_models(tmp_path):
     for role in ("policy", "general"):
         with pytest.raises(ValueError, match=f"{role} SHA-256"):
             score.read_events(tmp_path, {2}, {**hashes, role: "wrong"}, options={})
+
+
+#: What the benchmark planned for an older library with its retreat off: its default cut too.
+RETREAT_OFF = {"general_retreat": "off", "general_retreat_cut": "0.80"}
+
+
+@pytest.mark.parametrize(
+    ("planned", "played", "refused"),
+    [
+        pytest.param({"general_retreat_cut": "0.80"}, 0.8, False, id="the planned cut"),
+        pytest.param({"general_retreat_cut": "0.80"}, 0.85, True, id="another cut"),
+        pytest.param({"general_retreat_cut": "0.80"}, 0, True, id="no retreat"),
+        pytest.param({"general_retreat_cut": ""}, 0.85, False, id="the manifest's cut"),
+        pytest.param({}, 0.85, False, id="no plan for the cut"),
+        pytest.param(RETREAT_OFF, 0, False, id="an older library with its retreat off"),
+        pytest.param(RETREAT_OFF, 0.8, True, id="an older library that did retreat"),
+    ],
+)
+def test_the_general_must_play_the_planned_retreat_cut(tmp_path, planned, played, refused):
+    events = tmp_path / "run/reason8/events"
+    events.mkdir(parents=True)
+    (tmp_path / "run/infolog.txt").touch()
+    general = {"kind": "general_models", "general_sha256": "1" * 64, "retreat_cut": played}
+    records = [
+        {"team": 2, "kind": "model", "role": "policy", "sha256": "f" * 64},
+        {"team": 2, **general},
+        {"team": 2, "kind": "decision_times", "final": True, "max_ms": 8},
+    ]
+    (events / "test_Reason8.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    hashes = benchmark.build_hashes(installed())
+    outcome = pytest.raises(ValueError, match="retreat cut differs") if refused else nullcontext()
+    with outcome:
+        score.read_events(tmp_path, {2}, hashes, options=planned)
 
 
 def test_the_general_must_load_only_where_it_commands_the_army(tmp_path):

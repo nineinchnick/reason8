@@ -266,12 +266,11 @@ def read_events(
                         role = "policy"
                     case {"kind": "general_models", "general_sha256": digest}:
                         role = "general"
-                        if (
-                            options.get("general_retreat") == "learned"
-                            and "general_retreat_cut" in options
-                            and abs(float(options["general_retreat_cut"]) - event["retreat_cut"])
-                            > 1e-6
-                        ):
+                        planned_cut = options.get("general_retreat_cut")
+                        # an older library's switch: off logged 0 whatever cut was planned
+                        if options.get("general_retreat") == "off":
+                            planned_cut = "0"
+                        if planned_cut and abs(float(planned_cut) - event["retreat_cut"]) > 1e-6:
                             raise ValueError(f"{path}: team {team} retreat cut differs from plan")
                     case {"kind": "decision_times", "final": True}:
                         builders[team] = event

@@ -20,7 +20,6 @@ from reason8.jobs import add, queue
 FACTIONS = (("Armada", "Cortex"), ("Cortex", "Armada"))
 DEFAULT_OPTIONS = (
     "army_control=general",
-    "general_retreat=learned",
     "general_retreat_cut=0.80",
     "team_pings=on",
     "command_budget=defer",

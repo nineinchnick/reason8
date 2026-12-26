@@ -16,19 +16,19 @@ struct Cut {
 	float value = 0.80f;
 	const char* source = "manifest";
 
+	/* The option's cut, or the manifest's when it is empty; false when that one is
+	 * not a cut. No risk reaches an option above 1, which turns the retreat off. */
 	bool Read(float manifest, const char* option)
 	{
-		source = "manifest";
-		value = manifest;
-		if (option != nullptr && *option != '\0') {
-			char* end = nullptr;
-			value = std::strtof(option, &end);
-			if (end == option || *end != '\0') {
-				return false;
-			}
-			source = "option";
+		if (option == nullptr || *option == '\0') {
+			source = "manifest";
+			value = manifest;
+			return value > 0.f && value <= 1.f;
 		}
-		return std::isfinite(value) && value > 0.f && value <= 1.f;
+		source = "option";
+		char* end = nullptr;
+		value = std::strtof(option, &end);
+		return end != option && *end == '\0' && std::isfinite(value) && value > 0.f;
 	}
 };
 

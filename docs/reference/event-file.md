@@ -170,9 +170,8 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_control`, `general_retreat`, `general_retreat_cut`,
-  `general_explore`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `batch_cap`, `army_control`, `general_retreat_cut`, `general_explore`,
+  `team_pings`, `share_builders`, `log_inputs`, `event_file`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,

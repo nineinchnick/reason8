@@ -416,7 +416,8 @@ games that are missing.
 
 The defaults give the general army control, learned retreats at 0.80, team
 pings, deferred commands and reaction delays. Repeat `--ai-option KEY=VALUE`
-to override them. For a fixed duration, omit `--full-game` and set
+to override them; an empty `general_retreat_cut=` plays the cut of the
+general's manifest. For a fixed duration, omit `--full-game` and set
 `--minutes`. Timing and victory rules follow `eval games`.
 
 ```sh
