@@ -486,7 +486,6 @@ LAST_TABLE = "game"
 RESOURCE_FIELDS = tuple(TABLE_SCHEMAS["resources"])[3:11]
 #: The resource fields of format 8, after the wind.
 FLOW_FIELDS = tuple(TABLE_SCHEMAS["resources"])[12:]
-UNIT_FIELDS = ("unit_id", "unit_def", "team", "x", "z", "health_pct", "build_pct")
 
 
 def state_stem(path: str | Path) -> Path:

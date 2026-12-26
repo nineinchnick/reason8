@@ -59,7 +59,6 @@ CELL = 64
 HALF_GRID = GRID * CELL // 2
 #: The anchors that are not entities: the threat's latest event, the player's base, the
 #: chosen units' middle and the middle of their current orders.
-ANCHOR_THREAT, ANCHOR_BASE, ANCHOR_UNITS, ANCHOR_ORDERS = range(4)
 SPECIAL_ANCHORS = 4
 #: The features of each open threat of a moment besides its place, kinds and whether it
 #: was answered (`reason8.army.samples.THREAT_NUMBERS`).

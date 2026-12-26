@@ -80,8 +80,6 @@ class Rule:
 BY_GAME = Rule("game", "match_id")
 #: The rows of the comparison games as a set: the builder gives them no order within a game.
 BY_GAME_UNORDERED = Rule("game", "match_id", ordered=False)
-#: The file is the same in both, its bytes.
-WHOLE = Rule("whole")
 #: Not compared: when and by which commit the output was built, or its record.
 SKIP = Rule("skip")
 #: One match id a line.

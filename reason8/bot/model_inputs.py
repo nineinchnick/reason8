@@ -72,8 +72,6 @@ TEAM_SIZE = 8
 BATCH_KINDS = frozenset(
     {"order", "order_wait", "tower_on_fight", "queued_left_out", "batch_not_sent"}
 )
-#: Numbers closer than this are the same (the log writes 9 significant digits).
-TOLERANCE = 1e-4
 
 
 def unit_type(unit: str) -> str:
@@ -442,12 +440,6 @@ def start_of(
         )
         found["position"], found["role"] = point.id, point.role
     return found
-
-
-def same(logged: Any, expected: Any) -> bool:
-    if isinstance(logged, float) and isinstance(expected, float):
-        return math.isclose(logged, expected, rel_tol=TOLERANCE, abs_tol=TOLERANCE)
-    return logged == expected
 
 
 def compare(

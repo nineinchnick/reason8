@@ -507,22 +507,11 @@ def player_decisions(
     )
 
 
-#: The columns `order_builders` adds about the builder of a row.
-BUILDER_COLUMNS = (
-    "builder_index",
-    "builder_id",
-    "builder_unit",
-    "builder_role",
-    "builder_kind",
-    "builder_moves",
-    "builder_build_power",
-)
-
-
 def order_builders(
     decisions: pl.DataFrame, lives: pl.DataFrame, types: pl.DataFrame, games: pl.DataFrame
 ) -> pl.DataFrame:
-    """One row per decision and builder that got it, with the builder (`BUILDER_COLUMNS`).
+    """One row per decision and builder that got it, with the builder (the ``builder_*``
+    columns).
 
     `decisions` come from `player_decisions`, `lives` from `unit_lives`, `types` from
     `builder_types`, and `games` has the ``game`` version of each ``replay``. A builder of
@@ -542,7 +531,7 @@ def decision_builders(
 ) -> pl.DataFrame:
     """The rows of `order_builders` without the decisions' columns: the decision's key,
     ``_decision`` (its row in `decisions`), ``targets``, ``builders``, ``other_units`` and
-    the builder (`BUILDER_COLUMNS`); `decision_rows` adds the rest. A decision has about a
+    the builder (the ``builder_*`` columns); `decision_rows` adds the rest. A decision has about a
     thousand columns and can go to a thousand builders, so the rows are chosen, sorted and
     filtered without them, and their columns taken once."""
     key = ["match_id", "player_slot", "decision_index"]
