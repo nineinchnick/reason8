@@ -75,7 +75,9 @@ def run(args: argparse.Namespace) -> int:
         engine_path = paths.data_dir() / engine_path
     engine = engine_path.resolve()
     data = (args.data_dir or default_data_dir()).expanduser().resolve()
-    options = games.parse_options([*default_options(engine), *args.ai_option])
+    options = games.parse_options(
+        [*default_options(engine), *args.ai_option], engine_dir=engine, ai="Reason8"
+    )
     digest = cache(games._sha256)
     content = {}
     if args.index is not None:
