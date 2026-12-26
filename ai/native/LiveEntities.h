@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 #include <unordered_set>
@@ -86,6 +87,10 @@ public:
 private:
 	std::unordered_map<int, int> dying;
 };
+
+/* The frame of a per-frame cache that holds nothing (frame -1 can occur during
+ * AI initialization before frame 0). */
+constexpr int NO_CACHED_FRAME = std::numeric_limits<int>::min();
 
 /* Whether a friendly unit (own or allied) listed by the engine is still alive:
  * not marked destroyed and with positive health (a unit playing its death
@@ -522,6 +527,27 @@ public:
 private:
 	std::unordered_map<int, Entry> entries;
 };
+
+/* The team or an ally got `unitId`. The engine gives no destroyed unit, so what is
+ * kept under the id of its destruction, or of an enemy's extractor, was of the unit
+ * in other hands or of another that had the id. What was read earlier in the frame,
+ * for each of `cachedFrames`, has the unit under its former owner. */
+template <typename... Frames>
+void BecameFriendly(int unitId, DyingUnits& dying, EnemyExtractors& enemyExtractors, Frames&... cachedFrames)
+{
+	dying.Forget(unitId);
+	enemyExtractors.Forget(unitId);
+	((cachedFrames = NO_CACHED_FRAME), ...);
+}
+
+/* An enemy came into sight. It can be a unit an ally lost to the enemy, which the engine
+ * tells in no other way: what was read earlier in the frame, for each of `cachedFrames`,
+ * then has it as the ally's. */
+template <typename... Frames>
+void EnemyCameIntoSight(Frames&... cachedFrames)
+{
+	((cachedFrames = NO_CACHED_FRAME), ...);
+}
 
 /* Each spot's state from the extractors within SPOT_RADIUS of it: the team's
  * own over an ally's over an enemy's, as the samples mark them. */

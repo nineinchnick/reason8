@@ -35,7 +35,7 @@ int failures = 0;
 using Calls = std::vector<std::string>;
 
 constexpr int AI = 7;
-constexpr int TEAM = 3;
+constexpr int TEAM = 3, ALLY = 4, ENEMY = 5;
 constexpr int UNIT = 11, OTHER = 12;
 
 SSkirmishAICallback engine{};
@@ -56,8 +56,10 @@ const SUnitCreatedEvent CREATED{UNIT, OTHER};
 const SUnitFinishedEvent FINISHED{UNIT};
 const SUnitDamagedEvent DAMAGED{UNIT, OTHER, 5.f, nullptr, 1, false};
 const SUnitDestroyedEvent DESTROYED{.unit = UNIT, .attacker = OTHER, .weaponDefID = 1};
-const SUnitCapturedEvent CAPTURED{UNIT, TEAM, TEAM + 1};
-const SUnitGivenEvent GIVEN{UNIT, TEAM + 1, TEAM};
+const SUnitCapturedEvent CAPTURED{.unitId = UNIT, .oldTeamId = TEAM, .newTeamId = ENEMY};
+const SUnitCapturedEvent CAPTURED_FROM_ALLY{.unitId = UNIT, .oldTeamId = ALLY, .newTeamId = ENEMY};
+const SUnitGivenEvent GIVEN{.unitId = UNIT, .oldTeamId = ALLY, .newTeamId = TEAM};
+const SUnitGivenEvent GIVEN_TO_ALLY{.unitId = UNIT, .oldTeamId = ENEMY, .newTeamId = ALLY};
 const SUnitMoveFailedEvent MOVE_FAILED{UNIT};
 const SEnemyEnterLOSEvent ENTER_LOS{OTHER};
 const SEnemyLeaveLOSEvent LEAVE_LOS{OTHER};
@@ -77,7 +79,10 @@ const std::vector<Event> EVENTS = {
 		{"NextOrderUnitDestroyed", "ArmyUnitDestroyed", "ArmyControlUnitChanged DESTROYED"}},
 	{"unit captured", EVENT_UNIT_CAPTURED, &CAPTURED,
 		{"NextOrderUnitCaptured", "ArmyControlUnitChanged GIVEN_AWAY"}},
-	{"unit given", EVENT_UNIT_GIVEN, &GIVEN, {"ArmyControlUnitChanged RECEIVED"}},
+	{"an ally's unit captured", EVENT_UNIT_CAPTURED, &CAPTURED_FROM_ALLY, {}},
+	{"unit given", EVENT_UNIT_GIVEN, &GIVEN, {"NextOrderUnitGiven own", "ArmyControlUnitChanged RECEIVED"}},
+	{"unit given to an ally", EVENT_UNIT_GIVEN, &GIVEN_TO_ALLY,
+		{"NextOrderUnitGiven ally's", "ArmyControlUnitChanged ALLY_RECEIVED"}},
 	{"unit move failed", EVENT_UNIT_MOVE_FAILED, &MOVE_FAILED, {"ArmyControlMoveFailed"}},
 	{"enemy enters sight", EVENT_ENEMY_ENTER_LOS, &ENTER_LOS,
 		{"NextOrderEnemyEnterLOS", "ArmyEnemySeen", "ArmyControlEnemySight"}},
@@ -223,6 +228,10 @@ void NextOrderUnitIdle(int, int) { calls.push_back("NextOrderUnitIdle"); }
 void NextOrderCommandFinished(int, int, int) { calls.push_back("NextOrderCommandFinished"); }
 void NextOrderUnitCreated(int, int, int) { calls.push_back("NextOrderUnitCreated"); }
 void NextOrderUnitCaptured(int, int) { calls.push_back("NextOrderUnitCaptured"); }
+void NextOrderUnitGiven(int, int, bool own)
+{
+	calls.push_back(std::string("NextOrderUnitGiven ") + (own ? "own" : "ally's"));
+}
 void NextOrderUnitDestroyed(int, int) { calls.push_back("NextOrderUnitDestroyed"); }
 void NextOrderEnemyEnterLOS(int, int) { calls.push_back("NextOrderEnemyEnterLOS"); }
 void NextOrderEnemyLeaveLOS(int, int) { calls.push_back("NextOrderEnemyLeaveLOS"); }
@@ -248,6 +257,7 @@ void ArmyControlUnitChanged(int, int, UnitChange change)
 		case UnitChange::DESTROYED: name = "DESTROYED"; break;
 		case UnitChange::GIVEN_AWAY: name = "GIVEN_AWAY"; break;
 		case UnitChange::RECEIVED: name = "RECEIVED"; break;
+		case UnitChange::ALLY_RECEIVED: name = "ALLY_RECEIVED"; break;
 	}
 	calls.push_back(std::string("ArmyControlUnitChanged ") + name);
 }

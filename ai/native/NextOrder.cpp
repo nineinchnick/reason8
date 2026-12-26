@@ -201,9 +201,6 @@ constexpr int TIMES_LOGGED_EVERY = 512;
 /* A decision that takes this long writes where its time went (slow_decision):
  * a hitch a player would see. */
 constexpr double SLOW_DECISION_MS = 50.0;
-/* Sentinel frame for uninitialized or invalidated per-frame caches (frame -1
- * can occur during AI initialization before frame 0). */
-constexpr int NO_CACHED_FRAME = std::numeric_limits<int>::min();
 /* The option of a command queued after the unit's others (shift). */
 constexpr short SHIFT_OPTION = 32;
 
@@ -1320,6 +1317,22 @@ public:
 		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
 	}
 
+	/* The engine moved `unitId` to the team (`own`) or, from the enemy, to an ally. */
+	void UnitGiven(int unitId, bool own)
+	{
+		BecameFriendly(unitId, dyingUnits, enemyExtractors, friendlyCache.frame, enemyCache.frame,
+			cachedFriendlyExtractorsFrame);
+		if (!own) {
+			return;
+		}
+		// its work so far was for others, or of a gone unit whose id it has
+		worked.erase(unitId);
+		rezbotWaits.erase(unitId);
+		stuckBuilders.Forget(unitId);
+		lastStarted.erase(unitId);
+		factoryRests.erase(unitId);
+	}
+
 	/* The engine destroyed one of the team's units: it keeps listing it in
 	 * getTeamUnits and getFriendlyUnits until its death script finishes. */
 	void UnitDestroyed(int unitId)
@@ -1369,7 +1382,7 @@ public:
 		if (!on || !circuit->IsInitialized()) {
 			return;
 		}
-		enemyCache.frame = NO_CACHED_FRAME;
+		EnemyCameIntoSight(enemyCache.frame, friendlyCache.frame, cachedFriendlyExtractorsFrame);
 		const SSkirmishAICallback* engine = Engine();
 		if (engine == nullptr) {
 			return;
@@ -5234,6 +5247,14 @@ void NextOrderUnitCaptured(int skirmishAIId, int unitId)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->UnitLeaving(unitId);
+	}
+}
+
+void NextOrderUnitGiven(int skirmishAIId, int unitId, bool own)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->UnitGiven(unitId, own);
 	}
 }
 
