@@ -16,6 +16,7 @@ command governor of our BARb library logged in a game (``Reason8 governor: team 
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -27,6 +28,8 @@ FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
 FIRST_MINUTES_FRAMES = 2 * FRAMES_PER_MINUTE
 #: The band the bot plays (ADR 0004).
 DEFAULT_BAND = "30-40"
+#: The modes the governor logs; it plays an unknown ``command_budget`` as ``off``.
+GOVERNOR_MODES = ("off", "count", "defer")
 #: The caps and the counting the governor plays under (``BUDGET_REVISION`` of
 #: `ai/native/Budget.h`). Logs that name no revision are of the first.
 LEGACY_REVISION = 1
@@ -103,7 +106,8 @@ def new_team() -> dict:
         "engine_built_for": None,
         "engine_running": None,
         "minutes": [],
-        "action_frames": [],
+        "frame_lists": [],  # (minute, the frames of its actions)
+        "unreadable": [],  # what of the records could not be taken
         "total": None,
         "total_frame": None,
     }
@@ -130,12 +134,27 @@ def read_event(teams: dict[int, dict], event: Event) -> None:
         if event.revision is not None:
             team["revision"] = event.revision
     elif event.kind == "governor_minute":
-        if event.seen is not None:
-            team["minutes"].append({"minute": event.minute, **read_tally(event)})
-        team["action_frames"] += list(event.action_frames or [])
+        read_minute(team, event)
     elif event.kind == "governor_total":
         team["total_frame"] = event.frame
         team["total"] = read_tally(event)
+
+
+def read_minute(team: dict, event: Event) -> None:
+    """Add a minute's tally or action frames. Both are compared with frames, so anything
+    but whole numbers is left out and noted: a JSON true would pass as 1."""
+    if type(event.minute) is not int or event.minute < 1:
+        team["unreadable"].append(f"a minute numbered {event.minute!r}, not from 1 on")
+        return
+    if event.seen is not None:
+        team["minutes"].append({"minute": event.minute, **read_tally(event)})
+    frames = event.action_frames
+    if frames is None:
+        return
+    if type(frames) is not list or any(type(frame) is not int for frame in frames):
+        team["unreadable"].append(f"minute {event.minute}: action frames not all whole numbers")
+        return
+    team["frame_lists"].append((event.minute, list(frames)))
 
 
 def read_line(teams: dict[int, dict], message: str) -> None:
@@ -157,15 +176,17 @@ def check_team(team: dict) -> dict:
         "engine_built_for": team["engine_built_for"],
         "engine_running": team["engine_running"],
     }
-    problems = []
+    problems = list(team["unreadable"])
     built_for, running = team["engine_built_for"], team["engine_running"]
     if built_for is not None and not (running or "").startswith(built_for):
         problems.append(f"library built for engine {built_for}, running in {running}")
-    total = team["total"]
-    if team["mode"] in (None, "off") or total is None:
-        if team["mode"] is None:
+    total, mode = team["total"], team["mode"]
+    if mode not in GOVERNOR_MODES or mode == "off" or total is None:
+        if mode is None:
             problems.append("no governor lines")
-        elif team["mode"] != "off" and total is None:
+        elif mode not in GOVERNOR_MODES:
+            problems.append(f"unknown governor mode {mode!r}")
+        elif mode != "off" and total is None:
             problems.append("no total line: the AI did not end cleanly")
         result.update({"problems": problems, "ok": not problems})
         return result
@@ -182,14 +203,14 @@ def check_team(team: dict) -> dict:
         problems.append(f"the minutes add up to {sums}, not to the total")
     if total["dropped"]:
         problems.append(f"{total['dropped']} commands dropped")
-    if len(team["action_frames"]) != total["actions"]:
-        problems.append(
-            f"{len(team['action_frames'])} action frames logged for {total['actions']} actions"
-        )
+    action_frames = [frame for _, frames in team["frame_lists"] for frame in frames]
+    if len(action_frames) != total["actions"]:
+        problems.append(f"{len(action_frames)} action frames logged for {total['actions']} actions")
+    problems += minute_problems(team["minutes"], team["frame_lists"])
     if team["mode"] == "defer":
         revision = team["revision"]
         if revision in BANDS_BY_REVISION:
-            kept = windows_kept(team["action_frames"], team["band"] or DEFAULT_BAND, revision)
+            kept = windows_kept(action_frames, team["band"] or DEFAULT_BAND, revision)
             result["windows"] = kept
             if not kept["ok"]:
                 problems.append("over the budget")
@@ -197,6 +218,42 @@ def check_team(team: dict) -> dict:
             problems.append(f"unknown budget revision {revision}: not checked")
     result.update({"problems": problems, "ok": not problems})
     return result
+
+
+def minute_problems(minutes: list[dict], frame_lists: list[tuple[int, list[int]]]) -> list[str]:
+    """What one team's minutes do not bear out: each has one tally and at most one list of
+    its actions' frames, as many as the tally counts and all within the minute. The budget
+    is checked over all frames together, which frames moved to another minute would
+    pass."""
+    tallies = Counter(minute["minute"] for minute in minutes)
+    lists = Counter(minute for minute, _ in frame_lists)
+    problems = [
+        f"minute {minute}: {count} {what}, not one"
+        for what, counts in (("tallies", tallies), ("lists of action frames", lists))
+        for minute, count in counts.items()
+        if count > 1
+    ]
+    actions = {minute["minute"]: minute.get("actions", 0) for minute in minutes}
+    frames = dict(frame_lists)
+    for minute in sorted(actions.keys() | frames.keys()):
+        logged = frames.get(minute, [])
+        if minute not in actions:
+            problems.append(f"minute {minute}: action frames without a tally")
+            continue
+        if len(logged) != actions[minute]:
+            problems.append(
+                f"minute {minute}: {len(logged)} action frames logged for {actions[minute]} actions"
+            )
+        if not all(in_minute(frame, minute) for frame in logged):
+            problems.append(f"minute {minute}: action frames outside it")
+    return problems
+
+
+def in_minute(frame: int, minute: int) -> bool:
+    """The library closes minute `m`, counted from 1, at frame ``m * FRAMES_PER_MINUTE``.
+    Commands given before the game starts, at frame -1, fall in the first."""
+    first = -1 if minute == 1 else (minute - 1) * FRAMES_PER_MINUTE
+    return first <= frame < minute * FRAMES_PER_MINUTE
 
 
 def governor_log(messages: Iterable[str]) -> dict[int, dict]:

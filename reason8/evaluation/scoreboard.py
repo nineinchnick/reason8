@@ -19,21 +19,15 @@ import polars as pl
 
 from reason8 import paths
 from reason8.analysis import player_objectives, unit_classes
-from reason8.bot import provenance
+from reason8.bot import events, provenance
 from reason8.context import views_sql
-from reason8.evaluation import benchmark, games, report
+from reason8.evaluation import benchmark, games, report, team_settings
 from reason8.markdown import table as markdown_table
 from reason8.replays.parse import PARSER_VERSION
 
 LIMIT_MS = 50
 SQL = Path(__file__).parent / "sql"
 GANTRIES = ("armshltx", "corgant", "armshltxuw", "corgantuw")
-EVENT_TOKENS = (
-    b'"model"',
-    b'"general_models"',
-    b'"decision_times"',
-    *(u.encode() for u in GANTRIES),
-)
 PERIODS = ("10", "20", "30", "end")
 CONTENT = ("engine_sha256", "game_package_sha256", "widget_sha256", "map_sha256", "bots")
 
@@ -79,7 +73,11 @@ def run(args: argparse.Namespace) -> int:
                     raise ValueError(f"{args.baseline}: no matching baseline for {key}")
             arms["baseline"] = {key: baseline[key] for key in candidate}
         types = unit_table(args.data_dir, next(iter(candidate.values()))[1]["identity"])
-        scores = {name: score_arm(arm, types, args) for name, arm in arms.items()}
+        directories = {"candidate": args.directory, "baseline": args.baseline}
+        scores = {
+            name: score_arm(arm, types, args, general=planned_general(directories[name]))
+            for name, arm in arms.items()
+        }
         if args.json != Path("-"):
             print(markdown(scores))
         if args.json:
@@ -124,8 +122,8 @@ def load_arm(directory: Path) -> dict:
             run = result["run"]
             if not result["ok"] or run["exit_code"] or run["timed_out"] or run["desyncs"]:
                 raise ValueError("failed game")
-            if result["outcome"] != games.read_outcome(path.parent / "state.game.parquet", ais):
-                raise ValueError("incomplete state or outcome differs from the game export")
+            if problem := games.export_problem(path.parent, result):
+                raise ValueError(problem)
             teams = result["teams"]
             if (
                 len({t["team"] for t in teams}) != 16
@@ -171,6 +169,13 @@ def load_arm(directory: Path) -> dict:
     return arm
 
 
+def planned_general(directory: Path) -> dict:
+    """What the general's manifest sets for its teams, as the benchmark's plan recorded
+    it; empty without a plan."""
+    plan = directory / benchmark.PLAN
+    return json.loads(plan.read_text()).get("general", {}) if plan.exists() else {}
+
+
 def match_inputs(result: dict) -> tuple:
     identity = result["identity"]
     opponent = identity["ais"][1 - identity["ais"].index("Reason8")]
@@ -189,13 +194,15 @@ def match_inputs(result: dict) -> tuple:
     )
 
 
-def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
+def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace, *, general: dict) -> dict:
     rows = []
     timings = defaultdict(list)
     pings = Counter()
     gantries = Counter(gantry_chosen=0, gantry_placed=0)
     failed = []
     governors = 0
+    played = None
+    settings = None
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         checks = [pool.submit(check_game, folder, args.cache) for folder, _ in arm.values()]
         for (folder, result), future in zip(arm.values(), checks, strict=True):
@@ -204,12 +211,32 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
             teams = {t["team"] for t in result["teams"] if t["ai"] == "Reason8"}
             hashes = benchmark.build_hashes(identity)
             options = identity["options"][side]
-            builders, orders = read_events(folder, teams, hashes, options=options)
+            expected = team_settings.expected_options(identity)
+            builders, orders, loaded, game_settings = read_events(
+                folder, teams, hashes, expected=expected, general=general
+            )
+            if settings is None:
+                settings = game_settings
+            elif keys := team_settings.differing(settings, game_settings):
+                raise ValueError(f"{folder}: games of one arm played with different {keys}")
+            # only what every game loaded was played by the arm
+            played = loaded if played is None else played & loaded
             gantries.update(orders)
             check = future.result()
             log = check["log"]
             pings.update((log["pings"] or {}).get("pings_by_kind", {}))
-            failures = sum(not log["governor_by_team"].get(str(t), {}).get("ok") for t in teams)
+            failures = 0
+            for team in sorted(teams):
+                governor = log["governor_by_team"].get(str(team), {})
+                mode = expected["command_budget"]
+                # the same mode that `read_events` saw, or the two read different logs
+                if governor and governor.get("mode") != mode:
+                    raise ValueError(
+                        f"{folder}: bot check reads team {team} governed by "
+                        f"{governor.get('mode')!r}, not {mode!r}"
+                    )
+                windows_held = mode != "defer" or governor.get("windows", {}).get("ok")
+                failures += not (governor.get("ok") and windows_held)
             governors += failures
             timings["builder"].extend(builders)
             for role, name in (("general", "general_times"), ("retreat", "general_retreats")):
@@ -228,8 +255,10 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
             )
     return {
         "sha256": hashes,
+        "played": {role: hashes[role] for role in sorted(played)},
         "opponent": identity["ais"][1 - side],
         "options": options,
+        "settings": settings,
         "seeds": sorted({key[1] for key in arm}),
         "checks": {
             "games": len(rows),
@@ -246,33 +275,39 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace) -> dict:
 
 
 def read_events(
-    folder: Path, teams: set[int], hashes: dict, *, options: dict
-) -> tuple[list, Counter]:
-    found = {"policy": set(), "general": set()}
+    folder: Path, teams: set[int], hashes: dict, *, expected: dict, general: dict
+) -> tuple[list, Counter, set[str], dict]:
+    """The builders' decision times, the gantry orders, the roles of `hashes` whose file
+    every team loaded, and the settings every team played with, which have to be the
+    `expected` ones (`team_settings.check_teams`)."""
+    logged = {team: [] for team in teams}
+    found = {"policy": set(), "general": set(), "general_manifest": set()}
     builders = {}
     orders = Counter()
     for path in event_files(folder):
-        with path.open("rb") as stream:
-            for line in stream:
-                # Input snapshots dominate the log and need no decoding here.
-                if not any(token in line for token in EVENT_TOKENS):
+        first_file = None
+        # opened as `events.read_file` opens it, so that both split it into the same lines
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                if not line.strip():
                     continue
-                event = json.loads(line)
+                event = read_record(path, line)
+                # the first names the AI, as `events.EventFile.short_name` reads it
+                if first_file is None and event["kind"] == "file":
+                    first_file = event
                 team = event["team"]
                 if team not in teams:
                     continue
+                if event["kind"] in team_settings.KINDS:
+                    logged[team].append(event)
                 match event:
-                    case {"kind": "model", "role": "policy", "sha256": digest}:
-                        role = "policy"
-                    case {"kind": "general_models", "general_sha256": digest}:
-                        role = "general"
-                        if (
-                            options.get("general_retreat") == "learned"
-                            and "general_retreat_cut" in options
-                            and abs(float(options["general_retreat_cut"]) - event["retreat_cut"])
-                            > 1e-6
-                        ):
-                            raise ValueError(f"{path}: team {team} retreat cut differs from plan")
+                    case {"kind": "model", "role": "policy"}:
+                        loaded = {"policy": event.get("sha256")}
+                    case {"kind": "general_models"}:
+                        loaded = {
+                            "general": event.get("general_sha256"),
+                            "general_manifest": event.get("manifest_sha256"),
+                        }
                     case {"kind": "decision_times", "final": True}:
                         builders[team] = event
                         continue
@@ -284,15 +319,25 @@ def read_events(
                         continue
                     case _:
                         continue
-                if digest != hashes[role]:
-                    raise ValueError(f"{path}: team {team} {role} SHA-256 mismatch")
-                found[role].add(team)
+                for role, digest in loaded.items():
+                    if digest != hashes[role]:
+                        raise ValueError(f"{path}: team {team} {role} SHA-256 mismatch")
+                    found[role].add(team)
+        named = None if first_file is None else first_file.get("short_name")
+        if named != "Reason8":
+            raise ValueError(
+                f"{path}: names {named!r} as its AI, so `bot check` would leave the file out"
+            )
     for role, seen in {**found, "builder": set(builders)}.items():
         # Under another army control the general stays unloaded and logs nothing.
-        if role == "general" and options.get("army_control") != "general":
+        if role.startswith("general") and expected["army_control"] != "general":
             continue
         if seen != teams:
             raise ValueError(f"{folder}: missing {role} events for teams {sorted(teams - seen)}")
+    try:
+        settings = team_settings.check_teams(logged, expected, general=general)
+    except ValueError as error:
+        raise ValueError(f"{folder}: {error}") from error
     # Builder events carry quantiles only. The engine log has the mean.
     log = (folder / "run/infolog.txt").read_text(errors="replace")
     for team, mean in re.findall(
@@ -300,7 +345,17 @@ def read_events(
     ):
         if int(team) in builders:
             builders[int(team)]["mean_ms"] = float(mean)
-    return list(builders.values()), orders
+    attested = {role for role, seen in found.items() if seen == teams}
+    return list(builders.values()), orders, attested, settings
+
+
+def read_record(path: Path, line: str) -> dict:
+    """One line of an event file, refused where `bot check` would leave it out: a game
+    could then pass both on records that only this reader saw."""
+    try:
+        return events.parse_record(line)
+    except ValueError as error:
+        raise ValueError(f"{path}: cannot take the line {line[:80]!r}: {error}") from error
 
 
 def latency(samples: list[dict]) -> dict:
@@ -463,7 +518,9 @@ def markdown(scores: dict) -> str:
         },
     )
     section("options", "Reason8 options")
-    section("sha256", "SHA-256")
+    section("settings", "Settings every team played")
+    section("sha256", "Installed SHA-256")
+    section("played", "Played SHA-256")
     return "\n".join(lines)
 
 

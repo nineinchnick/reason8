@@ -1,9 +1,11 @@
 """Tests for `reason8 eval games` and `reason8 eval report` (no engine needed)."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import math
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -25,6 +27,7 @@ from reason8.evaluation.games import (
     CompareTask,
     add_arguments,
     collect,
+    end_problem,
     game_specs,
     installed_ais,
     interleave_tasks,
@@ -49,7 +52,11 @@ from reason8.evaluation.report import (
 from reason8.game.maps import Layout, SpawnPoint
 from reason8.game.metal_spots import archive_name
 from reason8.game.unitdefs import UnitDef
+from reason8.headless import tables
+from reason8.headless.state import EndRecordError
 from tests.openings.test_contact import hit, state_lines, write_state
+
+CONVERT = tables.convert  # `launches` stubs it out
 
 UNIT_DEFS = {
     "armcom": UnitDef("armcom", {"metalcost": 1000, "energycost": 10000}),
@@ -259,10 +266,12 @@ def launches(installed_engine, monkeypatch):
 
     def launch(args):
         played.append(args)
+        cap = int(re.search(r"debugcommands=(\d+):quitforce", args.script)[1])
         lines = state_lines([])
         lines[1] = snapshot(150, [resources(0, 3, 30), resources(1, 4, 40)], [])
+        lines[-1] = {"t": "end", "f": cap, "reason": "shutdown", "winners": []}
         Path(args.out).write_text("".join(json.dumps(line) + "\n" for line in lines))
-        return {"exit_code": 0, "timed_out": False, "desyncs": 0}
+        return {"exit_code": 0, "timed_out": False, "desyncs": 0, "frames": cap}
 
     monkeypatch.setattr(evaluation_games.headless_run, "play", launch)
     monkeypatch.setattr(evaluation_games.tables, "convert", lambda _: None)
@@ -525,6 +534,266 @@ def test_read_outcome_variants(tmp_path):
         "winning_ally_teams": [],
         "winner_ai": "draw",
     }
+
+
+def ended(reason="shutdown", frame=1800, winners=(), *, simulated=1800):
+    """A result of a game capped at frame 1800, as far as its end goes."""
+    return {
+        "identity": {"frames": 1800, "ais": ["Reason8", "BARb"]},
+        "run": {} if simulated is None else {"frames": simulated},
+        "outcome": {"end_reason": reason, "end_frame": frame, "winning_ally_teams": [*winners]},
+    }
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        ended("gameover", 900, [1], simulated=900),
+        ended("gameover", 1800, [0]),  # won on the cap's frame
+        ended("gameover", 900, [0, 1]),  # a shared victory
+        ended("gameover", 900, []),  # nobody left to win
+        ended("shutdown"),
+        ended("maxframe"),
+    ],
+)
+def test_a_game_may_end_by_the_rules_or_at_its_cap(result):
+    assert end_problem(result) is None
+
+
+@pytest.mark.parametrize(
+    ("result", "problem"),
+    [
+        (ended("shutdown", 900), "shutdown at frame 900, not at the cap"),
+        (ended("gameover", -1, [0]), "negative frame -1"),
+        (ended("maxframe", 900), "maxframe at frame 900, not at the cap"),
+        (ended("shutdown", 1801, simulated=1801), "not at the cap"),
+        (ended("gameover", 1801, [0], simulated=1801), "after the cap"),
+        (ended("shutdown", winners=[0]), "names the winners"),
+        (ended("gameover", 900, [2]), "did not play"),
+        (ended("gameover", 900, [-1]), "did not play"),
+        (ended("timeout"), "unknown end reason"),
+        (ended(simulated=1700), "the engine ran to frame 1700"),
+        (ended(simulated=None), "the engine ran to frame None"),
+        ({"identity": {"frames": 1800}, "run": {"frames": 1800}}, "no end record"),
+    ],
+)
+def test_an_end_no_game_can_have_is_named(result, problem):
+    assert problem in end_problem(result)
+
+
+@pytest.mark.parametrize(
+    ("end", "problem"),
+    [
+        ({"t": "end", "f": 900, "reason": "shutdown", "winners": []}, "not at the cap"),
+        (None, "no end record"),
+    ],
+)
+def test_a_game_cut_short_is_not_ok(tmp_path, launches, monkeypatch, end, problem):
+    def cut_short(args):
+        lines = state_lines([])
+        lines[1] = snapshot(150, [resources(0, 3, 30), resources(1, 4, 40)], [])
+        lines[-1:] = [end] if end else []
+        Path(args.out).write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return {"exit_code": 0, "timed_out": False, "desyncs": 0, "frames": 900}
+
+    monkeypatch.setattr(evaluation_games.headless_run, "play", cut_short)
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 1
+    saved = json.loads((args.out / "001-a" / "result.json").read_text())
+    assert saved["ok"] is False
+    assert problem in saved["end_problem"]
+    assert collect(args.out).is_empty()
+
+
+def test_resume_refuses_a_saved_game_that_counted_a_premature_end(tmp_path, launches):
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 0
+    path = args.out / "001-b" / "result.json"
+    saved = json.loads(path.read_text())
+    saved["outcome"]["end_frame"] = 900
+    path.write_text(json.dumps(saved))
+    with pytest.raises(SystemExit, match="Cannot resume .*001-b: shutdown at frame 900"):
+        evaluation_games.run(args)
+    assert len(launches) == 2
+    assert json.loads(path.read_text()) == saved
+
+
+def end_record(**changes):
+    return {"t": "end", "f": 900, "reason": "gameover", "winners": [0]} | changes
+
+
+@pytest.mark.parametrize(
+    ("ends", "problem"),
+    [
+        ([end_record(), end_record(winners=[1])], "2 end records"),
+        ([end_record(winners=None)], "winners are None"),
+        ([{"t": "end", "f": 900, "reason": "gameover"}], "winners are None"),
+        ([end_record(winners=[True])], r"winners are \[True\]"),
+        ([end_record(winners=[0.0])], r"winners are \[0.0\]"),
+        ([end_record(winners=["0"])], r"winners are \['0'\]"),
+        ([end_record(winners=[0, 0])], "name an ally team twice"),
+        ([end_record(f=900.5)], "frame is 900.5"),
+        ([end_record(f="900")], "frame is '900'"),
+        ([end_record(f=True)], "frame is True"),
+        ([end_record(f=-1)], "frame is -1"),
+        ([{"t": "end", "reason": "gameover", "winners": [0]}], "frame is None"),
+    ],
+)
+def test_an_end_record_the_widget_cannot_write_is_not_converted(tmp_path, ends, problem):
+    path = write_state(tmp_path / "state.jsonl.gz", state_lines([])[:-1] + ends)
+    with pytest.raises(EndRecordError, match=problem):
+        tables.convert(path)
+    assert not tables.converted(path)
+    assert read_outcome(path) is None
+
+
+def write_raw_state(path, tail):
+    """A state whose end record is followed by `tail`, written as it is."""
+    lines = state_lines([])[:-1] + [end_record()]
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as file:
+        file.write("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines) + tail)
+    return path
+
+
+SECOND_END = '{"t":"end","f":900,"reason":"gameover","winners":[1]}'
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        SECOND_END,
+        f"{SECOND_END} \n",
+        f"{SECOND_END}\t\r\n",
+        f"\n{SECOND_END}\n",
+        f"  {SECOND_END}\n",
+    ],
+)
+def test_a_second_end_record_is_not_lost_to_the_space_around_it(tmp_path, tail):
+    path = write_raw_state(tmp_path / "state.jsonl.gz", tail)
+    with pytest.raises(EndRecordError, match="2 end records"):
+        tables.convert(path)
+
+
+@pytest.mark.parametrize("tail", [SECOND_END[:-1], '{"t":"damage","by":{}'])
+def test_a_cut_off_last_line_is_left_out(tmp_path, tail):
+    path = write_raw_state(tmp_path / "state.jsonl.gz", tail)
+    tables.convert(path)
+    assert read_outcome(path)["winning_ally_teams"] == [0]
+
+
+def test_a_damaged_line_does_not_hide_what_follows_it(tmp_path):
+    path = write_raw_state(tmp_path / "state.jsonl.gz", f'{{"t":"dam\n{SECOND_END}\n')
+    with pytest.raises(EndRecordError, match="a line of the state cannot be read"):
+        tables.convert(path)
+    assert not tables.converted(path)
+
+
+@pytest.mark.parametrize(
+    ("ends", "problem"),
+    [
+        ([end_record(), end_record()], "2 end records"),
+        ([end_record(winners=None)], "winners are None"),
+        ([end_record(f=900.5)], "frame is 900.5"),
+    ],
+)
+def test_a_game_with_a_broken_end_record_is_not_ok(tmp_path, launches, monkeypatch, ends, problem):
+    def broken(args):
+        lines = state_lines([])
+        lines[1] = snapshot(150, [resources(0, 3, 30), resources(1, 4, 40)], [])
+        lines[-1:] = ends
+        Path(args.out).write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return {"exit_code": 0, "timed_out": False, "desyncs": 0, "frames": 900}
+
+    monkeypatch.setattr(evaluation_games.tables, "convert", CONVERT)
+    monkeypatch.setattr(evaluation_games.headless_run, "play", broken)
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 1
+    saved = json.loads((args.out / "001-a" / "result.json").read_text())
+    assert saved["ok"] is False
+    assert problem in saved["end_problem"]
+    assert not tables.converted(args.out / "001-a" / evaluation_games.STATE_NAME)
+
+
+def rewrite_end_records(game_dir, *ends):
+    path = game_dir / evaluation_games.STATE_NAME
+    with gzip.open(path, "rt") as file:
+        lines = [json.loads(line) for line in file]
+    write_state(path, [line for line in lines if line["t"] != "end"] + list(ends))
+
+
+def saved_end(game_dir):
+    with gzip.open(game_dir / evaluation_games.STATE_NAME, "rt") as file:
+        return next(line for line in map(json.loads, file) if line["t"] == "end")
+
+
+def repeat_end_spaced(game_dir):
+    path = game_dir / evaluation_games.STATE_NAME
+    contradiction = json.dumps(saved_end(game_dir) | {"winners": [1]}, separators=(" ,", " : "))
+    with gzip.open(path, "at") as file:
+        file.write(contradiction + "\n")
+
+
+def damage_a_line(game_dir):
+    with gzip.open(game_dir / evaluation_games.STATE_NAME, "at") as file:
+        file.write('{"t":"dam\n')
+
+
+def add_table_row(game_dir):
+    path = tables.table_path(game_dir / evaluation_games.STATE_NAME, "game")
+    game = pl.read_parquet(path)
+    pl.concat([game, game.with_columns(end_reason=pl.lit("shutdown"))]).write_parquet(path)
+
+
+def drop_export(game_dir):
+    (game_dir / evaluation_games.STATE_NAME).unlink()
+    for table in game_dir.glob("*.parquet"):
+        table.unlink()
+
+
+def truncate_lines(game_dir):
+    path = game_dir / evaluation_games.STATE_NAME
+    path.write_bytes(path.read_bytes()[:-20])
+
+
+def truncate_table(game_dir):
+    path = tables.table_path(game_dir / evaluation_games.STATE_NAME, "game")
+    path.write_bytes(path.read_bytes()[:-20])
+
+
+@pytest.mark.parametrize(
+    ("damage", "problem"),
+    [
+        (drop_export, "the export is gone"),
+        (truncate_lines, "state.jsonl.gz cannot be read or has no end record"),
+        (truncate_table, "state.game.parquet cannot be read or has no end record"),
+        (lambda game: rewrite_end_records(game), "state.jsonl.gz cannot be read or has no"),
+        (
+            lambda game: rewrite_end_records(game, saved_end(game) | {"winners": [1]}),
+            "state.jsonl.gz ends otherwise than result.json says",
+        ),
+        # tables that an earlier version converted from the last of two records look fine
+        (
+            lambda game: rewrite_end_records(game, saved_end(game), saved_end(game)),
+            "state.jsonl.gz: 2 end records",
+        ),
+        (repeat_end_spaced, "state.jsonl.gz: 2 end records"),
+        (damage_a_line, "state.jsonl.gz: a line of the state cannot be read"),
+        (add_table_row, "state.game.parquet: 2 rows in the game table, not one"),
+    ],
+)
+def test_resume_refuses_a_saved_game_whose_export_no_longer_backs_it(
+    tmp_path, launches, monkeypatch, damage, problem
+):
+    monkeypatch.setattr(evaluation_games.tables, "convert", CONVERT)
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 0
+    path = args.out / "001-b" / "result.json"
+    saved = path.read_bytes()
+    damage(path.parent)
+    with pytest.raises(SystemExit, match=f"Cannot resume .*001-b: {problem}"):
+        evaluation_games.run(args)
+    assert len(launches) == 2
+    assert path.read_bytes() == saved
 
 
 def test_collect_and_measure_again_discover_flat_and_nested_layouts(tmp_path):

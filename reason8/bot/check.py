@@ -124,7 +124,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from reason8.analysis.apm import ActionCounter
@@ -410,11 +411,25 @@ def control_problems(team: int, totals: Mapping) -> list[str]:
     return problems
 
 
+def repeated_records(records: Iterable[Event]) -> list[str]:
+    """The records a team wrote again of what it writes once (`events.once_key`)."""
+    written = Counter(
+        (event.team, key)
+        for event in records
+        if (key := events.once_key(event.kind, event.fields())) is not None
+    )
+    return [
+        f"team {team}: {count} {' '.join(map(str, key))} records, not one"
+        for (team, key), count in written.items()
+        if count > 1
+    ]
+
+
 def check_events(game: events.GameEvents, max_decision_ms: float | None = None) -> dict:
     """What the library did, per team, from its records (`reason8.bot.events`): the
     governor, the live state, the reaction delays waited out, the model's orders and the
     army's answers, with the errors among them."""
-    errors: list[str] = []
+    errors = repeated_records(game.events)
     state_lines: dict[int, list[dict]] = {}
     model_teams: dict[int, dict] = {}
     army_teams: dict[int, dict] = {}

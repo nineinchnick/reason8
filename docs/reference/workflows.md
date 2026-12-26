@@ -246,7 +246,10 @@ uv run reason8 bot promote --ship --sync \
 
 `--benchmark` adds the wins and the scoreboard's command to the model's
 [provenance](shipped-models.md#how-a-model-was-made). The benchmark must have
-played this very model.
+played this very model. A report that does not list what its games played is
+refused. Score the saved games again where
+[the scorer still takes them](evaluation.md#matched-benchmarks), else play new
+ones.
 
 To see first what a command would copy and change, run it with `--dry-run` and
 without `--sync`. Pass `--sync` on the last command only, since it uploads all
