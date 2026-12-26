@@ -1,6 +1,7 @@
-/* Reason8 networks: the file format and the building blocks the library's
- * networks share (the builders' policy of Policy.h, the army model of
- * ArmyModel.h). GPL-2.0-or-later.
+/* Reason8 networks: the file format the library's networks share (the builders'
+ * policy of Policy.h, the army model of ArmyModel.h) and the building blocks of
+ * the army model. The policy's file holds ONNX graphs, which ONNX Runtime
+ * evaluates (OnnxPolicy.h). GPL-2.0-or-later.
  *
  * A network's file is
  *
@@ -10,9 +11,9 @@
  *   4. the numbers of every tensor, little-endian 32-bit floats, row-major.
  *
  * NetworkFile reads it with BARb's jsoncpp, checks that every tensor lies in
- * the file, and evaluates what the networks are made of in plain C++, in
- * 32-bit floats: linear layers, two-layer networks per entity, layer norms,
- * pooling, keys for pointers. ShapeCheck lets a network check, at load, that
+ * the file, and evaluates what the army model is made of in plain C++, in
+ * 32-bit floats: linear layers, two-layer networks per entity and pooling.
+ * ShapeCheck lets a network check, at load, that
  * every tensor its evaluation reads has the shape it reads it with, so that a
  * malformed file fails the load rather than read outside its numbers at
  * decision time. Nothing here needs the engine. */
@@ -328,26 +329,6 @@ protected:
 		}
 	}
 
-	/* The layer norm of the layer `layer` (its .weight and .bias) over the `size`
-	 * numbers at `input`, into `output`: as torch.nn.LayerNorm with its epsilon. */
-	static void LayerNormInto(const Tensor& weight, const Tensor& bias, const float* input, float* output, int size)
-	{
-		double sum = 0.0;
-		for (int index = 0; index < size; ++index) {
-			sum += input[index];
-		}
-		const double mean = sum / size;
-		double squares = 0.0;
-		for (int index = 0; index < size; ++index) {
-			squares += (input[index] - mean) * (input[index] - mean);
-		}
-		const float scale = static_cast<float>(1.0 / std::sqrt(squares / size + 1e-5));
-		const float centre = static_cast<float>(mean);
-		for (int index = 0; index < size; ++index) {
-			output[index] = (input[index] - centre) * scale * weight.data[index] + bias.data[index];
-		}
-	}
-
 	static std::vector<float> Relu(std::vector<float> values)
 	{
 		for (float& value : values) {
@@ -368,21 +349,6 @@ protected:
 		LinearInto(Get(prefix + ".2.weight"), Get(prefix + ".2.bias"), hidden.data(), output);
 	}
 
-	/* The keys of the layer `layer` of every slot present, zeros for the others. */
-	void Keys(const std::string& layer, const std::vector<float>& encodedRows, const bool* present, int slots, int entity,
-		std::vector<float>& keys) const
-	{
-		const Tensor& weight = Get(layer + ".weight");
-		const Tensor& bias = Get(layer + ".bias");
-		keys.assign(static_cast<std::size_t>(slots) * weight.Rows(), 0.f);
-		for (int slot = 0; slot < slots; ++slot) {
-			if (present[slot]) {
-				LinearInto(weight, bias, &encodedRows[static_cast<std::size_t>(slot) * entity],
-					&keys[static_cast<std::size_t>(slot) * weight.Rows()]);
-			}
-		}
-	}
-
 	static void Append(std::vector<float>& to, const std::vector<float>& values)
 	{
 		to.insert(to.end(), values.begin(), values.end());
@@ -393,19 +359,6 @@ protected:
 		const int columns = embedding.Columns();
 		const float* start = embedding.data + static_cast<std::size_t>(row) * columns;
 		to.insert(to.end(), start, start + columns);
-	}
-
-	/* An offset as reason8.policy.network._offsets reads it: x, z, distance and its
-	 * logarithm, in thousands of map units. */
-	static void AppendOffsets(std::vector<float>& to, float dx, float dz)
-	{
-		const float x = dx / network::DISTANCE_SCALE;
-		const float z = dz / network::DISTANCE_SCALE;
-		const float distance = std::sqrt(x * x + z * z);
-		to.push_back(x);
-		to.push_back(z);
-		to.push_back(distance);
-		to.push_back(std::log1p(distance * 10.f));
 	}
 
 	/* Mean and maximum over the entities present, zeros when none is. */

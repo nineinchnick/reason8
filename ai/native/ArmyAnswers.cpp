@@ -111,8 +111,6 @@ public:
 	void OnUnitDamaged(CCircuitUnit*, circuit::CEnemyInfo*) override {}
 	void OnUnitDestroyed(CCircuitUnit* unit, circuit::CEnemyInfo*) override;
 
-	int ThreatId() const { return threatId; }
-
 private:
 	ArmyAnswers* answers;
 	int threatId;
@@ -294,7 +292,6 @@ public:
 	}
 
 	void Forget(int unitId) { memory.Forget(unitId); }
-	bool Answering() const { return answering; }
 	bool Ready() const { return circuit->IsInitialized(); }
 	ArmyWorld* World() const { return world; }
 

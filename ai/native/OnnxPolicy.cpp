@@ -5,7 +5,6 @@
 
 #include "OnnxPolicy.h"
 
-#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,10 +49,6 @@ bool OrtRuntime::Init(std::string& error)
 	GetApiBaseFunction getApiBase = nullptr;
 #ifdef _WIN32
 	std::vector<std::wstring> candidates;
-	if (const wchar_t* overridePath = _wgetenv(L"REASON8_ONNXRUNTIME_LIB");
-		overridePath != nullptr && *overridePath != L'\0') {
-		candidates.emplace_back(overridePath);
-	}
 	HMODULE selfModule = nullptr;
 	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 			reinterpret_cast<LPCWSTR>(&OrtRuntime::Instance), &selfModule)) {
@@ -94,10 +89,6 @@ bool OrtRuntime::Init(std::string& error)
 	}
 #else
 	std::vector<std::string> candidates;
-	if (const char* overridePath = std::getenv("REASON8_ONNXRUNTIME_LIB");
-		overridePath != nullptr && *overridePath != '\0') {
-		candidates.emplace_back(overridePath);
-	}
 	Dl_info info{};
 	if (dladdr(reinterpret_cast<const void*>(&OrtRuntime::Instance), &info) != 0 && info.dli_fname != nullptr) {
 		std::string folder(info.dli_fname);
