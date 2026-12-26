@@ -407,12 +407,14 @@ The next order
     `LiveEntities.h` (the entities);
   - `PlacesAndTargets.h` (`PlacesAndTargets`: one place or target among the
     candidates), `OwnOrders.h` (places and targets taken, stuck builders,
-    orders placed again) and `OrderBook.h` (what became of each order).
+    orders placed again), `WayOutOrder.h` (which way out to try first for a
+    builder that got stuck) and `OrderBook.h` (what became of each order).
 
   The parts without the engine have tests that `build.sh` runs before every
-  build: `test_next_order.cpp`, `test_own_orders.cpp`, `test_factory_exit.cpp`
-  and `test_policy.cpp`, which repeats every decision of the policy's test
-  vectors ([`policy-file.md`](policy-file.md)).
+  build: `test_next_order.cpp`, `test_way_out_order.cpp`,
+  `test_own_orders.cpp`, `test_factory_exit.cpp` and `test_policy.cpp`, which
+  repeats every decision of the policy's test vectors
+  ([`policy-file.md`](policy-file.md)).
 
 The event file
 

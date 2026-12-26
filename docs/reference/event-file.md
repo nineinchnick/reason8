@@ -385,11 +385,13 @@ gone only `unit`:
 
 `slow_decision`
 : A decision that took 50 ms or more, where its time went: `ms` in all, then
-  by step, `ended_ms` (ending the order the builder was on), `decided_ms` (the
-  model and the choice), `prepared_ms` (places and targets, choices drawn
-  again), `fell_back_ms`, `batched_ms` (later orders of a batch), `given_ms`;
+  by step, `ended_ms` (ending the order the builder was on, and whether a
+  builder that got stuck finds a way out), `decided_ms` (the model and the
+  choice), `prepared_ms` (places and targets, choices drawn again),
+  `fell_back_ms`, `batched_ms` (later orders of a batch), `given_ms`;
   `search_ms` and `search_places` of BARb's site finder, `write_ms` of the
-  event file, `draws`, `answer`.
+  event file, `draws`, `answer`. When the paths of a frame run out before the
+  way out is known, the decision ends there and its time is in `given_ms`.
 
 Team pings ([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)):
 

@@ -19,8 +19,11 @@
 #include "Policy.h"
 #include "Sha256.h"
 #include "SharingLive.h"
+#include "SightMap.h"
 #include "SiteSearch.h"
+#include "TeamSight.h"
 #include "Timing.h"
+#include "WayOutOrder.h"
 
 #include "CircuitAI.h"
 #include "map/InfluenceMap.h"
@@ -395,6 +398,7 @@ public:
 					def.SetRetreat(EffectiveRetreatThreshold(true, def.GetRetreat()));
 				}
 			}
+			ReadStartGround();
 			sharer = StartSharing(circuit, [this](const std::string& position, const std::string& role) {
 				SetStart(position, role);  // the tech seat's, as the model's inputs have a player's who sits there
 			});
@@ -2279,6 +2283,20 @@ private:
 		return Yard(sideways ? zSize : xSize, sideways ? xSize : zSize, walls);
 	}
 
+	/* Only while the game loads: an AI that takes over a team later cannot tell
+	 * what changed out of its sight. */
+	void ReadStartGround()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		if (engine->Game_getCurrentFrame(Id()) > 0) {
+			return;
+		}
+		startGround.cornerHeights.resize(engine->Map_getCornersHeightMap(Id(), nullptr, 0));
+		engine->Map_getCornersHeightMap(Id(), startGround.cornerHeights.data(), static_cast<int>(startGround.cornerHeights.size()));
+		startGround.slopes.resize(engine->Map_getSlopeMap(Id(), nullptr, 0));
+		engine->Map_getSlopeMap(Id(), startGround.slopes.data(), static_cast<int>(startGround.slopes.size()));
+	}
+
 	/* The ground as it is this frame: craters and levelled sites change it. */
 	Ground GroundNow()
 	{
@@ -2699,8 +2717,54 @@ private:
 			return circuit->GetTerrainManager()->CanReachAt(unit, springai::AIFloat3(way.goal.x, 0.f, way.goal.z), way.radius);
 		};
 		return stuckBuilders.AreaOf(
-			builder, frame, [&](const MapPoint& from) { return WaysOutFrom(from, onMap, groundLeadsTo); },
+			builder, frame,
+			[&](const MapPoint& from) { return CheapestFirst(WaysOutFrom(from, onMap, groundLeadsTo), from, MoveClassOf(*move)); },
 			[&](const MapPoint& from, const WayOut& way) { return FarthestOnPath(from, way, position.y, pathType); });
+	}
+
+	/* `ways` with the one first whose path is likely the shortest, and so the
+	 * cheapest to look for (WayOutOrder.h). The others keep their order. */
+	WaysOut CheapestFirst(WaysOut ways, const MapPoint& from, const MoveClass& move)
+	{
+		ReadBars(move.travel);
+		const Ground now = GroundNow();
+		const Ground atStart = startGround.In(now);
+		if (!now.Complete() || !atStart.Complete()) {
+			return ways;
+		}
+		ReadSightMap(Engine(), Id(), sightMap);
+		SquaresAround around(from);
+		BlockStructures(around, from, move.width);
+		const std::optional<std::size_t> nearest = NearestWayOut(around, ways, [&](const Square& square) {
+			return CarriesAsKnown(now, atStart, sightMap, move, square);
+		});
+		if (nearest.has_value()) {
+			PutFirst(ways, *nearest);
+		}
+		return ways;
+	}
+
+	/* The structures of the player's side in the way of a unit `unitWidth`
+	 * squares wide. */
+	void BlockStructures(SquaresAround& around, const MapPoint& from, int unitWidth) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		constexpr bool SPHERICAL = false;
+		constexpr float TO_THE_CORNERS = 1.5f;
+		float center[3] = {from.x, 0.f, from.z};
+		const std::span<int> ids = UnitIdsBuffer();
+		const int count = engine->getFriendlyUnitsIn(Id(), center, TO_THE_CORNERS * WAY_OUT_GOAL_DISTANCE, SPHERICAL,
+			ids.data(), static_cast<int>(ids.size()));
+		for (const int unitId : ids.first(count)) {
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (!IsUnitDefId(defId, circuit->GetDefCount()) || circuit->GetCircuitDef(defId)->IsMobile()) {
+				continue;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), unitId, position);
+			around.Block(position[0], position[2], engine->UnitDef_getXSize(Id(), defId),
+				engine->UnitDef_getZSize(Id(), defId), engine->Unit_getBuildingFacing(Id(), unitId), unitWidth);
+		}
 	}
 
 	/* The last place of the engine's path from `start` along `way`, or the first
@@ -5103,6 +5167,8 @@ private:
 	EnclosedGround enclosedGround;  // found on the ground of that frame
 	std::array<std::vector<bool>, TRAVELS> bars;  // by Travel: ReadBars
 	std::bitset<TRAVELS> barsRead;
+	StartGround startGround;
+	SightMap sightMap;  // the engine's, at the last search for a way out
 	bool placingAgain = false;  // an order placed again without the policy's decision: the nearest candidate
 	bool snapshots = false;  // kept for the army answers while the policy decides
 	bool armyEachSecond = false;  // the army model reads the places of state format 8
