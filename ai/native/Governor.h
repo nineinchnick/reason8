@@ -71,10 +71,18 @@ int GovernorWithdrawOrders(int skirmishAIId, int unitId);
 /* Logs the last minute and the totals, and frees the governor's state. */
 void ReleaseGovernor(int skirmishAIId);
 
+/* What the commands to units have in common. The engine has a struct of its own for
+ * each topic, and one must not be read as another's even where they begin alike. */
+struct UnitCommand {
+	int topic = 0;
+	int unitId = -1;
+	short options = 0;
+};
+
 /* Told of every unit command of an AI when it goes to the engine (held ones
- * when they are sent): the frame, the command's topic and its struct, and
- * whether it was given while the AI marked its commands. */
-using CommandObserver = std::function<void(int frame, int topic, const void* data, bool marked)>;
+ * when they are sent): the frame, the command, the topic's own struct for what
+ * only that has, and whether it was given while the AI marked its commands. */
+using CommandObserver = std::function<void(int frame, const UnitCommand& command, const void* data, bool marked)>;
 
 /* Marks the commands the AI gives from now on, until called with false, so
  * that the observer can tell them from the others when they are sent. */
@@ -82,7 +90,7 @@ void MarkCommands(int skirmishAIId, bool on);
 
 /* A marked order can fail after its caller has returned. When supplied,
  * this callback receives those rejections instead of the send observer. */
-using CommandRejected = std::function<void(int frame, int topic, const void* data)>;
+using CommandRejected = std::function<void(int frame, const UnitCommand& command)>;
 void SetCommandObserver(int skirmishAIId, CommandObserver observer, CommandRejected rejected = {});
 
 /* The engine's own callback of an AI, without the governor; nullptr before
