@@ -59,9 +59,9 @@ deployment trade-offs are in
 The AI lives in [`ai/Reason8`](../../ai/Reason8):
 
 `AIInfo.lua`, `AIOptions.lua`
-: The AI's identity (short name `Reason8`, version `0.1`) and its options. Two
-  defaults differ from BARb's: `game_config` is off, because the game archive
-  has no scripts for this AI, and the only profile is `hard`.
+: The AI's identity (short name `Reason8`, version `0.1`) and its options. The
+  only profile is `hard`. BARb's `game_config` is not offered and counts as
+  off, because the game archive has no scripts for this AI.
 
 `reactions.json`
 : The reaction delays and batches of

@@ -1,9 +1,8 @@
 -- Options of the Reason8 AI: the same keys BARb (CircuitAI) reads.
 --
--- Two defaults differ from BARb's:
---   game_config = false  The scripts and configs next to the library are the
---                        only copy; the game archive has none for this AI.
---   profile     = hard   The only profile the variant is built with.
+-- `profile` offers only `hard`, the profile the variant is built with. BARb's
+-- `game_config` is left out, which the library reads as off: the scripts and
+-- configs next to it are the only copy; the game archive has none for this AI.
 --
 -- BARb's `cheating`, which shows the AI the whole map, is only in the menu of
 -- BARbLimited (`reason8 bot build --limits-only`), which plays as BARb plays:
@@ -84,13 +83,6 @@ local options = {
 		desc = 'Disable usage of specific units.\nSyntax: armwar+armpw+raveparty\nkey: disabledunits',
 		type = 'string',
 		def = '',
-	},
-	{
-		key = 'game_config',
-		name = 'Load game config',
-		desc = 'Look for scripts and configs in the game archive first',
-		type = 'bool',
-		def = false,
 	},
 	{
 		key = 'profile',

@@ -19,7 +19,7 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      with ai/native/build.sh, which runs on Linux x86-64; `--library stock`
      keeps the engine's library;
   3. the game's BARb scripts and configs (luarules/configs/BARb/stable in the
-     game archive), for one profile;
+     game archive), for the profile `hard`;
   4. this repo's ai/Reason8: AIInfo.lua (short name and version),
      AIOptions.lua and the scripts we changed or added.
      reactions.json (`reason8 bot export-reactions`) is turned into the table
@@ -86,6 +86,8 @@ from reason8.paths import REPO_ROOT, data_dir
 
 DEFAULT_SOURCE = REPO_ROOT / "ai" / "Reason8"
 BASE_AI = Path("AI") / "Skirmish" / "BARb" / "stable"
+#: The BARb profile whose scripts and configs ours replace or extend.
+PROFILE = "hard"
 GAME_SIDE_PREFIX = "luarules/configs/barb/stable/"
 NEXT_ORDER_NAME = "next_order.json"
 REACTIONS_NAME = "reactions.json"
@@ -583,7 +585,7 @@ def build(args: argparse.Namespace) -> dict:
         base_ai_dir=engine_dir / BASE_AI,
         game_side=read_package(data_dir, package, GAME_SIDE_PREFIX),
         source_dir=Path(args.source).resolve(),
-        profile=args.profile,
+        profile=PROFILE,
         allow_base_drift=args.allow_base_drift,
         limits_only=args.limits_only,
         library=library,
@@ -622,7 +624,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--game", required=True, help="installed game version, by name")
     parser.add_argument("--engine", help="engine version (default: the newest)")
-    parser.add_argument("--profile", default="hard", help="BARb profile to build on")
     parser.add_argument("--source", default=str(DEFAULT_SOURCE), help="our AI files")
     parser.add_argument(
         "--limits-only",
