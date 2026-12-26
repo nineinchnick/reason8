@@ -477,12 +477,17 @@ def test_build_uses_shipped_models_outside_checkout(tmp_path, monkeypatch):
     policy = tmp_path / "models" / f"{models.policy}.r8onnx"
     policy.parent.mkdir()
     policy.touch()
+    general = None
+    if models.army_general != shipped_models.NO_MODEL:
+        general = tmp_path / "models" / models.army_general
+        general.mkdir()
+        (general / "manifest.json").touch()
     args = cli.make_parser().parse_args(
         ["bot", "build", "--data-dir", "bar", "--game", "test", "--skirmish-dir", "ai"]
     )
     assert build.find_policy(args.policy) == policy
     assert build.find_army_model(args.army_model) is None
-    assert build.find_army_general(args.army_general) is None
+    assert build.find_army_general(args.army_general) == general
 
 
 def test_a_limits_only_build_needs_no_model_files(tmp_path, monkeypatch, capsys):
@@ -680,7 +685,6 @@ def test_general_files_must_match_their_manifest(tmp_path):
 
 def test_find_army_general(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
-    assert build.find_army_general(None) is None
     assert build.find_army_general("none") is None
     with pytest.raises(SystemExit, match="no army general"):
         build.find_army_general("army_general_v2")
