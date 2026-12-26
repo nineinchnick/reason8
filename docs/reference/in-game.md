@@ -431,7 +431,9 @@ Our changes to BARb's own files
 
   - `AIExport.cpp`, a few lines: install and release the governor, call it on
     every update and unit-finished event, and pass the engine's events to the
-    live state and the next order;
+    live state, the next order and the army. An AI that resigned gets only the
+    governor's calls and its teammates' map markers. At the end it frees what
+    the library keeps of the AI;
   - `InitScript.cpp`: register the live state and the next order;
   - `OrderEvents.patch`: pass structure finishes and player commands from
     `CircuitAI.cpp`, and intercept movement recovery in `UnitTask.cpp`;

@@ -409,13 +409,25 @@ public:
 		}
 	}
 
+	/* After the AI and its scripts: BARb's managers let go of the orders' tasks
+	 * without ending them, so our references are the last. */
+	~NextOrders() override
+	{
+		for (IUnitTask* task : released) {
+			task->Release();
+		}
+		for (auto& [unitId, given] : orders) {
+			given.task->Release();
+		}
+	}
+
 	/* Called on every frame before the AI handles it: the economy of whole seconds,
 	 * as the state export writes it, and the model's orders whose task has lasted
 	 * long enough to be carried out. */
 	void Update(int frame)
 	{
 		leaving = -1;  // a unit given away that had no task of ours
-		if (!on) {
+		if (!on || !circuit->IsInitialized()) {
 			return;
 		}
 		InvalidateEntityCaches();
@@ -5333,6 +5345,11 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 		asMETHOD(NextOrders, LogStart));
 	StartArmy(circuit, object);
 	nextOrders[circuit->GetSkirmishAIId()] = std::move(orders);
+}
+
+void ReleaseNextOrder(int skirmishAIId)
+{
+	nextOrders.erase(skirmishAIId);
 }
 
 }  // namespace reason8

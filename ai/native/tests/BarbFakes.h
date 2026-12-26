@@ -207,8 +207,15 @@ struct CTerrainManager {
 class CCircuitAI {
 public:
 	explicit CCircuitAI(springai::OOAICallback* callback)
-		: engine(callback->engine), id(callback->skirmishAIId), teamId(engine->SkirmishAI_getTeamId(id)) {}
-	~CCircuitAI() { Release(); }
+		: engine(callback->engine), id(callback->skirmishAIId), teamId(engine->SkirmishAI_getTeamId(id))
+	{
+		++alive;
+	}
+	~CCircuitAI()
+	{
+		Release();
+		--alive;
+	}
 	CCircuitAI(const CCircuitAI&) = delete;
 	CCircuitAI& operator=(const CCircuitAI&) = delete;
 
@@ -269,6 +276,7 @@ public:
 	void Garbage(CCircuitUnit*, const char*) {}
 
 	inline static std::function<int(CCircuitAI&, int, const void*)> onEvent;
+	inline static int alive = 0;  // AIs not deleted yet
 
 private:
 	const SSkirmishAICallback* engine;

@@ -62,7 +62,8 @@ public:
 			const std::lock_guard<std::mutex> lock(boardsMutex);
 			boards[allyTeam].Join(team);
 			SetTransferRetry(Id(), [this](int frame) {
-				if (waitingForBudget && TransferFits(Id(), finished.front(), frame)) {
+				// the governor is updated even after the AI resigned
+				if (this->circuit->IsInitialized() && waitingForBudget && TransferFits(Id(), finished.front(), frame)) {
 					WatchPayments(frame);  // the normal update follows the governor
 					waitingForBudget = false;
 					GiveBuilders(frame);  // recheck the owner, the team to serve and the keep rule
