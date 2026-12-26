@@ -213,8 +213,8 @@ void TestHost()
 		"\t[TEAM0]\n\t{\n\t\tAllyTeam=0;\n\t}\n\t[team1] { }\n\t[team2] { }\n\t[team3] { }\n\t[team4] { }\n\t[team5] { }\n}\n";
 	const auto allyOf = [](int team) { return team <= 2 ? 0 : 1; };
 	const auto sections = PingHost::Sections(script);
-	EXPECT(sections.at("ai0").at("host") == "0" && sections.at("options").at("team_pings") == "on");
-	EXPECT(sections.at("game").at("mapname") == "Supreme Isthmus");
+	EXPECT(sections.at({"game", "ai0"}).at("host") == "0" && sections.at({"game", "ai0", "options"}).at("team_pings") == "on");
+	EXPECT(sections.at({"game"}).at("mapname") == "Supreme Isthmus");
 	EXPECT(PingHost::Of(script, 0, 0, allyOf) == PingHost::SPECTATORS);
 	EXPECT(PingHost::Of(script, 2, 0, allyOf) == PingHost::ALLIES);
 	EXPECT(PingHost::Of(script, 4, 0, allyOf) == PingHost::ENEMIES);  // hosted by a player of the other side
@@ -231,7 +231,7 @@ void TestHost()
 	EXPECT(PingHost::Of(gaps, 1, 0, remapped) == PingHost::ENEMIES);  // team5 is the engine's 1, team7 its 2
 	EXPECT(PingHost::Of(gaps, 5, 0, remapped) == PingHost::UNKNOWN);
 	EXPECT(PingHost::Of(gaps, 0, 0, remapped) == PingHost::UNKNOWN);  // no host
-	EXPECT(PingHost::Sections(gaps).at("player3").at("name") == "[TAG]someone");
+	EXPECT(PingHost::Sections(gaps).at({"game", "player3"}).at("name") == "[TAG]someone");
 	const auto noTeams = [](int) { return -1; };
 	EXPECT(PingHost::Of(gaps, 1, 0, noTeams) == PingHost::UNKNOWN);  // a team the engine does not have
 
@@ -242,10 +242,47 @@ void TestHost()
 		"\t[AI8] { Host=0; Name=BARb-P1; ShortName=BARb; Team=8; }\n"
 		"\t[PLAYER0] { IsFromDemo=0; Name=Runner; Team=0; Spectator=1; Rank=0; }\n"
 		"\t[TEAM0] { Side=Armada; AllyTeam=0; }\n\t[TEAM8] { Side=Cortex; AllyTeam=1; }\n}\n";
-	EXPECT(PingHost::Sections(oneLine).at("game").at("gametype") == "Beyond All Reason test-32018-ad135b9");
-	EXPECT(PingHost::Sections(oneLine).at("options").at("batch_cap") == "1");
+	EXPECT(PingHost::Sections(oneLine).at({"game"}).at("gametype") == "Beyond All Reason test-32018-ad135b9");
+	EXPECT(PingHost::Sections(oneLine).at({"game", "ai0", "options"}).at("batch_cap") == "1");
 	EXPECT(PingHost::Of(oneLine, 0, 0, allyOf) == PingHost::SPECTATORS);
 	EXPECT(PingHost::Of(oneLine, 1, 1, allyOf) == PingHost::SPECTATORS);  // team8 is the engine's 1
+
+	// only the game's own sections count, team0 to team254 and player0 to player250
+	const std::string strangers =
+		"[ai0] { host=1; team=0; }\n"
+		"[game]\n{\n"
+		"\t[ai1] { host=1; team=4; [options] { mode=1; [team1] { } [player1] { spectator=1; } [ai0] { host=1; team=4; } } }\n"
+		"\t[ai2] { host=1; team=255; }\n\t[ai251] { host=1; team=2; }\n"
+		"\t[player1] { spectator=0; team=2; }\n"
+		"\t[team2] { }\n\t[team4] { }\n\t[team255] { }\n\t[team4294967299] { }\n}\n";
+	EXPECT(PingHost::Of(strangers, 1, 0, allyOf) == PingHost::ALLIES);   // team4, after team2 alone
+	EXPECT(PingHost::Of(strangers, 0, 0, allyOf) == PingHost::UNKNOWN);  // its ai0 and ai251 are not the game's
+	EXPECT(PingHost::Of(strangers, 2, 0, allyOf) == PingHost::UNKNOWN);  // team255 is no team
+}
+
+/* As the engine's parse_tdf.lua reads them. */
+void TestSections()
+{
+	const auto keysOf = [](const std::string& body) { return PingHost::Sections("[g] {" + body + "}")[{"g"}]; };
+	using Keys = std::map<std::string, std::string>;
+	EXPECT((keysOf("Name = pilot}x; B={y ;;; c=;") == Keys{{"name", "pilot}x"}, {"b", "{y "}, {"c", ""}}));
+	EXPECT((keysOf("a=\"x;}y\" ; b=\"x\"y; c=\"x;") == Keys{{"a", "x;}y"}, {"b", "\"x\"y"}, {"c", "\"x"}}));
+	EXPECT((keysOf("// a=1; }\n/* b=2; } */ c=http://3; /d=4;") == Keys{{"c", "http://3"}, {"/d", "4"}}));
+	EXPECT((keysOf("a=1; A=2;") == Keys{{"a", "2"}}));
+
+	const auto sections = PingHost::Sections("[A ] { } [a\\b] // here\n { } [c] { [d] { x=1; } } [C] { [e] { } }");
+	std::vector<PingHost::Path> paths;
+	for (const auto& [path, keys] : sections) {
+		if (!path.empty()) {
+			paths.push_back(path);
+		}
+	}
+	EXPECT((paths == std::vector<PingHost::Path>{{"a "}, {"a\\b"}, {"c"}, {"c", "e"}}));
+
+	// the engine starts no game with these
+	for (const char* refused : {"[g] { a=1; ", "[g] { } }", "[g] { a=1\n; }", "[g] { a; }", "[g] a=1;", "[] { }", "[g", "a=", "a"}) {
+		EXPECT(PingHost::Sections(refused).empty());
+	}
 }
 
 void TestLabels()
@@ -265,6 +302,7 @@ int main()
 	TestOutcome();
 	TestLedger();
 	TestBoard();
+	TestSections();
 	TestHost();
 	TestLabels();
 	if (failures > 0) {

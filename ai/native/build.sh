@@ -227,6 +227,7 @@ native_sources=(
 	"$here/GeneralExplore.h"
 	"$here/GeneralNetwork.h"
 	"$here/GeneralPings.h"
+	"$here/ScriptStarts.h"
 	"$here/SightMap.h"
 	"$here/TeamSight.h"
 	"$here/RetreatInputs.h"
