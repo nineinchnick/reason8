@@ -11,21 +11,34 @@ import polars as pl
 import pytest
 
 from reason8 import cli, paths
-from reason8.bot import build, promote, provenance
+from reason8.bot import build, events, promote, provenance
 from reason8.evaluation import benchmark, games
 from reason8.evaluation import scoreboard as score
 from reason8.jobs import queue, stage
 from reason8.jobs.hosts import Host
 from tests.bot.test_promote import _make_army_general_dir
 from tests.evaluation.test_games import install_fake_ai
+from tests.evaluation.test_team_settings import expected, team_log
 
 RETREAT_TREES = {"trees": {"file": "trees.json"}, "units": {"file": "units.json"}}
 
 
-def install_general(engine, retreat):
+#: The header of a record, and the record that names the AI whose file it is.
+HEADER = {"v": 1, "frame": 0, "ai": 0}
+FILE_RECORD = HEADER | {"team": -1, "kind": "file", "short_name": "Reason8"}
+
+
+def write_event_log(path, records):
+    """The records under a whole header, after the one that names the file."""
+    lines = [FILE_RECORD, *(HEADER | record for record in records)]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def install_general(engine, retreat, *, last_frame=None):
     folder = install_fake_ai(engine, "Reason8").parent / build.ARMY_GENERAL
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / build.ARMY_GENERAL_MANIFEST).write_text(json.dumps({"retreat": retreat}))
+    manifest = {"retreat": retreat, "settings": {"last_frame": last_frame}}
+    (folder / build.ARMY_GENERAL_MANIFEST).write_text(json.dumps(manifest))
 
 
 @pytest.fixture
@@ -109,6 +122,11 @@ def test_a_benchmark_needs_an_installed_general(tmp_path):
         benchmark.default_options(tmp_path)
 
 
+def test_the_plan_records_the_last_frame_of_a_general_trained_on_early_games(tmp_path):
+    install_general(tmp_path, {}, last_frame=32400)
+    assert benchmark.installed_general(tmp_path) == {"retreat_cut": None, "last_frame": 32400}
+
+
 def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(
     engine, tmp_path, monkeypatch, capsys
 ):
@@ -160,6 +178,8 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(
     }
     assert len(plan["jobs"]) == len(plan["starts"]) == 4
     assert plan["options"]["general_retreat_cut"] == "0.65"
+    assert plan["options"]["log_inputs"] == "on"  # the games can be checked against states
+    assert plan["general"] == {"retreat_cut": 0.8, "last_frame": None}
     assert plan["options"]["team_pings"] == "off"
     root = tmp_path / "jobs"
     root.mkdir()
@@ -518,28 +538,24 @@ def test_every_team_must_load_the_installed_models(tmp_path):
     )
     path = events / "test_Reason8.jsonl"
     records = [
-        {"team": 2, "kind": "model", "role": "policy", "sha256": "f" * 64},
-        {
-            "team": 2,
-            "kind": "general_models",
-            "general_sha256": "1" * 64,
-            "manifest_sha256": "4" * 64,
-        },
+        *team_log(2),
         {"team": 2, "kind": "decision_times", "final": True, "max_ms": 8},
         {"team": 2, "kind": "decision", "outcome": "model_chose", "answer": "armshltx"},
         {"team": 2, "kind": "order", "answer": "armshltx"},
     ]
-    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    write_event_log(path, records)
     hashes = benchmark.build_hashes(installed())
-    builders, orders, played = score.read_events(tmp_path, {2}, hashes, options={})
+    read = dict(expected=expected(), general={"retreat_cut": 0.8, "last_frame": None})
+    builders, orders, played, settings = score.read_events(tmp_path, {2}, hashes, **read)
     assert builders[0]["mean_ms"] == 5
     assert orders == {"gantry_chosen": 1, "gantry_placed": 1}
     assert played == {"policy", "general", "general_manifest"}
+    assert settings["general_retreat_cut"] == 0.5
     with pytest.raises(ValueError, match="missing policy"):
-        score.read_events(tmp_path, {2, 3}, hashes, options={})
+        score.read_events(tmp_path, {2, 3}, hashes, **read)
     for role in ("policy", "general", "general_manifest"):
         with pytest.raises(ValueError, match=f"{role} SHA-256"):
-            score.read_events(tmp_path, {2}, {**hashes, role: "wrong"}, options={})
+            score.read_events(tmp_path, {2}, {**hashes, role: "wrong"}, **read)
 
 
 def test_the_general_must_load_only_where_it_commands_the_army(tmp_path):
@@ -547,16 +563,18 @@ def test_the_general_must_load_only_where_it_commands_the_army(tmp_path):
     events.mkdir(parents=True)
     (tmp_path / "run/infolog.txt").touch()
     records = [
-        {"team": 2, "kind": "model", "role": "policy", "sha256": "f" * 64},
+        *team_log(2, army_control="barb"),
         {"team": 2, "kind": "decision_times", "final": True, "max_ms": 8},
     ]
-    (events / "test_Reason8.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    write_event_log(events / "test_Reason8.jsonl", records)
     hashes = benchmark.build_hashes(installed())
-    builders, _, played = score.read_events(tmp_path, {2}, hashes, options={"army_control": "barb"})
+    builders, _, played, _ = score.read_events(
+        tmp_path, {2}, hashes, expected=expected(army_control="barb"), general={}
+    )
     assert len(builders) == 1
     assert played == {"policy"}
     with pytest.raises(ValueError, match="missing general"):
-        score.read_events(tmp_path, {2}, hashes, options={"army_control": "general"})
+        score.read_events(tmp_path, {2}, hashes, expected=expected(), general={})
 
 
 def test_checks_cache_the_inputs_and_keep_failed_results(tmp_path, monkeypatch):
@@ -770,7 +788,7 @@ def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkey
     monkeypatch.setattr(
         score,
         "read_events",
-        lambda *args, **kwargs: ([{"decisions": 1, "max_ms": 8}], {}, {"policy"}),
+        lambda *args, **kwargs: ([{"decisions": 1, "max_ms": 8}], {}, {"policy"}, {}),
     )
 
     def check(folder, cache):
@@ -779,7 +797,7 @@ def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkey
             "ok": folder.parent == baseline,
             "log": {
                 "pings": {"pings_by_kind": {"need_help": 2}},
-                "governor_by_team": {str(t): {"ok": True} for t in range(8)},
+                "governor_by_team": governors(),
                 "general_times_by_team": {},
                 "general_retreats_by_team": {},
             },
@@ -801,6 +819,12 @@ def test_comparison_selects_matching_starts_and_prints_failures(tmp_path, monkey
     assert scores["candidate"]["periods"]["end"]["commanders"]["Map"] == [1, 2]
 
 
+def governors(mode="defer", *, ok=True, windows_ok=True):
+    """What `bot check` says about the governor of each team of the first ally team."""
+    governor = {"mode": mode, "ok": ok, "windows": {"ok": windows_ok}}
+    return {str(team): dict(governor) for team in range(8)}
+
+
 @pytest.fixture
 def scored(tmp_path, monkeypatch):
     """Scores two games of an installed general with the event logs the given teams wrote,
@@ -811,72 +835,212 @@ def scored(tmp_path, monkeypatch):
         "game_scores",
         lambda *args: {"end": {"us": {"commanders": 0}, "them": {"commanders": 0}}},
     )
+    checked = {"ok": True, "governed": governors()}
     monkeypatch.setattr(
         score,
         "check_game",
         lambda folder, cache: {
-            "ok": True,
+            "ok": checked["ok"],
             "log": {
                 "pings": None,
-                "governor_by_team": {str(t): {"ok": True} for t in range(8)},
+                "governor_by_team": checked["governed"],
                 "general_times_by_team": {},
                 "general_retreats_by_team": {},
             },
         },
     )
 
-    def run(*, options, loaded, content=None):
+    def run(
+        *, requested, games=1, started=None, content=None, cut=0.8, last_frame=None, spoil=None
+    ):
         content = content or installed()
         directory = tmp_path / "run"
-        for seed, general_loaded in enumerate(loaded, start=1):
-            saved_game(directory, seed, content=content, options=[options, {}])
-            write_team_events(directory / str(seed), content, general_loaded=general_loaded)
+        for seed in range(1, games + 1):
+            saved_game(directory, seed, content=content, options=[requested, {}])
+            options = requested if started is None else started
+            if isinstance(options, list):
+                options = options[seed - 1]
+            write_team_events(directory / str(seed), content, options, spoil=spoil)
+        general = {"retreat_cut": cut, "last_frame": last_frame}
+        write_benchmark_plan(directory, requested, content, general)
         report = tmp_path / "scores.json"
-        assert cli.main(["eval", "scoreboard", str(directory), "--json", str(report)]) == 0
-        return report
+        status = cli.main(["eval", "scoreboard", str(directory), "--json", str(report)])
+        if not report.exists():
+            return None
+        return report if status == 0 else json.loads(report.read_text())
 
+    run.checked = checked
     return run
 
 
-def write_team_events(folder, content, *, general_loaded):
+def write_benchmark_plan(directory, requested, content, general):
+    starts = []
+    for path in sorted(directory.glob("*/result.json")):
+        identity = json.loads(path.read_text())["identity"]
+        key = [identity["map"], identity["seed"], *identity["ais"], *identity["sides"]]
+        inputs = {name: identity[name] for name in score.CONTENT}
+        starts.append({"key": key, "content": benchmark.fingerprint(inputs)})
+    plan = {
+        "game": "BAR test",
+        "full_game": False,
+        "minutes": 10,
+        "options": requested,
+        "general": general,
+        "starts": starts,
+    }
+    (directory / benchmark.PLAN).write_text(json.dumps(plan))
+
+
+def write_team_events(folder, content, started, *, spoil=None):
     hashes = benchmark.build_hashes(content)
     events = folder / "run/reason8/events"
     events.mkdir(parents=True)
     (folder / "run/infolog.txt").touch()
     records = []
     for team in range(8):
-        records.append({"team": team, "kind": "model", "role": "policy", "sha256": "f" * 64})
+        for record in team_log(team, **started):
+            if record["kind"] == "general_models":
+                record["general_sha256"] = hashes["general"]
+                record["manifest_sha256"] = hashes["general_manifest"]
+            records.append(record)
         records.append(
             {"team": team, "kind": "decision_times", "final": True, "decisions": 1, "max_ms": 8}
         )
-        if general_loaded:
-            records.append(
-                {
-                    "team": team,
-                    "kind": "general_models",
-                    "general_sha256": hashes["general"],
-                    "manifest_sha256": hashes["general_manifest"],
-                }
-            )
+    records = [FILE_RECORD, *(HEADER | record for record in records)]
+    if spoil:
+        records = spoil(records)
     (events / "test_Reason8.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
 
 
 @pytest.mark.parametrize(
-    ("options", "loaded", "played"),
+    ("requested", "played"),
     [
-        (
-            {"army_control": "general"},
-            (True, True),
-            {"policy", "general", "general_manifest"},
-        ),
-        ({"army_control": "barb"}, (False, False), {"policy"}),
-        ({}, (True, False), {"policy"}),  # one game did not load the general
+        ({}, {"policy", "general", "general_manifest"}),
+        ({"army_control": "barb"}, {"policy"}),
     ],
 )
-def test_the_report_names_only_what_every_game_played(scored, options, loaded, played):
-    candidate = json.loads(scored(options=options, loaded=loaded).read_text())["candidate"]
+def test_the_report_names_what_every_team_played(scored, requested, played):
+    candidate = json.loads(scored(requested=requested, games=2).read_text())["candidate"]
     assert candidate["played"].keys() == played
     assert candidate["sha256"].keys() > played
+    assert candidate["options"] == requested
+    settings = candidate["settings"]
+    assert settings["budget_revision"] == 2 and settings["batch_cap"] == 16
+    assert ("general_retreat_cut_source" in settings) == ("general" in played)
+
+
+@pytest.mark.parametrize(
+    ("started", "problem"),
+    [
+        ({"command_budget": "off"}, "command_budget='off', not 'defer'"),
+        ({"army_control": "barb"}, "missing general"),
+    ],
+)
+def test_a_run_that_played_other_settings_is_not_scored(scored, capsys, started, problem):
+    assert scored(requested={}, started=started) is None
+    assert problem in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("started", "key"),
+    [
+        ([{}, {"batch_cap": "1"}], "batch_cap"),
+        ([{}, {"share_builders": "off"}], "share_builders"),
+    ],
+)
+def test_the_games_of_a_run_have_to_agree_on_what_none_asked_for(scored, capsys, started, key):
+    assert scored(requested={}, games=2, started=started) is None
+    assert f"games of one arm played with different ['{key}']" in capsys.readouterr().err
+
+
+def test_a_cut_taken_from_the_manifest_is_reported(scored):
+    report = scored(requested={"general_retreat_cut": ""}, cut=0.8)
+    settings = json.loads(report.read_text())["candidate"]["settings"]
+    assert settings["general_retreat_cut"] == 0.8
+    assert settings["general_retreat_cut_source"] == "manifest"
+
+
+@pytest.mark.parametrize(
+    ("cut", "problem"), [(0.6, "the manifest's 0.6"), (None, "no retreat cut of the manifest")]
+)
+def test_a_cut_the_plan_does_not_give_is_refused(scored, capsys, cut, problem):
+    assert scored(requested={"general_retreat_cut": ""}, cut=cut) is None
+    assert problem in capsys.readouterr().err
+
+
+def test_the_plan_says_whether_the_general_has_to_clamp_the_time(scored, capsys):
+    assert scored(requested={}, last_frame=32400) is None
+    assert "clamps the game time: False" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "governed",
+    [
+        governors(ok=False),
+        governors(windows_ok=False),
+        {str(team): {"mode": "defer", "ok": True} for team in range(8)},  # no window check
+        {},
+    ],
+)
+def test_a_budget_that_bot_check_does_not_show_kept_fails_the_game(scored, governed):
+    scored.checked["governed"] = governed
+    scores = scored(requested={})["candidate"]
+    assert scores["checks"]["governor_failures"] == 8
+    assert scores["checks"]["passed"] == 0
+
+
+#: A placement far over the limit, which fails `bot check` when it reads the record.
+SLOW = HEADER | {"team": 0, "kind": "general_times", "decisions": 1, "max_ms": 900}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {name: value for name, value in SLOW.items() if name != "ai"},
+        SLOW | {"v": 2},
+        SLOW | {"team": "0"},
+        SLOW | {"frame": None},
+        HEADER | {"team": "0", "kind": "control_totals", "left": 0},
+        SLOW | {"kind": None},
+    ],
+)
+def test_a_line_that_bot_check_leaves_out_is_not_scored(scored, tmp_path, capsys, line):
+    assert scored(requested={}, spoil=lambda records: [*records, line]) is None
+    assert "cannot take the line" in capsys.readouterr().err
+
+    found = events.read_file(tmp_path / "run/1/run/reason8/events/test_Reason8.jsonl")
+    assert found.bad_lines + found.newer_lines == 1
+    assert not [event for event in found.events if event.kind == "general_times"]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        [],
+        [FILE_RECORD | {"short_name": "BARb"}],
+        [FILE_RECORD | {"short_name": None}],
+        [FILE_RECORD | {"short_name": None}, FILE_RECORD],
+    ],
+)
+def test_a_file_that_bot_check_leaves_out_is_not_scored(scored, tmp_path, capsys, named):
+    assert scored(requested={}, spoil=lambda records: [*named, *records[1:], SLOW]) is None
+    assert "`bot check` would leave the file out" in capsys.readouterr().err
+
+    log = tmp_path / "run/1/run/reason8/events/test_Reason8.jsonl"
+    assert events.from_files([log], ["Reason8"]).events == []
+
+
+@pytest.mark.parametrize("kind", ["control_totals", "governor_total"])
+def test_a_second_total_that_would_hide_the_first_is_refused(scored, capsys, kind):
+    totals = [HEADER | {"team": 0, "kind": kind, "left": left} for left in (3, 0)]
+    assert scored(requested={}, spoil=lambda records: [*records, *totals]) is None
+    assert f"team 0: 2 {kind} records, not one" in capsys.readouterr().err
+
+
+def test_bot_check_has_to_read_the_budget_mode_asked_for(scored, capsys):
+    scored.checked["governed"] = governors("off")
+    assert scored(requested={}) is None
+    assert "bot check reads team 0 governed by 'off', not 'defer'" in capsys.readouterr().err
 
 
 def test_a_report_promotes_the_general_that_played_and_no_other_bundle(
@@ -889,7 +1053,7 @@ def test_a_report_promotes_the_general_that_played_and_no_other_bundle(
     files = content["bots"]["Reason8"]["files_sha256"]
     for name in ("general.onnx", "manifest.json"):
         files[f"reason8/army_general/{name}"] = games._sha256(played / name)
-    report = scored(options={"army_control": "general"}, loaded=(True,), content=content)
+    report = scored(requested={"army_control": "general"}, content=content)
 
     with pytest.raises(ValueError, match="games did not play this army_general"):
         promote.promote(kind=promote.ARMY_GENERAL_KIND, source=other, benchmark=report)

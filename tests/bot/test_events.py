@@ -75,6 +75,25 @@ def test_unknown_kinds_fields_newer_versions_and_a_cut_line_are_left_out():
     assert all(event.kind != "order_wait" or event.frame == 400 for event in found.events)
 
 
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"ai": None}, "the ai None is not a whole number"),
+        ({"team": "0"}, "the team '0' is not a whole number"),
+        ({"team": False}, "the team False is not a whole number"),
+        ({"frame": 1.5}, "the frame 1.5 is not a whole number"),
+        ({"v": "1"}, "the v '1' is not a whole number"),
+        ({"v": 0}, "the schema version 0 is unknown"),
+        ({"v": 2}, "of the newer schema version 2"),
+        ({"kind": 3}, "no kind"),
+    ],
+)
+def test_a_line_without_a_whole_header_is_no_record(changes, problem):
+    line = {"v": 1, "frame": 90, "team": 0, "ai": 0, "kind": "general_times"} | changes
+    with pytest.raises(ValueError, match=problem):
+        events.parse_record(json.dumps(line))
+
+
 def test_records_round_trip_through_a_file(tmp_path):
     found = events.read_file(EVENT_FILE)
     path = tmp_path / "again.jsonl"
@@ -366,6 +385,38 @@ def test_army_control_totals_make_a_game_invalid_when_a_unit_leaves_the_task():
         "army control of team 3: 2 units left the task",
         "army control of team 3: 1 orders to its units from elsewhere",
     ]
+
+
+def test_a_record_written_twice_makes_a_game_invalid():
+    records = [
+        events.make("control_totals", 27000, 2, left=3, foreign_orders=0),
+        events.make("control_totals", 27000, 2, left=0, foreign_orders=0),
+        events.make("governor_minute", 1800, 3, minute=1, seen=5),
+        events.make("governor_minute", 1800, 3, minute=1, seen=0),
+        events.make("governor_total", 27000, 3, seen=5),
+        events.make("governor_total", 27000, 3, seen=0),
+    ]
+    assert check.repeated_records(records) == [
+        "team 2: 2 control_totals records, not one",
+        "team 3: 2 governor_minute 1 records, not one",
+        "team 3: 2 governor_total records, not one",
+    ]
+
+
+def test_the_engine_log_has_a_minute_in_two_records():
+    records = [
+        events.make("governor_minute", 1800, 3, minute=1, seen=5),
+        events.make("governor_minute", 1800, 3, minute=1, action_frames=[10]),
+    ]
+    assert check.repeated_records(records) == []
+
+
+def test_a_second_clean_total_does_not_hide_the_first():
+    totals = [
+        events.make("control_totals", 27000, 2, left=left, foreign_orders=0) for left in (3, 0)
+    ]
+    found = check.check_events(events.GameEvents("events", [], totals))
+    assert "team 2: 2 control_totals records, not one" in found["errors"]
 
 
 def test_a_game_with_army_control_but_no_totals_is_invalid():

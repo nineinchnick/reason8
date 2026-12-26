@@ -106,7 +106,8 @@ The library and the readers change on their own, so:
   field it does not know;
 - `v` goes up only when the meaning or type of a field that is there changes;
   a reader skips a line of a version newer than it knows and counts it;
-- a line that is not JSON (the last one, cut off by a crash) is dropped and
+- a line that is not a JSON object with a `kind` and whole numbers for `v`,
+  `frame`, `team` and `ai` (the last one, cut off by a crash) is dropped and
   counted.
 
 The kinds and their fields are listed once in the library, in
@@ -227,7 +228,9 @@ The command governor
 : A game minute: `minute` (from 1), `part` (the last one, cut short), the
   tally `seen`, `sent_at_once`, `sent_later`, `deferred`, `collapsed`,
   `withdrawn`, `expired`, `dropped`, `failed`, `actions`, `worst_delay`
-  (frames), `held` and `action_frames`. The governor counts a direct army move
+  (frames), `held` and `action_frames`. The frames of minute `m` run from
+  `(m - 1) * 1800` up to, not including, `m * 1800`; an action before the game
+  starts, at frame -1, is in minute 1. The governor counts a direct army move
   without Shift as `expired` in the minute it discards the move, even if the
   AI gave the order in an earlier minute. It costs no action. The reader
   treats missing `withdrawn` and `expired` fields in older files as zero.

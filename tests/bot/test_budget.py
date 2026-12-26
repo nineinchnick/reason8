@@ -229,6 +229,103 @@ def game_events(actions: int, revision: int | None) -> list[Event]:
     ]
 
 
+def two_minutes(actions, frames):
+    """A team's records of two minutes as the engine log has them: the tally of each with
+    so many `actions`, and the list of the frames of its actions in a record of its own."""
+    counts = [
+        dict.fromkeys(GOVERNOR_COUNTERS, 0) | {"seen": n, "sent_at_once": n, "actions": n}
+        for n in actions
+    ]
+    total = {name: counts[0][name] + counts[1][name] for name in GOVERNOR_COUNTERS}
+    records = [make("governor_mode", 0, 3, mode="defer", band="30-40", revision=2)]
+    for minute, (tally, logged) in enumerate(zip(counts, frames, strict=True), start=1):
+        records.append(make("governor_minute", minute * 1800, 3, minute=minute, **tally))
+        records.append(
+            make("governor_minute", minute * 1800, 3, minute=minute, action_frames=logged)
+        )
+    return [*records, make("governor_total", 3600, 3, **total)]
+
+
+def spread(minute, actions):
+    return [(minute - 1) * 1800 + index * 1800 // actions for index in range(actions)]
+
+
+def test_a_minute_has_its_tally_and_its_frames_in_two_records():
+    frames = [[-1, *spread(1, 13)], spread(2, 14)]  # -1: given before the game started
+    assert budget.governor_events(two_minutes((14, 14), frames))[3]["problems"] == []
+
+
+@pytest.mark.parametrize(
+    ("actions", "frames", "problems"),
+    [
+        (
+            (28, 0),
+            [spread(1, 14), spread(2, 14)],
+            [
+                "minute 1: 14 action frames logged for 28 actions",
+                "minute 2: 14 action frames logged for 0 actions",
+            ],
+        ),
+        (
+            (14, 14),
+            [spread(2, 14), spread(1, 14)],
+            ["minute 1: action frames outside it", "minute 2: action frames outside it"],
+        ),
+        ((14, 14), [[*spread(1, 13), 1800], spread(2, 14)], ["minute 1: action frames outside it"]),
+        ((14, 14), [spread(1, 14), [-1, *spread(2, 13)]], ["minute 2: action frames outside it"]),
+    ],
+)
+def test_the_frames_of_a_minute_have_to_be_the_ones_it_counted(actions, frames, problems):
+    checked = budget.governor_events(two_minutes(actions, frames))[3]
+    assert checked["windows"]["ok"]  # the budget alone does not show it
+    assert checked["problems"] == problems
+    assert not checked["ok"]
+
+
+@pytest.mark.parametrize(
+    ("again", "problem"),
+    [
+        ({"action_frames": []}, "minute 1: 2 lists of action frames, not one"),
+        (dict.fromkeys(GOVERNOR_COUNTERS, 0) | {"seen": 0}, "minute 1: 2 tallies, not one"),
+    ],
+)
+def test_a_minute_recorded_twice_is_a_problem(again, problem):
+    records = two_minutes((14, 14), [spread(1, 14), spread(2, 14)])
+    records.append(make("governor_minute", 1800, 3, minute=1, **again))
+    assert problem in budget.governor_events(records)[3]["problems"]
+
+
+@pytest.mark.parametrize("minute", [0, True])
+def test_a_minute_that_is_no_whole_number_from_1_is_a_problem(minute):
+    records = two_minutes((14, 14), [spread(1, 14), spread(2, 14)])
+    empty = dict.fromkeys(GOVERNOR_COUNTERS, 0)
+    records.append(make("governor_minute", 1800, 3, minute=minute, **empty))
+    problems = budget.governor_events(records)[3]["problems"]
+    assert problems == [f"a minute numbered {minute!r}, not from 1 on"]
+
+
+def test_an_action_frame_that_is_no_whole_number_is_a_problem():
+    records = two_minutes((14, 14), [[True, *spread(1, 13)], spread(2, 14)])
+    checked = budget.governor_events(records)[3]
+    assert "minute 1: action frames not all whole numbers" in checked["problems"]
+    assert not checked["ok"]
+
+
+@pytest.mark.parametrize("total", [True, False])
+def test_an_unknown_governor_mode_is_a_problem(total):
+    records = game_events(14, budget.REVISION)
+    records[0] = make("governor_mode", 0, 3, mode="bogus", band="30-40", revision=2)
+    checked = budget.governor_events(records if total else records[:-1])[3]
+    assert checked["problems"] == ["unknown governor mode 'bogus'"]
+
+
+def test_action_frames_without_a_tally_are_a_problem():
+    records = two_minutes((14, 14), [spread(1, 14), spread(2, 14)])
+    records.append(make("governor_minute", 5400, 3, minute=3, action_frames=[]))
+    problems = budget.governor_events(records)[3]["problems"]
+    assert problems == ["minute 3: action frames without a tally"]
+
+
 @pytest.mark.parametrize(
     ("revision", "actions", "cap", "problems"),
     [

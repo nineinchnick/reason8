@@ -600,17 +600,56 @@ def make(kind: str, frame: int = -1, team: int = -1, ai: int = -1, **fields: Any
     )
 
 
+def once_key(kind: str, fields: Mapping) -> tuple | None:
+    """What a team writes one record of kind `kind` for, or None when it may write many.
+    A reader that keeps the last record would let a second one hide the first."""
+    match kind:
+        case "governor_total" | "control_totals" | "general_times" | "general_retreats":
+            return (kind,)
+        case "decision_times" if fields.get("final"):
+            return (kind,)
+        # the engine log has the action frames of a minute in a record of their own
+        case "governor_minute" if fields.get("seen") is not None:
+            return kind, fields.get("minute")
+    return None
+
+
 def parse_line(text: str) -> Event | None:
     """One line's record; None for a kind this reader does not know. Raises ValueError for
-    a line that is not a JSON object with the header."""
-    line = json.loads(text)
-    if not isinstance(line, dict) or not all(name in line for name in ("v", *HEADER)):
-        raise ValueError(f"not an event line: {text[:80]}")
-    kind = line["kind"]
-    if kind not in RECORDS:
+    a line that `parse_record` does not take."""
+    return _event(parse_record(text))
+
+
+class NewerSchema(ValueError):
+    """A line of a schema version this reader does not know."""
+
+
+def parse_record(text: str) -> dict[str, Any]:
+    """One line's object with a whole header: what every reader of an event file takes for
+    a record. Raises ValueError for any other line, NewerSchema for one of a newer
+    schema."""
+    record = json.loads(text)
+    if not isinstance(record, dict):
+        raise ValueError("not a JSON object")
+    # `type` rather than `isinstance`: JSON's true is no team and no frame
+    version = record.get("v")
+    if type(version) is int and version > SCHEMA_VERSION:
+        raise NewerSchema(f"of the newer schema version {version}")
+    for name in ("v", "frame", "team", "ai"):
+        if type(record.get(name)) is not int:
+            raise ValueError(f"the {name} {record.get(name)!r} is not a whole number")
+    if version < 1:
+        raise ValueError(f"the schema version {version} is unknown")
+    if not isinstance(record.get("kind"), str):
+        raise ValueError("no kind")
+    return record
+
+
+def _event(record: Mapping) -> Event | None:
+    if record["kind"] not in RECORDS:
         return None
-    fields = {name: value for name, value in line.items() if name not in ("v", *HEADER)}
-    return make(kind, int(line["frame"]), int(line["team"]), int(line["ai"]), **fields)
+    fields = {name: value for name, value in record.items() if name not in ("v", *HEADER)}
+    return make(*(record[name] for name in HEADER), **fields)
 
 
 @dataclass
@@ -621,7 +660,7 @@ class EventFile:
     events: list[Event] = field(default_factory=list)
     unknown_kinds: Counter = field(default_factory=Counter)
     newer_lines: int = 0  # of a newer schema version, skipped
-    bad_lines: int = 0  # not JSON, or without the header: a line cut off by a crash
+    bad_lines: int = 0  # not JSON, or without a whole header: a line cut off by a crash
     capped: bool = False  # the library stopped at its size cap
 
     @property
@@ -638,18 +677,16 @@ def read_file(path: Path) -> EventFile:
             if not text.strip():
                 continue
             try:
-                header = json.loads(text)
-                if not isinstance(header, dict):
-                    raise ValueError("not an object")
-                if int(header.get("v", 0)) > SCHEMA_VERSION:
-                    found.newer_lines += 1
-                    continue
-                event = parse_line(text)
-            except ValueError, TypeError:
+                record = parse_record(text)
+            except NewerSchema:
+                found.newer_lines += 1
+                continue
+            except ValueError:
                 found.bad_lines += 1
                 continue
+            event = _event(record)
             if event is None:
-                found.unknown_kinds[header["kind"]] += 1
+                found.unknown_kinds[record["kind"]] += 1
                 continue
             found.capped = found.capped or event.kind == "capped"
             found.events.append(event)
