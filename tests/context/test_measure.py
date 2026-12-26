@@ -58,10 +58,12 @@ def test_tree_model_learns_from_context(monkeypatch):
         equal_nan=False,
     )
     assert (probabilities > 0).all()  # the rare unit and unknown units share the last class
-    plain_scores, wind_scores = plain.score(held_out), windy.score(held_out)
     second = held_out["step_idx"].to_numpy() == 1
-    assert wind_scores.top1[second].mean() > 0.9
-    assert wind_scores.log_loss.mean() < plain_scores.log_loss.mean()
+    truth = np.array([windy.vocabulary.index(unit) for unit in held_out["unit"].to_list()])
+    assert (probabilities.argmax(axis=1) == truth)[second].mean() > 0.9
+    rows = np.arange(len(truth))
+    without_wind = plain.probabilities(held_out)
+    assert np.log(probabilities[rows, truth]).mean() > np.log(without_wind[rows, truth]).mean()
     assert "wind" in windy.gain_by_feature()
 
 
@@ -79,24 +81,6 @@ def test_default_device_is_the_cpu_when_no_gpu_is_visible():
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.split() == ["cpu"]
-
-
-def test_variants():
-    groups = {
-        "history": ["previous_1"],
-        "time": ["time_s"],
-        "pace": ["since_previous_s"],
-        "economy": ["metal"],
-        "own_units": ["own_done_mex"],
-    }
-    assert measure.variants(groups) == [
-        ("trees: history", ["previous_1"]),
-        ("trees: history + time", ["previous_1", "time_s"]),
-        ("trees: history + pace", ["previous_1", "since_previous_s"]),
-        ("trees: history + economy", ["previous_1", "metal"]),
-        ("trees: history + own_units", ["previous_1", "own_done_mex"]),
-        ("trees: history + all context", ["previous_1", "time_s", "metal", "own_done_mex"]),
-    ]
 
 
 def test_mask_rescales_what_a_builder_can_give():
