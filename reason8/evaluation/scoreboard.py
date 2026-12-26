@@ -357,7 +357,7 @@ def period_scores(rows: list[dict], period: str) -> dict:
         "trade": them["lost"] / max(us["lost"], 1),
         "army_dmg": them["taken"] / max(us["taken"], 1),
         "army_kill": them["army_lost"] / max(us["army_lost"], 1),
-        "own_bars": us["taken"] / max(us["army_lost"], 1),
+        "own_bars": us["taken"] / max(us["fighters_lost"], 1),
         "own_healed": us["regained"] / max(us["dropped"], 1),
         "commanders": {"Overall": [us["commanders"], them["commanders"]], **commanders},
     }

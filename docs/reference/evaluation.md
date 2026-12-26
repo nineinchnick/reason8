@@ -78,9 +78,9 @@ The table counts the starting commanders, eight a side.
   in the median, and won 17 of those 43.
 - **It leads on standing metal** with 99% of BARb's at 10:00, 121% at 20:00
   and 159% at 30:00. The baseline had 97%, 110% and 119%.
-- **It still loses more army than it destroys**: 0.70 enemy army metal per
-  metal lost over whole games, 0.66 with scouts. The baseline had 0.57 and
-  0.54.
+- **It still loses more army than it destroys**: 0.66 enemy army metal per
+  metal lost over whole games, 0.70 without scouts. The baseline had 0.54 and
+  0.57.
 - **Rosetta is the weakest map.** It lost 50 commanders there, against 17 on
   All That Glitters and 11 on Supreme Isthmus.
 
@@ -521,10 +521,13 @@ Read the scoreboard as follows.
   enemy metal lost with ours, excluding reclaims and unfinished units.
   Commander counts show our losses first, then theirs.
 - For ground and naval fighters, `army_dmg` compares damage dealt with damage
-  taken, valued in metal. `army_kill` compares their lost metal with ours.
-  `own_bars` divides damage taken by our lost fighter metal. `own_healed`
-  compares observed health regained with health lost, weighted by metal. Hits
-  between samples can hide healing.
+  taken, valued in metal. `own_bars` divides damage taken by our lost fighter
+  metal. `own_healed` compares observed health regained with health lost,
+  weighted by metal. Hits between samples can hide healing. All three leave
+  out scouts.
+- `army_kill` compares the fighter and ground scout metal they lost with ours.
+  Armada loses far more scouts than Cortex, so a ratio without them favours
+  Armada. Aircraft, commanders and unarmed support units are not counted.
 - `mex20` gives each game equal weight through the geometric mean of our
   extractor count divided by theirs at 20:00. The two counts alongside it are
   totals. The benchmark floors ratio denominators at one.

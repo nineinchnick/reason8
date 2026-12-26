@@ -14,7 +14,9 @@ with assets as (
     from standing join cuts on first_frame <= cutoff and until_frame > cutoff
     group by all
 ), losses as (
-    select period, ours, sum(metal) as lost, sum(metal) filter (army) as army_lost,
+    select period, ours, sum(metal) as lost, sum(metal) filter (army) as fighters_lost,
+        -- Armada loses far more metal in scouts than Cortex. Leaving them out flatters it.
+        sum(metal) filter (army or class = 'scout') as army_lost,
         countif(class = 'commander') as commanders
     from life_events e
     join lives l using (unit_id, life)
