@@ -39,6 +39,8 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   it reviewed by an agent that did not write it, and fix what it finds or list
   it in the description. The library runs inside the game's process, and the
   maintainer cannot read every line.
+- Before asking for a review of C++ in `ai/native/`, or of code that checks or
+  scores games, go through @docs/reference/recoil-traps.md for that side.
 - A review comes from a different model than the one that wrote the change:
   the same model shares the author's blind spots. Passing checks do not
   replace it.
@@ -89,6 +91,9 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   "send the army there". When the bot plays badly, find the input the model
   lacks or the answer it cannot give, and train it. Only limits that keep the
   bot human-like and what the engine does not allow stay in code.
+- Before coding a change to `ai/`, check whether it adds a fixed radius,
+  timer, cap or target exclusion to live play. If it does, ask the maintainer
+  first instead of building it.
 - A throwaway rule may prove a cause and set the result a learned version has
   to reach. It is never merged.
 
