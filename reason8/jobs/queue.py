@@ -47,6 +47,8 @@ class Job:
     commit: str | None = None
     # Directories protected against sample replacement. Older records have unknown reads.
     reads: list[str] | None = field(default_factory=list)
+    # inputs synced from Fractal to the host before launch (`reason8.jobs.stage`)
+    stage: list[dict] = field(default_factory=list)
     results: list[str] = field(default_factory=list)
     # what the dispatcher brings back to Fractal once the job is done (`reason8.jobs.collection`)
     collect: list[dict] = field(default_factory=list)
@@ -116,6 +118,8 @@ class JobQueue:
         (root / "hosts").mkdir(exist_ok=True)
         (root / "results").mkdir(exist_ok=True)
         (root / "collect").mkdir(exist_ok=True)
+        (root / "stage").mkdir(exist_ok=True)
+        (root / "cancel").mkdir(exist_ok=True)
         self.events = root / "events.jsonl"
         self.host_state = root / "host-state.json"
 
@@ -239,6 +243,19 @@ class JobQueue:
         if not path.exists():
             return None
         return json.loads(path.read_text(encoding="utf-8"))
+
+    def request_cancel(self, job_id: str) -> None:
+        """Record a cancellation independently of any host lock so in-flight staging stops."""
+        path = self.root / "cancel" / job_id
+        part = path.with_name(f"{job_id}.{os.getpid()}.part")
+        part.write_text(f"{round(time.time(), 3)}\n", encoding="utf-8")
+        os.replace(part, path)
+
+    def is_cancel_requested(self, job_id: str) -> bool:
+        return (self.root / "cancel" / job_id).exists()
+
+    def clear_cancel(self, job_id: str) -> None:
+        (self.root / "cancel" / job_id).unlink(missing_ok=True)
 
     @contextmanager
     def lock(self, name: str) -> Iterator[None]:

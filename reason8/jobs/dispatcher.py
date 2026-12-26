@@ -46,7 +46,7 @@ import time
 from enum import Enum, auto
 from pathlib import Path
 
-from reason8.jobs import placement, transport, wol
+from reason8.jobs import placement, stage, transport, wol
 from reason8.jobs.collection import Collector
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root, start_order
@@ -89,9 +89,9 @@ def run(args: argparse.Namespace) -> int:
 class Dispatcher:
     def __init__(self, queue: JobQueue, hosts: dict[str, Host], interval: float) -> None:
         self.queue = queue
-        self.workers = [HostWorker(queue, host) for host in hosts.values()]
-        self.interval = interval
         self.stopping = threading.Event()
+        self.workers = [HostWorker(queue, host, stopping=self.stopping) for host in hosts.values()]
+        self.interval = interval
         self.collectors = [
             Collector(queue, host, hosts, should_stop=self.stopping.is_set)
             for host in hosts.values()
@@ -155,13 +155,23 @@ class HostWorker:
     """One host's pass. `reason8 jobs pause` and `cancel` run the same pass at once, so they
     stop jobs within seconds whether or not the dispatcher runs."""
 
-    def __init__(self, queue: JobQueue, host: Host) -> None:
+    def __init__(
+        self, queue: JobQueue, host: Host, *, stopping: threading.Event | None = None
+    ) -> None:
         self.queue = queue
         self.host = host
+        self.stopping = stopping
         self.last_probe = 0.0
         self.last_wake: float | None = None
         # attempts this worker started or adopted
         self.followed: set[str] = set()
+        self._pass_probe: dict | None = None
+        self._pass_running: list[Job] | None = None
+
+    def stop_requested(self, job: Job | None = None) -> bool:
+        if self.is_paused() or (self.stopping is not None and self.stopping.is_set()):
+            return True
+        return job is not None and (job.cancel_requested or self.queue.is_cancel_requested(job.id))
 
     def tick(self, force_probe: bool = False, collect: bool = True) -> bool:
         """One pass; ``False`` when the host did not answer."""
@@ -183,6 +193,8 @@ class HostWorker:
             hold = placement.disk_hold(self.host, probe)
             self.record_status(paused, probe=probe, hold=hold)
             stop_reason = "host paused" if paused else placement.disk_stop(self.host, probe)
+            if stop_reason:
+                stage.stop_stage(self.queue, self.host.name)
             for job in running:
                 self.reconcile(job, probe["attempts"][job.token], stop_reason)
             if not (paused or hold):
@@ -218,12 +230,32 @@ class HostWorker:
         return [job for job in self.queue.jobs("running") if job.host == self.host.name]
 
     def probe_request(self, running: list[Job], paused: bool) -> dict:
+        eligible = self.eligible_jobs()
+        stage_verified = []
+        if self.host.data_path is not None:
+            seen_stages: set[tuple[str, str]] = set()
+            for job in eligible:
+                for decl in job.stage:
+                    digest = decl.get("digest")
+                    if digest is None:
+                        continue
+                    key = (decl["target"], digest)
+                    if key not in seen_stages:
+                        seen_stages.add(key)
+                        stage_verified.append(
+                            {
+                                "root": self.host.data_path,
+                                "target": decl["target"],
+                                "digest": digest,
+                            }
+                        )
         request = {
             "action": "probe",
             "attempts": [{"token": job.token, "prefix": self.prefix(job)} for job in running],
             "code_directories": sorted(
-                {self.code_directory(job.commit) for job in self.eligible_jobs() if job.commit}
+                {self.code_directory(job.commit) for job in eligible if job.commit}
             ),
+            "stage_verified": stage_verified,
             "nvidia_smi": self.host.nvidia_smi if self.host.gpu else None,
             "disk_paths": self.host.disk_paths,
         }
@@ -240,11 +272,13 @@ class HostWorker:
             job.directory = state["directory"]
             self.queue.write("running", job)
         if state["state"] == "running":
-            if not (stop_reason or job.cancel_requested):
+            cancelled = job.cancel_requested or self.queue.is_cancel_requested(job.id)
+            if not (stop_reason or cancelled):
                 self.adopt(job, state)
                 return
             if self.stop(job):
-                if job.cancel_requested:
+                if cancelled:
+                    job.cancel_requested = True
                     self.finish(job, "failed", "cancelled")
                 else:
                     self.requeue(job, "stopped", stop_reason)
@@ -252,7 +286,9 @@ class HostWorker:
         if state["leftover"] and not self.stop(job):
             return  # processes of it are still alive; try again on the next pass
         if state["state"] == "unlaunched":
-            if job.cancel_requested:
+            stage.stop_stage(self.queue, self.host.name)
+            if job.cancel_requested or self.queue.is_cancel_requested(job.id):
+                job.cancel_requested = True
                 self.finish(job, "failed", "cancelled")
             else:
                 self.requeue(job, "not launched", "the launch did not reach the host")
@@ -314,7 +350,8 @@ class HostWorker:
             }
         )
         job.exit_code = exit_code
-        if job.cancel_requested:
+        if job.cancel_requested or self.queue.is_cancel_requested(job.id):
+            job.cancel_requested = True
             self.finish(job, "failed", "cancelled")
         elif job.failures >= job.max_attempts:
             self.finish(job, "failed", f"{reason}, {job.failures} of {job.max_attempts} failures")
@@ -343,6 +380,7 @@ class HostWorker:
     def finish(self, job: Job, state: str, reason: str | None) -> None:
         job.finished = round(time.time(), 3)
         job.reason = reason
+        self.queue.clear_cancel(job.id)
         self.note_job_end()
         self.queue.move(job, "running", state, state, reason=reason)
 
@@ -365,36 +403,51 @@ class HostWorker:
         take minutes."""
         running = self.running_jobs()
         present = set(probe["code_present"])
-        for job in self.eligible_jobs():
-            if self.is_paused():
-                return
-            if placement.refusal(job, self.host, probe, running) is not None:
-                if time.time() - queued_since(job) < PREEMPT_AFTER_SECONDS:
-                    continue
-                to_stop = placement.filler_to_stop(job, self.host, probe, running)
-                if to_stop is None:
-                    continue
-                if not self.make_room(job, to_stop):
-                    return
-                probe, running = placement.without(probe, running, to_stop)
-            if job.commit and self.code_directory(job.commit) not in present:
-                try:
-                    transport.ship_code(self.host, job.commit, self.code_directory(job.commit))
-                except (Unreachable, HelperError) as error:
-                    self.queue.log("code not shipped", host=self.host.name, error=str(error))
-                    return
-                except transport.CommitUnavailable as error:
-                    self.reject(job, str(error))
-                    continue
-                present.add(self.code_directory(job.commit))
+        self._pass_probe = probe
+        self._pass_running = running
+        try:
+            for job in self.eligible_jobs():
                 if self.is_paused():
                     return
-            result = self.launch(job)
-            if result is LaunchOutcome.UNANSWERED:
-                return  # the host stopped answering; the next pass sorts it out
-            if result is LaunchOutcome.SKIPPED:
-                continue
-            running.append(result)
+                current_probe = self._pass_probe
+                try:
+                    if stage.precheck_disk(self.host, job, current_probe) is not None:
+                        continue
+                except stage.StageSourceMissing as error:
+                    self.reject(job, str(error))
+                    continue
+                if placement.refusal(job, self.host, current_probe, running) is not None:
+                    if time.time() - queued_since(job) < PREEMPT_AFTER_SECONDS:
+                        continue
+                    to_stop = placement.filler_to_stop(job, self.host, current_probe, running)
+                    if to_stop is None:
+                        continue
+                    if not self.make_room(job, to_stop):
+                        return
+                    current_probe, running = placement.without(current_probe, running, to_stop)
+                    self._pass_probe = current_probe
+                    self._pass_running = running
+                if job.commit and self.code_directory(job.commit) not in present:
+                    try:
+                        transport.ship_code(self.host, job.commit, self.code_directory(job.commit))
+                    except (Unreachable, HelperError) as error:
+                        self.queue.log("code not shipped", host=self.host.name, error=str(error))
+                        return
+                    except transport.CommitUnavailable as error:
+                        self.reject(job, str(error))
+                        continue
+                    present.add(self.code_directory(job.commit))
+                    if self.is_paused():
+                        return
+                result = self.launch(job)
+                if result is LaunchOutcome.UNANSWERED:
+                    return  # the host stopped answering; the next pass sorts it out
+                if result is LaunchOutcome.SKIPPED:
+                    continue
+                running.append(result)
+        finally:
+            self._pass_probe = None
+            self._pass_running = None
 
     def reject(self, queued: Job, reason: str) -> None:
         """Fail a job that could not start on any host, without an attempt."""
@@ -431,6 +484,28 @@ class HostWorker:
         job.reason = None
         self.queue.write("running", job)
         self.queue.log("claimed", job=job.id, host=self.host.name, attempt=job.attempt)
+        transferred = False
+        if job.stage:
+            outcome, transferred = self.stage_inputs(job, self._pass_probe)
+            if outcome is not None:
+                return outcome
+        if self.cancel_if_requested(job):
+            return LaunchOutcome.SKIPPED
+        if self.stop_requested():
+            reason = "host paused" if self.is_paused() else "dispatcher stopping"
+            self.requeue(job, "stopped", reason)
+            return LaunchOutcome.UNANSWERED
+        if transferred and self._pass_probe is not None and self._pass_running is not None:
+            fresh = self.recheck_after_staging(job, self._pass_running)
+            if fresh is None:
+                return LaunchOutcome.UNANSWERED
+            self._pass_probe = fresh
+            if self.cancel_if_requested(job):
+                return LaunchOutcome.SKIPPED
+            if self.stop_requested():
+                reason = "host paused" if self.is_paused() else "dispatcher stopping"
+                self.requeue(job, "stopped", reason)
+                return LaunchOutcome.UNANSWERED
         try:
             identity = transport.call_helper(self.host, self.launch_request(job))
         except Unreachable as error:
@@ -446,6 +521,84 @@ class HostWorker:
         self.queue.log("started", job=job.id, host=self.host.name, pid=job.pid)
         return job
 
+    def cancel_if_requested(self, job: Job) -> bool:
+        if not (job.cancel_requested or self.queue.is_cancel_requested(job.id)):
+            return False
+        job.cancel_requested = True
+        self.finish(job, "failed", "cancelled")
+        return True
+
+    def stage_inputs(self, job: Job, probe: dict | None) -> tuple[LaunchOutcome | None, bool]:
+        """Sync declared inputs before launch; returns an outcome only when launch must stop."""
+        try:
+            transferred = stage.stage_job(
+                self.host,
+                job,
+                queue=self.queue,
+                probe=probe,
+                should_stop=lambda: self.stop_requested(job),
+            )
+        except stage.StageSourceMissing as error:
+            self.finish(job, "failed", str(error))
+            return LaunchOutcome.SKIPPED, False
+        except stage.StageDiskLow as error:
+            if self.cancel_if_requested(job):
+                return LaunchOutcome.SKIPPED, False
+            self.queue.log("inputs not staged", job=job.id, host=self.host.name, error=str(error))
+            self.requeue(job, "disk low", str(error))
+            outcome = (
+                LaunchOutcome.UNANSWERED
+                if "the stop floor" in str(error)
+                else LaunchOutcome.SKIPPED
+            )
+            return outcome, False
+        except stage.StageInterrupted:
+            if self.cancel_if_requested(job):
+                return LaunchOutcome.SKIPPED, False
+            reason = "host paused" if self.is_paused() else "dispatcher stopping"
+            self.requeue(job, "stopped", reason)
+            return LaunchOutcome.UNANSWERED, False
+        except Unreachable as error:
+            if self.cancel_if_requested(job):
+                return LaunchOutcome.SKIPPED, False
+            self.queue.log("inputs not staged", job=job.id, host=self.host.name, error=str(error))
+            self.requeue(job, "staging unreachable", str(error))
+            return LaunchOutcome.UNANSWERED, False
+        except HelperError as error:
+            if self.cancel_if_requested(job):
+                return LaunchOutcome.SKIPPED, False
+            self.fail(job, f"staging failed: {error}", None)
+            return LaunchOutcome.SKIPPED, False
+        return None, transferred
+
+    def recheck_after_staging(self, job: Job, other_running: list[Job]) -> dict | None:
+        """Re-probe the host after a transfer so disk floors and budgets stay enforced."""
+        paused = self.is_paused()
+        try:
+            fresh = transport.call_helper(self.host, self.probe_request(other_running, paused))
+        except (Unreachable, HelperError) as error:
+            self.record_status(paused, error=error)
+            if not self.cancel_if_requested(job):
+                self.requeue(job, "staging unreachable", str(error))
+            return None
+        self.last_probe = time.time()
+        hold = placement.disk_hold(self.host, fresh)
+        self.record_status(paused, probe=fresh, hold=hold)
+        if self.cancel_if_requested(job):
+            return None
+        stop_reason = "host paused" if paused else placement.disk_stop(self.host, fresh)
+        if stop_reason:
+            self.requeue(job, "stopped", stop_reason)
+            return None
+        if hold:
+            self.requeue(job, "disk low", hold)
+            return None
+        refusal = placement.refusal(job, self.host, fresh, other_running)
+        if refusal is not None:
+            self.requeue(job, "requeued after staging", refusal)
+            return None
+        return fresh
+
     def launch_request(self, job: Job) -> dict:
         environment = {
             **self.host.environment,
@@ -453,6 +606,8 @@ class HostWorker:
             "REASON8_JOB_ATTEMPT": str(job.attempt),
             "REASON8_JOB_DIR": self.work_directory(job),
         }
+        if self.host.data_path and "REASON8_DATA_DIR" not in environment:
+            environment["REASON8_DATA_DIR"] = self.host.data_path
         path = list(self.host.path)
         working_directory = self.host.repository
         if job.commit:

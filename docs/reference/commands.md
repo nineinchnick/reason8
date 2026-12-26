@@ -120,8 +120,8 @@ must be.
 : Add a job, or several with `--each`, `--each-line FILE` or `--count N`.
   State what it needs (`--threads`, `--memory-gb`, `--engines`, `--gpu`,
   `--host`), its `--priority`, and either `--reads DIR` for each folder of
-  samples it reads or `--no-samples`. `--result` and `--collect` bring its
-  outputs back.
+  samples it reads or `--no-samples`. `--stage` syncs local inputs to the host
+  before launch; `--result` and `--collect` bring its outputs back.
 
 `jobs status`, `jobs logs JOB`, `jobs wait JOB ...`
 : Show what runs where, what waits and why a host starts nothing. Print the

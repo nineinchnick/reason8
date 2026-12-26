@@ -77,6 +77,18 @@ class Host:
         ipaddress.IPv4Address(self.wol_broadcast)
         if not (isinstance(self.wol_port, int) and 0 < self.wol_port < 65536):
             raise ValueError(f"wol_port is not a port number: {self.wol_port!r}")
+        has_env_data = "REASON8_DATA_DIR" in self.environment
+        env_data = self.environment.get("REASON8_DATA_DIR")
+        if self.data_directory is not None:
+            _check_data_root("data_directory", self.data_directory)
+        if has_env_data:
+            _check_data_root("REASON8_DATA_DIR", env_data or "")
+        if self.data_directory is not None and has_env_data:
+            if self.data_directory.rstrip("/") != (env_data or "").rstrip("/"):
+                raise ValueError(
+                    f"data_directory ({self.data_directory!r}) and"
+                    f" REASON8_DATA_DIR ({env_data!r}) differ"
+                )
 
     @property
     def is_local(self) -> bool:
@@ -89,6 +101,11 @@ class Host:
     @property
     def disk_paths(self) -> list[str]:
         return sorted(set(self.disk_floor_gb) | set(self.disk_stop_gb))
+
+
+def _check_data_root(name: str, value: str) -> None:
+    if not value or not value.startswith(("/", "~")):
+        raise ValueError(f"{name} must be an absolute or '~'-prefixed path: {value!r}")
 
 
 def load_hosts(path: Path) -> dict[str, Host]:

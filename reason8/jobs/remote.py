@@ -12,8 +12,10 @@ processes whose parent died. Processes are found by that exact variable and kill
 never by a pattern on their command line.
 """
 
+import hashlib
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -53,6 +55,9 @@ def main(request):
         "tail": tail,
         "inventory": inventory,
         "attempt_file": attempt_file,
+        "prepare_stage": prepare_stage,
+        "publish_stage": publish_stage,
+        "disk_free": check_disks,
         "remove_files": remove_files,
     }
     try:
@@ -86,6 +91,7 @@ def probe(request):
             for directory in request.get("code_directories", [])
             if os.path.isdir(os.path.expanduser(directory))
         ],
+        "stage_present": _present_verified_stages(request.get("stage_verified", [])),
         "time": time.time(),
         **memory(),
     }
@@ -194,6 +200,234 @@ def attempt_file(request):
         raise ValueError(f"{path} predates this attempt")
     with open(path, encoding="utf-8") as file:
         return {"text": file.read()}
+
+
+STAGE_META_DIR = ".reason8-stage"
+
+
+def check_disks(request):
+    keep_awake_dir = request.get("keep_awake_directory")
+    if keep_awake_dir:
+        marker = os.path.join(os.path.expanduser(keep_awake_dir), "marker")
+        if os.path.exists(marker):
+            os.utime(marker)
+    return {"disk": {path: disk_free(path) for path in request.get("disk_paths", [])}}
+
+
+def _present_verified_stages(checks):
+    present = []
+    for entry in checks:
+        root = entry.get("root")
+        target = entry.get("target")
+        digest = entry.get("digest")
+        if not (root and target and digest):
+            continue
+        expanded = os.path.expanduser(root)
+        if not os.path.isdir(expanded):
+            continue
+        resolved_root = os.path.realpath(expanded)
+        try:
+            destination = resolve_contained(resolved_root, target)
+        except ValueError:
+            continue
+        marker = os.path.join(
+            resolved_root, STAGE_META_DIR, "markers", f"{_target_key(target)}.json"
+        )
+        if _marker_matches(destination, marker, target, digest, os.path.isdir(destination)):
+            present.append([target, digest])
+    return present
+
+
+def prepare_stage(request):
+    """Validate and prepare a stage destination under ``root`` without following symlinks."""
+    root = os.path.expanduser(request["root"])
+    os.makedirs(root, exist_ok=True)
+    resolved_root = os.path.realpath(root)
+    target = request["target"]
+    is_dir = bool(request.get("is_dir"))
+    digest = request.get("digest")
+    destination = resolve_contained(resolved_root, target)
+    meta_root = _ensure_meta_dir(resolved_root)
+    key = _target_key(target)
+    marker = os.path.join(meta_root, "markers", f"{key}.json")
+    if digest is not None and _marker_matches(destination, marker, target, digest, is_dir):
+        return {"status": "present", "path": destination}
+    partial_dir = os.path.join(meta_root, "partial")
+    os.makedirs(partial_dir, exist_ok=True)
+    _check_type(destination, is_dir)
+    if digest is not None:
+        temp_path = os.path.join(meta_root, "tmp", key)
+        _check_type(temp_path, is_dir)
+        os.makedirs(temp_path if is_dir else os.path.dirname(temp_path), exist_ok=True)
+        return {
+            "status": "stage",
+            "path": destination,
+            "temp_path": temp_path,
+            "partial_dir": partial_dir,
+        }
+    _invalidate_overlapping_markers(meta_root, target)
+    os.makedirs(destination if is_dir else os.path.dirname(destination), exist_ok=True)
+    return {
+        "status": "stage",
+        "path": destination,
+        "temp_path": None,
+        "partial_dir": partial_dir,
+    }
+
+
+def publish_stage(request):
+    """Verify the staged copy's manifest digest and atomically publish it to ``target``."""
+    resolved_root = os.path.realpath(os.path.expanduser(request["root"]))
+    target = request["target"]
+    destination = resolve_contained(resolved_root, target)
+    meta_root = _ensure_meta_dir(resolved_root)
+    key = _target_key(target)
+    temp_path = os.path.join(meta_root, "tmp", key)
+    marker = os.path.join(meta_root, "markers", f"{key}.json")
+    is_dir = bool(request.get("is_dir"))
+    expected = request["digest"]
+    if _marker_matches(destination, marker, target, expected, is_dir):
+        _remove_path(temp_path)
+        return {"status": "present", "path": destination}
+    _check_type(destination, is_dir)
+    actual = _path_manifest_digest(temp_path, is_dir)
+    if actual != expected:
+        raise ValueError(
+            f"staged copy at {temp_path} digest mismatch: expected {expected[:12]},"
+            f" got {actual[:12]}"
+        )
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    backup = None
+    if os.path.lexists(destination):
+        backup = os.path.join(meta_root, "tmp", f"{key}.old.{os.getpid()}")
+        _remove_path(backup)
+        os.rename(destination, backup)
+    try:
+        _invalidate_overlapping_markers(meta_root, target)
+        os.replace(temp_path, destination)
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        write_file(marker, json.dumps({"target": target, "digest": expected}) + "\n")
+    except Exception:
+        if backup is not None and os.path.lexists(backup) and not os.path.lexists(destination):
+            os.rename(backup, destination)
+        raise
+    if backup is not None:
+        _remove_path(backup)
+    return {"status": "published", "path": destination}
+
+
+def resolve_contained(resolved_root, relative):
+    """Resolve ``relative`` inside ``resolved_root``, rejecting symlinks and reserved paths."""
+    if not relative or relative.startswith(("/", "~")) or relative.endswith("/"):
+        raise ValueError(f"invalid relative stage target: {relative!r}")
+    parts = [part for part in relative.split("/") if part]
+    if any(part in (".", "..") for part in parts) or parts[0] == STAGE_META_DIR:
+        raise ValueError(f"invalid relative stage target: {relative!r}")
+    current = resolved_root
+    for part in parts:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise ValueError(f"{relative!r} traverses a symlink at {current}")
+        resolved = os.path.realpath(current)
+        if os.path.commonpath([resolved_root, resolved]) != resolved_root:
+            raise ValueError(f"{relative!r} resolves outside {resolved_root}")
+    return os.path.join(resolved_root, *parts)
+
+
+def _ensure_meta_dir(resolved_root):
+    meta_root = os.path.join(resolved_root, STAGE_META_DIR)
+    for sub in ("", "tmp", "markers", "partial"):
+        candidate = os.path.join(meta_root, sub) if sub else meta_root
+        if os.path.islink(candidate):
+            raise ValueError(f"stage metadata path is a symlink: {candidate}")
+        os.makedirs(candidate, exist_ok=True)
+        resolved = os.path.realpath(candidate)
+        if os.path.commonpath([resolved_root, resolved]) != resolved_root:
+            raise ValueError(f"stage metadata path resolves outside {resolved_root}")
+    return meta_root
+
+
+def _target_key(target):
+    return hashlib.sha256(target.encode("utf-8")).hexdigest()[:24]
+
+
+def _invalidate_overlapping_markers(meta_root, target):
+    markers_dir = os.path.join(meta_root, "markers")
+    if not os.path.isdir(markers_dir):
+        return
+    target_parts = target.split("/")
+    for name in os.listdir(markers_dir):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(markers_dir, name)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                record = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        other = record.get("target")
+        if not isinstance(other, str):
+            continue
+        other_parts = other.split("/")
+        length = min(len(target_parts), len(other_parts))
+        if target_parts[:length] == other_parts[:length]:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+
+def _check_type(path, is_dir):
+    if is_dir and os.path.lexists(path) and not os.path.isdir(path):
+        raise ValueError(f"{path} exists and is not a directory")
+    if not is_dir and os.path.isdir(path):
+        raise ValueError(f"{path} exists and is a directory")
+
+
+def _marker_matches(destination, marker, target, digest, is_dir):
+    if not os.path.exists(destination) or os.path.isdir(destination) != is_dir:
+        return False
+    try:
+        with open(marker, encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return record.get("target") == target and record.get("digest") == digest
+
+
+def _remove_path(path):
+    if not os.path.lexists(path):
+        return
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def _path_manifest_digest(path, is_dir):
+    entries = []
+    if not is_dir:
+        mode = os.stat(path).st_mode
+        entries.append([".", bool(mode & 0o111), _sha256_file(path)])
+    else:
+        for directory, dirs, names in os.walk(path):
+            dirs.sort()
+            names.sort()
+            for name in names:
+                full = os.path.join(directory, name)
+                rel = os.path.relpath(full, path).replace(os.sep, "/")
+                mode = os.stat(full).st_mode
+                entries.append([rel, bool(mode & 0o111), _sha256_file(full)])
+    entries.sort()
+    return hashlib.sha256(json.dumps(entries).encode("utf-8")).hexdigest()
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        while chunk := stream.read(1048576):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def inventory(request):

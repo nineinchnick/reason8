@@ -233,9 +233,10 @@ declares:
 --reads /srv/data/cache/custom --reads /mnt/data/cache/custom
 ```
 
-Before submitting jobs with these declarations, restart a dispatcher running
-an older version. Older dispatchers discard the new fields. If a local job has
-no declaration or lists a relative path, the workflow cannot safely replace
+Before submitting jobs with `--reads`, `--stage`, `--stage-verified`, or
+auto-staged benchmarks, restart a dispatcher running an older version. Older
+dispatchers discard unknown job fields. If a local job has no `--reads`
+declaration or lists a relative path, the workflow cannot safely replace
 samples until the job ends or you cancel and resubmit it.
 
 A job finds these variables in its environment:
@@ -245,12 +246,33 @@ A job finds these variables in its environment:
   that resumes from a checkpoint names its host with `--host`.
 - `REASON8_JOB_ID` and `REASON8_JOB_ATTEMPT`.
 
-Two options say which code it runs and what it leaves:
+Three options say which code and inputs it runs with and what it leaves:
 
 - `--commit REF` runs the job in that commit's tree, unpacked on the host from
   a `git archive`, with the host's virtual environment. Without it, the job
   runs in the host's checkout. A job whose commit is no longer in Fractal's
   repository when it is to start fails at once.
+- `--stage SOURCE TARGET` (repeatable) syncs a file or directory on Fractal
+  (relative to Fractal's data folder or absolute) to a canonical relative
+  `TARGET` under the host's data folder (`data_directory` or
+  `REASON8_DATA_DIR`, which must be absolute or `~`-prefixed, must agree when
+  both are set, and is exposed to workers as `REASON8_DATA_DIR`). Symlinks in
+  `SOURCE` are copied as their targets (`rsync -L`), target path components
+  cannot traverse symlinks or use the reserved `.reason8-stage` folder, and
+  overlapping mutable targets serialize on a host so a later job cannot
+  overwrite inputs another running job reads. With
+  `--stage-verified SOURCE TARGET DIGEST`, both sides check the full manifest
+  SHA-256 (compute it with
+  `uv run python -c "from pathlib import Path; from reason8.jobs.stage import manifest_digest; print(manifest_digest(Path('PATH'))[0])"`)
+  and publish the copy atomically from `.reason8-stage/` so concurrent jobs
+  with the same digest share the target safely; any later mutable write to an
+  overlapping target invalidates that verification marker. On Fractal, a
+  source and target at the same contained path are skipped. A missing or
+  changed source fails the job immediately without retries; a pause, cancel,
+  dropped connection, or low disk stops the transfer and frees the host.
+  Mutable `--stage` disk checks conservatively count the full source size even
+  on re-sync (use `--stage-verified` for large reusable directories), and
+  transfers run inside the host's pass so keep staging inputs modest in size.
 - `--result PATH` (in the job's folder, or absolute) is copied to
   `data/jobs/results/<job id>/` on Fractal with `rsync` when the job succeeds.
   A job that exits with 0 and left nothing there fails, without a retry.
@@ -374,6 +396,8 @@ repeated; any host when left out). The dispatcher starts the first queued job
 - threads: our jobs' threads up to the host's processors;
 - GPU: one job per GPU, and none while other GPU memory is in use (nvidia-smi
   on WSL lists no processes, so the memory in use is the sign).
+- staged inputs: a job with `--stage` only starts on a host that declares
+  `data_directory` or `REASON8_DATA_DIR` in `hosts.toml`.
 
 Work started outside the queue counts through the free memory and the engines,
 so agents can keep starting jobs by hand while the queue takes over.

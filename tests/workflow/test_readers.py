@@ -178,3 +178,33 @@ def test_the_builder_job_protects_the_samples_it_depends_on(built, tmp_path, mon
     reasons = readers.conflicts([paths["policy samples"], paths["army samples"]])
     assert len(reasons) == 1
     assert str(paths["policy samples"]) in reasons[0]
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_remote_job_staging_local_samples_blocks_rebuild_on_fractal(queue, state):
+    (queue.root / "hosts.toml").write_text(
+        '[hosts.here]\n[hosts.there]\naddress = "remote"\ndata_directory = "~/data"\n'
+    )
+    staged_job = Job(
+        id=f"staged-{state}",
+        name="remote-train",
+        command="train",
+        hosts=["there"],
+        host="there" if state == "running" else None,
+        reads=["/remote/cache/policy_samples"],
+        stage=[{"source": str(policy.cache_dir()), "target": "cache/policy_samples"}],
+    )
+    unrelated_staged = Job(
+        id=f"unrelated-{state}",
+        name="remote-script",
+        command="train",
+        hosts=["there"],
+        host="there" if state == "running" else None,
+        reads=[str(army.cache_dir())],
+        stage=[{"source": "scratch/helper.sh", "target": "scratch/helper.sh"}],
+    )
+    queue.write(state, staged_job)
+    queue.write(state, unrelated_staged)
+    reasons = readers.conflicts([policy.cache_dir(), army.cache_dir()])
+    assert len(reasons) == 1
+    assert f"{state} job staged-{state}" in reasons[0]

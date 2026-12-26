@@ -34,9 +34,16 @@ def run(args: argparse.Namespace) -> int:
             if cancel_queued(queue, job):
                 print(f"{job.id}: cancelled")
             continue
+        queue.request_cancel(job.id)
         with queue.lock(job.host):
             current = queue.read("running", job.id)
             if current is None:
+                found = queue.find(job.id)
+                if found is not None and found[0] == "queued" and cancel_queued(queue, found[1]):
+                    print(f"{job.id}: cancelled")
+                elif found is not None and found[1].cancelled:
+                    print(f"{job.id}: cancelled")
+                queue.clear_cancel(job.id)
                 continue
             current.cancel_requested = True
             queue.write("running", current)
@@ -62,6 +69,7 @@ def run_retry(args: argparse.Namespace) -> int:
             current.finished = None
             current.collection = None
             current.reason = "retried by hand"
+            queue.clear_cancel(current.id)
             queue.move(current, "failed", "queued", "retried")
         print(f"{job.id}: queued again")
     return 0
