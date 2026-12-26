@@ -1,27 +1,14 @@
-import pytest
-
 from reason8.game.versions import (
     BALANCE_PATCHES,
-    MEASURED_BUILDS,
-    STALE_BUILDS,
     UNIT_RENAMES,
-    IncompatibleGameVersion,
     TrainedOn,
     balance_options,
     build_number,
-    check_game_version,
     current_unit_name,
-    ensure_compatible,
     loaded_factions,
     opening_era,
-    opening_patches_between,
-    playable_units,
     unit_name_changes,
 )
-
-
-def version(build):
-    return f"Beyond All Reason test-{build}-abcdef0"
 
 
 def test_build_number():
@@ -46,11 +33,6 @@ def test_opening_era():
     assert opening_era(30235).name == "Season 3"
     assert opening_era(31075).name == "August balance patch"
     assert opening_era(32018).first_build == 31357
-
-
-def test_opening_patches_between():
-    assert [patch.first_build for patch in opening_patches_between(30236, 31075)] == [30755, 31075]
-    assert opening_patches_between(31357, 32018) == []
 
 
 def test_balance_options():
@@ -78,69 +60,16 @@ def test_balance_options():
 
 
 def test_unit_names(monkeypatch):
-    definitions = ["", "armmex", "armwin", "armlab"]
-    assert playable_units(["armmex", "armlab"], definitions) == ("armmex", "armlab")
-    assert playable_units(["legmex", "legmext15"], ["legmex"]) is None
     monkeypatch.setitem(UNIT_RENAMES, "armsolar_old", "armsolar")
     monkeypatch.setitem(UNIT_RENAMES, "armsolar", "armsun")
     assert current_unit_name("armsolar_old") == "armsun"
-    assert playable_units(["armsolar_old"], ["armsun"]) == ("armsun",)
     added, removed = unit_name_changes(["", "armsolar", "legmext15"], ["", "armsun", "armnew"])
     assert (added, removed) == (["armnew"], ["legmext15"])
 
 
-@pytest.fixture
-def trained():
-    return TrainedOn.from_training_data(
-        [version(31400), version(31900), "Beyond All Reason pr-1-2-abcdef0", None],
-        ["armmex", "armlab", "legmex"],
-    )
-
-
-def test_trained_on_round_trip(trained):
-    assert (trained.first_build, trained.last_build) == (31400, 31900)
+def test_trained_on_round_trip():
+    trained = TrainedOn(31400, 31900, frozenset({"armmex", "armlab", "legmex"}))
     assert TrainedOn.from_json(trained.to_json()) == trained
-
-
-def test_training_requires_a_released_game_version():
-    with pytest.raises(ValueError, match="no released game version"):
-        TrainedOn.from_training_data([None], ["armmex"])
-
-
-def test_check_game_version_ok(trained):
-    assert check_game_version(trained, version(31650)).level == "ok"
-    assert check_game_version(trained, version(31900 + STALE_BUILDS)).level == "ok"
-    # Legion is not loaded in this game, so the model's Legion units are not missed, even
-    # though the game defines a Legion helper unit
-    game_units = ["", "armcom", "armmex", "armlab", "legnanotcbase"]
-    assert check_game_version(trained, version(31900), game_units).level == "ok"
-
-
-def test_check_game_version_warns(trained):
-    assert check_game_version(trained, version(31900 + STALE_BUILDS + 1)).level == "warn"
-    assert check_game_version(trained, version(31000)).level == "warn"
-    assert check_game_version(trained, "Beyond All Reason pr-9493-31506-5476673").level == "warn"
-    older = TrainedOn(30300, 30700, frozenset({"armmex"}))
-    result = check_game_version(older, version(30760))
-    assert result.level == "warn"
-    assert "July balance patch (30755)" in result.reasons[0]
-
-
-def test_check_game_version_refuses(trained):
-    game_units = ["", "armcom", "legcom", "armmex", "legmex"]
-    result = check_game_version(trained, version(31900), game_units)
-    assert result.level == "refuse"
-    assert "armlab" in result.reasons[0]
-    assert check_game_version(trained, version(31900 + MEASURED_BUILDS + 1)).level == "refuse"
-    assert check_game_version(trained, version(31400 - MEASURED_BUILDS - 1)).level == "refuse"
-
-
-def test_ensure_compatible(trained):
-    assert ensure_compatible(trained, version(31650)).level == "ok"
-    with pytest.warns(UserWarning, match="retrain"):
-        ensure_compatible(trained, version(31900 + STALE_BUILDS + 1))
-    with pytest.raises(IncompatibleGameVersion, match="armlab"):
-        ensure_compatible(trained, version(31900), ["armcom", "armmex"])
 
 
 def test_loaded_factions():

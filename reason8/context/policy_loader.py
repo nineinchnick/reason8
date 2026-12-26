@@ -7,12 +7,6 @@
         game = dataset.game(match_id)               # its entities (GameEntities)
         views = [game.at(frame, team) for frame, team in
                  rows.select("state_frame", "player_slot").iter_rows()]
-        batch = pad(views)                          # NumPy arrays with masks
-
-`pad()` turns the entity sets of several orders into fixed-size arrays (``units_*``,
-``features_*``, ``spots_*``, each with a ``*_mask``), ready for ``torch.from_numpy``. The
-features of a frame are many (most of them trees and rocks); `pad` keeps the ones nearest
-to a point given per order, such as the builder, up to `max_features`, and so for units.
 
 A split's rows are read once, its timelines a game at a time (the files are sorted by
 game, so a filter on ``match_id`` reads few row groups). docs/reference/context-dataset.md
@@ -25,13 +19,9 @@ from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
 import polars as pl
 
-from reason8.context.entities import GameEntities, TeamView, read_timelines
-
-MAX_UNITS = 512
-MAX_FEATURES = 256
+from reason8.context.entities import GameEntities, read_timelines
 
 
 class PolicyDataset:
@@ -70,64 +60,3 @@ class PolicyDataset:
             self.vocabulary,
             self.extractors,
         )
-
-
-def _nearest(
-    group: dict[str, np.ndarray], centre: tuple[float, float] | None, limit: int
-) -> np.ndarray:
-    """The indices of up to `limit` entities of `group`, nearest to `centre` first (all of
-    them in their order without a centre)."""
-    count = group["x"].size
-    if centre is None:
-        return np.arange(min(count, limit))
-    squared = (group["x"] - centre[0]) ** 2 + (group["z"] - centre[1]) ** 2
-    if count <= limit:
-        return np.argsort(squared, kind="stable")
-    nearest = np.argpartition(squared, limit - 1)[:limit]
-    return nearest[np.argsort(squared[nearest], kind="stable")]
-
-
-def _pad_group(
-    groups: Sequence[dict[str, np.ndarray]],
-    centres: Sequence[tuple[float, float] | None],
-    limit: int | None,
-    prefix: str,
-) -> dict[str, np.ndarray]:
-    chosen = [
-        _nearest(group, centre, limit if limit is not None else group["x"].size)
-        for group, centre in zip(groups, centres, strict=True)
-    ]
-    width = max([index.size for index in chosen] + [1])
-    out: dict[str, np.ndarray] = {}
-    for key in groups[0]:
-        dtype = groups[0][key].dtype
-        array = np.zeros((len(groups), width), dtype=np.float32 if dtype == np.bool_ else dtype)
-        for row, (group, index) in enumerate(zip(groups, chosen, strict=True)):
-            array[row, : index.size] = group[key][index]
-        out[f"{prefix}_{key}"] = array
-    mask = np.zeros((len(groups), width), dtype=bool)
-    for row, index in enumerate(chosen):
-        mask[row, : index.size] = True
-    out[f"{prefix}_mask"] = mask
-    return out
-
-
-def pad(
-    views: Sequence[TeamView],
-    centres: Sequence[tuple[float, float] | None] | None = None,
-    max_units: int | None = MAX_UNITS,
-    max_features: int | None = MAX_FEATURES,
-) -> dict[str, np.ndarray]:
-    """The entity sets of `views` as arrays of shape (orders, entities), padded with zeros,
-    with a boolean ``<group>_mask`` that marks the entities that are there. Units and
-    features beyond `max_units` and `max_features` (None: no limit) are left out, keeping
-    those nearest to each order's centre (in `centres`, e.g. the builder's place). Booleans
-    become 0.0 and 1.0; NaN (an unknown health) stays NaN. Every spot is kept."""
-    if not views:
-        raise ValueError("no views to pad")
-    centres = list(centres) if centres is not None else [None] * len(views)
-    return {
-        **_pad_group([view.units for view in views], centres, max_units, "units"),
-        **_pad_group([view.features for view in views], centres, max_features, "features"),
-        **_pad_group([view.spots for view in views], [None] * len(views), None, "spots"),
-    }

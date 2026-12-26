@@ -7,7 +7,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from reason8.context import entities, policy, strategy
-from reason8.context.policy_loader import PolicyDataset, pad
+from reason8.context.policy_loader import PolicyDataset
 from reason8.game.metal_spots import SPOT_SCHEMA
 from reason8.headless import tables
 from tests.context import test_table as decision
@@ -355,11 +355,3 @@ def test_loader_rebuilds_the_entities_at_a_frame(built):
     assert 10 not in ids  # destroyed at 150
     assert 11 in ids and later.units["side"][ids.index(11)] == entities.OWN  # given at 130
     assert later.features["metal"].tolist() == [30.0]  # 20 reclaimed by 140
-
-    batch = pad([view, later], centres=[(400.0, 100.0), None], max_units=3)
-    assert batch["units_x"].shape == (2, 3)
-    assert batch["units_mask"].all()
-    # the nearest units to the builder first
-    assert batch["units_unit_id"][0].tolist()[0] == 1
-    assert batch["spots_mask"].shape == (2, 3)
-    assert batch["features_mask"].tolist() == [[True], [True]]

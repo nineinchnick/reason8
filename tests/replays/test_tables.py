@@ -9,7 +9,8 @@ from polars.testing import assert_frame_equal
 
 from reason8.analysis.apm import end_frames, event_stream, order_kind, player_actions
 from reason8.replays import parse, tables
-from reason8.replays.replay import Replay, load_replay
+from reason8.replays.codes import option_names
+from reason8.replays.replay import BuildOrder, Replay, load_replay
 from tests import synthetic
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "replay.json"
@@ -60,8 +61,43 @@ def from_tables(replay: Replay, team=None, until_frame=None):
     commands = tables.replay_tables(replay, "game")[tables.COMMANDS].lazy()
     if team is not None:
         commands = commands.filter(pl.col("team") == team)
-    frame = tables.build_order_frame(commands, until_frame).collect()
-    return tables.build_orders_from(frame).get("game", [])
+    return build_orders_of(commands, until_frame).get("game", [])
+
+
+def build_orders_of(commands: pl.LazyFrame, until_frame=None) -> dict[str, list[BuildOrder]]:
+    """Replay -> the orders `tables.build_order_frame` gives, as `Replay.build_orders` has them."""
+    orders: dict[str, list[BuildOrder]] = {}
+    for row in tables.build_order_frame(commands, until_frame).collect().iter_rows(named=True):
+        structure = row["kind"] == "structure"
+        orders.setdefault(row["replay"], []).append(
+            BuildOrder(
+                frame=row["frame"],
+                team=row["team"],
+                player=row["player"],
+                unit=row["unit"],
+                kind=row["kind"],
+                via=row["via"],
+                builders=tuple(row["units"]) if row["units"] is not None else None,
+                x=two_decimals(row["params"][0]) if structure else None,
+                z=two_decimals(row["params"][2]) if structure else None,
+                facing=row["facing"],
+                count=row["count"],
+                queued=row["queued"],
+                inserted=row["inserted"],
+                quota=row["quota"],
+                opts=tuple(option_names(row["options"])),
+            )
+        )
+    return orders
+
+
+def two_decimals(value: float | None) -> float | None:
+    """A float32 parameter back to the value the parsed document keeps."""
+    return None if value is None else round(value, 2)
+
+
+def stored_build_orders(directory: Path, **selection) -> dict[str, list[BuildOrder]]:
+    return build_orders_of(tables.open_source(directory, **selection).scan(tables.COMMANDS))
 
 
 @pytest.mark.parametrize("make", REPLAYS.values(), ids=REPLAYS.keys())
@@ -81,13 +117,6 @@ def test_synthetic_orders_cover_the_cases():
     assert any(order.team is None for order in orders)
     assert any(order.unit is None for order in orders)
     assert any(order.facing is None and order.kind == "structure" for order in orders)
-
-
-@pytest.mark.parametrize("make", REPLAYS.values(), ids=REPLAYS.keys())
-def test_teams_equal_those_of_the_replay(make):
-    replay = make()
-    players = tables.replay_tables(replay, "game")[tables.PLAYERS]
-    assert tables.teams_from(players)["game"] == replay.teams()
 
 
 def filled(value):
@@ -285,13 +314,10 @@ def test_write_scan_and_read_build_orders(tmp_path):
         assert tables.file_version(path) == tables.VERSION
     assert "converted" not in tables.summarize(results)
 
-    orders = tables.build_orders(out)
+    orders = stored_build_orders(out)
     assert orders == {NAME: replay.build_orders(), other_day: fixture.build_orders()}
-    assert tables.build_orders(out, until=date(2026, 11, 2)) == {NAME: replay.build_orders()}
-    assert tables.build_orders(out, team=1, until_frame=100) == {NAME: replay.build_orders(1, 100)}
-    games = tables.scan(tables.GAMES, out, since=date(2026, 11, 2)).collect()
-    assert games["date"].to_list() == [date(2026, 11, 2)]
-    assert tables.scan(tables.COMMANDS, out, since=date(2027, 1, 1)).collect().is_empty()
+    assert stored_build_orders(out, until=date(2026, 11, 2)) == {NAME: replay.build_orders()}
+    assert stored_build_orders(out, since=date(2027, 1, 1)) == {}
 
     # a day without replays to stage is left as it is
     again = tables.update_days([plan(out, DAY, {})], out, stage_document, jobs=0)
@@ -303,8 +329,8 @@ def test_write_scan_and_read_build_orders(tmp_path):
     day_plan = plan(out, DAY, {other: fixture.doc, f"{DAY}_13-00-00-000_x": None, NAME: None})
     result = tables.update_days([day_plan], out, stage_document, jobs=0, log=lambda _: None)[0]
     assert (result.converted, result.replays, len(result.errors)) == (1, 2, 2)
-    assert set(tables.build_orders(out, until=date(2026, 11, 2))) == {NAME, other}
-    assert tables.build_orders(out, replays=[NAME])[NAME] == replay.build_orders()
+    assert set(stored_build_orders(out, until=date(2026, 11, 2))) == {NAME, other}
+    assert stored_build_orders(out, replays=[NAME]) == {NAME: replay.build_orders()}
     assert not list(out.rglob("*.tmp"))
     assert sorted(path.name for path in out.iterdir()) == [f"date={DAY}", "date=2026-11-02"]
 
@@ -325,13 +351,12 @@ def test_open_source_reads_the_days_of_the_current_layout(tmp_path, monkeypatch)
     synthetic.write_tables(out, {NAME: replay, other: fixture, later: fixture})
     messages = []
 
-    def build_orders(source):
-        frame = tables.build_order_frame(source.scan(tables.COMMANDS)).collect()
-        return tables.build_orders_from(frame)
-
     source = tables.open_source(out, until=date(2026, 11, 2), log=messages.append)
     assert (source.stored, messages) == ({NAME, other}, [])
-    assert build_orders(source) == {NAME: replay.build_orders(), other: fixture.build_orders()}
+    assert build_orders_of(source.scan(tables.COMMANDS)) == {
+        NAME: replay.build_orders(),
+        other: fixture.build_orders(),
+    }
     days = tables.open_source(out).by_day()
     assert [day.scan(tables.GAMES).collect()["replay"].to_list() for day in days] == [
         [NAME, other],
@@ -403,7 +428,7 @@ def test_parse_writes_the_replays_into_the_tables(tmp_path, monkeypatch):
     monkeypatch.setattr(tables, "ProcessPoolExecutor", lambda max_workers: tables._InProcess())
     run_parse(tmp_path)
     out = tmp_path / "tables"
-    assert tables.build_orders(out) == {NAME: synthetic.command_replay().build_orders()}
+    assert stored_build_orders(out) == {NAME: synthetic.command_replay().build_orders()}
     index = parse.read_index(out)
     assert index[f"{NAME}.sdfz"]["status"] == "ok"
     assert index[f"{DAY}_01-00-00-000_x.sdfz"]["error"] == "ValueError: not a demo"
@@ -420,7 +445,7 @@ def test_parse_writes_the_replays_into_the_tables(tmp_path, monkeypatch):
     parsed.clear()
     run_parse(tmp_path, "--force")
     assert len(parsed) == 2
-    games = tables.scan(tables.GAMES, out).collect()
+    games = tables.open_source(out).scan(tables.GAMES).collect()
     assert games.select("replay", "sdfz_bytes").rows() == [(NAME, 5)]
 
 

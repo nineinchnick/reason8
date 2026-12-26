@@ -831,7 +831,7 @@ had at any frame:
 ```python
 import polars as pl
 
-from reason8.context.policy_loader import PolicyDataset, pad
+from reason8.context.policy_loader import PolicyDataset
 
 dataset = PolicyDataset("data/datasets/policy_v2", "validation")
 match_id = dataset.match_ids[0]
@@ -840,7 +840,6 @@ game = dataset.game(match_id)
 views = [
     game.at(frame, team) for frame, team in rows.select("state_frame", "player_slot").iter_rows()
 ]
-batch = pad(views, centres=list(zip(rows["builder_x"], rows["builder_z"])))
 ```
 
 `GameEntities.at(frame, team)` gives three groups of NumPy arrays, one entry
@@ -869,9 +868,7 @@ spots
   it, 2 an ally's, 3 an enemy's the team has seen (an extractor within 80 map
   units of the spot's middle, finished or not).
 
-`pad` makes arrays of shape (orders, entities) with a `<group>_mask`, keeping
-up to 512 units and 256 features per order, those nearest to the given centre
-first. A game takes 0.05 s to load and 0.5 ms per order to rebuild.
+A game takes 0.05 s to load and 0.5 ms per order to rebuild.
 
 #### Many frames of some games at once
 
