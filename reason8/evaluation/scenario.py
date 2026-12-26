@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reason8.bot import events as bot_events
+from reason8.bot.check import FAILED_ARMY_NOTICES
 from reason8.bot.game import FRAMES_PER_MINUTE, SIDES, ai_fields, ai_options, parse_options
 from reason8.evaluation.games import (
     _sha256,
@@ -97,6 +98,10 @@ FRAMES_PER_SECOND = 30
 #: that is refused, so the first order comes no sooner than `FIRST_ORDER_SECOND`.
 CHEAT_FRAME, GOD_MODE_FRAME = 1, 2
 FIRST_ORDER_SECOND = 2
+
+#: The AI option that says who commands the army, and its value for BARb's military manager.
+ARMY_CONTROL, BARB_CONTROL = "army_control", "barb"
+UNPROVEN = "nothing shows that the controller asked for had the army"
 
 #: The measures of a game, in the order they are printed, and what each one is.
 MEASURES = {
@@ -504,8 +509,9 @@ def play_game(
     if task.existing is not None:
         result = task.existing
         if measure_again and "measures" in result:
-            records = bot_events.load(run_dir / "infolog.txt", (ai,), teams={BOT_TEAM})
+            records = load_events(game_dir, ai)
             result["measures"] = measure(game_dir / STATE_NAME, records.events, unit_defs)
+            result = with_army_check(result, records)
             _write_json_atomic(result_path, result)
         return result
 
@@ -525,23 +531,70 @@ def play_game(
     result.update(identity=identity, run=played)
     ok = played["exit_code"] == 0 and not played["timed_out"]
     ok = ok and played["frames"] >= scenario.frames - 1 and state.is_file()
+    result["ok"] = ok
     if state.is_file():
         with state.open("rb") as source, gzip.open(game_dir / STATE_NAME, "wb") as target:
             shutil.copyfileobj(source, target)
         state.unlink()
     if ok:
-        records = bot_events.load(run_dir / "infolog.txt", (ai,), teams={BOT_TEAM})
+        records = load_events(game_dir, ai)
         result["events"] = records.summary()
         # the game ran with cheats and god mode on, for the host's orders to the enemy only
         result["god_mode"] = god_mode_on(run_dir / "infolog.txt")
         result["orders_given"] = orders_given(run_dir / "infolog.txt")
         result["measures"] = measure(game_dir / STATE_NAME, records.events, unit_defs)
         # a scenario whose orders did not reach the enemy is another situation
-        ok = result["god_mode"] and result["orders_given"] == len(scenario.enemy.orders)
+        result["ok"] = result["god_mode"] and result["orders_given"] == len(scenario.enemy.orders)
+        result = with_army_check(result, records)
     shutil.rmtree(run_dir / "cache", ignore_errors=True)
-    result["ok"] = ok
     _write_json_atomic(result_path, result)
     return result
+
+
+def load_events(game_dir: Path, ai: str) -> bot_events.GameEvents:
+    return bot_events.load(game_dir / "run" / "infolog.txt", (ai,), teams={BOT_TEAM})
+
+
+def with_army_check(result: Mapping, records: bot_events.GameEvents) -> dict:
+    """The result with its `army_problems`, failed when it has any: a game where BARb had the
+    army in place of the controller asked for is a game of another bot."""
+    problems = army_problems(records, result.get("options", {}))
+    return {**result, "army_problems": problems, "ok": result["ok"] and not problems}
+
+
+def army_problems(records: bot_events.GameEvents, options: Mapping[str, str]) -> list[str]:
+    """Why the game does not show that the controller the AI option ``army_control`` asked for
+    had the army. `options` are those the game was started with; the event file also has the
+    build's defaults."""
+    failures = [
+        event.text for event in records.of_kind("notice") if event.code in FAILED_ARMY_NOTICES
+    ]
+    if failures:
+        return failures
+    recorded = [event.options or {} for event in records.of_kind("start")]
+    asked = next(
+        (chosen[ARMY_CONTROL] for chosen in (options, *recorded) if ARMY_CONTROL in chosen), None
+    )
+    played = army_commander(records)
+    if asked is not None and (asked or BARB_CONTROL) == played:
+        return []
+    if records.summaries_only:
+        # the engine log names neither the build's default nor the bot's own controller
+        return [f"{UNPROVEN}: the game has no event file"]
+    if asked is None:  # an AI without the option
+        return []
+    return [f"{UNPROVEN}: army_control={asked} was asked for, the records show {played}"]
+
+
+def army_commander(records: bot_events.GameEvents) -> str:
+    """The value of ``army_control`` that played. The library reports every controller that
+    takes the army, so the army of a game without such a report was BARb's."""
+    for event in records.events:
+        if event.kind == "army_control":
+            return event.mode
+        if event.kind == "model" and event.role == "army":
+            return "threats"
+    return BARB_CONTROL
 
 
 def _write_json_atomic(path: Path, payload: Mapping) -> None:
@@ -572,13 +625,13 @@ def collect(out_dir: Path) -> list[dict]:
     selection = out_dir / SELECTION_NAME
     if not selection.exists():
         # Historical comparisons predate selections and can only report the whole folder.
-        results = [
-            json.loads(path.read_text(encoding="utf-8"))
+        results = {
+            path.parent: json.loads(path.read_text(encoding="utf-8"))
             for path in sorted(out_dir.glob(f"*/{RESULT_NAME}"))
-        ]
-        if any("identity" in result for result in results):
+        }
+        if any("identity" in result for result in results.values()):
             raise SystemExit(f"Missing {selection}. Finish the scenario run before comparing.")
-        return results
+        return [_army_checked(folder, result) for folder, result in results.items()]
 
     try:
         games = json.loads(selection.read_text(encoding="utf-8"))
@@ -605,12 +658,25 @@ def collect(out_dir: Path) -> list[dict]:
 
 
 def _saved_game(folder: Path, identity: dict) -> dict | None:
-    return verified_result(
+    result = verified_result(
         folder,
         identity,
         fields=RESULT_FIELDS,
         measurements="measures",
     )
+    return None if result is None else _army_checked(folder, result)
+
+
+def _army_checked(folder: Path, result: dict) -> dict:
+    """A saved result, checked now when it was written before the runner checked who had the
+    army."""
+    if not result.get("ok") or "army_problems" in result:
+        return result
+    if not (folder / "run" / "infolog.txt").is_file():
+        problems = [f"{UNPROVEN}: the game's engine log is gone"]
+        return {**result, "army_problems": problems, "ok": False}
+    # the first results held neither the AI nor its options
+    return with_army_check(result, load_events(folder, result.get("ai", "Reason8")))
 
 
 def spread(results: Sequence[dict]) -> dict[str, dict]:
@@ -704,7 +770,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="an option of the AI, e.g. army_control=threats (repeatable)",
+        help="an option of the AI, e.g. army_control=barb (repeatable). The general does not "
+        "know one team against one: with army_control=general the games fail",
     )
     parser.add_argument("--out", type=Path, required=True, help="folder of the games")
 
@@ -743,6 +810,8 @@ def play_scenario(
             print(
                 f"{scenario.name} {result['game']} {'ok' if result['ok'] else 'FAILED'}: "
                 f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
+                *(f"  army control: {problem}" for problem in result.get("army_problems", ())),
+                sep="\n",
                 flush=True,
             )
         return result

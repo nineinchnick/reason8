@@ -379,6 +379,8 @@ CONTROL_TOTALS = events.KINDS["control_totals"]
 #: rest of the game.
 FAILED_ARMY_NOTICES = frozenset(
     {
+        "army_control_unknown",
+        "army_missing",
         "army_unreadable",
         "general_missing",
         "general_unknown",

@@ -447,6 +447,117 @@ def test_shorter_run_selects_only_requested_games_for_spread_and_compare(scenari
     assert "out: 2 games; other: 2 games" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("code", "failed"),
+    [
+        ("general_no_start_spots", True),
+        ("army_unreadable", True),
+        ("army_missing", True),
+        ("army_control_unknown", True),
+        ("army_off", False),
+    ],
+)
+def test_a_game_without_the_army_controller_asked_for_fails(
+    scenario_args, monkeypatch, capsys, code, failed
+):
+    notice = events.make("notice", team=0, code=code, text="the reason it gives")
+    recorded = events.GameEvents(source="events", paths=[], events=[started("barb"), notice])
+    monkeypatch.setattr(events, "load", lambda *_, **__: recorded)
+    parsed = parse_scenario("two-raiders", TEXT)
+    names = scenario.play_scenario(parsed, scenario_args.out, scenario_args, UNIT_DEFS)
+    assert names == (["two-raiders 001-1"] if failed else [])
+    assert ("army control: the reason it gives" in capsys.readouterr().out) == failed
+
+
+def started(army_control):
+    return events.make("start", team=0, options={"army_control": army_control})
+
+
+GENERAL_PLAYS = events.make("army_control", team=0, mode="general")
+MODEL_ANSWERS = events.make("model", team=0, role="army", name="army_v6")
+NO_EVENT_FILE = events.make("notice", team=0, code="no_event_file", text="no event file")
+EVENTS_WRITTEN = events.make("notice", team=0, code="event_file", text="events to a file")
+
+
+@pytest.mark.parametrize(
+    ("source", "options", "found", "problem"),
+    [
+        ("events", {}, [started("general"), GENERAL_PLAYS], None),
+        ("events", {"army_control": "threats"}, [started("threats"), MODEL_ANSWERS], None),
+        ("events", {}, [started("barb")], None),
+        ("events", {}, [started("")], None),
+        ("events", {}, [started("general")], "army_control=general was asked for"),
+        ("events", {"army_control": "threats"}, [started("threats")], "the records show barb"),
+        ("events", {"army_control": "barb"}, [GENERAL_PLAYS], "the records show general"),
+        # stock BARb has no such option and writes no records
+        ("engine log", {}, [], None),
+        ("engine log", {"army_control": "general"}, [], "the records show barb"),
+        # event_file=off: the engine log names the army model and nothing else that has the army
+        ("engine log", {"army_control": "threats"}, [NO_EVENT_FILE, MODEL_ANSWERS], None),
+        ("engine log", {"army_control": "barb"}, [NO_EVENT_FILE], None),
+        ("engine log", {"army_control": "general"}, [NO_EVENT_FILE], "has no event file"),
+        ("engine log", {}, [NO_EVENT_FILE], "has no event file"),
+        # the file was written and is gone
+        ("engine log", {}, [EVENTS_WRITTEN], "has no event file"),
+    ],
+)
+def test_the_records_must_show_that_the_controller_asked_for_had_the_army(
+    source, options, found, problem
+):
+    records = events.GameEvents(source=source, paths=[], events=found)
+    problems = scenario.army_problems(records, options)
+    assert len(problems) == (problem is not None)
+    assert problem is None or problem in problems[0]
+
+
+@pytest.mark.parametrize("use", ["resumed", "measured again", "compared"])
+def test_a_game_saved_before_the_army_was_checked_is_checked_when_used(
+    scenario_args, monkeypatch, capsys, use
+):
+    args = scenario_args
+    args.ai_option = ["event_file=off", "army_control=general"]
+    parsed = parse_scenario("raid", TEXT)
+    monkeypatch.setattr(headless_run, "play", launch_game_without_event_file)
+    scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    path = args.out / "001-1" / scenario.RESULT_NAME
+    result = json.loads(path.read_text())
+    assert not result["ok"] and result.pop("army_problems")
+    path.write_text(json.dumps(result | {"ok": True}))
+    monkeypatch.setattr(headless_run, "play", lambda args: pytest.fail("unexpected launch"))
+    capsys.readouterr()
+
+    if use == "compared":
+        [collected] = scenario.collect(args.out)
+        assert not collected["ok"] and "no event file" in collected["army_problems"][0]
+        return
+    args.measure_again = use == "measured again"
+    assert scenario.play_scenario(parsed, args.out, args, UNIT_DEFS) == ["raid 001-1"]
+    assert "army control: nothing shows" in capsys.readouterr().out
+    assert json.loads((args.out / scenario.SPREAD_NAME).read_text())["threats"]["games"] == 0
+
+
+def test_the_first_results_are_checked_without_the_ai_and_options_they_lack(tmp_path):
+    run = tmp_path / "001-1" / "run"
+    run.mkdir(parents=True)
+    log = "Skirmish AI <Reason8-0.1>: Reason8 army: team 0: "
+    (run / "infolog.txt").write_text(f"{log}no army model in reason8/army.r8army\n")
+    result = {"scenario": "raid", "game": "001-1", "seed": 1, "run": {}, "ok": True}
+    (run.parent / scenario.RESULT_NAME).write_text(json.dumps(result))
+    [collected] = scenario.collect(tmp_path)
+    assert not collected["ok"]
+    assert collected["army_problems"] == ["no army model in reason8/army.r8army"]
+
+
+def launch_game_without_event_file(args):
+    played = launch_game(args)
+    with (Path(args.run_dir) / "infolog.txt").open("a") as log:
+        log.write(
+            "[f=-000001] Skirmish AI <Reason8-0.1>: Reason8 library: team 0: "
+            "no event file (the AI option event_file)\n"
+        )
+    return played
+
+
 def test_comparison_refuses_a_missing_selection_or_replaced_game(scenario_args):
     args = scenario_args
     scenario.play_scenario(parse_scenario("raid", TEXT), args.out, args, UNIT_DEFS)

@@ -146,6 +146,10 @@ def run(args: argparse.Namespace) -> int:
                 + ", ".join(sorted(str(scenario) for scenario in scenarios))
             )
         print(f"## {next(iter(scenarios))}\n")
+        for run_name, results in zip(names, (results_a, results_b), strict=True):
+            for result in results:
+                for problem in result.get("army_problems", ()):
+                    print(f"Left out {run_name} {result['game']}: {problem}\n")
         lines = compare(games_table(results_a), games_table(results_b), names, args.games)
         print("\n".join(lines) + "\n")
     only = sorted(set(first) ^ set(second))
