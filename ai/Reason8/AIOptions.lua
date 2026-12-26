@@ -23,6 +23,8 @@
 --                        (ADR 0006); 1: one order a decision.
 --   army_control         Who commands the army (ADR 0006): BARb's military
 --                        manager, the army model for threats, or our controller.
+--                        `reason8 bot build` makes `general` the default of a
+--                        build that holds a general.
 --   clamp_game_time      Cap time for generals trained only to 18:00.
 --   general_retreat      off or learned (the default): a hit unit whose risk
 --                        of dying, by the trees of the general's folder, is

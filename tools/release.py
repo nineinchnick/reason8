@@ -477,8 +477,12 @@ def install_text(facts: dict) -> str:
         if release["test_models"]
         else ""
     )
-    general_note = (
-        "" if facts["army_general"] else " This release holds no army general to use them."
+    markers_use = (
+        "The army general, which commands the army by default, can read the points your allies "
+        "mark on the map."
+        if facts["army_general"]
+        else "This release holds no army general, the only part that reads the points your "
+        "allies mark on the map, so it does not use them."
     )
     return f"""# Installing Reason8 {release["version"]}
 
@@ -496,8 +500,7 @@ release for the new engine then.
 
 ## Optional: your teammates' map points
 
-The army general can read the points your allies mark on the map (AI option \
-`army_control=general`).{general_note} It needs a widget on the machine that hosts the \
+{markers_use} Reading them needs a widget on the machine that hosts the \
 game. Install it only if you trust every widget you run: it also passes on what a widget \
 draws for you alone.
 

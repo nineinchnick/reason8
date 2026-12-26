@@ -2,7 +2,9 @@
  * (ADR 0006), and in the `player` and `general` modes the units the bot's
  * own controller commands. GPL-2.0-or-later.
  *
- * Without a value the library takes `barb`.
+ * `reason8 bot build` makes `general` the option's default in a build that
+ * holds a general and `barb` in any other. Without a value the library takes
+ * `barb`.
  *
  *   barb     BARb's military manager commands the whole army.
  *   threats  The army model answers threats with the units it chooses
