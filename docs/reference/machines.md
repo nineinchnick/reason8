@@ -1,14 +1,15 @@
 # Using the two hosts and compute well
 
 Where a job runs, what it may use and how to find out cheaply that an idea
-does not work. Two local machines do nearly all the work. A MacBook helps when
-it is at home, and cloud instances are for bulk work only.
+does not work. Two local machines do nearly all the work. Two MacBooks help
+when they are around, and cloud instances are for bulk work only.
 
-| host    | in the queue | memory        | GPU             | used for                     |
-| ------- | ------------ | ------------- | --------------- | ---------------------------- |
-| Fractal | `fractal`    | 56 GB in WSL  | RTX 4090, 24 GB | everything; the main host    |
-| Ryzen   | `ryzen`      | 32 GB         | RTX 5080, 16 GB | second trainings, some games |
-| MacBook | `orb`        | 94 GB in a VM | none            | games and re-simulations     |
+| host                | in the queue | memory        | GPU             | used for                     |
+| ------------------- | ------------ | ------------- | --------------- | ---------------------------- |
+| Fractal             | `fractal`    | 56 GB in WSL  | RTX 4090, 24 GB | everything; the main host    |
+| Ryzen               | `ryzen`      | 32 GB         | RTX 5080, 16 GB | second trainings, some games |
+| MacBook             | `orb`        | 94 GB in a VM | none            | games and re-simulations     |
+| Intel MacBook, 2019 | `janmac`     | 60 GB in a VM | none            | games                        |
 
 - Before starting something heavy, check the
   [budgets](#resource-budgets-per-workload).
@@ -49,6 +50,34 @@ Notes on common traps:
   headless games batch at a time per host unless RAM headroom is checked
   explicitly. A GPU training can run safely alongside a headless CPU batch on
   the same host as long as combined RAM stays below ~80% of available memory.
+
+### Engines when decision times are judged
+
+**When a run has to show that no decision takes more than 50 ms, run at most 4
+engines on `orb` and 3 on `janmac`.** Free memory allows more, but a slower or
+emulated processor then misses the limit. Measured in full games with
+`army_general_v5`:
+
+`orb`, which runs x86 code under Rosetta
+: With 6 engines, all 32 games of a batch had a decision over 50 ms. With 4,
+  60 games had none.
+
+`janmac`
+: One game alone peaked at 19.6 ms for the army and 28.8 ms for builders. With
+  4 engines, some builder decisions took up to 74 ms. The limit of 3 leaves a
+  margin and has not been measured itself.
+
+### Sample builds beside a GPU training
+
+**Build the builders' samples with `--workers 3 --sql-memory 6GB`, under a
+systemd limit of `MemoryMax=30G`.** These take more than the table's figure
+for sample rebuilds.
+
+- At the default of 2 GB, each worker's DuckDB wrote 19 to 32 GB of temporary
+  files in 17 minutes. The samples disk could not keep up, and reads fell to
+  2.6 MB/s.
+- With 6 GB each, 4 workers peaked at 30.4 GB of memory, not counting the file
+  cache. That leaves no room under the limit, hence 3.
 
 ## Threads per engine
 
@@ -142,6 +171,18 @@ grows as the disk fills, up to 600,000 MB.
 
 - Use nothing else on D: for the project. A path under `/mnt/d` is as slow as
   the table shows.
+
+## The scratch ledger
+
+`data/scratch/INDEX.md` lists the experiments, audits and smoke runs under
+`data/scratch/`, one row for each active or major folder: its size, status,
+verdict or purpose and main report. It is local, like the folders themselves.
+
+- **Read it before** looking for an earlier verdict or freeing disk space.
+- **Add a row** when you start such a folder, and put the verdict in it when
+  the work ends.
+- **Keep active folders.** The ledger marks what may be deleted when disk
+  space is needed.
 
 ## The job queue
 
