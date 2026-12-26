@@ -99,6 +99,13 @@ void TestDispatch()
 	EXPECT(orders.Start(rejecting, move, 1100).empty());
 	EXPECT(rejecting.failedSince == 1100);
 	EXPECT(!orders.Contains(1) && orders.CoolingDown(1, 1100) && !orders.CoolingDown(1, 2000));
+
+	// others command the unit from the stop on, however much later the totals are taken
+	Orders stopped;
+	stopped.Start(control, move, 1100);
+	EXPECT(stopped.Frames(1130) == 30);
+	stopped.Stop(1150);
+	EXPECT(stopped.Frames(1150) == 50 && stopped.Frames(9000) == 50 && stopped.Count() == 1);
 }
 
 void TestCut()

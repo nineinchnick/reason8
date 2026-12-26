@@ -1429,6 +1429,14 @@ threats are off in these modes. Team pings run only under
   `army_off`. `reason8 bot check` and `eval scenario` fail such a game,
   because the army was not commanded by what the options asked for. Set
   `army_control=barb` to have BARb command it on purpose.
+- **When the general fails during the game.** When an answer is not valid, the
+  general skips that decision, the army keeps its orders and the general tries
+  again at the next. A valid answer starts the count again. After three failed
+  decisions in a row it stops for good. The library then withdraws the orders
+  the governor still holds for its units and gives them back to BARb's
+  military manager, which commands the army for the rest of the game. Every
+  failed decision leaves the notice `general_failed`, so `reason8 bot check`
+  fails such a game even when the general recovered.
 
 ### Placing the army by class
 

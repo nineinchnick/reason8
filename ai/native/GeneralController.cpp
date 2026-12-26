@@ -85,6 +85,8 @@ constexpr float RETURN_HEALTH = 0.98f;
 constexpr std::array<int, 5> PLACE_COMMANDS = {10, 15, 16, 20, 21};
 /* A decision slower than this is a slow one (the bot check's limit). */
 constexpr double SLOW_MS = 50.;
+/* Decisions in a row the network may fail to answer before the general gives up. */
+constexpr int MAX_CONSECUTIVE_FAILURES = 3;
 /* Enemy army in sight within this of a threat's first event is its size
  * (reason8.context.army.THREAT_REACH). */
 constexpr float THREAT_REACH = 1200.f;
@@ -217,8 +219,8 @@ public:
 		}
 	}
 
-	/* Whether it can play this game. */
-	bool Ready() const { return ready; }
+	/* Whether it can play this game, and has not given up since (DecisionFailed). */
+	bool CanCommand() const override { return ready; }
 
 	void Update(int frame, ArmyControl& control) override
 	{
@@ -361,7 +363,7 @@ public:
 	 * out of sight is -1 to the AI; a weapon's hit then counts as the enemy's. */
 	void UnitDamaged(const UnitDamage& damage, int frame) override
 	{
-		if (!learnedOn || damage.paralyzer || !(damage.damage > 0.f)) {
+		if (!ready || !learnedOn || damage.paralyzer || !(damage.damage > 0.f)) {
 			return;
 		}
 		const SSkirmishAICallback* engine = Engine();
@@ -1632,9 +1634,12 @@ private:
 		GeneralNetwork::Answer answer;
 		std::string error;
 		if (!network.Run(inputs, onMap, lastTarget, answer, error)) {
-			ready = false;
-			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
+			DecisionFailed(error, frame);
 			return;
+		}
+		if (consecutiveFailures > 0) {
+			Log("the army general answers again after " + std::to_string(consecutiveFailures) + " failed decisions in a row");
+			consecutiveFailures = 0;
 		}
 		if (answer.push) {
 			pushMemory.Answered(tick, answer.push->target);
@@ -1722,6 +1727,21 @@ private:
 			events::Event logged = Event(events::Kind::general_inputs, frame);
 			logged.Int("moment", stateFrame).Str("grid", Base64(bytes));
 			LogEnemies(logged, view);
+		}
+	}
+
+	/* The army keeps its orders over a failure: an input that is wrong for a moment is
+	 * right again at the next decision. */
+	void DecisionFailed(const std::string& error, int frame)
+	{
+		++consecutiveFailures;
+		ready = consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
+		Notice("general_failed", "the army general failed (attempt " + std::to_string(consecutiveFailures) + " of "
+			+ std::to_string(MAX_CONSECUTIVE_FAILURES) + "): " + error
+			+ (ready ? "; it skips this decision and tries again at the next" : "; it gives no more orders"));
+		if (!ready) {
+			retreats.Stop(frame);
+			hits.clear();
 		}
 	}
 
@@ -2370,6 +2390,7 @@ private:
 	learned_pings::BotLimiter botPingLimiter;
 	GeneralNetwork network;
 	PushMemory pushMemory;
+	int consecutiveFailures = 0;  // of the network's answers
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
 	std::vector<Start> starts;
@@ -2437,7 +2458,7 @@ private:
 std::unique_ptr<ArmyController> MakeGeneralController(CCircuitAI* circuit)
 {
 	auto general = std::make_unique<GeneralController>(circuit);
-	if (!general->Ready()) {
+	if (!general->CanCommand()) {
 		return nullptr;
 	}
 	return general;

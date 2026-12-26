@@ -87,8 +87,10 @@ The library refuses such a general at the start of the game when:
 - an input or output has another name, type or shape than the table's;
 - it does not answer this map without units on it.
 
-During the game the general stops with a `general_failed` notice, which
-`reason8 bot check` reports as an error, when an answer is not valid:
+During the game the general skips a decision when the network's answer is not
+valid. Every such decision leaves a `general_failed` notice, which
+`reason8 bot check` reports as an error. After three in a row the general
+stops, and BARb commands the army from then on. An answer is not valid when:
 
 - a share is negative, not a number or off the map, or a class's shares do not
   add up to one;

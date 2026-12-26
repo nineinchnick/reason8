@@ -105,11 +105,43 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_engine_test(test_empty_wait SOURCES "${NATIVE_DIR}/Events.cpp")
 	add_engine_test(test_enemy_units USES_JSON)
 	add_engine_test(test_friendly_frames USES_JSON)
+
+	# These run our files that use BARb's own on small stand-ins for them
+	# (BarbFakes.h), so BARb's sources are not among their include folders.
+	set(FAKES_DIR "${CMAKE_BINARY_DIR}/fakes")
+	foreach(
+		header
+		CircuitAI.h map/MapManager.h module/BuilderManager.h module/FactoryManager.h
+		module/MilitaryManager.h setup/SetupManager.h spring/SpringMap.h task/IdleTask.h
+		task/UnitTask.h terrain/TerrainData.h terrain/TerrainManager.h unit/CircuitDef.h
+		unit/CircuitUnit.h util/math/Geometry.h
+	)
+		file(CONFIGURE OUTPUT "${FAKES_DIR}/${header}" CONTENT "#include \"BarbFakes.h\"\n" @ONLY)
+	endforeach()
+	file(CONFIGURE OUTPUT "${FAKES_DIR}/Reason8Build.h" CONTENT "#define REASON8_ENGINE_TAG \"test\"\n" @ONLY)
+	function(add_barb_test target)
+		add_native_test(${target} ${ARGN})
+		target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${FAKES_DIR}")
+		target_include_directories(${target} SYSTEM PRIVATE "${RECOIL_DIR}/rts")
+	endfunction()
+
+	add_barb_test(
+		test_army_control
+		USES_JSON
+		SOURCES
+			"${NATIVE_DIR}/Events.cpp"
+			"${NATIVE_DIR}/GeneralController.cpp"
+			"${NATIVE_DIR}/Governor.cpp"
+			"${NATIVE_DIR}/OnnxPolicy.cpp"
+		ARGS "${FIXTURE_ROOT}/army_general"
+	)
+	set(ENGINE_TESTS_WITH_ONNX_RUNTIME test_army_control)
 endif()
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
 set_tests_properties(
 	test_policy test_onnx_model test_onnx_model_on_another_graph test_army_general
+	${ENGINE_TESTS_WITH_ONNX_RUNTIME}
 	PROPERTIES ENVIRONMENT "ASAN_OPTIONS=${TEST_POLICY_ASAN_OPTIONS}"
 )
