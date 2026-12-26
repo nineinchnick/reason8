@@ -699,15 +699,14 @@ def score(packed: Path, run: Path, splits: list[str]) -> None:
     (run / "scores.json").write_text(json.dumps(scores, indent=2) + "\n")
 
 
-def _score_split(model, data, pool=None):
+def _score_split(model, data):
     if data.class_metal.shape[1] != model.placed_classes:
         raise ValueError("Packed classes differ from the network")
-    if pool is None:
-        pool = torch.arange(data.size, device=data.device)
+    moments_of_split = torch.arange(data.size, device=data.device)
     distances = _distances_on(data.device)
     names = ("army", *general.PLACED_CLASSES[: model.placed_classes])
     totals = {name: torch.zeros(3, dtype=torch.float64, device=data.device) for name in names}
-    for moments in pool.split(1024):
+    for moments in moments_of_split.split(1024):
         metal = data.class_metal[moments]
         targets = data.class_targets(moments)
         predicted = model(data.inputs(moments), data.on_map(moments))[:, :, 1].exp()
