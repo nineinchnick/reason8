@@ -13,13 +13,14 @@ disk_stop_gb = { "/" = 20, "/mnt/c" = 10 }
 # the file each WSL disk lives in: what the plan writes on it counts on the Windows drive
 # only as far as the file can still grow
 disk_files = { "/" = "/mnt/c/WSL/Ubuntu/ext4.vhdx" }
+max_engines = 6
 gpu = true
 nvidia_smi = "/usr/lib/wsl/lib/nvidia-smi"
 work_directory = "~/src/reason8/data/jobs-work"
 repository = "~/src/reason8"
 path = ["~/src/reason8/.venv/bin"]
 nice = 5
-environment = { REASON8_DATA_DIR = "~/src/reason8/data", POLARS_MAX_THREADS = "4" }
+environment = { REASON8_DATA_DIR = "~/src/reason8/data", REASON8_BAR_DIR = "~/src/reason8/data/bar", POLARS_MAX_THREADS = "4" }
 
 [hosts.ryzen]
 address = "user@ryzen.local"
@@ -51,17 +52,20 @@ wol_wait_seconds = 120
 work_directory = "~/reason8-jobs"
 repository = "~/src/reason8"
 path = ["~/src/reason8/.venv/bin"]
-environment = { REASON8_DATA_DIR = "~/src/reason8/data", POLARS_MAX_THREADS = "2" }
+environment = { REASON8_DATA_DIR = "~/src/reason8/data", REASON8_BAR_DIR = "~/src/reason8/data/bar", POLARS_MAX_THREADS = "2" }
 
 [hosts.orb]
 address = "reason8-orb"
 attended = true
 memory_floor_gb = 8
+max_engines = 4
 work_directory = "~/reason8-jobs"
 repository = "~/src/reason8"
 path = ["~/src/reason8/.venv/bin"]
-environment = { REASON8_DATA_DIR = "~/data", POLARS_SKIP_CPU_CHECK = "1", POLARS_MAX_THREADS = "2" }
-# where `--collect` sources relative paths start; REASON8_DATA_DIR above when left out
+environment = { REASON8_DATA_DIR = "~/data", REASON8_BAR_DIR = "~/data/bar-resim", POLARS_SKIP_CPU_CHECK = "1", POLARS_MAX_THREADS = "2" }
+# where `--stage` targets and `--collect` relative sources live; REASON8_DATA_DIR above when
+# left out (if both are set they must match; the dispatcher exports `data_directory` as
+# REASON8_DATA_DIR to launched workers when it is not in `environment`)
 # data_directory = "~/data"
 # rsync's bandwidth limit when collecting this host's outputs, in MB/s; none on the LAN
 # collect_mb_per_second = 20
