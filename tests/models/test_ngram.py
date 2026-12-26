@@ -1,3 +1,4 @@
+import json
 import math
 
 import numpy as np
@@ -10,7 +11,6 @@ from reason8.models.ngram import (
     OpeningSteps,
     chain,
     check_model,
-    load_model,
     merge_steps,
     save_model,
 )
@@ -91,7 +91,7 @@ def test_save_load_and_check(tmp_path):
     model = NgramModel("trigram", chain(3, condition=("map", "position"))).fit(training)
     path = tmp_path / "model.json"
     save_model(model, path, {"name": "openings_v1", "built_at": "now", "counts": {}})
-    loaded = load_model(path)
+    loaded = NgramModel.from_json(json.loads(path.read_text()))
     assert loaded.levels == model.levels
     assert loaded.vocabulary == model.vocabulary
     assert loaded.trained_on == model.trained_on
