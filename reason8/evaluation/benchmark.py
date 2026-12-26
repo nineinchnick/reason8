@@ -14,14 +14,16 @@ from functools import cache
 from pathlib import Path
 
 from reason8 import paths
+from reason8.bot import build
 from reason8.evaluation import games
 from reason8.jobs import add, queue
 
 FACTIONS = (("Armada", "Cortex"), ("Cortex", "Armada"))
+# what a build with a general and its retreat trees plays by default (ai/Reason8/AIOptions.lua)
 DEFAULT_OPTIONS = (
     "army_control=general",
     "general_retreat=learned",
-    "general_retreat_cut=0.80",
+    "general_retreat_cut=0.50",
     "team_pings=on",
     "command_budget=defer",
     "reaction_delays=on",
@@ -52,12 +54,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     specs = starts(args.seeds, args.maps, args.opponent)
-    options = games.parse_options([*DEFAULT_OPTIONS, *args.ai_option])
     minutes, timeout = games.resolve_timing(args.minutes, None, full_game=args.full_game)
     if not math.isfinite(minutes) or minutes <= 0 or args.opponent == "Reason8":
         raise SystemExit("Choose a positive duration and a different opponent.")
     engine = args.engine_dir.expanduser().resolve()
     data = args.data_dir.expanduser().resolve()
+    options = games.parse_options([*default_options(engine), *args.ai_option])
     digest = cache(games._sha256)
     content = {}
     if args.index is not None:
@@ -111,6 +113,21 @@ def run(args: argparse.Namespace) -> int:
         minutes=minutes,
         timeout=timeout,
         content=content,
+    )
+
+
+def default_options(engine: Path) -> tuple[str, ...]:
+    """`DEFAULT_OPTIONS`, without the learned retreat when the installed general has no trees
+    for it: asking for them would fail every game."""
+    _, folder = games.installed_ai(engine, "Reason8")
+    manifest = folder / build.ARMY_GENERAL / build.ARMY_GENERAL_MANIFEST
+    if not manifest.is_file():
+        raise SystemExit(f"{engine}: missing benchmark file {manifest}")
+    if build.holds_learned_retreat(manifest.read_bytes()):
+        return DEFAULT_OPTIONS
+    return tuple(
+        "general_retreat=off" if option == "general_retreat=learned" else option
+        for option in DEFAULT_OPTIONS
     )
 
 

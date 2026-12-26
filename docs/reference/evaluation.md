@@ -392,7 +392,7 @@ uv run reason8 eval benchmark --dry-run --host orb --priority normal \
     --host-engine-dir '~/src/reason8/data/bar/engine-variants/reason8' \
     --game "Beyond All Reason test-32018-ad135b9" \
     --maps all --seeds 111-111 --opponent BARb --full-game --minutes 45 \
-    --ai-option general_retreat_cut=0.80 --out data/eval/candidate
+    --out data/eval/candidate
 ```
 
 Install the same engines, bots, game and maps on both hosts first. On each
@@ -411,10 +411,12 @@ For local games, omit `--host` and both `--host-*-dir` flags. They run one at
 a time. After a stop or a failed game, repeat the command: it goes on with the
 games that are missing.
 
-The defaults give the general army control, learned retreats at 0.80, team
-pings, deferred commands and reaction delays. Repeat `--ai-option KEY=VALUE`
-to override them. For a fixed duration, omit `--full-game` and set
-`--minutes`. Timing and victory rules follow `eval games`.
+The defaults are those of a build with a general: army control by the general,
+learned retreats at 0.50, team pings, deferred commands and reaction delays.
+When the installed general has no trees for the learned retreat, it is off.
+Repeat `--ai-option KEY=VALUE` to override them. For a fixed duration, omit
+`--full-game` and set `--minutes`. Timing and victory rules follow
+`eval games`.
 
 ```sh
 uv run reason8 eval scoreboard data/eval/candidate \

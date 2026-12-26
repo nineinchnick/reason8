@@ -460,6 +460,20 @@ def _ai_files(folder: Path, digest: Callable[[Path], str]) -> dict[str, str]:
     return files
 
 
+def installed_ai(engine_dir: Path, name: str) -> tuple[str, Path]:
+    """The version and folder of the AI that a game started by its short name plays."""
+    matches = _ai_folders(engine_dir).get(name, [])
+    # The start script pins stock BARb to stable. Other names must be unambiguous.
+    if name == "BARb":
+        matches = [entry for entry in matches if entry[0] == "stable"]
+    if len(matches) != 1:
+        raise SystemExit(
+            f"Cannot identify a unique {name} installation in {engine_dir}. "
+            "Check --engine-dir and AIInfo.lua."
+        )
+    return matches[0]
+
+
 def installed_content(
     engine_dir: Path,
     data_dir: Path,
@@ -472,19 +486,9 @@ def installed_content(
     if executable is None:
         raise SystemExit(f"No headless engine in {engine_dir}. Check --engine-dir.")
     platform = library.WINDOWS if executable.suffix == ".exe" else library.LINUX
-    folders = _ai_folders(engine_dir)
     bots = {}
     for name in dict.fromkeys(ais):
-        matches = folders.get(name, [])
-        # The start script pins stock BARb to stable. Other names must be unambiguous.
-        if name == "BARb":
-            matches = [entry for entry in matches if entry[0] == "stable"]
-        if len(matches) != 1:
-            raise SystemExit(
-                f"Cannot identify a unique {name} installation in {engine_dir}. "
-                "Check --engine-dir and AIInfo.lua."
-            )
-        version, folder = matches[0]
+        version, folder = installed_ai(engine_dir, name)
         files = _ai_files(folder, digest)
         if library.LIBRARY_NAMES[platform] not in files:
             raise SystemExit(f"Missing native library for {name} in {folder}. Check --engine-dir.")
