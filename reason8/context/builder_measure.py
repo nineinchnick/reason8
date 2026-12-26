@@ -37,7 +37,6 @@ model with the shorter history.
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from collections.abc import Collection, Mapping, Sequence
@@ -51,10 +50,9 @@ import polars as pl
 from reason8 import markdown
 from reason8.context import builders
 from reason8.context.measure import CATEGORICAL as HISTORY_CATEGORICAL
-from reason8.context.measure import TreeModel, _loss, _percent, default_device
-from reason8.context.table import OPENING_TABLE, PLAYER, dataset_dir, role_expression
+from reason8.context.measure import TreeModel, _loss, _percent
+from reason8.context.table import PLAYER, role_expression
 from reason8.models.evaluate import (
-    BOOTSTRAP_ROUNDS,
     SCORED_STEPS,
     Scores,
     paired_difference,
@@ -72,11 +70,9 @@ REFERENCE_GROUPS = ("builder",)
 MODEL_GROUPS = ("time", "economy", "own_units", "build_power", "skill")
 #: The groups added one at a time to the reference.
 ADDED_GROUPS = ("time", "economy", "own_units", "build_power", "skill", "allies", "wind", "pace")
-VIEWS = ("ask", "order")
 SKILL_QUANTILES = (0.1, 0.9)
 SKILL_BANDS = 3
-TOP_ANSWER_SHARE = 0.05  # ADR 0007: the bot samples among answers of at least 5%
-#: The trees' settings that differ from the first table's measurement: on the 1.9 million
+#: The trees' settings that differ from `reason8.context.measure.PARAMETERS`: on the 1.9 million
 #: training rows of the whole sample, leaves of a few rows on splits of the categorical
 #: history columns made the boosting diverge from the second round (the training loss
 #: rose); leaves of at least 50 rows' weight train as on smaller tables.
@@ -812,25 +808,3 @@ def report(
         [[f"`{name}`", group_of.get(name, "?"), _percent(gain / total)] for name, gain in top],
     )
     return "\n".join(lines)
-
-
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--table", type=Path, default=dataset_dir(OPENING_TABLE), help="the decision table"
-    )
-    parser.add_argument("--split", default="validation", choices=["validation", "test"])
-    parser.add_argument("--threads", type=int, default=6)
-    parser.add_argument("--device", default=None)
-    parser.add_argument("--rounds", type=int, default=BOOTSTRAP_ROUNDS)
-    parser.add_argument("--out", type=Path, default=None)
-
-
-def run(args: argparse.Namespace) -> int:
-    text = measure_builders(
-        args.table, args.split, args.threads, args.rounds, args.device or default_device()
-    )
-    print(text)
-    if args.out is not None:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text + "\n")
-    return 0

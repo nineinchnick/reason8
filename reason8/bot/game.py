@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import argparse
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from reason8.bot.installed_ais import played_installation
 from reason8.game.maps import Layout, load_map_list
 
 FRAMES_PER_MINUTE = 30 * 60
@@ -38,7 +40,9 @@ def ai_fields(short_name: str) -> str:
 
 
 def ai_options(options: Mapping[str, str]) -> str:
-    """The AI's options (its ``AIOptions.lua`` keys) as a section of its start script entry."""
+    """The AI's options (its ``AIOptions.lua`` keys) as a section of its start script entry.
+    An empty one is left out, since the AI reads a missing option as an empty one."""
+    options = {key: value for key, value in options.items() if value}
     for key, value in options.items():
         if not OPTION_TEXT.match(key) or not OPTION_TEXT.match(value):
             raise SystemExit(f"bad AI option {key}={value}")
@@ -157,7 +161,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="an option of the first ally team's AI, e.g. reaction_delays=off (repeatable)",
+        help=(
+            "an option of the first ally team's AI, e.g. reaction_delays=off (repeatable); "
+            "needs --engine-dir"
+        ),
+    )
+    parser.add_argument(
+        "--engine-dir",
+        type=Path,
+        help="the engine the game will run in, whose AI has to know every --ai-option",
     )
     parser.add_argument("--out", type=Path, required=True, help="where to write the script")
 
@@ -168,24 +180,123 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 CHECKED_OPTIONS = {"log_inputs": "on"}
 
 
-#: Options the AI no longer has, with what replaced them: the AI would ignore them and play
-#: its default without a word.
-REMOVED_OPTIONS = {
-    "army_model": "army_control (army_model=on is army_control=threats)",
-}
+def parse_options(options: Sequence[str], *, engine_dir: Path | None, ai: str) -> dict[str, str]:
+    """``KEY=VALUE`` arguments as a mapping, after `CHECKED_OPTIONS`.
 
-
-def parse_options(options: list[str]) -> dict[str, str]:
-    """``KEY=VALUE`` arguments as a mapping, after `CHECKED_OPTIONS`."""
+    The engine accepts any key and value without a word, and the AI plays its default for
+    one it does not know. So both are checked against the menu of the AI that a game in
+    `engine_dir` plays, which also knows the options of a build from another branch. An
+    empty value leaves a text option to the AI, as its menu does."""
     parsed = dict(CHECKED_OPTIONS)
+    menu = installed_menu(engine_dir, ai) if options else {}
     for option in options:
         key, equals, value = option.partition("=")
         if not equals:
             raise SystemExit(f"--ai-option {option!r}: expected KEY=VALUE")
-        if key in REMOVED_OPTIONS:
-            raise SystemExit(f"--ai-option {option!r}: {key} is gone, use {REMOVED_OPTIONS[key]}")
+        if key not in menu:
+            raise SystemExit(
+                f"--ai-option {option!r}: {ai} in {engine_dir} has no option {key!r}. "
+                f"Its options: {', '.join(sorted(menu)) or '(none)'}"
+            )
+        _check_value(option, value, menu[key])
         parsed[key] = value
+    ai_options(parsed)  # refuses now what the start script of a queued game could not hold
     return parsed
+
+
+def _check_value(option: str, value: str, declared: MenuOption) -> None:
+    if declared.kind == "list" and value not in declared.values:
+        raise SystemExit(f"--ai-option {option!r}: expected one of {', '.join(declared.values)}")
+    if not value and declared.kind != "string":
+        raise SystemExit(f"--ai-option {option!r}: only a text option can be empty")
+
+
+@dataclass(frozen=True)
+class MenuOption:
+    """An option in an AI's menu: its type and, for a list, the values it offers."""
+
+    kind: str | None
+    values: tuple[str, ...] = ()
+
+
+def installed_menu(engine_dir: Path, ai: str) -> dict[str, MenuOption]:
+    """The options of the AI `ai` that a game in this engine plays."""
+    _, folder = played_installation(engine_dir, ai)
+    menu = folder / "AIOptions.lua"
+    if not menu.is_file():
+        raise SystemExit(f"no AIOptions.lua of {ai} in {folder}: check --engine-dir")
+    return menu_options(menu.read_text(encoding="utf-8"))
+
+
+def menu_options(menu: str) -> dict[str, MenuOption]:
+    """The options in the text of an ``AIOptions.lua`` by key, without the headings of its
+    sections."""
+    entries = (entry for table in _lua_tables(menu) for entry in table.tables())
+    return {
+        entry.fields["key"]: MenuOption(entry.fields.get("type"), entry.values_offered())
+        for entry in entries
+        if "key" in entry.fields and entry.fields.get("type") != "section"
+    }
+
+
+@dataclass
+class _LuaTable:
+    fields: dict[str, str | _LuaTable] = field(default_factory=dict)
+    items: list[str | _LuaTable] = field(default_factory=list)
+
+    def put(self, name: str | None, value: str | _LuaTable) -> None:
+        if name is None:
+            self.items.append(value)
+        else:
+            self.fields[name] = value
+
+    def tables(self) -> list[_LuaTable]:
+        return [item for item in self.items if isinstance(item, _LuaTable)]
+
+    def values_offered(self) -> tuple[str, ...]:
+        items = self.fields.get("items")
+        if not isinstance(items, _LuaTable):
+            return ()
+        return tuple(item.fields["key"] for item in items.tables() if "key" in item.fields)
+
+
+# As much of Lua as a menu uses. Comments and texts come first: what they hold does not count.
+_LUA_TOKEN = re.compile(
+    r"""(?P<comment>--\[(?P<comment_level>=*)\[.*?\](?P=comment_level)\]|--[^\n]*)"""
+    r"""|\[(?P<text_level>=*)\[(?P<long>.*?)\](?P=text_level)\]"""
+    r"""|'(?P<single>(?:\\.|[^'\\])*)'|"(?P<double>(?:\\.|[^"\\])*)\""""
+    r"""|(?P<word>\w+)|(?P<sign>[{}=,;])""",
+    re.S,
+)
+
+
+def _lua_tables(text: str) -> list[_LuaTable]:
+    """The outermost tables of a Lua file."""
+    file = _LuaTable()
+    open_tables = [file]
+    word = name = None
+    for token in _LUA_TOKEN.finditer(text):
+        if token["comment"] is not None:
+            continue
+        if token["word"] is not None and name is None:
+            word = token["word"]
+            continue
+        match token["sign"]:
+            case "=":
+                name = word
+                continue
+            case "{":
+                table = _LuaTable()
+                open_tables[-1].put(name, table)
+                open_tables.append(table)
+            case "}":
+                open_tables.pop()
+            case None:
+                texts = (token[group] for group in ("long", "single", "double", "word"))
+                open_tables[-1].put(name, next(text for text in texts if text is not None))
+        word = name = None
+    outermost = [*file.fields.values(), *file.items]
+    return [table for table in outermost if isinstance(table, _LuaTable)]
 
 
 def team_game_layout(map_name: str, players: int = 8) -> Layout:
@@ -200,6 +311,9 @@ def team_game_layout(map_name: str, players: int = 8) -> Layout:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.ai_option and args.engine_dir is None:
+        raise SystemExit("--ai-option needs --engine-dir, to check it against the installed AI")
+    options = parse_options(args.ai_option, engine_dir=args.engine_dir, ai=args.ai)
     layout = team_game_layout(args.map, args.players)
     script = team_game_script(
         map_name=args.map,
@@ -209,7 +323,7 @@ def run(args: argparse.Namespace) -> int:
         sides=tuple(args.sides),
         seed=args.seed,
         frames=round(args.minutes * FRAMES_PER_MINUTE),
-        options=parse_options(args.ai_option),
+        options=options,
         full_game=args.full_game,
         deathmode=args.deathmode,
     )

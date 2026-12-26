@@ -524,6 +524,11 @@ the threat 20 s later (23.3% of the sends) is not dropped: most of them are
 still on the way. What the cleaning changes in the model and in the game is in
 [`army-targets.md`](../research/army-targets.md).
 
+`context rebuild` leaves these samples out by default. Build them with
+`context rebuild --only army`, which also brings their tables up to date
+([workflow](workflows.md#rebuilding-the-tables-from-state-format-8)), or from
+a finished army table with:
+
 ```sh
 uv run reason8 army prepare                # -> data/cache/army_samples_v6/
 uv run reason8 army prepare --targets all  # every gesture -> data/cache/army_samples_v6_uncleaned/
@@ -614,7 +619,7 @@ how much of them can be told at the moment is in
 the team knew of both armies:
 
 ```python
-from reason8.context.army_loader import ArmyDataset, pad, threat_features
+from reason8.context.army_loader import ArmyDataset, threat_features
 
 dataset = ArmyDataset("data/datasets/army_v5", "validation")
 match_id = dataset.match_ids[0]
@@ -623,7 +628,6 @@ game = dataset.game(match_id)
 views = [
     game.at(frame, team) for frame, team in rows.select("state_frame", "player_slot").iter_rows()
 ]
-batch = pad(views, centres=list(zip(rows["x"], rows["z"])))
 threat = threat_features(rows)
 ```
 
@@ -668,13 +672,11 @@ remembered
   structure again (sampled every 5 s at the middle of squares of 192 map units
   on the slice's maps).
 
-`pad` makes arrays of shape (rows, entities) with a `<group>_mask`, keeping
-the entities nearest the given centre up to 256 per group (64 hurt events, 128
-remembered). `threat_features` gives the threat's features of each decision
-point (`THREAT_FEATURES`: whether a threat is open, its kind, time since it
-began and since its last event, its events so far, the enemy seen and own army
-near it), all zero at a quiet moment. A game takes 0.1 s to load and a point
-about 2 ms to rebuild.
+`threat_features` gives the threat's features of each decision point
+(`THREAT_FEATURES`: whether a threat is open, its kind, time since it began
+and since its last event, its events so far, the enemy seen and own army near
+it), all zero at a quiet moment. A game takes 0.1 s to load and a point about
+2 ms to rebuild.
 
 ### Every moment of some games at once
 

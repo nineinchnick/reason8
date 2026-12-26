@@ -170,9 +170,8 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_control`, `clamp_game_time`, `general_retreat`,
-  `general_retreat_cut`, `general_explore`, `team_pings`, `share_builders`,
-  `log_inputs`, `event_file`).
+  `batch_cap`, `army_control`, `general_retreat_cut`, `general_explore`,
+  `team_pings`, `share_builders`, `log_inputs`, `event_file`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,
@@ -556,11 +555,10 @@ The army's answers
   `steps`.
 
 The bot's own control of the whole army, with the AI option
-`army_control=player` or `army_control=general`
-([`in-game.md`](in-game.md#the-bots-own-army-control)):
+`army_control=general` ([`in-game.md`](in-game.md#the-bots-own-army-control)):
 
 `army_control`
-: At the start: `mode` (`player` or `general`).
+: At the start: `mode` (`general`).
 
 `control_taken_late`
 : A unit taken from a task other than BARb's idle one, or with orders the
@@ -601,9 +599,9 @@ The bot's own control of the whole army, with the AI option
   does not hold, or `script`, the enemy teams' starts of the start script, as
   bundles without the rule have them), the start across the front
   (`across_team` with the script's starts, `across_spot` with the map's spots,
-  -1 otherwise), time clamp and input logging settings. `retreat_cut` gives
-  the effective cut at startup. `retreat_cut_source` is `option`, `manifest`
-  or `off` (cut zero).
+  -1 otherwise) and the input logging setting. `retreat_cut` gives the
+  effective cut at startup. `retreat_cut_source` is `option`, `manifest` or
+  `off` (cut zero).
 
 `general_explore`
 : Only with `general_explore=blocks`, once at the start: the `mode`, the

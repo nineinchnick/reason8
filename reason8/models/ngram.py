@@ -15,8 +15,8 @@ and the rest of the probability goes to the next, more general context, down to 
 unit being equally likely. So every model gives every unit a probability, and log-loss
 is defined for all of them.
 
-The chosen model is saved as JSON with what it was trained on (`TrainedOn`), and
-`load_model()` plus `check_model()` tell whether it fits a given game version.
+The chosen model is saved as JSON with what it was trained on (`TrainedOn`);
+`NgramModel.from_json()` reads it back.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from reason8.game.versions import Compatibility, TrainedOn, check_game_version
+from reason8.game.versions import TrainedOn
 from reason8.openings.dataset import load_sequences
 from reason8.paths import data_dir
 
@@ -322,16 +322,3 @@ def save_model(model: NgramModel, path: Path, dataset: Mapping[str, Any]) -> Non
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, separators=(",", ":")) + "\n")
-
-
-def load_model(path: Path) -> NgramModel:
-    return NgramModel.from_json(json.loads(path.read_text()))
-
-
-def check_model(
-    model: NgramModel, game_version: str | None, unit_definitions: Iterable[str] | None = None
-) -> Compatibility:
-    """Whether the model may be used with a game version (ADR 0009)."""
-    if model.trained_on is None:
-        raise ValueError(f"model {model.name!r} does not record what it was trained on")
-    return check_game_version(model.trained_on, game_version, unit_definitions)

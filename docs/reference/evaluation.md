@@ -365,7 +365,10 @@ screens, 20-game comparisons and full games. The notes here say what the
 options change.
 
 - `--ai-option KEY=VALUE` gives the evaluated AI an option of its
-  `AIOptions.lua` in both games of a seed.
+  `AIOptions.lua` in both games of a seed. The command stops before any game
+  when the installed AI's menu has no such option or its list no such value,
+  since the engine would accept it and the AI would play its default. `KEY=`
+  leaves a text option to the AI.
 - `--threads N` lets each engine simulate with N threads instead of 1. A
   folder resumes only with the number it was played with, and
   `eval scoreboard` refuses runs that differ in it. When it saves time:
@@ -413,7 +416,8 @@ games that are missing.
 
 The defaults give the general army control, learned retreats at 0.80, team
 pings, deferred commands and reaction delays. Repeat `--ai-option KEY=VALUE`
-to override them. For a fixed duration, omit `--full-game` and set
+to override them; an empty `general_retreat_cut=` plays the cut of the
+general's manifest. For a fixed duration, omit `--full-game` and set
 `--minutes`. Timing and victory rules follow `eval games`.
 
 ```sh

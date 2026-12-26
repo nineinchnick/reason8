@@ -1,4 +1,5 @@
 import base64
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -272,7 +273,9 @@ def kinds_of(rows: list[tuple]) -> pl.DataFrame:
     )
 
 
-def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path, flat_ground):
+def test_only_an_older_librarys_clamped_team_reads_a_late_minute_as_the_eighteenth(
+    tmp_path, flat_ground
+):
     span = 21 * 60 * general.SECOND
     units = pl.DataFrame(
         {
@@ -291,8 +294,10 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     ).with_columns(match_id=0, z=10, health_pct=pl.lit(None, pl.Int16))
     kinds = kinds_of([("tank", "assault", 100.0, None)])
     game = small_game(span, units, positions, kinds, ally_teams={3: 0, 4: 1})
-    decisions = {team: [decision(span, True, [])] for team in (3, 4)}
-    result = general_inputs.GameTables.run(game, tmp_path, decisions, [], {4})
+    clamped = {"frame": span + 1, "team": 3, "ai": 0, "moment": span, "tick": True, "kinds": []}
+    line = json.dumps({"v": 1, "kind": "general_decision", "clamped": True, **clamped})
+    decisions = {3: [events.parse_line(line)], 4: [decision(span, True, [])]}
+    result = general_inputs.GameTables.run(game, tmp_path, decisions, [])
     assert result["queried"]["frame"].max() == span
     grids = result["inputs"].reshape(2, len(general.CHANNELS), general.CELLS)
     np.testing.assert_allclose(
@@ -307,9 +312,7 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
 
     missing = tmp_path / "missing"
     missing.mkdir()
-    rebuilt = general_inputs.GameTables.run(
-        game, missing, {5: [decision(span, True, [])]}, [], set()
-    )
+    rebuilt = general_inputs.GameTables.run(game, missing, {5: [decision(span, True, [])]}, [])
     assert rebuilt["frames"].is_empty()
     assert len(rebuilt["inputs"]) == 0
 
@@ -389,7 +392,7 @@ def test_every_quantity_of_the_queries_is_known_at_a_cells_edge(tmp_path, monkey
     span = 60 * general.SECOND
     game = counted_game(span, places, dict.fromkeys(names, 5000.0))
 
-    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [], {3})
+    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [])
 
     queried = general_inputs.in_units(
         built["inputs"][0].reshape(len(general.CHANNELS), general.CELLS)
@@ -429,7 +432,7 @@ def test_a_building_can_count_in_the_cells_its_middle_can_fall_in(
     game = counted_game(span, places, {"lab": reach})
     game.start_spots = game.start_spots.clear()
 
-    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [], {3})
+    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [])
 
     channel = general.CHANNELS.index("own_buildings_production")
     edges = built["edges"].filter(pl.col("channel") == channel)
@@ -480,7 +483,6 @@ def tower_grid(
         tmp_path,
         {3: [decision(span, True, [])]},
         [],
-        {3},
         structures=general_inputs.remembered_structures({3: [logged]}),
     )
     grid = general_inputs.in_units(built["inputs"][0].reshape(len(general.CHANNELS), general.CELLS))
@@ -545,7 +547,7 @@ def test_radar_moves_only_a_building_the_team_never_saw(
         schema=game.timelines["sight"].schema,
     )
 
-    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [], {3})
+    built = general_inputs.GameTables.run(game, tmp_path, {3: [decision(span, True, [])]}, [])
 
     (remembered,) = built["units"]["remembered"].to_dicts()
     assert remembered["typed"] is typed

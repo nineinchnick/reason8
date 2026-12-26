@@ -43,6 +43,16 @@ def test_the_reader_knows_the_librarys_kinds_and_fields():
     native = native_kinds()
     assert len(native) > 40
     assert native == events.KINDS
+    assert not native.keys() & events.LEGACY_KINDS.keys()
+
+
+def test_a_file_of_the_fight_rule_keeps_its_fields():
+    found = {event.kind: event for event in events.read_file(EVENT_FILE).events}
+    held_back = found["ping_held_back"]
+    assert (held_back.ping, held_back.fight, held_back.threat_kind) == ("need_help", 6, "economy")
+    assert held_back.tally["own_lost"] == 1540
+    assert (found["fight_over"].fight, found["fight_over"].big) == (5, True)
+    assert found["ping_totals"].fights == 1
 
 
 def test_the_schema_versions_agree():
@@ -370,8 +380,8 @@ def test_army_control_totals_make_a_game_invalid_when_a_unit_leaves_the_task():
 
 def test_a_game_with_army_control_but_no_totals_is_invalid():
     records = [
-        events.make("army_control", 0, 2, mode="player"),
-        events.make("army_control", 0, 3, mode="player"),
+        events.make("army_control", 0, 2, mode="general"),
+        events.make("army_control", 0, 3, mode="general"),
         events.make(
             "control_totals",
             27000,

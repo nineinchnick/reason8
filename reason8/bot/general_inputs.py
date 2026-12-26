@@ -112,7 +112,7 @@ EDGE_SCHEMA = {
 }
 #: The game every table of the check is keyed by.
 MATCH = 0
-#: The library's pings that ask for help (``ai/native/TeamPings.h``).
+#: The library's pings that ask for help (``ai/native/GeneralPings.h``).
 HELP_PING = "need_help"
 #: Inputs within this, relative, plus `ABSOLUTE_TOLERANCE` are the same: both sides store
 #: half-precision numbers, which keep about three digits.
@@ -328,17 +328,12 @@ def compare_game(
         for event in lines
         if event.kind == "ping"
     ]
-    unclamped = {
-        team
-        for team, lines in lines_by_team.items()
-        if any(event.kind == "general_models" and event.clamp_game_time is False for event in lines)
-    }
     data = data or data_dir()
     game = GameTables(state, data, map_name, bundle_kinds(bundle) if bundle else None)
     read = bundle_channels(bundle) if bundle else list(general.CHANNELS)
     with TemporaryDirectory() as temporary:
         built = game.run(
-            Path(temporary), decisions, pings, unclamped, structures=remembered_structures(logged)
+            Path(temporary), decisions, pings, structures=remembered_structures(logged)
         )
     cells = (
         int(game.teams["map_x"][0]) // training.CELL,
@@ -497,16 +492,15 @@ def live_settings(span: int) -> dict:
     return {**training.SETTINGS, "end_frame": span, "last_frame": span}
 
 
-def clamp_times(packed: general.Packed, unclamped: set[int]) -> None:
-    late = (
-        packed.moments.select(
-            (pl.col("frame") > training.LAST_MOMENT) & ~pl.col("team").is_in(unclamped)
-        )
-        .to_series()
-        .to_numpy()
+def clamp_times(packed: general.Packed, decisions: Mapping[int, Sequence[Event]]) -> None:
+    """Give the teams of an older library, which logged that it read every later minute as
+    the eighteenth, the minute they read."""
+    clamped = [team for team, made in decisions.items() if any(event.clamped for event in made)]
+    late = packed.moments.select(
+        (pl.col("frame") > training.LAST_MOMENT) & pl.col("team").is_in(clamped)
     )
-    packed.globals[late, general.GLOBAL.index("minute")] = training.LAST_MOMENT / (
-        20 * 60 * general.SECOND
+    packed.globals[late.to_series().to_numpy(), general.GLOBAL.index("minute")] = (
+        training.LAST_MOMENT / (20 * 60 * general.SECOND)
     )
 
 
@@ -615,7 +609,6 @@ class GameTables:
         temporary: Path,
         decisions: Mapping[int, Sequence[Event]],
         pings: list[dict],
-        unclamped: set[int],
         *,
         structures: pl.DataFrame | None = None,
     ) -> dict[str, Any]:
@@ -774,7 +767,7 @@ class GameTables:
                 read(connection, query).write_parquet(directory / f"{name}.parquet")
             edge_cells = read(connection, "select * from edge_cells")
         packed = general.pack(temporary, ["game"], self.spots)
-        clamp_times(packed, unclamped)
+        clamp_times(packed, decisions)
         on_cpu = general.OnDevice(packed, torch.device("cpu"))
         inputs = on_cpu.inputs(torch.arange(on_cpu.size)).reshape(on_cpu.size, -1).numpy()
         frames = packed.moments.select("team", "frame")

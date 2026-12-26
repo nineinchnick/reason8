@@ -28,11 +28,12 @@ hold, from the bundle's `maps.json`, with the spot across the front paired to
 the player as `reason8.army.general.across_front` pairs it. Which spot each
 enemy took is known only once seen. A general without the rule reads the enemy
 teams' starts of the start script, as it trained. The manifest lists the
-channels the network reads; the library computes them all and passes those. A
-general of a model trained on whole games (`last_frame` null in its settings)
-reads the game time as it is. This includes training with `--late-share` or
-`--last-minute 0`. The default training stops at 18:00. Its model caps the
-time input there unless `clamp_game_time=off`.
+channels the network reads; the library computes them all and passes those.
+
+Only a general trained on whole games plays: with `--late-share` or
+`--last-minute 0`. Its settings give `last_frame` as null. The default
+training stops at 18:00; the export refuses its model, and the library refuses
+a manifest with a `last_frame`.
 
 For export, pass `--unit-classes GAMES/unit_kinds.parquet` to
 `tools.export_army_general`. This table includes the fighter class the general

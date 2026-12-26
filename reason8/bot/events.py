@@ -22,7 +22,7 @@ import dataclasses
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -314,7 +314,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "starts",
         "across_team",
         "across_spot",
-        "clamp_game_time",
         "retreat_cut",
         "retreat_cut_source",
         "log_inputs",
@@ -331,7 +330,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "moment",
         "tick",
         "kinds",
-        "clamped",
         "army_metal",
         "army_units",
         "explore_block",
@@ -389,7 +387,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "first_orders",
         "sent_elsewhere",
         "sent_again",
-        "clamped",
         "mean_ms",
         "max_ms",
         "slow",
@@ -411,7 +408,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "first_orders",
         "sent_elsewhere",
         "sent_again",
-        "clamped",
     ),
     "general_retreats": (
         "started",
@@ -456,17 +452,8 @@ KINDS: dict[str, tuple[str, ...]] = {
         "sent",
     ),
     "pings_state": ("on", "text"),
-    "ping": ("ping", "label", "x", "z", "fight", "threat", "threat_kind", "after_s", "tally"),
-    "ping_held_back": (
-        "ping",
-        "limit",
-        "x",
-        "z",
-        "fight",
-        "threat",
-        "threat_kind",
-        "tally",
-    ),
+    "ping": ("ping", "label", "x", "z"),
+    "ping_held_back": ("ping", "limit", "x", "z"),
     "general_ping_eval": (
         "moment",
         "probs",
@@ -479,8 +466,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "x",
         "z",
     ),
-    "fight_over": ("fight", "threat", "threat_kind", "seconds", "big", "tally"),
-    "ping_totals": ("pings", "held_back", "fights", "big"),
     "tech_role": ("position", "x", "z", "distance", "was"),
     "unit_given": ("unit_kind", "unit", "unit_def", "to", "to_role", "paid", "made", "given"),
     "unit_not_given": ("unit_kind", "unit", "unit_def", "to", "gives_up"),
@@ -497,8 +482,20 @@ LEGACY_KINDS: dict[str, tuple[str, ...]] = {
     "helps_build": ("unit",),
     "on_spot": ("unit", "spot"),
     "model_orders_ended": ("reason", "detail"),
+    "fight_over": ("fight", "threat", "threat_kind", "seconds", "big", "tally"),
+    "ping_totals": ("pings", "held_back", "fights", "big"),
 }
-
+#: Fields only older libraries logged, of kinds that are still logged: whether the general
+#: read every minute after the eighteenth as the eighteenth, and the pings that a fixed rule
+#: sent about a fight.
+LEGACY_FIELDS: dict[str, tuple[str, ...]] = {
+    "general_models": ("clamp_game_time",),
+    "general_decision": ("clamped",),
+    "general_times": ("clamped",),
+    "general_minute": ("clamped",),
+    "ping": ("fight", "threat", "threat_kind", "after_s", "tally"),
+    "ping_held_back": ("fight", "threat", "threat_kind", "tally"),
+}
 
 #: The kinds of the builders' next orders: what an older library logged as
 #: ``Reason8 next order:``.
@@ -595,15 +592,19 @@ def _record_class(kind: str, names: tuple[str, ...]) -> type[Event]:
     )
 
 
+#: The fields a record of every kind can have.
+_FIELDS: dict[str, tuple[str, ...]] = {
+    kind: names + LEGACY_FIELDS.get(kind, ()) for kind, names in {**KINDS, **LEGACY_KINDS}.items()
+}
 #: The record class of every kind.
 RECORDS: dict[str, type[Event]] = {
-    kind: _record_class(kind, names) for kind, names in {**KINDS, **LEGACY_KINDS}.items()
+    kind: _record_class(kind, names) for kind, names in _FIELDS.items()
 }
 
 
 def make(kind: str, frame: int = -1, team: int = -1, ai: int = -1, **fields: Any) -> Event:
     """A record of `kind`; fields its kind does not have are left out."""
-    names = KINDS.get(kind) or LEGACY_KINDS[kind]
+    names = _FIELDS[kind]
     return RECORDS[kind](
         kind=kind,
         frame=frame,
@@ -793,9 +794,6 @@ class GameEvents:
             if event.team >= 0:
                 teams.setdefault(event.team, []).append(event)
         return dict(sorted(teams.items()))
-
-    def of_kind(self, *kinds: str) -> Iterator[Event]:
-        return (event for event in self.events if event.kind in kinds)
 
     def summary(self) -> dict[str, Any]:
         """Where the records came from and what could not be read: for a check's output."""

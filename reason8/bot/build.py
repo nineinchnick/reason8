@@ -19,7 +19,7 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      with ai/native/build.sh, which runs on Linux x86-64; `--library stock`
      keeps the engine's library;
   3. the game's BARb scripts and configs (luarules/configs/BARb/stable in the
-     game archive), for one profile;
+     game archive), for the profile `hard`;
   4. this repo's ai/Reason8: AIInfo.lua (short name and version),
      AIOptions.lua and the scripts we changed or added.
      reactions.json (`reason8 bot export-reactions`) is turned into the table
@@ -86,6 +86,8 @@ from reason8.paths import REPO_ROOT, data_dir
 
 DEFAULT_SOURCE = REPO_ROOT / "ai" / "Reason8"
 BASE_AI = Path("AI") / "Skirmish" / "BARb" / "stable"
+#: The BARb profile whose scripts and configs ours replace or extend.
+PROFILE = "hard"
 GAME_SIDE_PREFIX = "luarules/configs/barb/stable/"
 NEXT_ORDER_NAME = "next_order.json"
 REACTIONS_NAME = "reactions.json"
@@ -254,13 +256,7 @@ def live_state_script(available: bool) -> str:
     if available:
         body = (
             "const bool LIVE_STATE = true;\n"
-            "float CurrentWind() { return Reason8CurrentWind(); }\n"
-            "float Resource(const string& in resource, const string& in what)\n"
-            "{ return Reason8Resource(resource, what); }\n"
-            "int UnitCount(const string& in unitName) { return Reason8UnitCount(unitName); }\n"
-            "string Standing() { return Reason8Standing(); }\n"
             "int FirstContactFrame() { return Reason8FirstContactFrame(); }\n"
-            "string FirstContact() { return Reason8FirstContact(); }\n"
             "bool ReactionDelays() { return Reason8ReactionDelays(); }\n"
             "bool ModelOrders() { return Reason8ModelOrders(); }\n"
             "IUnitTask@ GiveOrder(CCircuitUnit@ unit) { return Reason8GiveOrder(unit); }\n"
@@ -282,12 +278,7 @@ def live_state_script(available: bool) -> str:
     else:
         body = (
             "const bool LIVE_STATE = false;  // the engine's own library has no live state\n"
-            "float CurrentWind() { return -1.f; }\n"
-            "float Resource(const string& in, const string& in) { return -1.f; }\n"
-            "int UnitCount(const string& in) { return -1; }\n"
-            'string Standing() { return ""; }\n'
             "int FirstContactFrame() { return -1; }  // never: no contact without our library\n"
-            'string FirstContact() { return ""; }\n'
             "bool ReactionDelays() { return true; }  // the option is read by our library\n"
             "bool ModelOrders() { return false; }  // the model decides only with our library\n"
             "IUnitTask@ GiveOrder(CCircuitUnit@) { return null; }\n"
@@ -495,6 +486,12 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
     manifest = json.loads(manifest_bytes)
     if manifest.get("format") != ARMY_GENERAL_FORMAT:
         raise SystemExit(f"{manifest_path}: not {ARMY_GENERAL_FORMAT}")
+    # The library reads the same field, and turns the general off in every game.
+    if (manifest.get("settings") or {}).get("last_frame") is not None:
+        raise SystemExit(
+            f"{manifest_path}: trained on part of the game only (settings.last_frame is not "
+            "null), which the library refuses to play"
+        )
     for required in ("general", "unit_classes", "maps"):
         entry = manifest.get(required)
         if not isinstance(entry, Mapping) or "file" not in entry or "sha256" not in entry:
@@ -594,7 +591,7 @@ def build(args: argparse.Namespace) -> dict:
         base_ai_dir=engine_dir / BASE_AI,
         game_side=read_package(data_dir, package, GAME_SIDE_PREFIX),
         source_dir=Path(args.source).resolve(),
-        profile=args.profile,
+        profile=PROFILE,
         allow_base_drift=args.allow_base_drift,
         limits_only=args.limits_only,
         library=library,
@@ -633,7 +630,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--game", required=True, help="installed game version, by name")
     parser.add_argument("--engine", help="engine version (default: the newest)")
-    parser.add_argument("--profile", default="hard", help="BARb profile to build on")
     parser.add_argument("--source", default=str(DEFAULT_SOURCE), help="our AI files")
     parser.add_argument(
         "--limits-only",

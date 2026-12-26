@@ -1,15 +1,12 @@
-/* Tests of TeamPings.h: when a fight is worth a ping, what counts for a fight,
- * the team's limits, and who would see the markers. ai/native/build.sh
- * compiles and runs it before it builds the library, with BARb's jsoncpp:
+/* Tests of TeamPings.h: who would see the bot's markers. ai/native/build.sh
+ * compiles and runs it before it builds the library:
  *
- *   g++ -std=c++20 -O2 -I ai/native -I <BARb>/src/lib ai/native/test_team_pings.cpp \
- *       <BARb>/src/lib/json/jsoncpp.cpp -o test_team_pings
+ *   g++ -std=c++20 -O2 -I ai/native ai/native/test_team_pings.cpp -o test_team_pings
  *
  * GPL-2.0-or-later. */
 
 #include "TeamPings.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -30,175 +27,6 @@ void Expect(bool condition, const std::string& what, int line)
 }
 
 #define EXPECT(condition) Expect((condition), #condition, __LINE__)
-
-Fight MakeFight(std::vector<int> frames, float x, float z)
-{
-	Fight fight;
-	for (const int frame : frames) {
-		fight.Add(frame, x, z);
-	}
-	return fight;
-}
-
-void TestNeedsHelp()
-{
-	Fight fight = MakeFight({300 * army::SECOND, 310 * army::SECOND}, 1000.f, 1000.f);
-	FightTally& tally = fight.tally;
-	tally.enemyMost = 3000.f;
-	tally.enemyNow = 3000.f;
-	tally.ownNow = 1500.f;
-	tally.ownLost = 500.f;
-	tally.enemyLost = 900.f;
-	// outnumbered twice by 3,000 with losses started: on course to be big (4,400 so far), help
-	// while it goes on, even when the enemy lost more so far
-	EXPECT(PingRule::NeedsHelp(fight, 315 * army::SECOND));
-	EXPECT(PingRule::NeedsHelp(fight, 320 * army::SECOND));  // its latest event 10 s old
-	EXPECT(!PingRule::NeedsHelp(fight, 321 * army::SECOND));
-	const FightTally base = tally;
-	// less enemy now and not big yet: not on course
-	tally.enemyNow = 2999.f;
-	tally.ownNow = 0.f;
-	EXPECT(!PingRule::NeedsHelp(fight, 315 * army::SECOND));
-	// ... but big already is enough while the bot is losing it
-	tally.enemyMost = 4000.f;
-	tally.ownLost = 1000.f;
-	EXPECT(PingRule::NeedsHelp(fight, 315 * army::SECOND));  // 4000 + 1000 + 900 >= 5000, lost more
-	tally.ownLost = 900.f;
-	EXPECT(!PingRule::NeedsHelp(fight, 315 * army::SECOND));  // no more than the enemy: a straggler of a fight won
-	// big at exactly 5,000
-	tally.enemyMost = 3100.f;
-	tally.ownLost = 1000.f;
-	EXPECT(PingRule::NeedsHelp(fight, 315 * army::SECOND));
-	tally.enemyMost = 3099.f;
-	EXPECT(!PingRule::NeedsHelp(fight, 315 * army::SECOND));
-	// the straggler of a won fight: big, little enemy left, no own army near
-	tally = base;
-	tally.enemyNow = 150.f;
-	tally.ownNow = 70.f;
-	tally.ownLost = 600.f;
-	tally.enemyLost = 3000.f;
-	EXPECT(!PingRule::NeedsHelp(fight, 315 * army::SECOND));
-	// not outnumbered twice
-	tally = base;
-	tally.ownNow = 1501.f;
-	EXPECT(!PingRule::NeedsHelp(fight, 315 * army::SECOND));
-	// no enemy in sight now: nothing to say how badly it goes
-	tally = base;
-	tally.enemyNow = 0.f;
-	tally.ownNow = 0.f;
-	tally.enemyMost = 9000.f;
-	EXPECT(!PingRule::NeedsHelp(fight, 315 * army::SECOND));
-	// losses not started
-	tally = base;
-	tally.ownLost = 499.f;
-	EXPECT(!PingRule::NeedsHelp(fight, 315 * army::SECOND));
-}
-
-void TestOutcome()
-{
-	FightTally held;
-	held.enemyMost = 2000.f;
-	held.ownLost = 1000.f;
-	held.enemyLost = 2000.f;
-	EXPECT(PingRule::Outcome(held) == pings::HELD);
-	held.ownLost = 1001.f;  // the enemy lost less than twice as much
-	EXPECT(PingRule::Outcome(held) == -1);
-
-	FightTally lost;
-	lost.enemyMost = 1000.f;
-	lost.ownLost = 3000.f;
-	lost.enemyLost = 1500.f;
-	EXPECT(PingRule::Outcome(lost) == pings::LOST);
-	lost.enemyLost = 1501.f;
-	EXPECT(PingRule::Outcome(lost) == -1);
-	// small fights end without a ping, however they went
-	FightTally modest;
-	modest.ownLost = 2400.f;
-	modest.enemyLost = 100.f;
-	modest.enemyMost = 2000.f;
-	EXPECT(PingRule::Outcome(modest) == -1);
-	// big, but neither side lost enough: no ping
-	FightTally standoff;
-	standoff.enemyMost = 9000.f;
-	standoff.ownLost = 1000.f;
-	standoff.enemyLost = 1400.f;
-	EXPECT(PingRule::Outcome(standoff) == -1);
-}
-
-void TestLedger()
-{
-	FightLedger ledger;
-	const int front = ledger.Event(0, army::FRONT, 100 * army::SECOND, 1000.f, 1000.f).id;
-	EXPECT(ledger.Event(0, army::FRONT, 120 * army::SECOND, 1000.f, 1000.f).id == front);
-	const int economy = ledger.Event(1, army::ECONOMY, 110 * army::SECOND, 1500.f, 1000.f).id;
-	// the same threat far away is another fight
-	const int away = ledger.Event(0, army::FRONT, 110 * army::SECOND, 5000.f, 5000.f).id;
-	EXPECT(economy != front && away != front && ledger.All().size() == 3);
-	const auto find = [&ledger](int id) -> Fight& {
-		for (Fight& fight : ledger.All()) {
-			if (fight.id == id) {
-				return fight;
-			}
-		}
-		return ledger.All().front();
-	};
-	// within 1,000 of both the front and the economy fight: counts for both
-	ledger.OwnLost(115 * army::SECOND, 1250.f, 1000.f, 300.f, true);
-	EXPECT(find(front).tally.ownLost == 300.f && find(front).tally.structuresLost == 1);
-	EXPECT(find(economy).tally.ownLost == 300.f);
-	EXPECT(find(away).tally.ownLost == 0.f);
-	// before a fight's first event, or once it is over, a loss is not its
-	ledger.OwnLost(99 * army::SECOND, 1000.f, 1000.f, 50.f, false);
-	EXPECT(find(front).tally.ownLost == 300.f);
-	ledger.OwnLost(120 * army::SECOND + pings::OVER_AFTER + 1, 1000.f, 1000.f, 50.f, false);
-	EXPECT(find(front).tally.ownLost == 300.f);
-	// only near events known by then
-	ledger.Event(0, army::FRONT, 200 * army::SECOND, 5500.f, 5000.f);
-	ledger.EnemyLost(150 * army::SECOND, 5900.f, 5000.f, 400.f);
-	EXPECT(find(away).tally.enemyLost == 0.f);
-	ledger.EnemyLost(150 * army::SECOND, 1000.f, 1100.f, 400.f);
-	EXPECT(find(front).tally.enemyLost == 400.f && find(economy).tally.enemyLost == 0.f);
-	// the most enemy seen and the own army then; nothing changes once it is over
-	FightLedger::Seen(find(front), 2000.f, 500.f);
-	FightLedger::Seen(find(front), 1000.f, 900.f);
-	const FightTally& tally = find(front).tally;
-	EXPECT(tally.enemyMost == 2000.f && tally.ownAtMost == 500.f && tally.enemyNow == 1000.f && tally.ownNow == 900.f);
-	find(front).tally.over = true;
-	FightLedger::Seen(find(front), 5000.f, 0.f);
-	ledger.OwnLost(121 * army::SECOND, 1000.f, 1000.f, 50.f, false);
-	EXPECT(find(front).tally.enemyMost == 2000.f && find(front).tally.ownLost == 300.f);
-	// an event of the threat after its fight is judged begins another fight there
-	const int again = ledger.Event(0, army::FRONT, 130 * army::SECOND, 1000.f, 1000.f).id;
-	EXPECT(again != front);
-	// a long fight is over 30 s after its latest event, whatever its length
-	const Fight siege = MakeFight({0, 200 * army::SECOND}, 0.f, 0.f);
-	EXPECT(!PingRule::Over(siege, 230 * army::SECOND) && PingRule::Over(siege, 230 * army::SECOND + 1));
-	// judged fights are forgotten 2 minutes after their latest event
-	const std::size_t before = ledger.All().size();
-	ledger.Prune(120 * army::SECOND + 2 * pings::MINUTE + 1);
-	EXPECT(ledger.All().size() == before - 1);
-}
-
-void TestBoard()
-{
-	TeamBoard board;
-	const int minute = pings::MINUTE;
-	EXPECT(board.Ask(3 * minute, 0.f, 0.f, pings::NEED_HELP) == pings::ALLOWED);
-	// the same fight: another help within 1,500 and 2 minutes is held back ...
-	EXPECT(board.Ask(3 * minute + 10 * army::SECOND, 1000.f, 1000.f, pings::NEED_HELP) == pings::SAME_FIGHT);
-	// ... but how it ended is not
-	EXPECT(board.Ask(3 * minute + 20 * army::SECOND, 1000.f, 1000.f, pings::LOST) == pings::ALLOWED);
-	// two in any minute for the team, across the turn of a game minute too
-	EXPECT(board.Ask(3 * minute + 50 * army::SECOND, 9000.f, 9000.f, pings::NEED_HELP) == pings::TEAM_LIMIT);
-	EXPECT(board.Ask(4 * minute + 21 * army::SECOND, 9000.f, 9000.f, pings::NEED_HELP) == pings::ALLOWED);
-	// a held back ping does not count
-	EXPECT(board.Ask(4 * minute + 30 * army::SECOND, 20000.f, 9000.f, pings::HELD) == pings::ALLOWED);
-	EXPECT(board.Ask(4 * minute + 40 * army::SECOND, 20000.f, 2000.f, pings::HELD) == pings::TEAM_LIMIT);
-	// the same place later is another fight
-	EXPECT(board.Ask(6 * minute, 0.f, 0.f, pings::NEED_HELP) == pings::ALLOWED);
-	// held, then lost at the same place: both say how a fight ended, the same fight
-	EXPECT(board.Ask(6 * minute + 10 * army::SECOND, 20000.f, 9000.f, pings::LOST) == pings::SAME_FIGHT);
-}
 
 void TestHost()
 {
@@ -248,25 +76,11 @@ void TestHost()
 	EXPECT(PingHost::Of(oneLine, 1, 1, allyOf) == PingHost::SPECTATORS);  // team8 is the engine's 1
 }
 
-void TestLabels()
-{
-	// short enough to read at a glance, and marked as the bot's
-	for (const char* label : pings::LABELS) {
-		const std::string text = label;
-		EXPECT(text.size() <= 14 && text.starts_with("Bot: ") && std::ranges::count(text, ' ') <= 2);
-	}
-}
-
 }  // namespace
 
 int main()
 {
-	TestNeedsHelp();
-	TestOutcome();
-	TestLedger();
-	TestBoard();
 	TestHost();
-	TestLabels();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_team_pings: %d failed\n", failures);
 		return 1;

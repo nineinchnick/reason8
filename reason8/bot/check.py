@@ -227,9 +227,7 @@ def check_replay(
     return results
 
 
-#: How the library says that it logs no inputs, and what the check says then when a
-#: comparison was asked for.
-INPUTS_OFF = "the inputs of decisions are not logged"
+#: What the check says when a comparison was asked for and the library logged no inputs.
 NO_INPUTS = (
     "the AI ran with the option log_inputs off (the default outside evaluation games), so "
     "the log has no inputs or entities of the builders' decisions and no inputs of the army's; "
@@ -379,6 +377,7 @@ CONTROL_TOTALS = events.KINDS["control_totals"]
 #: rest of the game.
 FAILED_ARMY_NOTICES = frozenset(
     {
+        "army_control_unknown",
         "army_unreadable",
         "general_missing",
         "general_unknown",
@@ -439,7 +438,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
             count_wait(waits, event)
         if event.kind == "control_totals":
             control[event.team] = {name: getattr(event, name) for name in CONTROL_TOTALS}
-        if event.kind == "army_control" and event.mode in ("player", "general"):
+        if event.kind == "army_control":
             control_teams.add(event.team)
         if event.kind in timings:
             timings[event.kind][event.team] = event.fields()

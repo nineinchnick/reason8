@@ -68,6 +68,7 @@ from reason8.bot.game import (
     team_game_script,
     team_positions,
 )
+from reason8.bot.installed_ais import SKIRMISH_AI_DIR, ai_folders, played_installation
 from reason8.data.matches import DEFAULT_MAPS
 from reason8.game.maps import Layout
 from reason8.game.metal_spots import archive_name
@@ -115,28 +116,9 @@ TEAM_SCHEMA = {
 }
 
 
-SKIRMISH_AI_DIR = Path("AI") / "Skirmish"
-AI_INFO_NAME = "AIInfo.lua"
-_AI_FIELD = re.compile(
-    r"""key\s*=\s*['"](shortName|version)['"]\s*,\s*value\s*=\s*['"]([^'"]+)['"]"""
-)
-
-
-def _ai_folders(engine_dir: Path) -> dict[str, list[tuple[str, Path]]]:
-    """Recoil discovers AIInfo.lua only at <short name>/<version>/ below Skirmish."""
-    found: dict[str, list[tuple[str, Path]]] = {}
-    for info_path in (engine_dir / SKIRMISH_AI_DIR).glob(f"*/*/{AI_INFO_NAME}"):
-        if info_path.is_file():
-            content = info_path.read_text(encoding="utf-8", errors="replace")
-            info = dict(_AI_FIELD.findall(content))
-            if "shortName" in info and "version" in info:
-                found.setdefault(info["shortName"], []).append((info["version"], info_path.parent))
-    return found
-
-
 def installed_ais(engine_dir: Path) -> set[str]:
     """Skirmish AI short names installed under this engine."""
-    return set(_ai_folders(engine_dir))
+    return set(ai_folders(engine_dir))
 
 
 def require_installed_ais(engine_dir: Path, names: Iterable[str]) -> None:
@@ -472,19 +454,9 @@ def installed_content(
     if executable is None:
         raise SystemExit(f"No headless engine in {engine_dir}. Check --engine-dir.")
     platform = library.WINDOWS if executable.suffix == ".exe" else library.LINUX
-    folders = _ai_folders(engine_dir)
     bots = {}
     for name in dict.fromkeys(ais):
-        matches = folders.get(name, [])
-        # The start script pins stock BARb to stable. Other names must be unambiguous.
-        if name == "BARb":
-            matches = [entry for entry in matches if entry[0] == "stable"]
-        if len(matches) != 1:
-            raise SystemExit(
-                f"Cannot identify a unique {name} installation in {engine_dir}. "
-                "Check --engine-dir and AIInfo.lua."
-            )
-        version, folder = matches[0]
+        version, folder = played_installation(engine_dir, name)
         files = _ai_files(folder, digest)
         if library.LIBRARY_NAMES[platform] not in files:
             raise SystemExit(f"Missing native library for {name} in {folder}. Check --engine-dir.")
@@ -726,12 +698,6 @@ def measure_again_many(
     }
 
 
-def measure_again(out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frame: int) -> pl.DataFrame:
-    """The team rows of the selected games, measured again from the kept state
-    files at the same frame for every team."""
-    return measure_again_many(out_dir, unit_defs, [at_frame])[at_frame]
-
-
 def collect(out_dir: Path) -> pl.DataFrame:
     """The team rows of the selected games in `out_dir`."""
     rows = []
@@ -942,7 +908,7 @@ def run(args: argparse.Namespace) -> int:
     specs = game_specs(
         parse_seeds(args.seeds), args.ai, args.opponent, tuple(args.sides), maps=maps
     )
-    options = parse_options(args.ai_option)
+    options = parse_options(args.ai_option, engine_dir=engine_dir, ai=args.ai)
     tasks = [CompareTask("", spec, args.out, engine_dir, options) for spec in specs]
     return _run_tasks(args, data_dir, tasks)
 
@@ -965,8 +931,8 @@ def run_compare(args: argparse.Namespace) -> int:
     seeds = parse_seeds(args.seeds)
     sides = tuple(args.sides)
     maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
-    options_a = parse_options(args.ai_option_a)
-    options_b = parse_options(args.ai_option_b)
+    options_a = parse_options(args.ai_option_a, engine_dir=engine_a, ai=args.ai_a)
+    options_b = parse_options(args.ai_option_b, engine_dir=engine_b, ai=args.ai_b)
 
     tasks_a = [
         CompareTask("A", spec, args.out_a, engine_a, options_a)

@@ -20,7 +20,6 @@ from reason8.jobs import add, queue
 FACTIONS = (("Armada", "Cortex"), ("Cortex", "Armada"))
 DEFAULT_OPTIONS = (
     "army_control=general",
-    "general_retreat=learned",
     "general_retreat_cut=0.80",
     "team_pings=on",
     "command_budget=defer",
@@ -52,12 +51,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     specs = starts(args.seeds, args.maps, args.opponent)
-    options = games.parse_options([*DEFAULT_OPTIONS, *args.ai_option])
     minutes, timeout = games.resolve_timing(args.minutes, None, full_game=args.full_game)
     if not math.isfinite(minutes) or minutes <= 0 or args.opponent == "Reason8":
         raise SystemExit("Choose a positive duration and a different opponent.")
     engine = args.engine_dir.expanduser().resolve()
     data = args.data_dir.expanduser().resolve()
+    options = games.parse_options(
+        [*DEFAULT_OPTIONS, *args.ai_option], engine_dir=engine, ai="Reason8"
+    )
     digest = cache(games._sha256)
     content = {}
     if args.index is not None:

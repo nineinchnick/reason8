@@ -8,7 +8,8 @@ of the mission's first one. This is how the plan measured missions before the re
 cannot tell a target the player held from one it merely kept choosing. It refuses a game
 of the rebuilt general, which logs its draws and holds: those are read another way.
 
-Every mission has a ``status`` (`STATUSES`): only those of `SCORED` are complete examples.
+Every mission has a ``status``: only those of `SCORED` are complete examples. A mission of
+`approximate_missions` is ``approximate``.
 The units sent are those ordered, during the mission, to a cell within a cell of the
 target: the player's orders name a cell of the library's grid, not a place.
 """
@@ -39,18 +40,6 @@ MISSION_END = "general_mission"
 #: close; the plan's next draw of the team waits as long.
 TAIL_SECONDS = threat_outcomes.AFTER_SECONDS
 
-#: How a mission ended, a closed set: ``approximate``, a mission of the present general
-#: (`approximate_missions`). The plan's drawn missions add the statuses of an incomplete
-#: draw, which the scoring refuses as it refuses any status outside `SCORED`; the plan's
-#: ``complete`` drawn mission is scored.
-STATUSES = (
-    "approximate",
-    "complete",
-    "game_end",
-    "unreleased",
-    "held_after_release",
-    "inside_tail",
-)
 #: The missions that are complete examples, scored.
 SCORED = ("approximate", "complete")
 
@@ -63,7 +52,7 @@ MISSION_SCHEMA = {
     "target_x": pl.Float64,
     "target_z": pl.Float64,
     "source": pl.String,  # approximate
-    "status": pl.String,  # one of STATUSES
+    "status": pl.String,  # only those of SCORED are scored
 }
 UNIT_SCHEMA = {"team": pl.Int32, "mission": pl.Int64, "unit_id": pl.Int64, "sent_frame": pl.Int64}
 

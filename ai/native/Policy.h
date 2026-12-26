@@ -54,8 +54,7 @@ constexpr int HALF_GRID = GRID * CELL / 2;
 constexpr int CELLS = GRID * GRID;
 constexpr int TARGETS = MAX_UNITS + MAX_FEATURES;
 constexpr int ENTITIES = MAX_UNITS + MAX_FEATURES + MAX_SPOTS;
-constexpr int ANCHOR_BUILDER = 0;
-constexpr int ANCHOR_PREVIOUS = 1;
+constexpr int ANCHOR_PREVIOUS = 1;  // after 0, the builder itself
 constexpr int ANCHOR_UNITS = 2;
 constexpr int ANCHOR_SPOTS = ANCHOR_UNITS + MAX_UNITS;
 constexpr int ANCHORS = ANCHOR_SPOTS + MAX_SPOTS;
@@ -254,7 +253,6 @@ public:
 	const std::vector<std::string>& Answers() const { return answers; }
 	const std::vector<std::string>& NumericNames() const { return numericNames; }
 	const std::vector<std::pair<std::string, std::vector<std::string>>>& Categorical() const { return categorical; }
-	const std::vector<std::string>& UnitTypes() const { return unitTypes; }
 	const std::vector<std::string>& Extractors() const { return extractors; }
 	const std::vector<std::string>& WorkTasks() const { return workTasks; }
 	const std::map<std::string, double>& SkillQuantiles() const { return skillQuantiles; }

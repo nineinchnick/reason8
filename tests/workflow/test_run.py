@@ -86,7 +86,7 @@ def test_a_first_build_runs_the_rebuild_then_clean_games(data, commands):
         ["context", "rebuild"],
         ["clean-games", "--state-only"],
     ]
-    assert set(actions(args).values()) <= {Action.REUSE, Action.NOT_TRACKED}
+    assert set(actions(args).values()) <= {Action.REUSE, Action.LEFT_OUT, Action.NOT_TRACKED}
     assert (clean.dataset_dir() / steps.RECORD).is_file()
 
 
@@ -107,10 +107,9 @@ def test_a_changed_input_runs_its_step_and_those_after_it(built, commands):
     built_now = set(calls)
     assert rebuild_output(args, "decisions") not in built_now
     assert built_now == {
-        staged(rebuild_output(args, name))
-        for name in ("policy", "policy samples", "army", "army samples")
+        staged(rebuild_output(args, name)) for name in ("policy", "policy samples", "army")
     }
-    assert set(actions(args).values()) <= {Action.REUSE, Action.NOT_TRACKED}
+    assert set(actions(args).values()) <= {Action.REUSE, Action.LEFT_OUT, Action.NOT_TRACKED}
 
 
 def rebuild_output(args, name):
@@ -226,7 +225,7 @@ def test_the_rebuild_goes_through_the_queue_and_is_waited_for(queued, commands, 
     (job,) = dispatcher.jobs
     assert seen_paused.is_set() and any("done on here" in line for line in said)
     assert job.attempt == 2 and job.hosts == ["here"] and job.commit == "abc123"
-    rebuilt = [expected[step] for step in REBUILD_STEPS]
+    rebuilt = [expected[step] for step in REBUILD_STEPS if step in expected]
     assert job.threads == max(estimate.processes for estimate in rebuilt) > 1
     assert job.memory_gb == max(
         estimate.memory_gb + (0 if estimate.main_process_known else run.MAIN_PROCESS_GB)

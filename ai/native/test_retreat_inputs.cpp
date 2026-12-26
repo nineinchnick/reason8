@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -106,8 +107,14 @@ void TestCut()
 	Cut cut;
 	EXPECT(cut.Read(0.85f, "0.80") && cut.value == 0.80f && std::string(cut.source) == "option");
 	EXPECT(cut.Read(0.80f, nullptr) && cut.value == 0.80f && std::string(cut.source) == "manifest");
-	EXPECT(!cut.Read(0.80f, "nan"));
-	EXPECT(!cut.Read(0.80f, "0.5x"));
+	EXPECT(cut.Read(0.85f, "") && cut.value == 0.85f && std::string(cut.source) == "manifest");
+	EXPECT(cut.Read(0.80f, "1.01") && cut.value > 1.f && std::string(cut.source) == "option");
+	for (const char* invalid : {"nan", "inf", "0", "-0.5", "0.5x", "off"}) {
+		EXPECT(!cut.Read(0.80f, invalid));
+	}
+	for (const float invalid : {0.f, 1.01f, std::numeric_limits<float>::quiet_NaN()}) {
+		EXPECT(!cut.Read(invalid, ""));
+	}
 }
 
 bool Near(double a, double b)

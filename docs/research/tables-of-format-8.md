@@ -56,7 +56,8 @@ to 7 game engines):
 
 The estimate from the sample, scaled by game minutes, was 133 GB and 26
 worker-hours, about 6 hours: the sizes came out 6% to 8% below it, the time an
-hour below. The processes took 28 CPU-hours together.
+hour below. The processes took 28 CPU-hours together. The command now leaves
+the army samples out unless asked for them with `--only army`.
 
 **The army samples now take half the memory and three quarters of the time, so
 the rebuild gives them 6 processes in 19 GB, not 4.** The table has the

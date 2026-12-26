@@ -469,17 +469,14 @@ day again. `reason8 sync` copies the `tables` area and merges its
 ```python
 from datetime import date
 
-import polars as pl
-
 from reason8.replays import tables
 
-# a lazy frame with a `date` column; since inclusive, until exclusive
-commands = tables.scan(tables.COMMANDS, since=date(2026, 10, 14), until=date(2026, 10, 28))
-opening = tables.build_order_frame(commands, until_frame=8 * 60 * 30).collect()
-# replay -> [BuildOrder], equal to Replay.build_orders(team, until_frame)
-orders = tables.build_orders(since=date(2026, 10, 14), until_frame=8 * 60 * 30)
-# replay -> team id -> Team, equal to Replay.teams()
-teams = tables.teams_from(tables.scan(tables.PLAYERS).collect())
+# since inclusive, until exclusive
+source = tables.open_source(since=date(2026, 10, 14), until=date(2026, 10, 28))
+# a row per build order, counted as Replay.build_orders() does
+opening = tables.build_order_frame(
+    source.scan(tables.COMMANDS), until_frame=8 * 60 * 30
+).collect()
 ```
 
 A pass over the parsed replays opens them with `open_source()`, which reads

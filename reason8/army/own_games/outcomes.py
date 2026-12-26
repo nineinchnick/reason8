@@ -98,7 +98,7 @@ STEP_SECONDS = 10
 #: A change is measured only with no other extractor change of the team this near in time.
 QUIET_SECONDS = 15
 #: The state export sums damage per victim and attacker over this many frames and writes
-#: the sums at the last (``Reason8DamageFrames``, its default).
+#: the sums at the last (the widget's ``DAMAGE_FRAMES``).
 DAMAGE_FRAMES = 30
 #: A death follows a death explosion this soon after the unit that exploded: the
 #: explosion's damage lands in the frame of the death, and its victims' own explosions in

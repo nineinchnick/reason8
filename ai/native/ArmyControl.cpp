@@ -94,10 +94,10 @@ private:
 
 class PlayerArmy final : public ArmyControl {
 public:
-	PlayerArmy(CCircuitAI* circuit, const char* mode) : circuit(circuit)
+	explicit PlayerArmy(CCircuitAI* circuit) : circuit(circuit)
 	{
-		Log(std::string(mode) + ": the bot's own controller commands every mobile unit of BARb's military manager");
-		Event(events::Kind::army_control).Str("mode", mode);
+		Log("general: the bot's own controller commands every mobile unit of BARb's military manager");
+		Event(events::Kind::army_control).Str("mode", "general");
 		SetCommandObserver(Id(),
 			[this](int frame, int topic, const void* data, bool marked) { CommandSent(frame, topic, data, marked); },
 			[this](int frame, int topic, const void* data) {
@@ -462,16 +462,9 @@ void StartArmyControl(CCircuitAI* circuit)
 	const int id = circuit->GetSkirmishAIId();
 	ArmyControlMode mode;
 	ParseArmyControl(EngineCallback(id)->SkirmishAI_OptionValues_getValueByKey(id, ARMY_CONTROL_OPTION), mode);
-	if (mode == ArmyControlMode::PLAYER) {
-		armies[id] = std::make_unique<PlayerArmy>(circuit, "player");
-	} else if (mode == ArmyControlMode::GENERAL) {
-		armies[id] = std::make_unique<PlayerArmy>(circuit, "general");
+	if (mode == ArmyControlMode::GENERAL) {
+		armies[id] = std::make_unique<PlayerArmy>(circuit);
 	}
-}
-
-ArmyControl* FindArmyControl(int skirmishAIId)
-{
-	return Find(skirmishAIId);
 }
 
 void SetArmyController(int skirmishAIId, std::unique_ptr<ArmyController> controller)

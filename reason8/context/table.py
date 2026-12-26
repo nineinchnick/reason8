@@ -86,7 +86,6 @@ from reason8.replays.replay import GAME_SPEED
 
 NAME = "context_v4"
 FORMAT = "reason8.context/4"
-SOURCE_DATASET = openings.NAME
 #: How far into each game the table goes by default: to the end of its state, the whole
 #: game in state format 8 (a span longer than any game; format 7 games stop at 20 minutes,
 #: `--span 1200` builds the table they made). `OPENING` keeps only the openings.
@@ -1034,9 +1033,6 @@ def build_table(
         shutil.rmtree(out_dir)
     os.replace(work_dir, out_dir)
     return manifest
-
-
-DECISION = ["match_id", "player_slot", "decision_index"]
 
 
 def split_parts(

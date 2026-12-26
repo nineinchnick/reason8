@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 import torch
 
-from reason8.army import export, samples, training
+from reason8.army import export, network, samples, training
 from reason8.context.army_loader import ORDER_COMMANDS
 
 
@@ -92,31 +92,97 @@ def test_network_learns_and_leaves_given_units_out():
     assert (out["threat"][~batch["threats_mask"]] < -1e8).all()
 
 
-def test_scaled_pointers_scales_army_dot_products_and_preserves_legacy_shapes():
-    unscaled, inputs = export.synthetic_model(seed=1)
-    scaled_shape = unscaled.shape.__class__(**{**unscaled.shape.to_json(), "scaled_pointers": True})
-    scaled = unscaled.__class__(scaled_shape)
-    scaled.load_state_dict(unscaled.state_dict())
-    batch = training.to_tensors(export.synthetic_batch(inputs, 4, seed=2), pin=False)
-    with torch.no_grad():
-        out_unscaled = unscaled(batch)
-        out_scaled = scaled(batch)
-    factor = scaled.shape.query**-0.5
-    torch.testing.assert_close(
-        out_scaled["threat"][batch["threats_mask"]],
-        out_unscaled["threat"][batch["threats_mask"]] * factor,
-        rtol=1e-5,
-        atol=1e-5,
+def test_saved_army_shape_reads_back_and_refuses_scaled_pointers():
+    model, _ = export.synthetic_model(seed=1)
+    saved = {**model.shape.to_json(), "scaled_pointers": False}
+    assert network.Shape.from_json(saved) == model.shape
+    with pytest.raises(ValueError, match="scales its pointers"):
+        network.Shape.from_json({**saved, "scaled_pointers": True})
+
+
+@pytest.fixture
+def stopped_training(tmp_path, monkeypatch):
+    """A training of the synthetic network that stopped after its first checkpoint: gives the
+    checkpoint and a function that starts the same training again, returning its log."""
+    model, inputs = export.synthetic_model()
+    batch = export.synthetic_batch(inputs, 6)
+    batch["true_units"] = batch["army_chosen"].sum(1).astype(np.int16)
+    for name in ("command", "has_place", "place_dx", "place_dz"):
+        batch[name] = np.zeros(6, np.int16)
+    size = len(inputs["numeric"])
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(training, "make_model", lambda *_: model)
+    monkeypatch.setattr(
+        training, "numeric_normalisation", lambda _: (np.zeros(size, "f4"), np.ones(size, "f4"))
     )
-    torch.testing.assert_close(
-        out_scaled["anchor"][out_unscaled["anchor_valid"]],
-        out_unscaled["anchor"][out_unscaled["anchor_valid"]] * factor,
-        rtol=1e-5,
-        atol=1e-5,
+    monkeypatch.setattr(
+        training,
+        "batches",
+        lambda *_, **__: iter([training.to_tensors(batch, pin=False)]),
     )
-    legacy_json = unscaled.shape.to_json()
-    legacy_json.pop("scaled_pointers")
-    assert unscaled.shape.__class__.from_json(legacy_json).scaled_pointers is False
+    # the parts below hold only the array the training counts its samples by
+    monkeypatch.setattr(samples, "complete", lambda _: True)
+    directory = tmp_path / "samples"
+    for split in ("train", "validation"):
+        (directory / split / "part-0000").mkdir(parents=True)
+        np.save(directory / split / "part-0000" / "answer.npy", batch["answer"])
+    (directory / "manifest.json").write_text('{"built_at": "2026-12-01"}')
+    config = training.Config(name="small", epochs=2, batch=6, evaluations_per_epoch=1)
+
+    def start(stop_at: str | None = None) -> list[str]:
+        logged = []
+
+        def log(message):
+            logged.append(message)
+            if stop_at and message.startswith(stop_at):
+                raise KeyboardInterrupt
+
+        training.train(directory, tmp_path / "out", config, log)
+        return logged
+
+    with pytest.raises(KeyboardInterrupt):
+        start(stop_at="step 2/2")
+    return tmp_path / "out" / "small.checkpoint.pt", start
+
+
+#: What a checkpoint recorded before the trainer lost its unused switches.
+OLD_DEFAULTS = {
+    "scaled_pointers": False,
+    "loss_weighting": "uniform",
+    "compile": False,
+    "cache_validation": True,
+}
+
+
+def record_settings(checkpoint, settings):
+    saved = torch.load(checkpoint, weights_only=False)
+    saved["config"] |= settings
+    torch.save(saved, checkpoint)
+
+
+def test_a_checkpoint_from_before_the_dropped_switches_resumes(stopped_training):
+    checkpoint, start = stopped_training
+    record_settings(checkpoint, OLD_DEFAULTS)
+    assert any("resumed from" in line and line.endswith("at step 1") for line in start())
+    assert (checkpoint.parent / "small.pt").is_file()
+
+
+@pytest.mark.parametrize(
+    "used",
+    [
+        {"scaled_pointers": True},
+        {"loss_weighting": "frequency"},
+        {"compile": True},
+        {"cache_validation": False},
+        {"batch": 7},
+    ],
+    ids=str,
+)
+def test_a_checkpoint_trained_with_another_setting_is_not_resumed(stopped_training, used):
+    checkpoint, start = stopped_training
+    record_settings(checkpoint, OLD_DEFAULTS | used)
+    with pytest.raises(RuntimeError, match="trained with another config"):
+        start()
 
 
 class _View:

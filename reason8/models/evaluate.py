@@ -86,29 +86,6 @@ def ranks(probabilities: np.ndarray, truth: np.ndarray) -> np.ndarray:
     return better + ties
 
 
-def score_probabilities(
-    probabilities: np.ndarray,
-    truth: np.ndarray,
-    unknown: int,
-    match_ids: np.ndarray,
-    step_indices: np.ndarray,
-    groups: dict[str, np.ndarray],
-) -> Scores:
-    """`Scores` of a model that gives each scored step a distribution over its vocabulary:
-    one row of `probabilities` per step, `truth` the index of the true unit in it, `unknown`
-    the index of the entry for units the model never saw. Scored as `score` does."""
-    rank = ranks(probabilities, truth)
-    known = truth != unknown
-    return Scores(
-        np.asarray(match_ids, dtype=np.int64),
-        np.asarray(step_indices, dtype=np.int32),
-        (rank < 1) & known,
-        (rank < 3) & known,
-        -np.log(probabilities[np.arange(len(truth)), truth].astype(np.float64)),
-        groups,
-    )
-
-
 def score(
     model: NgramModel | RepeatModel,
     openings: Sequence[OpeningSteps],

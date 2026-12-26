@@ -177,9 +177,7 @@ def base_manifest(model: general.ArmyOrders, *, starts: str | None = None) -> di
         raise ValueError("A network that reads the standing orders' target needs more inputs")
     if not model.target:
         raise ValueError("A network without a main target answer has no destinations at one")
-    layout = shares_export.base_manifest(
-        model.placed_classes, model.channels, whole_games=True, starts=starts
-    )
+    layout = shares_export.base_manifest(model.placed_classes, model.channels, starts=starts)
     del layout["horizons"], layout["played_horizon"]
     return {
         **layout,

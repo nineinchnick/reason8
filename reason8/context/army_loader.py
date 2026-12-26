@@ -1,14 +1,13 @@
 """Read the army table for training: moments, decision points and army steps with what the
 team knew of both armies just before them.
 
-    from reason8.context.army_loader import ArmyDataset, pad
+    from reason8.context.army_loader import ArmyDataset
     dataset = ArmyDataset("data/datasets/army_v5", "validation")
     for match_id in dataset.match_ids:
         rows = dataset.decisions(match_id)          # the decision points of the game
         game = dataset.game(match_id)               # its army over time (ArmyGame)
         views = [game.at(frame, team) for frame, team in
                  rows.select("state_frame", "player_slot").iter_rows()]
-        batch = pad(views, centres=list(zip(rows["x"], rows["z"])))
 
 The moments and their threats and gestures are ``moment_rows``, ``moment_threat_rows`` and
 ``moment_answer_rows`` (`reason8.army.samples` makes the samples from them).
@@ -16,9 +15,9 @@ The moments and their threats and gestures are ``moment_rows``, ``moment_threat_
 `ArmyGame.at` gives five groups of entities as NumPy arrays (`ArmyView`): the team's own
 army with each unit's current order, the allies' army, the enemy units in sight or radar,
 own units and structures hurt in the last 30 s, and the enemy the team remembers from
-earlier sightings. `pad` makes them arrays of shape (rows, entities) with a ``*_mask`` per
-group. The entity timelines are the policy table's (`reason8.context.policy_loader`); the
-manifest names it, and it is looked for next to the army table.
+earlier sightings. The entity timelines are the policy table's
+(`reason8.context.policy_loader`); the manifest names it, and it is looked for next to the
+army table.
 """
 
 from __future__ import annotations
@@ -35,7 +34,6 @@ import polars as pl
 from reason8.analysis import unit_classes as classes
 from reason8.context.army import RECENT_HURT, SECOND
 from reason8.context.entities import ALLY, ENEMY, OWN, GameEntities, read_timelines
-from reason8.context.policy_loader import _pad_group
 
 #: The classes, numbered as in `classes.CLASSES`; -1 for an enemy on radar only.
 CLASS_INDEX = {name: index for index, name in enumerate(classes.CLASSES)}
@@ -63,7 +61,6 @@ THREAT_FEATURES = (
     "own_army_units",
     "own_army_metal",
 )
-LIMITS = {"army": 256, "allies": 256, "enemies": 256, "hurt": 64, "remembered": 128}
 #: Radar shows an enemy off its place by up to this many map units. The state export has
 #: the true place, so a unit seen on radar only gets an error drawn uniformly in a disc of
 #: this radius, the same for `RADAR_ERROR_FRAMES`: in the game the library's places of
@@ -495,23 +492,3 @@ class ArmyDataset:
             self.hurt_rows.filter(pl.col("match_id") == match_id),
             self.type_class,
         )
-
-
-def pad(
-    views: Sequence[ArmyView],
-    centres: Sequence[tuple[float, float] | None] | None = None,
-    limits: dict[str, int | None] | None = None,
-) -> dict[str, np.ndarray]:
-    """The groups of `views` as arrays of shape (rows, entities), padded with zeros, with a
-    boolean ``<group>_mask``. A group longer than its limit (`LIMITS`, None: no limit)
-    keeps the entities nearest to the row's centre (e.g. the threat's place)."""
-    if not views:
-        raise ValueError("no views to pad")
-    limits = {**LIMITS, **(limits or {})}
-    centres = list(centres) if centres is not None else [None] * len(views)
-    found: dict[str, np.ndarray] = {}
-    for group in ("army", "allies", "enemies", "hurt", "remembered"):
-        found.update(
-            _pad_group([getattr(view, group) for view in views], centres, limits[group], group)
-        )
-    return found

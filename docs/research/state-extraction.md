@@ -396,8 +396,9 @@ Format 8 (the `v` of the header) writes these lines:
 
 Resource and snapshot lines are written in `GameFramePost`, after everything
 the frame did, so a line of frame F shows the world after the unit lines up to
-frame F (`"sampled":"frame_end"`). An engine without that call-in gets them at
-the start of the frame (`"frame_start"`); every engine we use has it.
+frame F (`"sampled":"frame_end"`). Every engine we use has that call-in. A
+game recorded before format 5 was sampled at the start of the frame, and its
+`game` table says `frame_start`.
 
 `read_records()` in `state.py` reconstructs snapshots with the resources of
 the same frame and the finished buildings rebuilt from unit events.

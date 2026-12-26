@@ -63,8 +63,6 @@ from reason8.replays.replay import GAME_SPEED
 
 NAME = "policy_v2"
 FORMAT = "reason8.policy/3"
-#: The decision table whose games, splits and decisions this table adds to.
-DECISION_TABLE = decision_table.NAME
 #: Games joined at a time in one process: 50 games of 20 minutes took 3.8 GB, 10 whole
 #: games 2.6 GB.
 GAMES_PER_CHUNK = 10

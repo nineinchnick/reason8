@@ -102,10 +102,10 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(control_minute, "minute part units taken left gone withdrawn foreign_orders foreign_settings move_failed") \
 	KIND(control_totals, "taken left gone held_at_end withdrawn foreign_orders foreign_settings move_failed gestures " \
 		"orders_given") \
-	KIND(general_models, "folder manifest_sha256 general_sha256 starts across_team across_spot clamp_game_time " \
+	KIND(general_models, "folder manifest_sha256 general_sha256 starts across_team across_spot " \
 		"retreat_cut retreat_cut_source log_inputs") \
 	KIND(general_explore, "mode seed strengths block_frames first_frame end_frame") \
-	KIND(general_decision, "moment tick kinds clamped army_metal army_units explore_block explore_control explore_draw " \
+	KIND(general_decision, "moment tick kinds army_metal army_units explore_block explore_control explore_draw " \
 		"classes orders " \
 		"kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
 	KIND(general_inputs, "moment grid enemies remembered") \
@@ -113,19 +113,17 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(general_gesture_resolved, "decision gesture held sent_later replaced gone") \
 	KIND(general_minute, "minute units metal_own_half metal_middle metal_enemy_half class_units class_metal_own_half " \
 		"class_metal_middle class_metal_enemy_half never_ordered never_placed idle_60s decisions ticks events gestures " \
-		"orders sent_at_once held sent_later replaced reassigned first_orders sent_elsewhere sent_again clamped mean_ms " \
+		"orders sent_at_once held sent_later replaced reassigned first_orders sent_elsewhere sent_again mean_ms " \
 		"max_ms slow") \
 	KIND(general_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures orders sent_at_once held sent_later " \
-		"replaced reassigned first_orders sent_elsewhere sent_again clamped") \
+		"replaced reassigned first_orders sent_elsewhere sent_again") \
 	KIND(general_retreats, "started returned lost failed at_end unit_seconds trigger cut checks rated mean_ms max_ms") \
 	KIND(general_retreat_inputs, "moment unit risk inputs") \
 	KIND(slow_retreat, "ms units_ms neighbours_ms rate_ms log_ms orders_ms units rated neighbours sent") \
 	KIND(pings_state, "on text") \
-	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
-	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \
+	KIND(ping, "ping label x z") \
+	KIND(ping_held_back, "ping limit x z") \
 	KIND(general_ping_eval, "moment probs cells ping cell p limit label x z") \
-	KIND(fight_over, "fight threat threat_kind seconds big tally") \
-	KIND(ping_totals, "pings held_back fights big") \
 	KIND(tech_role, "position x z distance was") \
 	KIND(unit_given, "unit_kind unit unit_def to to_role paid made given") \
 	KIND(unit_not_given, "unit_kind unit unit_def to gives_up") \

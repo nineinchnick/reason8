@@ -59,9 +59,9 @@ deployment trade-offs are in
 The AI lives in [`ai/Reason8`](../../ai/Reason8):
 
 `AIInfo.lua`, `AIOptions.lua`
-: The AI's identity (short name `Reason8`, version `0.1`) and its options. Two
-  defaults differ from BARb's: `game_config` is off, because the game archive
-  has no scripts for this AI, and the only profile is `hard`.
+: The AI's identity (short name `Reason8`, version `0.1`) and its options. The
+  only profile is `hard`. BARb's `game_config` is not offered and counts as
+  off, because the game archive has no scripts for this AI.
 
 `reactions.json`
 : The reaction delays and batches of
@@ -360,14 +360,12 @@ The live state
 
 : Functions for the scripts, read from the engine when called:
 
-  - `Reason8CurrentWind()`;
-  - `Reason8Resource(resource, what)` with `metal` or `energy` and `current`,
-    `storage`, `income`, `expense` or `pull`;
-  - `Reason8UnitCount(name)`, the team's finished units of that name, and
-    `Reason8Standing()`, all of them by name;
-  - `Reason8FirstContactFrame()`, the frame a unit of the team other than a
-    scout was first damaged by an enemy unit (-1 before that), and
-    `Reason8FirstContact()`, what was hit by what (`armck by corak`).
+  - `Reason8FirstContactFrame()`: the frame a unit of the team other than a
+    scout was first damaged by an enemy unit (-1 before that);
+  - `Reason8ReactionDelays()`: whether idle units wait a reaction delay;
+  - `Reason8LogState()`, `Reason8LogWait(unit, frames)` and
+    `Reason8LogContact()`: write the state, a unit's wait and the first
+    contact, with what was hit by what (`armck by corak`), as events.
 
   A hit counts when the attacker is an enemy unit, or a weapon whose unit the
   AI cannot see (an ally's it always sees). Damage with no unit behind it
@@ -375,9 +373,10 @@ The live state
   [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md).
 
   The scripts call them through `live_state.as`, which `reason8 bot build`
-  generates for the library it installs. With the stock library they return -1
-  and an empty string, so the same scripts compile with either. `state.as`
-  writes them every 30 s as a `state` event, through `Reason8LogState()`.
+  generates for the library it installs. With the stock library they do
+  nothing and report no contact, so the same scripts compile with either.
+  `state.as` calls `Reason8LogState()` every 30 s: the event has the wind, the
+  team's metal and energy and its finished units by name.
 
 The next order
 
@@ -1459,16 +1458,15 @@ What it reports
 
 ### The bot's own army control
 
-With `army_control=general` or `army_control=player` the library takes the
-whole army from BARb's military manager for the bot's own controller
-(`ai/native/ArmyControl.cpp`). That is every mobile unit whose BARb manager is
-the military manager, scouts and Fleas included, but not the commander,
-builders, factories or static weapons.
+With `army_control=general` the library takes the whole army from BARb's
+military manager for the bot's own controller (`ai/native/ArmyControl.cpp`).
+That is every mobile unit whose BARb manager is the military manager, scouts
+and Fleas included, but not the commander, builders, factories or static
+weapons.
 
 The units go into one task of BARb's player-controlled type, which BARb's
 managers and its military manager's watchdog skip. The army model's answers to
-threats are off in these modes. Team pings run only under
-`army_control=general` with a ping-enabled general.
+threats are off in this mode. Team pings need a ping-enabled general.
 
 - **When a unit is taken.** On the library's next update after BARb gives a
   finished unit its idle task, before BARb gives it a fighting one (20 frames
@@ -1489,9 +1487,9 @@ threats are off in these modes. Team pings run only under
   stockpile; they count as `foreign_settings`, not as errors.
 - **What they do.** The controller's interface (`ArmyControl`,
   `ArmyController`) gives the owned units and sends a gesture, one kind of
-  order to many units in one frame, through the governor. In `player` mode the
-  army keeps its factory orders. In `general` mode the network below decides
-  where each class should go.
+  order to many units in one frame, through the governor. The network below
+  decides where each class should go. If the general cannot be read, the army
+  keeps its factory orders.
 - **What is checked.** Every update the library checks that each unit taken is
   still in the task, and counts commands to it that the controller did not
   give (`control_left`, `control_foreign`, with counts in `control_minute` and
@@ -1525,10 +1523,11 @@ to the same cell alone. The rest get one group of attack-moves to cell centres
 through the command governor.
 
 Every half second the retreat trees rate ground and naval units hit in the
-last second. With the default `general_retreat=learned`, a risk of at least
-`general_retreat_cut=0.80` sends the unit to BARb's closest haven or the base.
-A retreating unit rejoins above 98% health. Use `general_retreat=off` to play
-without retreat, including with a general-only export. See the
+last second. A risk at or above the cut in the general's manifest sends the
+unit to BARb's closest haven or the base. A retreating unit rejoins above 98%
+health. The AI option `general_retreat_cut` sets another cut; above 1, no unit
+goes back. Without retreat trees in its folder, the general plays without
+retreat. See the
 [training commands and evidence](../research/learned-retreat.md).
 
 Only accepted orders take units out of matching. If the move fails after
@@ -1987,7 +1986,9 @@ folder is never changed: `--engine-copy` makes a copy with the AI inside.
 `reason8 bot game` writes the start script of a game on the map's recommended
 positions, eight Reason8 teams against eight stock BARb teams.
 `--ai-option KEY=VALUE` gives the Reason8 teams an AI option, such as
-`reaction_delays=off` or `skill=30`.
+`reaction_delays=off` or `skill=30`. It needs `--engine-dir`, the engine the
+game will run in: the command stops when the menu of the AI installed there
+has no such option.
 
 For a quick look, one Reason8 (Armada) can play one stock BARb (Cortex). Build
 the AI with `--skirmish-dir data/runs/reason8/AI/Skirmish`, then:

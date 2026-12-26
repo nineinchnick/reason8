@@ -18,7 +18,7 @@
 -- it goes, with what was left and whether it was reclaimed away; the unit line
 -- of a resurrected unit names its feature. What every builder works on (build,
 -- repair, reclaim, resurrect, capture, restore) has no call-in a widget gets,
--- so it is sampled: every Reason8WorkFrames the widget asks each builder and
+-- so it is sampled: every WORK_FRAMES the widget asks each builder and
 -- writes a line when the task or its target changed. The metal and energy a
 -- feature gives up between two samples go to the teams reclaiming it, and
 -- what it had left when reclaimed away to the builders working on it in that
@@ -47,7 +47,7 @@
 --   "p": every second (but on snapshot frames), the position and health of every
 --          finished unit that can move (or, with Reason8PositionUnits 1, only of those
 --          engaged: in sight of an enemy ally team, or hurt or shooting in the last
---          Reason8EngagedFrames)
+--          ENGAGED_FRAMES)
 --   "q": a builder's command queue (not factories), when it changed: the orders, or how
 --          many were taken off its front ("drop")
 --   "aq": an army unit's queue (finished, can move, not a builder) when it changed, as "q"
@@ -64,9 +64,7 @@
 --
 -- Resource and snapshot lines are written in GameFramePost, after everything
 -- that happened in the frame, so a line of frame F shows the world after the
--- unit lines of frames up to F. An engine without GameFramePost gets them in
--- GameFrame instead, at the start of the frame; the end line then says
--- "sampled":"frame_start".
+-- unit lines of frames up to F. The end line says so ("sampled":"frame_end").
 --
 -- The approach (spectator widget + headless playback at max speed) follows
 -- Apex's barai_replay_export.lua (github.com/apexearth/bar-ai, GPL v2+); the
@@ -76,29 +74,12 @@
 -- (LuaUI/Config is one of the two folders BAR lets a user widget write to).
 -- Settings come from springsettings.cfg, written by reason8/headless/run.py:
 --   Reason8SnapshotFrames  frames between snapshots (default 150 = 5 s, 0 = off)
---   Reason8ResourceFrames  frames between resource lines (default 30 = 1 s)
 --   Reason8Speed           game speed to ask for (default 0 = leave alone)
 --   Reason8MaxFrame        quit at this frame (default 0 = only at game over)
 --   Reason8Events          1 = also write per-unit event lines (default 1)
---   Reason8WorkFrames      frames between samples of builders' work (default 5,
---                          0 = off); only with events
---   Reason8Visibility      1 = sight and radar lines (default 1); only with events
---   Reason8DamageFrames    frames over which damage per unit pair is summed (default 30,
---                          0 = off); only with events
 --   Reason8DamageEvents    1 = also every damage event ("dev" lines; to measure the cost)
---   Reason8HealthFrames    frames between health lines of structures (default 30, 0 = off)
---   Reason8PositionFrames  frames between position lines (default 30, 0 = off)
 --   Reason8PositionUnits   1 = engaged units, 2 = every unit that can move (default),
 --                          3 = both, the second as "pall" lines (to measure the cost)
---   Reason8EngagedFrames   frames a unit counts as engaged after a hit (default 300)
---   Reason8Queues          1 = builders' command queues (default 1); only with events
---   Reason8TeamStats       1 = the engine's team statistics at the end (default 1)
---   Reason8ArmyQueues      1 = army units' queues (default 1); only with events
---   Reason8ArmyQueueHeads  0 = without the engine's own changes of their first order
---   Reason8UnitStateFrames frames between unit state samples (default 30, 0 = off)
---   Reason8TargetFrames    frames between weapon target samples (default 30, 0 = off)
---   Reason8CoverageFrames  frames between coverage grids (default 150, 0 = off)
---   Reason8StockpileFrames frames between stockpile samples (default 30, 0 = off)
 --   Reason8Timing          1 = log the widget's own time in its call-ins at the end
 --
 -- No player names are written: teams and players are numbers only.
@@ -149,31 +130,24 @@ local format = string.format
 local concat = table.concat
 
 local snapshotFrames = Spring.GetConfigInt("Reason8SnapshotFrames", 150)
-local resourceFrames = Spring.GetConfigInt("Reason8ResourceFrames", 30)
 local wantedSpeed = Spring.GetConfigInt("Reason8Speed", 0)
 local maxFrame = Spring.GetConfigInt("Reason8MaxFrame", 0)
 local writeEvents = Spring.GetConfigInt("Reason8Events", 1) ~= 0
-local workFrames = writeEvents and Spring.GetConfigInt("Reason8WorkFrames", 5) or 0
-local writeVisibility = writeEvents and Spring.GetConfigInt("Reason8Visibility", 1) ~= 0
-local damageFrames = writeEvents and Spring.GetConfigInt("Reason8DamageFrames", 30) or 0
 local writeDamageEvents = writeEvents and Spring.GetConfigInt("Reason8DamageEvents", 0) ~= 0
-local healthFrames = writeEvents and Spring.GetConfigInt("Reason8HealthFrames", 30) or 0
-local positionFrames = Spring.GetConfigInt("Reason8PositionFrames", 30)
 local positionUnits = Spring.GetConfigInt("Reason8PositionUnits", 2)
-local engagedFrames = Spring.GetConfigInt("Reason8EngagedFrames", 300)
-local writeQueues = writeEvents and Spring.GetConfigInt("Reason8Queues", 1) ~= 0
-local writeTeamStats = Spring.GetConfigInt("Reason8TeamStats", 1) ~= 0
 local timing = Spring.GetConfigInt("Reason8Timing", 0) ~= 0
-local writeArmyQueues = writeEvents and Spring.GetConfigInt("Reason8ArmyQueues", 1) ~= 0
--- 0 = leave out the engine's own rewrites of the first order of an army unit's queue (no
--- order given since): 2 to 6% of the army queues' size (docs/research/state-extraction.md)
-local armyQueueHeads = Spring.GetConfigInt("Reason8ArmyQueueHeads", 1) ~= 0
-local stateFrames = writeEvents and Spring.GetConfigInt("Reason8UnitStateFrames", 30) or 0
-local targetFrames = writeEvents and Spring.GetConfigInt("Reason8TargetFrames", 30) or 0
-local coverageFrames = writeEvents and Spring.GetConfigInt("Reason8CoverageFrames", 150) or 0
-local stockpileFrames = writeEvents and Spring.GetConfigInt("Reason8StockpileFrames", 30) or 0
 
-local DAMAGE_FRAMES = 30 -- damage between teams is summed over this many frames
+-- Frames between two samples; a second has 30.
+local RESOURCE_FRAMES = 30
+local WORK_FRAMES = 5
+local DAMAGE_FRAMES = 30 -- damage is summed over this many frames, by team and by unit pair
+local HEALTH_FRAMES = 30
+local POSITION_FRAMES = 30
+local UNIT_STATE_FRAMES = 30
+local TARGET_FRAMES = 30
+local COVERAGE_FRAMES = 150
+local STOCKPILE_FRAMES = 30
+local ENGAGED_FRAMES = 300 -- a unit counts as engaged for this long after a hit
 
 local outputFile
 local widgetSeconds = 0 -- the widget's own time in its call-ins, with Reason8Timing
@@ -194,8 +168,6 @@ local gaiaTeam = Spring.GetGaiaTeamID()
 local finished = false
 local isStatic = {} -- [unitDefID] = true for units that cannot move
 local lastResourceFrame, lastSnapshotFrame = -1, -1
-local framePostSeen = false -- the engine calls GameFramePost
-local sampleAtFrameStart = false -- it doesn't: sample in GameFrame instead
 -- damage by enemies: who has hit which unit already, and the sums not yet written
 local hitBefore = {} -- [unitID] = { [attackerTeam] = true }
 local damageSums = {} -- [victimTeam * 256 + attackerTeam] = { hits, damage }
@@ -301,6 +273,11 @@ local function loadedUnitDef(unitDefID, unitDef)
 	)
 end
 
+-- An interval as the header gives it: 0 for lines that are not written without events.
+local function eventFrames(frames)
+	return writeEvents and frames or 0
+end
+
 local function writeHeader()
 	-- pairs() has no fixed order; the file must not depend on it
 	local unitDefIDs = {}
@@ -369,24 +346,24 @@ local function writeHeader()
 			Game.mapSizeZ,
 			Spring.IsReplay() and "true" or "false",
 			snapshotFrames,
-			resourceFrames,
-			workFrames,
+			RESOURCE_FRAMES,
+			eventFrames(WORK_FRAMES),
 			Game.windMin or -1,
 			Game.windMax or -1,
 			Game.tidal or -1,
-			writeVisibility and "true" or "false",
-			damageFrames,
-			healthFrames,
-			positionFrames,
+			writeEvents and "true" or "false",
+			eventFrames(DAMAGE_FRAMES),
+			eventFrames(HEALTH_FRAMES),
+			POSITION_FRAMES,
 			jsonString(positionUnits == 2 and "all" or "engaged"),
-			engagedFrames,
-			writeQueues and "true" or "false",
+			ENGAGED_FRAMES,
+			writeEvents and "true" or "false",
 			tonumber(Game.featureVisibility) or -1,
-			writeArmyQueues and "true" or "false",
-			stateFrames,
-			targetFrames,
-			coverageFrames,
-			stockpileFrames,
+			writeEvents and "true" or "false",
+			eventFrames(UNIT_STATE_FRAMES),
+			eventFrames(TARGET_FRAMES),
+			eventFrames(COVERAGE_FRAMES),
+			eventFrames(STOCKPILE_FRAMES),
 			concat(teamParts, ","),
 			concat(unitDefNames, ","),
 			concat(staticIDs, ","),
@@ -563,25 +540,25 @@ local function visibilityChanged(unitID, unitTeam, bit, written, kind)
 end
 
 function widget:UnitEnteredLos(unitID, unitTeam)
-	if writeVisibility then
+	if writeEvents then
 		visibilityChanged(unitID, unitTeam, LOS_INLOS, inSight, "los")
 	end
 end
 
 function widget:UnitLeftLos(unitID, unitTeam)
-	if writeVisibility then
+	if writeEvents then
 		visibilityChanged(unitID, unitTeam, LOS_INLOS, inSight, "los")
 	end
 end
 
 function widget:UnitEnteredRadar(unitID, unitTeam)
-	if writeVisibility then
+	if writeEvents then
 		visibilityChanged(unitID, unitTeam, LOS_INRADAR, onRadar, "radar")
 	end
 end
 
 function widget:UnitLeftRadar(unitID, unitTeam)
-	if writeVisibility then
+	if writeEvents then
 		visibilityChanged(unitID, unitTeam, LOS_INRADAR, onRadar, "radar")
 	end
 end
@@ -788,7 +765,7 @@ end
 --          Building a unit someone else started is assisting it
 -- and the metal and energy that the features being reclaimed gave up since the sample before.
 local function addBuilder(unitID, unitDefID)
-	if workFrames > 0 and isBuilder[unitDefID] and not builders[unitID] then
+	if writeEvents and isBuilder[unitDefID] and not builders[unitID] then
 		builders[unitID] = isBuilder[unitDefID]
 		builderListDirty = true
 	end
@@ -942,7 +919,7 @@ end
 -- put down to the unit's previous attacker; a unit's first hit is always right.
 local attackerSource = "none"
 
--- Every damage (format 8): summed per victim and attacker over damageFrames, with the
+-- Every damage (format 8): summed per victim and attacker over DAMAGE_FRAMES, with the
 -- types and teams of both as they are now (a unit id is used again after its unit dies).
 -- The engine forgets an attacker that died, so damage from its shots still in the air
 -- has attacker -1, or the victim's previous attacker when that one is alive.
@@ -951,7 +928,7 @@ local function recordPair(frame, unitID, unitDefID, unitTeam, damage, paralyzer,
 	if attackerID then
 		shotFrame[attackerID] = frame
 	end
-	if healthFrames > 0 and isStatic[unitDefID] and not healthWatched[unitID] then
+	if isStatic[unitDefID] and not healthWatched[unitID] then
 		local _, _, _, _, buildProgress = spGetUnitHealth(unitID)
 		if (buildProgress or 0) >= 1 then
 			healthWatched[unitID] = true
@@ -973,9 +950,6 @@ local function recordPair(frame, unitID, unitDefID, unitTeam, damage, paralyzer,
 			damage or 0,
 			paralyzer and 1 or 0
 		)
-	end
-	if damageFrames <= 0 then
-		return
 	end
 	local byAttacker = pairSums[unitID]
 	if not byAttacker then
@@ -1085,7 +1059,8 @@ local function writeHealth(frame)
 	end
 end
 
---   "p": units [unitID, x, z, health %] of the units that can move and are engaged
+--   "p": units [unitID, x, z, health %] of the units that can move (Reason8PositionUnits:
+--        every one, or those engaged)
 --   "pall": the same for every unit that can move (Reason8PositionUnits 3, to measure)
 local function writePositions(frame, kind, everyUnit)
 	local unitIDs = {}
@@ -1094,7 +1069,7 @@ local function writePositions(frame, kind, everyUnit)
 			unitIDs[#unitIDs + 1] = unitID
 		end
 	else
-		local since = frame - engagedFrames
+		local since = frame - ENGAGED_FRAMES
 		local candidates = {}
 		for unitID, seen in pairs(inSight) do
 			if next(seen) then
@@ -1163,7 +1138,7 @@ end
 --        ("add" left out when none were added), or {"head":order} when only its first
 --        order changed (the engine rewrites the order it carries out: a move's next point,
 --        the feature an area reclaim works on)
-local function flushQueueSet(frame, changed, written, kind, eligible, skipHeads, commanded)
+local function flushQueueSet(frame, changed, written, kind, eligible)
 	local unitIDs = {}
 	for unitID in pairs(changed) do
 		unitIDs[#unitIDs + 1] = unitID
@@ -1194,9 +1169,7 @@ local function flushQueueSet(frame, changed, written, kind, eligible, skipHeads,
 						headOnly = false
 					end
 				end
-				if headOnly and skipHeads and not (commanded and commanded[unitID]) then
-					body = nil -- left as written: the reader's queue stays the one before
-				elseif headOnly then
+				if headOnly then
 					body = format('"head":%s', orders[1])
 				elseif dropped then
 					local added = {}
@@ -1210,20 +1183,15 @@ local function flushQueueSet(frame, changed, written, kind, eligible, skipHeads,
 				else
 					body = format('"q":[%s]', concat(orders, ","))
 				end
-				if body then
-					write(format('{"t":"%s","f":%d,"u":%d,"team":%d,%s}', kind, frame, unitID, spGetUnitTeam(unitID) or -1, body))
-					written[unitID] = orders
-				end
+				write(format('{"t":"%s","f":%d,"u":%d,"team":%d,%s}', kind, frame, unitID, spGetUnitTeam(unitID) or -1, body))
+				written[unitID] = orders
 			end
 		end
 	end
 end
 
--- the queues of units that can move and are not builders ("aq", Reason8ArmyQueues)
+-- the queues of units that can move and are not builders ("aq")
 local armyQueueChanged, armyQueueWritten = {}, {}
--- [unitID] = true for army units that got an order since their queue was last looked at: a
--- change of their first order is then the player's (a new move), not the engine's
-local armyCommanded = {}
 local armyUnits = {} -- [unitID] = true for finished units that can move and do not build
 
 local function flushQueues(frame)
@@ -1231,34 +1199,23 @@ local function flushQueues(frame)
 		timed("q", flushQueueSet, frame, queueChanged, queueWritten, "q", builders)
 	end
 	if next(armyQueueChanged) then
-		timed(
-			"aq",
-			flushQueueSet,
-			frame,
-			armyQueueChanged,
-			armyQueueWritten,
-			"aq",
-			armyUnits,
-			not armyQueueHeads,
-			armyCommanded
-		)
-		armyCommanded = {}
+		timed("aq", flushQueueSet, frame, armyQueueChanged, armyQueueWritten, "aq", armyUnits)
 	end
 end
 
 local function queueMayHaveChanged(unitID)
-	if writeQueues and builders[unitID] then
+	if not writeEvents then
+		return
+	end
+	if builders[unitID] then
 		queueChanged[unitID] = true
-	elseif writeArmyQueues and armyUnits[unitID] then
+	elseif armyUnits[unitID] then
 		armyQueueChanged[unitID] = true
 	end
 end
 
 function widget:UnitCommand(unitID)
 	queueMayHaveChanged(unitID)
-	if writeArmyQueues and armyUnits[unitID] then
-		armyCommanded[unitID] = true
-	end
 end
 
 function widget:UnitCmdDone(unitID)
@@ -1362,25 +1319,19 @@ local function finish(reason, winners)
 	end
 	finished = true
 	writeDamageSums(frame)
-	if damageFrames > 0 then
-		writePairSums(frame)
-	end
+	writePairSums(frame)
 	if writeDamageEvents and #damageEvents > 0 then
 		write(format('{"t":"dev","f":%d,"rows":[%s]}', frame, concat(damageEvents, ",")))
 		damageEvents = {}
 	end
-	if (writeQueues or writeArmyQueues) and (next(queueChanged) or next(armyQueueChanged)) then
-		flushQueues(frame)
-	end
-	if resourceFrames > 0 and lastResourceFrame ~= frame then
+	flushQueues(frame)
+	if lastResourceFrame ~= frame then
 		writeResources(frame)
 	end
 	if snapshotFrames > 0 and lastSnapshotFrame ~= frame then
 		writeSnapshot(frame)
 	end
-	if writeTeamStats then
-		writeTeamStatistics()
-	end
+	writeTeamStatistics()
 	-- the metal and energy each team reclaimed, as the game counts it: only game versions
 	-- from late 2026 do, in team rules params
 	local reclaimedParts = {}
@@ -1395,14 +1346,13 @@ local function finish(reason, winners)
 	end
 	write(
 		format(
-			'{"t":"end","f":%d,"reason":%s,"winners":[%s],"attackers":%s,"sampled":%s%s%s}',
+			'{"t":"end","f":%d,"reason":%s,"winners":[%s],"attackers":%s,"sampled":"frame_end"%s%s}',
 			frame,
 			jsonString(reason),
 			concat(winners or {}, ","),
 			jsonString(attackerSource),
-			jsonString(sampleAtFrameStart and "frame_start" or "frame_end"),
 			#reclaimedParts > 0 and format(',"game_reclaimed":[%s]', concat(reclaimedParts, ",")) or "",
-			writeVisibility
+			writeEvents
 					and format(',"visibility_unmatched":%d,"visibility_multiple":%d', visibilityUnmatched, visibilityMultiple)
 				or ""
 		)
@@ -1447,18 +1397,16 @@ function widget:Initialize()
 				end
 			end
 		end
-		if writeVisibility then
-			-- the units an enemy sees already, when the widget starts in a running game
-			local units = spGetAllUnits()
-			table.sort(units)
-			for i = 1, #units do
-				local unitTeam = spGetUnitTeam(units[i])
-				ownerOf[units[i]] = unitTeam
-				visibilityChanged(units[i], unitTeam, LOS_INLOS, inSight, "los")
-				visibilityChanged(units[i], unitTeam, LOS_INRADAR, onRadar, "radar")
-			end
-			visibilityUnmatched, visibilityMultiple = 0, 0
+		-- the units an enemy sees already, when the widget starts in a running game
+		local units = spGetAllUnits()
+		table.sort(units)
+		for i = 1, #units do
+			local unitTeam = spGetUnitTeam(units[i])
+			ownerOf[units[i]] = unitTeam
+			visibilityChanged(units[i], unitTeam, LOS_INLOS, inSight, "los")
+			visibilityChanged(units[i], unitTeam, LOS_INRADAR, onRadar, "radar")
 		end
+		visibilityUnmatched, visibilityMultiple = 0, 0
 	end
 	if wantedSpeed > 0 then
 		-- a replay plays at 1x unless told otherwise; min = max pins the speed
@@ -1494,7 +1442,7 @@ function widget:UnitFinished(unitID, unitDefID, unitTeam)
 		if not builders[unitID] and not (UnitDefs[unitDefID] or {}).isFactory then
 			armyUnits[unitID] = true
 		end
-	elseif healthFrames > 0 then
+	elseif writeEvents then
 		local health, maxHealth = spGetUnitHealth(unitID)
 		if health and maxHealth and health < maxHealth then
 			healthWatched[unitID] = true -- damaged while it was built
@@ -1588,7 +1536,7 @@ local function writeChanged(kind, frame, rows, written)
 end
 
 --   "us": units [unitID, fire state, move state, cloaked, active (on), stunned, transporter
---         or -1] of the finished units whose state changed (Reason8UnitStateFrames)
+--         or -1] of the finished units whose state changed (UNIT_STATE_FRAMES)
 local spGetUnitStates = Spring.GetUnitStates
 local spGetUnitIsCloaked = Spring.GetUnitIsCloaked
 local spGetUnitIsStunned = Spring.GetUnitIsStunned
@@ -1617,7 +1565,7 @@ end
 
 --   "tgt": units [unitID, target kind (1 unit, 2 ground, 3 projectile, 0 none), target unit
 --          or -1, 1 if the player chose it] of the first weapon of armed finished units,
---          when it changed (Reason8TargetFrames)
+--          when it changed (TARGET_FRAMES)
 local spGetUnitWeaponTarget = Spring.GetUnitWeaponTarget
 local function writeTargets(frame)
 	local rows = {}
@@ -1653,7 +1601,7 @@ end
 
 --   "cov": per ally team, which squares of a grid over the map it has in sight and on
 --          radar: {"ally":a,"cell":size,"nx":columns,"los":hex,"radar":hex}, four squares
---          to a hex digit, row by row (Reason8CoverageFrames)
+--          to a hex digit, row by row (COVERAGE_FRAMES)
 local spGetPositionLosState = Spring.GetPositionLosState
 local COVERAGE_CELLS = 64
 local coverageCell, coverageX, coverageZ, coverageY
@@ -1711,26 +1659,26 @@ local function sample(frame)
 		writeDamageSums(frame)
 	end
 	local snapshot = snapshotFrames > 0 and frame % snapshotFrames == 0
-	if snapshot or (resourceFrames > 0 and frame % resourceFrames == 0) then
+	if snapshot or frame % RESOURCE_FRAMES == 0 then
 		writeResources(frame)
 	end
 	if snapshot then
 		writeSnapshot(frame)
 	end
-	if workFrames > 0 and frame % workFrames == 0 then
+	if writeEvents and frame % WORK_FRAMES == 0 then
 		sampleWork(frame)
 	end
-	if damageFrames > 0 and frame % damageFrames == 0 then
+	if writeEvents and frame % DAMAGE_FRAMES == 0 then
 		timed("dmg", writePairSums, frame)
 	end
 	if writeDamageEvents and #damageEvents > 0 then
 		write(format('{"t":"dev","f":%d,"rows":[%s]}', frame, concat(damageEvents, ",")))
 		damageEvents = {}
 	end
-	if healthFrames > 0 and frame % healthFrames == 0 then
+	if writeEvents and frame % HEALTH_FRAMES == 0 then
 		timed("hp", writeHealth, frame)
 	end
-	if positionFrames > 0 and frame % positionFrames == 0 and not snapshot then
+	if frame % POSITION_FRAMES == 0 and not snapshot then
 		if positionUnits ~= 2 then
 			timed("p", writePositions, frame, "p", false)
 		end
@@ -1738,19 +1686,17 @@ local function sample(frame)
 			timed("p", writePositions, frame, positionUnits == 2 and "p" or "pall", true)
 		end
 	end
-	if (writeQueues or writeArmyQueues) and (next(queueChanged) or next(armyQueueChanged)) then
-		flushQueues(frame)
-	end
-	if stockpileFrames > 0 and frame % stockpileFrames == 0 then
+	flushQueues(frame)
+	if writeEvents and frame % STOCKPILE_FRAMES == 0 then
 		timed("stock", writeStockpiles, frame)
 	end
-	if stateFrames > 0 and frame % stateFrames == 0 then
+	if writeEvents and frame % UNIT_STATE_FRAMES == 0 then
 		timed("us", writeUnitStates, frame)
 	end
-	if targetFrames > 0 and frame % targetFrames == 0 then
+	if writeEvents and frame % TARGET_FRAMES == 0 then
 		timed("tgt", writeTargets, frame)
 	end
-	if coverageFrames > 0 and frame % coverageFrames == 0 then
+	if writeEvents and frame % COVERAGE_FRAMES == 0 then
 		timed("cov", writeCoverage, frame)
 	end
 	if frame % 1800 == 0 then
@@ -1763,20 +1709,7 @@ local function sample(frame)
 end
 
 function widget:GameFramePost(frame)
-	framePostSeen = true
-	if not finished and not sampleAtFrameStart then
-		sample(frame)
-	end
-end
-
-function widget:GameFrame(frame)
-	if finished then
-		return
-	end
-	if not framePostSeen and frame >= 2 then
-		sampleAtFrameStart = true -- GameFramePost(frame - 1) never came
-	end
-	if sampleAtFrameStart then
+	if not finished then
 		sample(frame)
 	end
 end
@@ -1810,7 +1743,6 @@ if timing then
 		"UnitIdle",
 		"UnitGiven",
 		"GameFramePost",
-		"GameFrame",
 	}) do
 		local callIn = widget[name]
 		widget[name] = function(...)

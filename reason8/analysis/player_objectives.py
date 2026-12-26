@@ -8,7 +8,7 @@ Usage::
 A team's result says little about one of its eight players. This pass computes, per player
 (a team in BAR's terms) of every re-simulated game (``data/state-v8``, its first 20
 minutes), what the game's end-of-game statistics mark on their charts, the
-``MILESTONES`` and strikes of BAR's team stats gadget (``luarules/gadgets/api_teamstats.lua``),
+milestones and strikes of BAR's team stats gadget (``luarules/gadgets/api_teamstats.lua``),
 taken as close to the gadget's rules as the state tables allow, and a few measures of its own
 by role: how long a position held, what it destroyed and lost, how much of the enemy's army
 stood in its area, and what it sent to its allies. `report` measures which of them tell the
@@ -76,8 +76,6 @@ STRIKE_GAP = 20 * GAME_SPEED
 STRIKE_VALUE = 300
 STRIKE_SHARE = 0.1
 STRIKE_BIG = 4000
-#: Strikes the player card shows: those that cost at least a quarter of what they hit.
-SHOWN_SHARE = 0.25
 FUSION_ENERGY = 500
 ADVANCED_FUSION_ENERGY = 2500
 ARMED_GROUPS = frozenset({"weapon", "aa", "sub", "emp", "explo", "weaponaa", "weaponsub"})
@@ -113,20 +111,6 @@ BUILT_MILESTONES = (
     "nano",
     "air",
     "naval",
-)
-#: Every milestone this pass computes.
-MILESTONES = (
-    *BUILT_MILESTONES,
-    "first_kill",
-    "first_loss",
-    "first_enemy_loss",
-    "commander_kill",
-    "commander_lost",
-    "eco_strike",
-    "army_loss",
-    "raid",
-    "team_died",
-    "resign",
 )
 
 # The engine's damage types (Recoil, rts/Sim/Objects/SolidObject.h): a unit destroyed by

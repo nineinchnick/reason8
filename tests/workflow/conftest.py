@@ -12,7 +12,10 @@ from reason8.replays import tables as replay_tables
 from reason8.workflow import steps
 from tests import synthetic
 from tests.bot.test_build import write_rapid_package
-from tests.context.test_rebuild import pipeline  # noqa: F401  (a fixture)
+from tests.context.test_rebuild import (
+    build_every_step,
+    pipeline,  # noqa: F401  (a fixture)
+)
 
 
 @pytest.fixture
@@ -42,8 +45,10 @@ def data(pipeline, tmp_path):  # noqa: F811
 
 @pytest.fixture
 def built(data):
+    """The data directory with every step built, the army model's samples too, and `args`
+    those of a default build."""
     args, paths, calls = data
-    assert rebuild.run(args) == 0
+    build_every_step(args)
     calls.clear()
     clean_games = clean_games_step.declared(args.state_dir, decision_table.state_dir())
     steps.remember(clean_games.output, steps.fingerprints_of(clean_games))

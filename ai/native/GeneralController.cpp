@@ -203,12 +203,8 @@ public:
 	explicit GeneralController(CCircuitAI* circuit) : circuit(circuit)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		clampGameTime = OptionOn(engine, Id(), CLAMP_GAME_TIME_OPTION);
 		const char* inputs = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
-		const char* retreatMode = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_OPTION);
-		learnedOn = retreatMode == nullptr || *retreatMode == '\0' || std::strcmp(retreatMode, "learned") == 0;
-		unknownRetreat = retreatMode != nullptr && *retreatMode != '\0' && !learnedOn && std::strcmp(retreatMode, "off") != 0;
 		const char* script = engine->Game_getSetupScript(Id());
 		const std::optional<explore::Mode> explored =
 			explore::ModeOf(engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_EXPLORE_OPTION));
@@ -225,14 +221,10 @@ public:
 			Log("an alliance goes one way: the general sees no neutral enemy units");
 		}
 		ready = LoadModel() && SetUpMap() && NetworkAnswers();
-		clampGameTime = clampGameTime && !wholeGames;
-		if (unknownRetreat) {
-			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
-		}
 		if (!explored) {
 			Notice("general_explore_unknown", "unknown value of the AI option general_explore: the general's plan is played as it is");
 		}
-		learnedOn = learnedOn && ready && LoadRetreat();
+		learnedOn = ready && HasRetreat() && LoadRetreat();
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
 			subscribed = true;
@@ -478,8 +470,7 @@ public:
 			.Int("reassigned", totals.reassigned)
 			.Int("first_orders", totals.firstOrders)
 			.Int("sent_elsewhere", totals.sentElsewhere)
-			.Int("sent_again", totals.sentAgain)
-			.Int("clamped", totals.clamped);
+			.Int("sent_again", totals.sentAgain);
 		Log("totals: " + std::to_string(sorted.size()) + " decisions, " + std::to_string(totals.gestures) + " gestures of "
 			+ std::to_string(totals.orders) + " orders (" + std::to_string(totals.held) + " held by the governor, "
 			+ std::to_string(totals.replaced) + " of them replaced before they were sent); slowest decision "
@@ -496,7 +487,6 @@ private:
 		long held = 0;
 		long sentLater = 0;
 		long replaced = 0;
-		long clamped = 0;
 		long slow = 0;
 		long reassigned = 0;
 		long firstOrders = 0;
@@ -557,8 +547,6 @@ private:
 		const std::vector<std::string> staticNames = names(manifest["channels"]["static"]);
 		const std::vector<std::string> globalNames = names(manifest["channels"]["global"]);
 		channelIndex = ChannelIndex(cellNames, staticNames, globalNames);
-		// a general trained on whole games reads the time as it is
-		wholeGames = settings["last_frame"].isNull();
 		// bundles made before the general learned the map's start spots have no rule
 		const bool namesStartRule = manifest.isMember("starts");
 		startsFromSpots = namesStartRule && manifest["starts"].isString() && manifest["starts"].asString() == "map_spots";
@@ -569,7 +557,7 @@ private:
 			&& (SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES))
 			&& !channelIndex.empty() && std::ranges::find(staticNames, "on_map") != staticNames.end()
 			&& SameNames(manifest["moment_kinds"], MOMENT_KIND_NAMES) && settings["tick_frames"].asInt() == TICK_FRAMES
-			&& (wholeGames || settings["last_frame"].asInt() == LAST_FRAME)
+			&& settings["last_frame"].isNull()  // trained on whole games
 			&& knowledge["unseen_frames"].asInt() == UNSEEN_FRAMES && knowledge["past_frames"].asInt() == PAST_FRAMES
 			&& knowledge["clear_frames"].asInt() == CLEAR_FRAMES && knowledge["clear_coverage"].asFloat() == CLEAR_COVERAGE
 			&& knowledge["clear_reach"].asFloat() == CLEAR_REACH && knowledge["commander_reach"].asFloat() == COMMANDER_REACH
@@ -989,7 +977,6 @@ private:
 			.Str("starts", startsFromSpots ? "map_spots" : "script")
 			.Int("across_team", acrossTeam)
 			.Int("across_spot", acrossSpot)
-			.Bool("clamp_game_time", clampGameTime)
 			.Num("retreat_cut", learnedOn ? retreatCut.value : 0.f)
 			.Str("retreat_cut_source", learnedOn ? retreatCut.source : "off")
 			.Bool("log_inputs", logInputs);
@@ -1553,7 +1540,6 @@ private:
 		const SSkirmishAICallback* engine = Engine();
 		View view;
 		view.frame = stateFrame;
-		view.timeFrame = clampGameTime ? std::min(stateFrame, LAST_FRAME) : stateFrame;
 		view.tick = tick;
 		view.kinds = kinds;
 		for (const int unitId : friends) {
@@ -1725,7 +1711,6 @@ private:
 			}
 		}
 		decision.End()
-			.Bool("clamped", view.timeFrame != stateFrame)
 			.Num("army_metal", view.armyMetal)
 			.Int("army_units", view.armyUnits);
 		if (block) {
@@ -1759,8 +1744,6 @@ private:
 		decision.Num("ms", ms);
 		++minute.decisions;
 		minute.ticks += tick;
-		minute.clamped += view.timeFrame != stateFrame;
-		totals.clamped += view.timeFrame != stateFrame;
 		if (logInputs) {
 			std::vector<std::uint8_t> bytes;
 			// every channel the library makes, those the network does not read too
@@ -1851,6 +1834,15 @@ private:
 		if (unit != nullptr && !unit->GetCircuitDef()->IsAbleToFly() && !unit->IsAttrNoRepair()) {
 			circuit->GetBuilderManager()->Enqueue(circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, unit));
 		}
+	}
+
+	bool HasRetreat()
+	{
+		if (manifest.isMember("retreat")) {
+			return true;
+		}
+		Log("the general's folder has no retreat trees: no unit goes back");
+		return false;
 	}
 
 	/* The learned retreat's trees and unit table (the manifest's `retreat`),
@@ -2377,7 +2369,6 @@ private:
 			.Int("first_orders", minute.firstOrders)
 			.Int("sent_elsewhere", minute.sentElsewhere)
 			.Int("sent_again", minute.sentAgain)
-			.Int("clamped", minute.clamped)
 			.Num("mean_ms", minute.decisions > 0 ? minute.sumMs / minute.decisions : 0.)
 			.Num("max_ms", minute.maxMs)
 			.Int("slow", minute.slow);
@@ -2390,7 +2381,6 @@ private:
 	bool readsGround = false;  // the network reads the ground: height, water, passable
 	bool subscribed = false;
 	bool swept = false;
-	bool clampGameTime = true;
 	bool logInputs = false;
 	explore::Mode exploreMode = explore::Mode::OFF;
 	std::uint32_t exploreSeed = 0;
@@ -2401,7 +2391,6 @@ private:
 	Json::Value manifest;
 	int placedClasses = CLASSES;
 	std::vector<int> channelIndex;  // the channels the network reads, among every channel
-	bool wholeGames = false;
 	bool hasPings = false;
 	bool pingsOn = false;
 	learned_pings::Config pingConfig;
@@ -2448,7 +2437,6 @@ private:
 	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0, retreatsFailed = 0;
 	long long retreatFrames = 0;
 	bool learnedOn = false;
-	bool unknownRetreat = false;
 	ArmyTrees retreatTrees;
 	retreat::Cut retreatCut;
 	std::unordered_map<int, retreat::UnitType> retreatTypes;  // by unit def

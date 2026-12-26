@@ -420,9 +420,8 @@ names):
   ids with each replay's own table.
 
 `reason8.game.versions` has the helpers: `unit_name_changes()` (added and
-removed names between two versions), `UNIT_RENAMES` and `current_unit_name()`
-(empty today), and `playable_units()` (an opening in today's names, or `None`
-if it uses a unit that is gone).
+removed names between two versions), and `UNIT_RENAMES` and
+`current_unit_name()` (empty today).
 
 ## What a cutoff would cost
 
@@ -479,26 +478,9 @@ cost in the measurement above.
 
 The counting baselines (`reason8.models.ngram`) are saved with a `TrainedOn`
 record: the first and last build of their training games and every unit name
-they can output (`TrainedOn.from_training_data()`, `to_json()`).
-`check_game_version()` compares the record with a game's version and unit
-names (`check_model()` for a saved baseline), and `ensure_compatible()` turns
-the result into a warning or an error. Nothing calls them when the bot is
-built or plays, and the builders' model does not carry the record yet
+they can output. Nothing compares it with the version of a game, and the
+builders' model does not carry the record
 ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)).
-
-refuse
-: the model can order a unit that the game (with the factions it has loaded)
-  does not have; or the game is more than 3,000 builds from the training
-  games, further than the 12 months measured here
-
-warn
-: a patch that changes openings was released after the last training game; or
-  the game is more than 260 builds (about a month) newer than the last
-  training game; or the game is older than the training games; or its version
-  is not a release
-
-ok
-: everything else
 
 ## Reproducing
 

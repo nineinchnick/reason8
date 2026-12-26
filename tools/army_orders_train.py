@@ -32,8 +32,6 @@ from tools.army_general_train import _batches, input_channels
 CHANGED_DISTANCE = 1500
 #: A target guessed within this distance of the player's, in map units, is a hit.
 HIT_DISTANCE = 1500
-#: A second plan that counts holds at least this share of the army.
-SECOND_SHARE = 0.20
 #: The bands of army metal the spread of destinations is reported in.
 ARMY_BANDS = (0, 1000, 3000, 6000, 12000, 25000)
 #: The smallest share of a class's metal sent to a cell that the replay of the network's

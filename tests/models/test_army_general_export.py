@@ -658,22 +658,64 @@ def test_an_old_pack_fails_before_loading_it_onto_the_device(tmp_path):
         general.Packed.load(tmp_path)
 
 
+def test_a_manifest_says_the_general_reads_the_whole_game():
+    assert export.base_manifest()["settings"] == {**SETTINGS, "last_frame": None}
+
+
+@pytest.fixture
+def exported_window(small_training, tmp_path, monkeypatch):
+    """Trains with options on a pack that records `whole_games` and exports up to the check
+    of the window, which raises LookupError once it passed."""
+
+    def train_and_export(*options, whole_games):
+        pack = tmp_path / "pack.json"
+        pack.write_text(json.dumps(json.loads(pack.read_text()) | {"whole_games": whole_games}))
+        train.main([*small_training, *options])
+        export.export(tmp_path / "out", tmp_path / "run", tmp_path)
+
+    def stop_at_the_next_step(*_):
+        raise LookupError("the training window was accepted")
+
+    monkeypatch.setattr(export, "recorded_start_rule", stop_at_the_next_step)
+    return train_and_export
+
+
 @pytest.mark.parametrize(
-    ("last_minute", "late_share", "last_frame"),
+    "options",
     [
-        (18, None, SETTINGS["last_frame"]),
-        (18, 0.39, None),
-        (0, None, None),
+        pytest.param(["--last-minute", "18", "--late-share", "0.5"], id="with late moments"),
+        pytest.param(["--last-minute", "0"], id="every moment"),
     ],
 )
-def test_export_preserves_the_training_window(last_minute, late_share, last_frame):
-    settings = {"last_minute": last_minute, "late_share": late_share}
-    manifest = export.base_manifest(
-        len(general.PLACED_CLASSES),
-        general.CHANNELS,
-        whole_games=export.trained_on_whole_games(settings),
-    )
-    assert manifest["settings"]["last_frame"] == last_frame
+def test_a_general_trained_on_whole_games_is_exported(exported_window, options):
+    with pytest.raises(LookupError, match="was accepted"):
+        exported_window(*options, whole_games=True)
+
+
+@pytest.mark.parametrize("whole_games", [False, None], ids=["cut games", "no record"])
+def test_every_moment_of_cut_games_is_not_whole_games(exported_window, whole_games):
+    with pytest.raises(ValueError, match="examples stop at 18:00"):
+        exported_window("--last-minute", "0", whole_games=whole_games)
+
+
+def test_a_general_trained_up_to_a_minute_is_not_exported(exported_window):
+    with pytest.raises(ValueError, match="minute 18.0 only"):
+        exported_window("--last-minute", "18", whole_games=True)
+
+
+def test_another_pack_cannot_vouch_for_the_games(exported_window, tmp_path):
+    with pytest.raises(LookupError):
+        exported_window("--last-minute", "0", whole_games=True)
+    pack = tmp_path / "pack.json"
+    pack.write_text(json.dumps(json.loads(pack.read_text()) | {"summary": "another"}))
+    with pytest.raises(ValueError, match="not the pack"):
+        export.export(tmp_path / "out", tmp_path / "run", tmp_path)
+
+
+def test_a_late_share_too_small_for_one_example_is_refused(small_training):
+    # a batch of 2, of which a fifth rounds to none
+    with pytest.raises(ValueError, match="puts no example in a batch of 2"):
+        train.main([*small_training, "--late-share", "0.2"])
 
 
 @pytest.fixture

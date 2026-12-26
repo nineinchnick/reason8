@@ -3082,12 +3082,6 @@ private:
 		event.End();
 	}
 
-	static std::string Described(const OwnOrder& order)
-	{
-		return CommandName(order.command)
-			+ (order.built.empty() || order.command != Command::BUILD ? "" : " " + order.built) + ", " + order.place;
-	}
-
 	/* The order plans a structure `built` at its place: the site is the order's
 	 * (Claims), and a blocker on BARb's blocking map, as BARb's builder tasks
 	 * put one on the sites they plan (IBuilderTask::SetBuildPos), so that BARb's

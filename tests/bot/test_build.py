@@ -135,7 +135,7 @@ def test_assemble(tmp_path):
     assert facts["engine_files"] == ["libSkirmishAI.so"]
     live_state = files["script/hard/reason8/live_state.as"].decode()
     assert "const bool LIVE_STATE = false;" in live_state
-    assert "Reason8CurrentWind" not in live_state  # the stock library has no such binding
+    assert "Reason8FirstContactFrame" not in live_state  # the stock library has no such binding
     assert facts["replaced"] == ["script/hard/manager/factory.as"]
     assert facts["base_drift"] == []
 
@@ -326,12 +326,7 @@ def test_assemble_with_our_library(tmp_path):
     assert facts["library"]["source"] == "build"
     live_state = files["script/hard/reason8/live_state.as"].decode()
     assert "const bool LIVE_STATE = true;" in live_state
-    bindings = ("Reason8CurrentWind", "Reason8Resource", "Reason8UnitCount", "Reason8Standing")
-    for binding in bindings + (
-        "Reason8FirstContactFrame",
-        "Reason8FirstContact",
-        "Reason8ReactionDelays",
-    ):
+    for binding in ("Reason8FirstContactFrame", "Reason8ReactionDelays", "Reason8LogState"):
         assert binding + "(" in live_state
 
 
@@ -364,7 +359,7 @@ def test_live_state_scripts_declare_the_same_functions():
     ours = build.live_state_script(True)
     stock = build.live_state_script(False)
     assert ours.count("{") == ours.count("}") and stock.count("{") == stock.count("}")
-    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 19
+    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 14
 
 
 def test_library_bindings_are_those_the_scripts_call():
@@ -648,6 +643,17 @@ def test_general_files_must_match_their_manifest(tmp_path):
     manifest["retreat"]["trees"]["file"] = ""
     (exported / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(SystemExit, match="invalid or duplicate"):
+        build.army_general_files(exported)
+
+
+def test_a_general_the_library_would_refuse_is_not_installed(tmp_path):
+    exported = tmp_path / "army_general_v3"
+    shutil.copytree(REPO_ROOT / "tests" / "models" / "army_general", exported)
+    build.army_general_files(exported)
+    manifest = json.loads((exported / "manifest.json").read_text())
+    manifest["settings"]["last_frame"] = 18 * 60 * 30
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="part of the game only"):
         build.army_general_files(exported)
 
 

@@ -30,9 +30,11 @@ its packed examples, whose held-out moments give the test vectors. OUT gets, for
   trained on the map's spots (`tools.army_general_train.start_rule`; no key, the
   script's starts, otherwise), the settings
   of the moments and the inputs (`reason8.army.general_data.SETTINGS`, with
-  ``last_frame`` null for a network trained on whole games, and
-  `reason8.army.general_data.KNOWLEDGE_SETTINGS`), the horizon the library plays and how
-  the network trained.
+  ``last_frame`` null, and `reason8.army.general_data.KNOWLEDGE_SETTINGS`), the horizon
+  the library plays and how the network trained.
+
+A network trained only up to a minute, or on a pack whose games stop at one, is refused: a
+game goes on after it.
 
 `write_synthetic` writes the same files for a small random network to
 ``tests/models/army_general``, which every build of the library checks.
@@ -175,6 +177,7 @@ def export(
     ping_thresholds: tuple[float, ...] = DEFAULT_PING_THRESHOLDS,
 ) -> None:
     model, settings = army_general_train.load_model(run, torch.device("cpu"))
+    require_whole_games(run, settings, packed)
     heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))
     if heldout.unit_classes_sha256 != settings.get("unit_classes_sha256", ""):
         raise ValueError("Held-out unit classes differ from training")
@@ -202,7 +205,6 @@ def export(
         **base_manifest(
             model.placed_classes,
             model.channels,
-            whole_games=trained_on_whole_games(settings),
             starts=starts,
             pings=model.pings,
             ping_thresholds=ping_thresholds,
@@ -251,22 +253,36 @@ def recorded_start_rule(settings: dict, packed: Path, games: Path | None = None)
     return rule
 
 
-def trained_on_whole_games(settings: dict) -> bool:
-    return settings.get("last_minute") == 0 or bool(settings.get("late_share"))
+def require_whole_games(run: Path, settings: dict, packed: Path) -> None:
+    """Refuse a network that never saw the end of a game: the examples of its pack stop at
+    18:00, or its training left out the later ones."""
+    manifest = packed / "pack.json"
+    if not manifest.is_file() or settings.get("pack_sha256") != file_sha256(manifest):
+        raise ValueError(f"{packed}: not the pack {run} trained on, which says how long games were")
+    if json.loads(manifest.read_text()).get("whole_games") is not True:
+        raise ValueError(
+            f"{packed}: its examples stop at 18:00; make them with "
+            "tools.army_general_data --whole-games"
+        )
+    late = army_general_train.late_examples(settings.get("late_share"), settings["batch"])
+    if settings.get("last_minute") != 0 and late < 1:
+        raise ValueError(
+            f"{run}: trained up to minute {settings.get('last_minute')} only; train on whole games "
+            "with --late-share or --last-minute 0"
+        )
 
 
 def base_manifest(
     placed_classes: int = len(general.PLACED_CLASSES),
     channels: tuple[str, ...] = general.CHANNELS,
     *,
-    whole_games: bool = True,
     starts: str | None = None,
     pings: bool = False,
     ping_thresholds: tuple[float, ...] = DEFAULT_PING_THRESHOLDS,
 ) -> dict:
     """The manifest's layout: the classes, the channels the network reads in its order
-    (cells, then the map's, then the moment's), the settings. A network trained on whole
-    games reads the game time as it is: its ``last_frame`` is null."""
+    (cells, then the map's, then the moment's), the settings. The library plays only a
+    network trained on whole games, whose ``last_frame`` is null."""
     if channels != tuple(
         name
         for group in (general.CELL_CHANNELS, general.STATIC, general.GLOBAL)
@@ -291,7 +307,7 @@ def base_manifest(
         "classes": list(general.PLACED_CLASSES[:placed_classes]),
         "horizons": list(general.HORIZONS[1:]),
         "played_horizon": general.HORIZONS[PLAYED_HORIZON],
-        "settings": {**SETTINGS, "last_frame": None if whole_games else SETTINGS["last_frame"]},
+        "settings": {**SETTINGS, "last_frame": None},
         "knowledge": KNOWLEDGE_SETTINGS,
         "moment_kinds": list(MOMENT_KINDS),
         **(

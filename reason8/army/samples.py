@@ -82,7 +82,6 @@ from reason8.context.army_loader import (
     ArmyView,
 )
 from reason8.context.entities import RADAR_BLIP
-from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.openings import clean
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
@@ -1027,7 +1026,3 @@ def prepare(
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     return manifest
-
-
-def default_dirs() -> tuple[Path, Path]:
-    return army.dataset_dir(), decision_table_dir()

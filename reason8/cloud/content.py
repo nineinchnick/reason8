@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 import tarfile
 import tempfile
@@ -26,8 +25,6 @@ from reason8.cloud.messages import CLOUD_AREA
 from reason8.data import storage
 from reason8.data.storage import Bucket
 from reason8.headless.setup import INDEX_NAME
-
-logger = logging.getLogger(__name__)
 
 CONTENT_PATH = f"{CLOUD_AREA}/content/bar.tar"
 #: What `reason8 headless setup` writes into a content dir; nothing else is packed.

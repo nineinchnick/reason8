@@ -112,8 +112,6 @@ public:
 	void OnUnitDamaged(CCircuitUnit*, circuit::CEnemyInfo*) override {}
 	void OnUnitDestroyed(CCircuitUnit* unit, circuit::CEnemyInfo*) override;
 
-	int ThreatId() const { return threatId; }
-
 private:
 	ArmyAnswers* answers;
 	int threatId;
@@ -200,11 +198,10 @@ public:
 				.Str("text", std::string("unknown value of the AI option army_control: ") + option);
 		}
 		const std::string path = Folder() + "/" + ARMY_FILE;
-		if (mode == ArmyControlMode::PLAYER || mode == ArmyControlMode::GENERAL) {
-			const std::string value = mode == ArmyControlMode::PLAYER ? "player" : "general";
-			general = mode == ArmyControlMode::GENERAL;
-			Log("off (the AI option army_control=" + value + "): the bot's own controller has the army");
-			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_control=" + value + ")");
+		if (mode == ArmyControlMode::GENERAL) {
+			general = true;
+			Log("off (the AI option army_control=general): the bot's own controller has the army");
+			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_control=general)");
 			return false;
 		}
 		if (mode != ArmyControlMode::THREATS) {
@@ -286,7 +283,6 @@ public:
 	}
 
 	void Forget(int unitId) { memory.Forget(unitId); }
-	bool Answering() const { return answering; }
 	bool Ready() const { return circuit->IsInitialized(); }
 	ArmyWorld* World() const { return world; }
 

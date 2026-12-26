@@ -1,9 +1,8 @@
 -- Options of the Reason8 AI: the same keys BARb (CircuitAI) reads.
 --
--- Two defaults differ from BARb's:
---   game_config = false  The scripts and configs next to the library are the
---                        only copy; the game archive has none for this AI.
---   profile     = hard   The only profile the variant is built with.
+-- `profile` offers only `hard`, the profile the variant is built with. BARb's
+-- `game_config` is left out, which the library reads as off: the scripts and
+-- configs next to it are the only copy; the game archive has none for this AI.
 --
 -- BARb's `cheating`, which shows the AI the whole map, is only in the menu of
 -- BARbLimited (`reason8 bot build --limits-only`), which plays as BARb plays:
@@ -23,12 +22,10 @@
 --                        (ADR 0006); 1: one order a decision.
 --   army_control         Who commands the army (ADR 0006): BARb's military
 --                        manager, the army model for threats, or our controller.
---   clamp_game_time      Cap time for generals trained only to 18:00.
---   general_retreat      off or learned (the default): a hit unit whose risk
---                        of dying, by the trees of the general's folder, is
---                        at or above the cut goes back to a haven until
---                        repaired.
---   general_retreat_cut  The learned retreat's cut; empty: the manifest's.
+--   general_retreat_cut  A hit unit whose risk of dying, by the trees of the
+--                        general's folder, is at or above this cut goes back
+--                        to a haven until repaired; empty: the manifest's cut;
+--                        above 1: no unit goes back.
 --   general_explore      off (the default) or blocks: shift the general's plan
 --                        at random for four minutes at a time, to collect
 --                        games that compare plans; not for play.
@@ -84,13 +81,6 @@ local options = {
 		desc = 'Disable usage of specific units.\nSyntax: armwar+armpw+raveparty\nkey: disabledunits',
 		type = 'string',
 		def = '',
-	},
-	{
-		key = 'game_config',
-		name = 'Load game config',
-		desc = 'Look for scripts and configs in the game archive first',
-		type = 'bool',
-		def = false,
 	},
 	{
 		key = 'profile',
@@ -203,11 +193,6 @@ local options = {
 				desc = 'The army model (reason8/army.r8army in the AI folder) sends, pulls back and moves army units to answer threats; BARb\'s military manager commands the army otherwise',
 			},
 			{
-				key = 'player',
-				name = 'Player',
-				desc = 'The bot\'s own controller commands every mobile army unit, as one player; BARb\'s military manager gives them no orders',
-			},
-			{
 				key = 'general',
 				name = 'General',
 				desc = 'The army\'s general (reason8/army_general in the AI folder) says how much of the army each area of the map holds, and the matching sends the units there; BARb\'s military manager gives them no orders',
@@ -215,37 +200,11 @@ local options = {
 		},
 	},
 	{
-		key = 'clamp_game_time',
-		name = 'Clamp game time',
-		desc = 'For generals trained only through 18:00, cap the time input at 18:00. Whole-game models always read the actual time.\nkey: clamp_game_time',
-		type = 'list',
-		def = 'on',
-		items = {
-			{
-				key = 'on',
-				name = 'On',
-				desc = 'Minute 18 from then on',
-			},
-			{
-				key = 'off',
-				name = 'Off',
-				desc = 'The game time as it is',
-			},
-		},
-	},
-	{
-		key = 'general_retreat',
-		name = 'General\'s retreat',
-		desc = 'With army control by the general: off leaves hit units in the matching, learned sends a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above the cut back to a haven, out of the matching until it is repaired.\nkey: general_retreat',
-		type = 'string',
-		def = 'learned',
-	},
-	{
 		key = 'general_retreat_cut',
 		name = 'General\'s retreat cut',
-		desc = 'With the learned retreat: the risk of dying at or above which a hit unit goes back; empty takes the general\'s manifest\'s.\nkey: general_retreat_cut',
+		desc = 'With army control by the general: a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above this goes back to a haven, out of the matching until it is repaired; empty takes the cut of the general\'s manifest, above 1 sends no unit back.\nkey: general_retreat_cut',
 		type = 'string',
-		def = '0.80',
+		def = '',
 	},
 	{
 		key = 'general_explore',
