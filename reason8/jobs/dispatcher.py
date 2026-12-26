@@ -49,7 +49,7 @@ from pathlib import Path
 from reason8.jobs import placement, stage, transport, wol
 from reason8.jobs.collection import Collector
 from reason8.jobs.hosts import Host, load_hosts
-from reason8.jobs.queue import Job, JobQueue, default_root, start_order
+from reason8.jobs.queue import HostPause, Job, JobQueue, default_root, start_order
 from reason8.jobs.transport import HelperError, Unreachable
 
 KEEP_AWAKE_SCRIPT = Path(__file__).with_name("keep-awake.ps1")
@@ -165,6 +165,7 @@ class HostWorker:
         self.last_wake: float | None = None
         # attempts this worker started or adopted
         self.followed: set[str] = set()
+        self.logged_damage: str | None = None
         self._pass_probe: dict | None = None
         self._pass_running: list[Job] | None = None
 
@@ -180,7 +181,9 @@ class HostWorker:
                 return True
         with self.queue.lock(self.host.name):
             # read under the lock: `jobs pause` may have stopped the jobs while this waited
-            paused = self.is_paused()
+            pause = self.host_pause()
+            paused = pause.paused
+            self.log_damage(pause)
             running = self.running_jobs()
             try:
                 probe = transport.call_helper(self.host, self.probe_request(running, paused))
@@ -204,7 +207,16 @@ class HostWorker:
         return True
 
     def is_paused(self) -> bool:
-        return self.host.name in self.queue.paused_hosts([self.host])
+        return self.host_pause().paused
+
+    def host_pause(self) -> HostPause:
+        return self.queue.host_pauses([self.host])[self.host.name]
+
+    def log_damage(self, pause: HostPause) -> None:
+        """Say once why the host counts as paused though nobody may have paused it."""
+        if pause.damage and pause.damage != self.logged_damage:
+            self.queue.log("pause record damaged", host=self.host.name, error=pause.damage)
+        self.logged_damage = pause.damage
 
     def wake_for_queued_jobs(self) -> None:
         if not wol.can_wake(self.host):
