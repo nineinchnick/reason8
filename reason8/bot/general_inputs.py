@@ -112,7 +112,7 @@ EDGE_SCHEMA = {
 }
 #: The game every table of the check is keyed by.
 MATCH = 0
-#: The library's pings that ask for help (``ai/native/TeamPings.h``).
+#: The library's pings that ask for help (``ai/native/GeneralPings.h``).
 HELP_PING = "need_help"
 #: Inputs within this, relative, plus `ABSOLUTE_TOLERANCE` are the same: both sides store
 #: half-precision numbers, which keep about three digits.

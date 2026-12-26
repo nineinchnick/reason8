@@ -16,7 +16,8 @@ In the default build:
 | builders and commander build orders  | Reason8's neural network (trained from human replays)   |
 | factories (which unit to build next) | Reason8's neural network + unit-count table             |
 | army (raids, defence, fights, micro) | BARb's military manager; Reason8's general as an option |
-| sharing T2 builders & fight pings    | small hand-written rules                                |
+| sharing T2 builders                  | small hand-written rules                                |
+| map pings to the team                | nobody; Reason8's general, when it commands the army    |
 | action speed and reaction delays     | command governor (limits off or on, see below)          |
 
 Reason8 learns from human replays and can queue several orders at once. When a
