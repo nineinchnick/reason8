@@ -35,9 +35,9 @@ namespace reason8 {
 
 /* Frames between two snapshots of the state export (Reason8SnapshotFrames). */
 constexpr int SNAPSHOT_FRAMES = 150;
-/* Frames between two position lines of the export, from state format 8
- * (Reason8PositionFrames; a snapshot frame has the snapshot instead), and
- * between two health lines of its finished structures (Reason8HealthFrames). */
+/* Frames between two position lines of the export, from state format 8 (its
+ * POSITION_FRAMES; a snapshot frame has the snapshot instead), and between two
+ * health lines of its finished structures (its HEALTH_FRAMES). */
 constexpr int POSITION_FRAMES = 30;
 /* An extractor this close to a metal spot's middle is on it
  * (reason8.context.entities.SPOT_RADIUS: 5 squares of 16). */

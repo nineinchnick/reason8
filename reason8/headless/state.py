@@ -18,11 +18,10 @@ The file is JSON lines (see the widget for the fields):
     {"t":"dmg","f":frame,"rows":[[unit,type,team,attacker,type,team,hits,damage,paralysis]]}
         damage per unit pair, per second (format 8)
     {"t":"hp","f":frame,"units":[[unitID,health%],...]}   structures whose health changed
-    {"t":"p","f":frame,"units":[[unitID,x,z,health%],...]}   engaged units, every second
+    {"t":"p","f":frame,"units":[[unitID,x,z,health%],...]}   units that can move, every second
     {"t":"q","f":frame,"u":unitID,"team":team,"q"|"drop"+"add"|"head":...}   a builder's
         command queue changed
-    {"t":"aq",...}   an army unit's command queue changed, as "q" (but the engine's rewrites
-        of its first order)
+    {"t":"aq",...}   an army unit's command queue changed, as "q"
     {"t":"us","f":frame,"units":[[unitID,fire,move,cloaked,on,stunned,transporter]]}
     {"t":"tgt","f":frame,"units":[[unitID,kind,target,chosen]]}   what first weapons aim at
     {"t":"cov","f":frame,"ally":allyTeam,"cell":size,"nx":columns,"los":hex,"radar":hex}
@@ -78,9 +77,9 @@ EVENT_KINDS = (
 #: From this format on resources are lines of their own ("r") and snapshots leave out
 #: finished units that cannot move (the header lists their types as "static").
 RESOURCE_LINES_FORMAT = 5
-#: The lines that `read_lines` skips without `snapshots`: snapshots, resources, the
-#: positions of format 8, and the lines a measuring run of the widget adds (every damage
-#: event, every unit's position).
+#: The lines that `read_lines` skips without `snapshots`: snapshots, resources and the
+#: positions of format 8. The last two it always skips: a measuring run of the widget adds
+#: them (every unit's position, every damage event).
 BULK_PREFIXES = ('{"t":"s"', '{"t":"r"', '{"t":"p"', '{"t":"pall"', '{"t":"dev"')
 
 
