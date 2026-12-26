@@ -2693,13 +2693,9 @@ private:
 		const auto groundLeadsTo = [&](const WayOut& way) {
 			return circuit->GetTerrainManager()->CanReachAt(unit, springai::AIFloat3(way.goal.x, 0.f, way.goal.z), way.radius);
 		};
-		std::optional<WaysOut> ways;  // most builders take no search
-		return stuckBuilders.AreaOf(builder, frame, [&](const MapPoint& from, int way) {
-			if (!ways.has_value()) {
-				ways = WaysOutFrom(from, onMap, groundLeadsTo);
-			}
-			return FarthestOnPath(from, (*ways)[way], position.y, pathType);
-		});
+		return stuckBuilders.AreaOf(
+			builder, frame, [&](const MapPoint& from) { return WaysOutFrom(from, onMap, groundLeadsTo); },
+			[&](const MapPoint& from, const WayOut& way) { return FarthestOnPath(from, way, position.y, pathType); });
 	}
 
 	/* The last place of the engine's path from `start` along `way`, or the first
