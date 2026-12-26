@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 
 from reason8.context.army import SECOND
-from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, ArmyGame, pad
+from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, ArmyGame
 from reason8.context.entities import TIMELINES, GameEntities
 from reason8.headless.tables import WORK_TASKS
 
@@ -104,10 +104,6 @@ def test_loader_army_orders_hurt_and_memory():
     assert 8 not in game.at(21 + 120 * SECOND, 0).remembered["unit_id"].tolist()
     gone = game.at(100 + 121 * SECOND, 0)
     assert gone.remembered["unit_id"].size == 0  # the raider too
-
-    batch = pad([during, later], centres=[(0.0, 0.0), None])
-    assert batch["army_mask"].shape == (2, 2)
-    assert batch["enemies_mask"].tolist() == [[True], [False]]
 
 
 def test_radar_blips_show_only_what_radar_tells():

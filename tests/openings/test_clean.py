@@ -309,18 +309,3 @@ def test_missing_game_verdict_cannot_supply_builder_samples(setup):
     assert clean.clean_player_keys([0], resimulated=True, directory=path) == {
         (0, team) for team in TEAMS
     }
-
-
-def test_register_clean_games_gives_sql_the_verdicts(setup):
-    import duckdb
-
-    directory, games = setup
-    synthetic.write_clean_games(directory / "clean_games", games, unclean=[1, 2])
-    connection = duckdb.connect()
-    clean.register_clean_games(connection, directory / "clean_games")
-    kept = connection.sql("select match_id from clean_games where clean order by 1").fetchall()
-    assert [row[0] for row in kept] == [index for index in range(len(NAMES)) if index not in (1, 2)]
-    clean.register_clean_players(connection, directory / "clean_games")
-    assert connection.sql(
-        "select match_id, team_id from clean_players where not clean order by 1"
-    ).fetchall() == [(1, 0), (2, 0)]

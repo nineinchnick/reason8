@@ -10,7 +10,6 @@ from reason8.models.ngram import (
     NgramModel,
     OpeningSteps,
     chain,
-    check_model,
     merge_steps,
     save_model,
 )
@@ -86,7 +85,7 @@ def test_most_likely_reads_the_counts_by_back_off():
     assert model.most_likely(opening(9, faction="Legion"), 0) is None
 
 
-def test_save_load_and_check(tmp_path):
+def test_save_and_load(tmp_path):
     training = [opening(1, build=31400), opening(2, AIR, "Cortex", build=31900)]
     model = NgramModel("trigram", chain(3, condition=("map", "position"))).fit(training)
     path = tmp_path / "model.json"
@@ -104,12 +103,6 @@ def test_save_load_and_check(tmp_path):
                 atol=1e-8,
                 equal_nan=False,
             )
-    game_units = ["armcom", "corcom", *BOTS, *AIR]
-    assert check_model(loaded, "Beyond All Reason test-31900-abcdef0", game_units).level == "ok"
-    assert check_model(loaded, "Beyond All Reason test-31900-abcdef0", game_units[:-1]).level == (
-        "refuse"
-    )
-    assert check_model(loaded, "Beyond All Reason test-35000-abcdef0").level == "refuse"
 
 
 def test_ngram_rejects_other_model_formats():

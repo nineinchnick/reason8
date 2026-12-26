@@ -122,9 +122,8 @@ orders. Keep a widget that only copies a constructor's queue to its guards.
 - `BALANCE_PATCHES` and the list of automation widgets are kept by hand.
 - Because the era is a column, a cutoff, weights or a version input can be
   tried later without rebuilding the data. The counting baselines are saved
-  with the builds and units they were trained on (`TrainedOn`), which a check
-  compares with a game's version; nothing runs that check when the bot is
-  built or plays.
+  with the builds and units they were trained on (`TrainedOn`); nothing
+  compares them with a game's version when the bot is built or plays.
 - The widget flag is a lower bound: it misses players who turned off BAR's
   analytics widget and widgets not known by name. Built-in widgets are not
   flagged; the replay marks their orders (`via`).

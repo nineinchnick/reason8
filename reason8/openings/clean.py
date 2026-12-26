@@ -34,9 +34,8 @@ the ``--state`` folders. The output, in ``<data dir>/datasets/clean_games/``:
 ``manifest.json``
     The thresholds, the sources and the counts.
 
-Builders read `clean_player_keys`. Whole-game consumers read `clean_games`,
-`clean_match_ids` or the DuckDB view from
-`register_clean_games`.
+Builders read `clean_player_keys`. Whole-game consumers read `clean_games` or
+`clean_match_ids`.
 """
 
 from __future__ import annotations
@@ -202,15 +201,6 @@ def clean_player_keys(
     return set(players.filter("clean").select("match_id", "team_id").iter_rows())
 
 
-def register_clean_players(
-    connection: duckdb.DuckDBPyConnection, directory: Path | None = None
-) -> None:
-    path = _players_path(directory)
-    connection.execute(
-        f"create or replace view clean_players as select * from read_parquet({_sql_paths([path])})"
-    )
-
-
 def _players_path(directory: Path | None) -> Path:
     path = (directory or dataset_dir()) / PLAYERS_FILE
     if not path.is_file():
@@ -234,19 +224,6 @@ def _require_state(games: pl.DataFrame) -> None:
         f"{unchecked.height} games have no state check, e.g. match "
         f"{unchecked['match_id'][0]}: run `reason8 clean-games --state-only` with "
         "the state folders they were re-simulated into"
-    )
-
-
-def register_clean_games(
-    connection: duckdb.DuckDBPyConnection, directory: Path | None = None
-) -> None:
-    """A view ``clean_games`` (`GAME_SCHEMA`) in `connection`, for SQL that keeps clean games
-    only, e.g. ``semi join clean_games using (match_id)`` after ``where clean``."""
-    path = (directory or dataset_dir()) / GAMES_FILE
-    if not path.is_file():
-        raise FileNotFoundError(f"{path}: build it with `reason8 clean-games`")
-    connection.execute(
-        f"create or replace view clean_games as select * from read_parquet({_sql_paths([path])})"
     )
 
 

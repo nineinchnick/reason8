@@ -11,7 +11,6 @@ the release, so it only grows, and the hash is the release commit. We call the n
 from __future__ import annotations
 
 import re
-import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -168,15 +167,6 @@ def opening_era(build: int) -> BalancePatch | None:
     return era
 
 
-def opening_patches_between(first_build: int, last_build: int) -> list[BalancePatch]:
-    """Patches that changed openings after `first_build`, up to and including `last_build`."""
-    return [
-        patch
-        for patch in BALANCE_PATCHES
-        if patch.changes_openings and first_build < patch.first_build <= last_build
-    ]
-
-
 # Lobby options that change unit stats or the units available, so two games of one build
 # can differ in balance. Ranked lobbies do switch some of them on (docs/research/game-versions.md).
 BALANCE_OPTIONS = (
@@ -259,19 +249,6 @@ def current_unit_name(unit: str) -> str:
     return unit
 
 
-def playable_units(units: Iterable[str], unit_definitions: Iterable[str]) -> tuple[str, ...] | None:
-    """An opening in today's unit names, or ``None`` if it uses a unit that no longer exists.
-
-    `unit_definitions` are the unit names of the game version the model will play, from a
-    game with the same factions enabled (a parsed replay's ``unitdefs``). An opening built
-    around a removed unit cannot be played as it was, so the whole opening is dropped rather
-    than cut short.
-    """
-    known = set(unit_definitions)
-    renamed = tuple(current_unit_name(unit) for unit in units)
-    return renamed if all(unit in known for unit in renamed) else None
-
-
 def unit_name_changes(
     old_definitions: Iterable[str], new_definitions: Iterable[str]
 ) -> tuple[list[str], list[str]]:
@@ -299,12 +276,6 @@ def loaded_factions(unit_definitions: Iterable[str]) -> set[str]:
     return {prefix for prefix, commander in FACTION_COMMANDERS.items() if commander in known}
 
 
-# About 30 days of releases (builds grow by about 8.6 a day): the retraining interval.
-STALE_BUILDS = 260
-# The span we measured openings over (12 months); nothing is known beyond it.
-MEASURED_BUILDS = 3000
-
-
 @dataclass(frozen=True)
 class TrainedOn:
     """The game versions a model was trained on, stored with the model."""
@@ -312,13 +283,6 @@ class TrainedOn:
     first_build: int
     last_build: int
     units: frozenset[str]  # every unit name the model can output
-
-    @classmethod
-    def from_training_data(cls, game_versions: Iterable[str], units: Iterable[str]) -> TrainedOn:
-        builds = [build for build in map(build_number, game_versions) if build is not None]
-        if not builds:
-            raise ValueError("no released game version in the training data")
-        return cls(min(builds), max(builds), frozenset(units))
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -332,78 +296,3 @@ class TrainedOn:
         return cls(
             int(document["first_build"]), int(document["last_build"]), frozenset(document["units"])
         )
-
-
-@dataclass(frozen=True)
-class Compatibility:
-    level: str  # "ok", "warn" or "refuse"
-    reasons: tuple[str, ...]
-
-
-class IncompatibleGameVersion(RuntimeError):
-    """The model must not be used with this game version."""
-
-
-def check_game_version(
-    trained: TrainedOn, game_version: str | None, unit_definitions: Iterable[str] | None = None
-) -> Compatibility:
-    """How far the running game is from the versions a model was trained on.
-
-    Refuse when the model can order a unit the game no longer has (among the factions the
-    game has loaded), or when the game is further from the training data than the span we
-    measured. Warn when a patch that changes openings came out after the training data,
-    when the training data is older than the retraining interval, when the game is older
-    than the training data, or when the version is not a release.
-    """
-    warnings_found: list[str] = []
-    refusals: list[str] = []
-    if unit_definitions is not None:
-        known = {name for name in unit_definitions if name}
-        loaded = loaded_factions(known)
-        missing = sorted(
-            unit
-            for unit in map(current_unit_name, trained.units)
-            if unit not in known and (unit[:3] in loaded or unit[:3] not in FACTION_COMMANDERS)
-        )
-        if missing:
-            refusals.append(f"units the model can order are not in this game: {', '.join(missing)}")
-
-    build = build_number(game_version)
-    if build is None:
-        warnings_found.append(f"not a released game version: {game_version!r}")
-    elif build < trained.first_build:
-        gap = trained.first_build - build
-        target = refusals if gap > MEASURED_BUILDS else warnings_found
-        target.append(f"game build {build} is {gap} builds older than the training data")
-    elif build > trained.last_build:
-        gap = build - trained.last_build
-        if gap > MEASURED_BUILDS:
-            refusals.append(
-                f"game build {build} is {gap} builds newer than the training data, "
-                f"beyond the {MEASURED_BUILDS} builds openings were measured over"
-            )
-        patches = opening_patches_between(trained.last_build, build)
-        if patches:
-            names = ", ".join(f"{patch.name} ({patch.first_build})" for patch in patches)
-            warnings_found.append(f"patches that change openings since training: {names}")
-        elif gap > STALE_BUILDS:
-            warnings_found.append(
-                f"game build {build} is {gap} builds newer than the training data; retrain"
-            )
-    if refusals:
-        return Compatibility("refuse", tuple(refusals + warnings_found))
-    if warnings_found:
-        return Compatibility("warn", tuple(warnings_found))
-    return Compatibility("ok", ())
-
-
-def ensure_compatible(
-    trained: TrainedOn, game_version: str | None, unit_definitions: Iterable[str] | None = None
-) -> Compatibility:
-    """`check_game_version`, raising on "refuse" and emitting a warning on "warn"."""
-    result = check_game_version(trained, game_version, unit_definitions)
-    if result.level == "refuse":
-        raise IncompatibleGameVersion("; ".join(result.reasons))
-    if result.level == "warn":
-        warnings.warn("; ".join(result.reasons), stacklevel=2)
-    return result
