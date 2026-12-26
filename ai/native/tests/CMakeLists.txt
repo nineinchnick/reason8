@@ -46,6 +46,7 @@ endif()
 
 add_native_test(test_budget)
 add_native_test(test_next_order USES_JSON)
+add_native_test(test_way_out_order)
 add_native_test(test_own_orders)
 add_native_test(test_factory_exit USES_JSON ARGS "${FIXTURE_ROOT}/factory_exits.json")
 add_native_test(test_events SOURCES "${NATIVE_DIR}/Events.cpp")
