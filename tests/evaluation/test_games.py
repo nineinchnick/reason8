@@ -796,6 +796,115 @@ def test_resume_refuses_a_saved_game_whose_export_no_longer_backs_it(
     assert path.read_bytes() == saved
 
 
+def forget_identity(game_dir):
+    (game_dir / evaluation_games.RESULT_NAME).write_text("{}")
+
+
+@pytest.mark.parametrize(
+    ("damage_a", "damage_b", "stops_with"),
+    [
+        (drop_export, add_table_row, "Cannot resume .*001-a: the export is gone"),
+        (add_table_row, drop_export, "Cannot resume .*001-a: state.game.parquet: 2 rows"),
+        # what stops a later game at once does not overtake an earlier game's export
+        (drop_export, forget_identity, "Cannot resume .*001-a: the export is gone"),
+        (lambda _: None, forget_identity, "No verified identity in .*001-b"),
+    ],
+)
+def test_resume_names_the_first_game_in_order_that_cannot_be_reused(
+    tmp_path, launches, monkeypatch, damage_a, damage_b, stops_with
+):
+    monkeypatch.setattr(evaluation_games.tables, "convert", CONVERT)
+    monkeypatch.setattr(evaluation_games.os, "process_cpu_count", lambda: 4)
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 0
+    damage_a(args.out / "001-a")
+    damage_b(args.out / "001-b")
+    with pytest.raises(SystemExit, match=stops_with):
+        evaluation_games.run(args)
+    assert len(launches) == 2
+
+
+def refuse_to_list(monkeypatch, folder):
+    iterdir = Path.iterdir
+
+    def refusing(path):
+        if path == folder.resolve():
+            raise PermissionError(f"{path} cannot be listed")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", refusing)
+
+
+@pytest.mark.parametrize(
+    ("damage_a", "raised", "stops_with"),
+    [
+        (drop_export, SystemExit, "Cannot resume .*001-a: the export is gone"),
+        (lambda _: None, PermissionError, "001-b cannot be listed"),
+    ],
+)
+def test_a_later_folder_that_cannot_be_listed_does_not_overtake_an_earlier_export(
+    tmp_path, launches, monkeypatch, damage_a, raised, stops_with
+):
+    monkeypatch.setattr(evaluation_games.tables, "convert", CONVERT)
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 0
+    damage_a(args.out / "001-a")
+    refuse_to_list(monkeypatch, args.out / "001-b")
+    with pytest.raises(raised, match=stops_with):
+        evaluation_games.run(args)
+    assert len(launches) == 2
+
+
+def capped_result():
+    result = ended("shutdown")
+    result["outcome"]["winner_ai"] = "draw"
+    return result
+
+
+def write_export(game_dir, *, winners=(), hits=0):
+    game_dir.mkdir()
+    lines = state_lines([hit(900, 0, "armcom", 2, "corak")] * hits)
+    lines[-1] = {"t": "end", "f": 1800, "reason": "shutdown", "winners": list(winners)}
+    write_state(game_dir / evaluation_games.STATE_NAME, lines)
+    return game_dir
+
+
+@pytest.mark.parametrize(("max_workers", "processes"), [(8, 3), (2, 2)])
+def test_export_problems_come_in_the_order_of_the_games(
+    tmp_path, monkeypatch, max_workers, processes
+):
+    started = []
+    pool = evaluation_games.ProcessPoolExecutor
+
+    def counted_pool(workers, **kwargs):
+        started.append(workers)
+        return pool(workers, **kwargs)
+
+    monkeypatch.setattr(evaluation_games.os, "process_cpu_count", lambda: 4)
+    monkeypatch.setattr(evaluation_games, "ProcessPoolExecutor", counted_pool)
+    entries = [
+        # takes the longest to read, so the others are done before it
+        (write_export(tmp_path / "long", winners=[1], hits=50_000), capped_result()),
+        (tmp_path / "gone", capped_result()),
+        (write_export(tmp_path / "good"), capped_result()),
+    ]
+    assert list(evaluation_games.export_problems(entries, max_workers=max_workers)) == [
+        "state.jsonl.gz ends otherwise than result.json says",
+        "the export is gone: no state.jsonl.gz and no tables of it",
+        None,
+    ]
+    assert started == [processes]
+
+
+@pytest.mark.parametrize(("games", "max_workers"), [(0, 8), (1, 8), (3, 1)])
+def test_a_single_game_or_worker_is_read_in_this_process(tmp_path, monkeypatch, games, max_workers):
+    monkeypatch.setattr(evaluation_games.os, "process_cpu_count", lambda: 4)
+    monkeypatch.setattr(evaluation_games, "ProcessPoolExecutor", None)  # cannot be started
+    entries = [(write_export(tmp_path / str(game)), capped_result()) for game in range(games)]
+    problems = evaluation_games.export_problems(entries, max_workers=max_workers)
+    assert list(problems) == [None] * games
+
+
 def test_collect_and_measure_again_discover_flat_and_nested_layouts(tmp_path):
     # Legacy flat layout (no "map" field in result.json)
     flat_dir = tmp_path / "flat"

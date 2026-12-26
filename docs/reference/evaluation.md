@@ -611,9 +611,12 @@ and winners, or one that names a winner twice. A damaged line of the state
 does too, unless it is a last line that was cut off. Such a state file is not
 converted into tables.
 
-A resumed run and `eval scoreboard` read the export again. They refuse a saved
-game whose end record or tables are gone, unreadable or different from
-`result.json`. Deleting the raw state file is fine while its tables remain.
+A resumed run and `eval scoreboard` read each saved game's end record again,
+up to eight games at once: from the raw state file and from the `game` table
+converted from it, whichever are there. They refuse a game that has neither,
+or whose end record in one is unreadable or differs from `result.json`. The
+other tables are not checked. Deleting the raw state file is fine while the
+`game` table remains.
 
 If inputs differ, a saved game fails that check, or a nonempty game folder
 lacks a verifiable result, the command stops and leaves the folder intact.
