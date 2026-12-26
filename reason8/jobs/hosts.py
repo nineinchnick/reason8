@@ -108,6 +108,14 @@ def _check_data_root(name: str, value: str) -> None:
         raise ValueError(f"{name} must be an absolute or '~'-prefixed path: {value!r}")
 
 
+def host_tables(path: Path) -> dict[str, dict]:
+    """Every host's settings as the file has them, also ones only a newer checkout knows."""
+    hosts = tomllib.loads(path.read_text(encoding="utf-8")).get("hosts", {})
+    if not isinstance(hosts, dict):
+        raise ValueError(f"{path}: hosts is not a table")
+    return {name: values for name, values in hosts.items() if isinstance(values, dict)}
+
+
 def load_hosts(path: Path) -> dict[str, Host]:
     """The hosts of a ``hosts.toml``, in the order the file lists them."""
     if not path.exists():

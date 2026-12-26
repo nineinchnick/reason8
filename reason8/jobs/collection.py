@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 
 from reason8.jobs import transport
 from reason8.jobs.hosts import Host
-from reason8.jobs.queue import Job, JobQueue
+from reason8.jobs.queue import HostPause, Job, JobQueue
 from reason8.jobs.transport import HelperError, Unreachable
 from reason8.paths import data_dir
 
@@ -167,7 +167,10 @@ class Collector:
         return [job for job in pending_collections(self.queue) if job.host == self.host.name]
 
     def hold_reason(self) -> str | None:
-        if self.host.name in self.queue.paused_hosts([self.host]):
+        pause = self.host_pause()
+        if pause.damage:
+            return f"host counts as paused: {pause.damage}"
+        if pause.paused:
             return "host paused: collected when resumed, or now with `jobs collect`"
         if self.host.is_local:
             return None
@@ -192,13 +195,13 @@ class Collector:
         held = None
         for listed in jobs:
             if self.stop_requested(overridden_pause):
-                held = "stopped: host paused or dispatcher stopping"
+                held = self.stop_note()
                 break
             if not wait and self.collecting_now():
                 break
             with self.job_lock(wait, report, overridden_pause) as taken:
                 if not taken or self.stop_requested(overridden_pause):
-                    held = "stopped: host paused or dispatcher stopping" if taken or wait else None
+                    held = self.stop_note() if taken or wait else None
                     break
                 state = "failed" if listed.can_collect_after_failure else "done"
                 job = self.queue.read(state, listed.id)
@@ -551,7 +554,7 @@ class Collector:
                     group_ends(process.pid)
         if stopped or self.stop_requested(overridden_pause):
             self.queue.log(f"{what} stopped", job=job.id, host=self.host.name)
-            raise HostHeld("stopped: host paused or dispatcher stopping")
+            raise HostHeld(self.stop_note())
         output = log_path.read_text(encoding="utf-8", errors="replace").strip()
         return process.returncode, output
 
@@ -601,12 +604,23 @@ class Collector:
         can be set back, so a new pause can look older than the collection it has to stop."""
         if self.should_stop():
             return True
-        pause = self.pause_record()
-        return pause is not None and pause != overridden_pause
+        pause = self.host_pause()
+        if pause.damage:
+            return True  # a new pause may be what it no longer shows
+        return pause.paused and pause.record is not None and pause.record != overridden_pause
+
+    def stop_note(self) -> str:
+        damage = self.host_pause().damage
+        if damage:
+            return f"stopped: host counts as paused: {damage}"
+        return "stopped: host paused or dispatcher stopping"
 
     def pause_record(self) -> dict | None:
-        record = self.queue.read_host_state().get(self.host.name) or {}
-        return record if record.get("paused") else None
+        pause = self.host_pause()
+        return pause.record if pause.paused else None
+
+    def host_pause(self) -> HostPause:
+        return self.queue.host_pauses([self.host])[self.host.name]
 
     def record_size(self, job: Job, incoming: int) -> None:
         def change(collection: dict) -> None:

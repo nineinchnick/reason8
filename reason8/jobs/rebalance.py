@@ -12,6 +12,7 @@ work on the destination with the same command, inputs and collection paths.
 from __future__ import annotations
 
 import argparse
+import sys
 from contextlib import ExitStack
 
 from reason8.jobs import stage
@@ -44,7 +45,11 @@ def run(args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit < 1:
         raise SystemExit("--limit must be positive")
 
-    paused = queue.paused_hosts(hosts.values())
+    pauses = queue.host_pauses(hosts.values())
+    for name, pause in pauses.items():
+        if pause.damage:
+            print(f"{name} counts as paused: {pause.damage}", file=sys.stderr)
+    paused = {name for name, pause in pauses.items() if pause.paused}
     if args.to in paused:
         raise SystemExit(f"{args.to} is paused")
     sources = {args.source} if args.source else paused

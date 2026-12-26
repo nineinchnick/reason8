@@ -132,6 +132,11 @@ must be.
 : Stop the jobs of the attended hosts, named ones or `--all`, and let them
   take work again. Agents give `--reason` and `--by`.
 
+`jobs is-paused HOST`
+: Tell a script by the exit code whether a host is paused (0) or not (1).
+  `--assert-running` turns it round, for scripts that must stop at a pause
+  ([how](machines.md#the-job-queue)).
+
 `jobs wake HOST`
 : Wake a sleeping host now. `--wait` waits until it answers (exit 0) or gives
   up (exit 1). The dispatcher wakes resumed hosts by itself when a job waits
