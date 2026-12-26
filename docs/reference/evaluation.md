@@ -682,6 +682,10 @@ played ([workflow](workflows.md#scripted-scenarios)).
   neither changes what an AI sees or may do. A game's `result.json` records it
   (`god_mode`), and a game where god mode did not come on, or an order reached
   no unit, counts as failed.
+- **A game counts only when its records show that the army controller asked
+  for played.** With `event_file=off` the engine log cannot show a general, so
+  such a game fails. A game saved before this check is checked when it is
+  resumed or compared, which needs its `run/` folder.
 - **Not used:** the game's Mission API can spawn units and give orders from a
   mission file, but loads that file through the game's file system, so a
   mission of ours would have to be packed into an archive the game loads;

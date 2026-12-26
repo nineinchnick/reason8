@@ -11,7 +11,7 @@ from reason8.evaluation.scenario_compare import compare, games_table, scenario_f
 
 def result(lost, send=None, ok=True, name="raid"):
     measures = dict.fromkeys(MEASURES, 0) | {"extractors_lost": lost, "first_send_s": send}
-    return {"scenario": name, "ok": ok, "measures": measures}
+    return {"scenario": name, "ok": ok, "measures": measures, "army_problems": []}
 
 
 def write_games(folder, results):
@@ -81,6 +81,17 @@ def test_run_compares_every_scenario_both_folders_played(tmp_path, capsys):
     assert "## raid" in printed and "## push" not in printed
     assert "The folders differ in: extractors_lost." in printed
     assert "In one folder only: push" in printed
+
+
+def test_a_game_that_cannot_show_who_had_the_army_is_left_out_with_the_reason(tmp_path, capsys):
+    unchecked = result(4) | {"game": "003-1", "ai": "Reason8", "options": {}}
+    del unchecked["army_problems"]
+    first = write_games(tmp_path / "before", [result(4), result(3), unchecked])
+    second = write_games(tmp_path / "after", [result(1), result(2)])
+    assert scenario_compare.run(arguments(first, second)) == 0
+    printed = capsys.readouterr().out
+    assert "Left out before 003-1: nothing shows that the controller asked for" in printed
+    assert "before: 2 games; after: 2 games" in printed
 
 
 def test_run_refuses_folders_of_different_scenarios(tmp_path):
