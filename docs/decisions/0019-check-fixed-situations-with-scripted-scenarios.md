@@ -1,7 +1,7 @@
 # 0019. Check fixed situations with scripted scenarios
 
 - **Status:** Accepted
-- **Date:** 2026-12-02
+- **Date:** 2026-12-26
 
 ## Context
 
@@ -20,11 +20,27 @@ in 40 games), and a game of 4 or 5 minutes takes 44 s and 5.4 GB
 ([`evaluation.md`](../reference/evaluation.md#scripted-scenarios)). What the
 bot then does differs from game to game whatever the seed, as in the 20 games.
 
+A scripted scenario is one team against one. The army general knows only the
+places of 8v8 games, so it cannot play one
+([`evaluation.md`](../reference/evaluation.md#scripted-scenarios)). A
+**mid-game branch** keeps the 8v8 game around a situation: it is a real 8v8
+game between AIs, continued from a chosen moment.
+
 ## Decision
 
 Fixed situations are checked with scripted scenarios, short games that are run
-locally next to the 20-game comparison. The comparison still decides whether a
-change goes in.
+locally next to the 20-game comparison. Checks that need an 8v8 game use
+mid-game branches, among them those of combat trades and extractor defense in
+the [Phase 3 exit gate](../../README.md#roadmap). The comparison still decides
+whether a change goes in.
+
+Scripted scenarios are for evaluation only and are **never training data**.
+Mid-game branches are permitted both for 8v8 evaluation checks and for
+training the army general's push plan. A branch uses no cheats, no god mode
+and no scripted setup, and starts from a game between AIs, never from a
+player's.
+
+For scripted scenarios:
 
 - **A scenario is a file**: the map, the game time, the bot's units and the
   enemy's with their places, and the enemy's orders
@@ -54,21 +70,20 @@ change goes in.
 - An army change can be looked at in a quarter of an hour per build before the
   20 games are played, and a change that is not about the army can be checked
   for what it broke there.
-- A scenario says what the bot does in one situation, not how well it plays. A
-  bot can do better in every scenario and worse in the games: what it gives up
-  elsewhere to defend does not show in 5 minutes.
+- A scenario or a branch says what the bot does in one situation, not how well
+  it plays. A bot can do better in every check and worse in the games: what it
+  gives up elsewhere to defend does not show in a few minutes.
 - What 10 games a build find is in
   [`evaluation.md`](../reference/evaluation.md#scripted-scenarios): about 0.8
   of the 4 extractors of the raid.
-- A game with cheats on is not a game a player could have: the scenario games
-  are never used as training data or mixed with the evaluation games.
+- A game with cheats on is not a game a player could have, so the scripted
+  scenario games are never mixed with the evaluation games either.
 - A scenario is tied to the map and to the unit types of the game version it
   names; a balance patch that renames a unit stops the command, and one that
   changes units changes the numbers, so the build compared with is played
   again after it.
 - One team against one leaves out the allies, whose army the army model is
-  shown; a scenario inside a full team game is the next step if that matters.
-- Revisit when the bot learns by playing
-  ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)):
-  starting games from chosen situations is then a way to train, with other
-  needs than a check has.
+  shown. Where that matters, a mid-game branch is the check.
+- What the general learns from branches comes from situations that AIs' games
+  reach, not from those of players' games
+  ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).

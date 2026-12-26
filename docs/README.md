@@ -149,7 +149,8 @@ The [index](decisions/README.md) lists every record under its subject.
   `BARbLimited` for fair lobby checks).
 - [0005](decisions/0005-start-from-human-replays-then-learn-by-playing.md):
   how it learns: replays first, moving to outcome-driven learning (value head,
-  reweighting, scenario RL) without waiting for pure imitation to beat BARb.
+  reweighting, mid-game branches) without waiting for pure imitation to beat
+  BARb.
 - [0006](decisions/0006-one-network-decides-building-and-the-army.md): keep
   the builder and army models decoupled until both beat BARb independently,
   sharing live state extraction rather than forcing a single backbone early.

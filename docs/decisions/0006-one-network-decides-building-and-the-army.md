@@ -56,9 +56,9 @@ common live-state extraction layer until both independently beat stock BARb.
 Unifying them into one shared-backbone network is deferred until after both
 models work on their own: building (idle-unit triggered, minute-scale economy,
 imitation + offline outcome shaping) and army control (player orders,
-second-scale tactics, scenario/online reinforcement learning) have different
-coordinate frames, time horizons and training losses, and coupling them early
-slows both tracks without proven gain.
+second-scale tactics, online reinforcement learning) have different coordinate
+frames, time horizons and training losses, and coupling them early slows both
+tracks without proven gain.
 
 Both models are trained from re-simulated human games first and improved from
 outcomes ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).

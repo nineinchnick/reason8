@@ -1,7 +1,7 @@
 # 0005. Start from human replays, then learn to win by playing
 
 - **Status:** Accepted
-- **Date:** 2026-12-08
+- **Date:** 2026-12-26
 
 ## Context
 
@@ -57,11 +57,11 @@ policy) so the bot keeps human-like strategies:
    drowned out by routine widget clicks; fine-tune on top-performing winning
    games; and add a value head (predicting win probability or five-minute
    economy lead) to rerank or weight candidate actions.
-2. **Short scripted scenarios for the army**
-   ([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)): use
-   fast fixed-situation scenarios as an online reinforcement-learning loop
-   with fight-exchange rewards so army decisions learn when to commit and when
-   to pull back.
+2. **Mid-game branches for the army**
+   ([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)):
+   continue real 8v8 games between AIs from chosen moments and train the army
+   general's push plan on how they turn out. Branches supplement the scripted
+   scenarios, which check the army but never train it.
 3. **Whole-game self-play / reinforcement learning** once full-game win-rate
    evaluation is in place.
 

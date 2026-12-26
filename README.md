@@ -187,9 +187,9 @@ The same two learning methods apply across the phases
    replays. This teaches human openings and unit choices, but only up to an
    average player's level and with no sense of what wins.
 2. **Learn from the bot's own games (reinforcement learning).** Improve the
-   model from outcomes of headless games and scenarios it plays itself, using
-   a value head (a network output estimating who is ahead). Move an area here
-   as soon as copying players stops paying off.
+   model from outcomes of headless games it plays itself, whole or continued
+   from a moment of one, using a value head (a network output estimating who
+   is ahead). Move an area here as soon as copying players stops paying off.
 
 ### Phase 1: Match BARb's economy and stop collapsing past 10:00 *(completed)*
 
