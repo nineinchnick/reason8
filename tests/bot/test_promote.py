@@ -483,6 +483,17 @@ def test_promote_adds_a_benchmark_to_an_installed_model(tmp_path, monkeypatch):
     assert installed.names(_sha256((general / "manifest.json").read_bytes()))
 
 
+def test_promote_installs_a_general_whose_only_record_is_its_benchmark(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    general = _make_army_general_dir(tmp_path / "army_general_v5")
+    network = _sha256((general / "general.onnx").read_bytes())
+    report = _write_benchmark(tmp_path / "scores.json", general=network)
+    result = promote.promote(kind=promote.ARMY_GENERAL_KIND, source=general, benchmark=report)
+    installed = provenance.load(result.destination / "provenance.json")
+    assert [stage.stage for stage in installed.stages] == ["benchmark"]
+    assert not (general / "provenance.json").exists()
+
+
 def test_promote_army_general_carries_its_record(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     general = _make_army_general_dir(tmp_path / "army_general_v5")
