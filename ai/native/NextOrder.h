@@ -454,12 +454,13 @@ public:
 		return found->second.areaFrame == frame ? &found->second.area : nullptr;
 	}
 
-	/* Where the builder can be given work. `endOfWay(from, way)` gives the end
-	 * of the engine's path from `from` towards the `way`th point around it, none
+	/* Where the builder can be given work. `waysFrom(from)` gives the ways out
+	 * of `from` in the order to try them, asked for once a search, and
+	 * `endOfWay(from, way)` the end of the engine's path along one of them, none
 	 * when there is no path. Valid until the builder is forgotten or gets stuck
 	 * again, or the next frame. */
-	template <typename EndOfWay>
-	const WorkArea& AreaOf(const Builder& builder, int frame, EndOfWay&& endOfWay)
+	template <typename WaysFrom, typename EndOfWay>
+	const WorkArea& AreaOf(const Builder& builder, int frame, WaysFrom&& waysFrom, EndOfWay&& endOfWay)
 	{
 		Stay* stay = Find(builder.unitId, builder.at, frame);
 		if (stay == nullptr) {
@@ -479,7 +480,7 @@ public:
 			area.standing.assign(1, builder.at);
 			return area;
 		}
-		area.isKnown = SearchWayOut(stay->search, builder.at, frame, endOfWay);
+		area.isKnown = SearchWayOut(stay->search, builder.at, frame, waysFrom, endOfWay);
 		if (area.isKnown) {
 			area.standing = std::move(stay->search.places);
 			stay->search = {};
@@ -497,6 +498,7 @@ private:
 	struct WayOutSearch {
 		MapPoint from;
 		int began = 0;
+		WaysOut ways{};
 		int tried = 0;
 		std::vector<MapPoint> places{};  // it gets to these; none left once there is a way out
 	};
@@ -535,8 +537,8 @@ private:
 	/* Goes on with the search; false when the paths of this frame run out before
 	 * it is over. A search that is over leaves in `places` those a walled in
 	 * builder gets to, its own among them, and none when there is a way out. */
-	template <typename EndOfWay>
-	bool SearchWayOut(WayOutSearch& search, const MapPoint& at, int frame, EndOfWay&& endOfWay)
+	template <typename WaysFrom, typename EndOfWay>
+	bool SearchWayOut(WayOutSearch& search, const MapPoint& at, int frame, WaysFrom&& waysFrom, EndOfWay&& endOfWay)
 	{
 		if (search.tried == 0 || !at.IsWithin(STUCK_DISTANCE, search.from) || frame - search.began > WAY_OUT_SEARCH_FRAMES) {
 			search = {.from = at, .began = frame, .places = {at}};
@@ -545,7 +547,10 @@ private:
 			if (!TakePath(frame)) {
 				return false;
 			}
-			const std::optional<MapPoint> end = endOfWay(search.from, search.tried);
+			if (search.tried == 0) {
+				search.ways = waysFrom(search.from);
+			}
+			const std::optional<MapPoint> end = endOfWay(search.from, search.ways[search.tried]);
 			++search.tried;
 			if (!end.has_value()) {
 				continue;

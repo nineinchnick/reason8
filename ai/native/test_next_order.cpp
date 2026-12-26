@@ -1191,18 +1191,28 @@ constexpr float REFUSED_RADIUS = reason8::REFUSED_PLACE_RADIUS;
 constexpr reason8::MapPoint STUCK_AT{1000.f, 1000.f};
 constexpr reason8::MapPoint WORK{1600.f, 1000.f};
 
+/* The ways out where the map has no edge and the ground is open. */
+reason8::WaysOut AllWays(const reason8::MapPoint& from)
+{
+	return reason8::WaysOutFrom(
+		from, [](const reason8::MapPoint& point) { return point; }, [](const reason8::WayOut&) { return true; });
+}
+
 /* Paths as the engine finds them for a builder in the open, and for one behind a
  * wall 100 map units away on every side; `count` is how many were looked for. */
 struct Paths {
 	bool walled = false;
 	int count = 0;
 
-	std::optional<reason8::MapPoint> operator()(const reason8::MapPoint& from, int way)
+	std::optional<reason8::MapPoint> operator()(const reason8::MapPoint& from, const reason8::WayOut& way)
 	{
 		++count;
-		const float length = walled ? 100.f : 2.f * reason8::OUT_DISTANCE;
-		const float angle = 6.2831853f * static_cast<float>(way) / reason8::WAYS_OUT_TRIED;
-		return reason8::MapPoint{from.x + length * std::cos(angle), from.z + length * std::sin(angle)};
+		if (!walled) {
+			return way.goal;
+		}
+		const float distance = std::hypot(way.goal.x - from.x, way.goal.z - from.z);
+		return reason8::MapPoint{from.x + 100.f * (way.goal.x - from.x) / distance,
+			from.z + 100.f * (way.goal.z - from.z) / distance};
 	}
 };
 
@@ -1218,7 +1228,7 @@ void ABuilderIsRememberedAsStuckUntilItGetsAway()
 	reason8::StuckBuilders builders(REFUSED_RADIUS);
 	Paths open;
 	const auto areaAt = [&](const reason8::MapPoint& at, int frame) {
-		return builders.AreaOf(BuilderAt(BUILDER, at), frame, open);
+		return builders.AreaOf(BuilderAt(BUILDER, at), frame, AllWays, open);
 	};
 	EXPECT(!areaAt(STUCK_AT, 100).IsLimited() && open.count == 0);
 
@@ -1226,7 +1236,7 @@ void ABuilderIsRememberedAsStuckUntilItGetsAway()
 	builders.GotStuck(BUILDER, {1050.f, 1000.f}, {1000.f, 1700.f}, true, 700);  // elsewhere, no better
 	const reason8::WorkArea area = areaAt({1000.f, 1000.f + OUT_DISTANCE - 1.f}, 800);
 	EXPECT(area.refused.size() == 2 && !area.Allows(WORK, 24.f) && !area.Allows({1000.f, 1700.f}, 24.f));
-	EXPECT(!builders.AreaOf(BuilderAt(BUILDER + 1, STUCK_AT), 800, open).IsLimited());
+	EXPECT(!builders.AreaOf(BuilderAt(BUILDER + 1, STUCK_AT), 800, AllWays, open).IsLimited());
 
 	// away from the first spot, though not from the second: it cannot creep along with it
 	EXPECT(!areaAt({1000.f + OUT_DISTANCE, 1000.f}, 900).IsLimited());
@@ -1240,7 +1250,7 @@ void EachPlaceABuilderGotStuckOnIsForgottenOnItsOwn()
 	constexpr reason8::MapPoint LATER_WORK{1000.f, 1700.f};
 	reason8::StuckBuilders builders(REFUSED_RADIUS);
 	Paths open;
-	const auto areaIn = [&](int frame) { return builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), frame, open); };
+	const auto areaIn = [&](int frame) { return builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), frame, AllWays, open); };
 	builders.GotStuck(BUILDER, STUCK_AT, WORK, true, 1000);
 	builders.GotStuck(BUILDER, STUCK_AT, LATER_WORK, true, 3000);
 	EXPECT(!areaIn(1000 + STUCK_MEMORY_FRAMES - 1).Allows(WORK, 24.f));
@@ -1260,10 +1270,10 @@ void GettingStuckOnOnePlaceAgainAddsNoOther()
 		builders.GotStuck(BUILDER, STUCK_AT, {WORK.x + aside, WORK.z}, true, 1000 + time * 600);
 	}
 	const int last = 1000 + 19 * 600;
-	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), last, open).refused.size() == 1);
-	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), last + STUCK_MEMORY_FRAMES - 1, open).IsLimited());
+	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), last, AllWays, open).refused.size() == 1);
+	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), last + STUCK_MEMORY_FRAMES - 1, AllWays, open).IsLimited());
 	builders.GotStuck(BUILDER, STUCK_AT, {WORK.x + 100.f, WORK.z}, true, last);
-	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), last + 1, open).refused.size() == 2);
+	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), last + 1, AllWays, open).refused.size() == 2);
 }
 
 void ABuilderThatNeverArrivesIsTakenForWalledInLongerEachTime()
@@ -1278,7 +1288,7 @@ void ABuilderThatNeverArrivesIsTakenForWalledInLongerEachTime()
 	reason8::StuckBuilders builders(REFUSED_RADIUS);
 	Paths open;
 	const auto isWalledIn = [&](int frame) {
-		return builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), frame, open).IsWalledIn();
+		return builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), frame, AllWays, open).IsWalledIn();
 	};
 	const auto stuck = [&](int frame, bool arrived) { builders.GotStuck(BUILDER, STUCK_AT, WORK, arrived, frame); };
 	stuck(1000, true);
@@ -1300,7 +1310,7 @@ void GettingStuckAtTheWorkDoesNotKeepTheTimesOnTheWay()
 	builders.GotStuck(BUILDER, STUCK_AT, {1000.f, 1100.f}, true, 7000);
 	const int forgotten = 1000 + STUCK_MEMORY_FRAMES;
 	builders.GotStuck(BUILDER, STUCK_AT, WORK, false, forgotten);  // the first time again
-	const reason8::WorkArea area = builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), forgotten, open);
+	const reason8::WorkArea area = builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), forgotten, AllWays, open);
 	EXPECT(area.refused.size() == 2 && !area.IsWalledIn());
 }
 
@@ -1312,7 +1322,7 @@ void AUnitThatLeftIsNotStuckWhenItComesBack()
 	builders.GotStuck(BUILDER, STUCK_AT, WORK, false, 1000);
 	builders.GotStuck(BUILDER, STUCK_AT, WORK, false, 1600);
 	EXPECT(builders.KnownArea(BUILDER, 1600) == nullptr);
-	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1600, walled).IsWalledIn());
+	EXPECT(builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1600, AllWays, walled).IsWalledIn());
 	const reason8::WorkArea* known = builders.KnownArea(BUILDER, 1600);
 	EXPECT(known != nullptr && known->IsWalledIn());
 
@@ -1320,7 +1330,7 @@ void AUnitThatLeftIsNotStuckWhenItComesBack()
 	const reason8::WorkArea* after = builders.KnownArea(BUILDER, 1600);  // in the same frame too
 	EXPECT(after != nullptr && !after->IsLimited() && !after->IsWalledIn());
 	builders.GotStuck(BUILDER, STUCK_AT, WORK, false, 1601);
-	EXPECT(!builders.AreaOf({.unitId = BUILDER, .at = STUCK_AT, .flies = true}, 1601, walled).IsWalledIn());
+	EXPECT(!builders.AreaOf({.unitId = BUILDER, .at = STUCK_AT, .flies = true}, 1601, AllWays, walled).IsWalledIn());
 	EXPECT(builders.KnownArea(BUILDER, 1602) == nullptr);  // worked out anew each frame
 }
 
@@ -1342,7 +1352,7 @@ void ThePathsOfAFrameAreSharedByAllBuilders()
 			if (known.contains(unitId)) {
 				continue;
 			}
-			const reason8::WorkArea& area = builders.AreaOf(BuilderAt(unitId, at(unitId)), frame, walled);
+			const reason8::WorkArea& area = builders.AreaOf(BuilderAt(unitId, at(unitId)), frame, AllWays, walled);
 			EXPECT(area.isKnown == area.IsWalledIn());  // paths that ran out show no wall
 			if (area.isKnown) {
 				known.insert(unitId);
@@ -1362,8 +1372,8 @@ void ASearchCutShortGoesOnOnlyWhereAndWhileItHolds()
 		reason8::StuckBuilders builders(REFUSED_RADIUS);
 		Paths walled{.walled = true};
 		builders.GotStuck(BUILDER, STUCK_AT, WORK, false, 1000);
-		EXPECT(!builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1000, walled).isKnown);
-		return builders.AreaOf(BuilderAt(BUILDER, at), 1000 + frames, walled).isKnown;
+		EXPECT(!builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1000, AllWays, walled).isKnown);
+		return builders.AreaOf(BuilderAt(BUILDER, at), 1000 + frames, AllWays, walled).isKnown;
 	};
 	EXPECT(isKnownAfter(STUCK_AT, 30));
 	EXPECT(isKnownAfter({STUCK_AT.x + reason8::STUCK_DISTANCE - 1.f, STUCK_AT.z}, reason8::WAY_OUT_SEARCH_FRAMES));
@@ -1378,10 +1388,39 @@ void AWayOutInALaterFrameEndsTheSearch()
 	builders.GotStuck(BUILDER, STUCK_AT, WORK, false, 1000);
 	Paths walled{.walled = true};
 	Paths open;
-	EXPECT(!builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1000, walled).isKnown);
-	const reason8::WorkArea area = builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1030, open);
+	EXPECT(!builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1000, AllWays, walled).isKnown);
+	const reason8::WorkArea area = builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), 1030, AllWays, open);
 	EXPECT(area.isKnown && !area.IsWalledIn() && open.count == 1);
 	EXPECT(area.Allows({5000.f, 5000.f}, 0.f) && !area.Allows(WORK, 24.f));
+}
+
+/* What is near the builder changes from frame to frame, and with it the order
+ * the ways are given in. Each must still be asked for once. */
+void ASearchKeepsTheWaysItBeganWith()
+{
+	constexpr int BUILDER = 7;
+	reason8::StuckBuilders builders(REFUSED_RADIUS);
+	builders.GotStuck(BUILDER, STUCK_AT, WORK, false, 1000);
+	int timesGiven = 0;
+	const auto turnedFurtherEachTime = [&](const reason8::MapPoint& from) {
+		reason8::WaysOut ways = AllWays(from);
+		std::ranges::rotate(ways, ways.begin() + timesGiven);
+		++timesGiven;
+		return ways;
+	};
+	std::set<std::pair<float, float>> goals;
+	Paths walled{.walled = true};
+	const auto endOfWay = [&](const reason8::MapPoint& from, const reason8::WayOut& way) {
+		goals.emplace(way.goal.x, way.goal.z);
+		return walled(from, way);
+	};
+	const auto areaIn = [&](int frame) {
+		return builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), frame, turnedFurtherEachTime, endOfWay);
+	};
+	EXPECT(!areaIn(1000).isKnown);
+	EXPECT(areaIn(1030).IsWalledIn());
+	EXPECT(timesGiven == 1);
+	EXPECT(walled.count == reason8::WAYS_OUT_TRIED && goals.size() == reason8::WAYS_OUT_TRIED);
 }
 
 void AWayOutMayEndOnceItIsFarEnough()
@@ -1558,6 +1597,7 @@ int main()
 	ThePathsOfAFrameAreSharedByAllBuilders();
 	ASearchCutShortGoesOnOnlyWhereAndWhileItHolds();
 	AWayOutInALaterFrameEndsTheSearch();
+	ASearchKeepsTheWaysItBeganWith();
 	AWayOutMayEndOnceItIsFarEnough();
 	WaysThatCannotLeadOutAreTriedLast();
 	AStuckBuilderGetsWorkItCanGetTo();
