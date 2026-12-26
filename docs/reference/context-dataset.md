@@ -803,7 +803,12 @@ they existed (`reason8.context.entities`, sorted by game):
 
 `sight`
 : The stretches each unit spent in an ally team's sight (`los`) or radar,
-  `from_frame` to `until_frame` (null: until its end).
+  `from_frame` to `until_frame`: the frame it left, the frame after it was
+  destroyed there, or null at the end of the state. A stretch also ends when
+  the unit becomes that ally team's own. The export does not say who still
+  sees a unit that one enemy gives to another. The stretch goes on unless the
+  next `coverage` sample shows its square out of sight. It then ends at the
+  change, and a new one begins at the first sample with the square in sight.
 
 `work`
 : What each builder worked on from each frame (`task`, `target_unit`,
