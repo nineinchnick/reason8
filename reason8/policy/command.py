@@ -147,26 +147,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "(default: 6; 0 or none: no limit)",
     )
     trainer.add_argument(
-        "--patience",
-        type=int,
-        default=None,
-        help="stop after this many evaluations without a lower validation answer loss",
-    )
-    trainer.add_argument(
-        "--compile",
-        action="store_true",
-        help="compile the network with torch.compile during training",
-    )
-    trainer.add_argument(
         "--loss-weighting",
-        choices=("uniform", "frequency", "sqrt"),
+        choices=("uniform", "sqrt"),
         default=None,
         help="how to weight per-head losses (default: uniform)",
-    )
-    trainer.add_argument(
-        "--scaled-pointers",
-        action="store_true",
-        help="scale pointer dot products by 1/sqrt(query_dim)",
     )
     trainer.add_argument(
         "--overwrite",
@@ -387,7 +371,6 @@ def training_config(args: argparse.Namespace) -> tuple[training.Config, list[str
         ("attention_nearest", "attention_nearest"),
         ("attention_spots", "attention_spots"),
         ("scale_floor", "scale_floor"),
-        ("patience", "patience"),
         ("loss_weighting", "loss_weighting"),
         ("kl_weight", "kl_weight"),
         ("seed", "seed"),
@@ -405,7 +388,5 @@ def training_config(args: argparse.Namespace) -> tuple[training.Config, list[str
     config.action_weights = args.action_weights
     config.use_entities = not args.no_entities
     config.use_strategy = not args.no_strategy
-    config.compile = args.compile
-    config.scaled_pointers = args.scaled_pointers
     explicit = [name for name in training.NORMALISATION if getattr(args, name) is not None]
     return config, explicit
