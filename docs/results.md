@@ -13,7 +13,7 @@ Better replay scores do not guarantee a stronger bot: the bot is judged in
 games against stock BARb
 ([ADR 0003](decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
 [`docs/README.md`](README.md),
-[`evaluation.md`](reference/evaluation.md#the-shipped-policy-against-barb)).
+[`evaluation.md`](reference/evaluation.md#phase-3-against-stock-barb)).
 
 ## The shipped policy (`policy_v2`, whole games)
 
@@ -37,8 +37,25 @@ uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt \
 | neural policy `neural_policy_v2_no_strategy_seed0`        | 67.2% (66.5–67.9) | 1.019 (0.999–1.038) |
 | neural policy `neural_policy_v2_no_strategy_seed2`        | 67.1% (66.5–67.9) | 1.019 (0.999–1.037) |
 
-The default build uses `neural_policy_v4_attention_stage2_opt1_v4` (666,203
-weights, 3.23 MB `.r8onnx` bundle, state format 8): Stage 2 outcome- and
+The default build uses
+`neural_policy_v4_attention_stage2_outcomes533_v4_t2only` (666,203 weights,
+2.83 MB `.r8onnx` bundle, state format 8). It repeats the second stage of
+`neural_policy_v4_attention_stage2_opt1_v4` with corrected weights, which
+value second-tier extractors more and first-tier factories late in a game
+less. On the same steps its top-1 is within 0.1 points of that policy's:
+
+| steps of the test split | shipped policy | `stage2_opt1_v4` |
+| ----------------------- | -------------- | ---------------- |
+| up to 20:00, top-1      | 64.38%         | 64.33%           |
+| up to 20:00, log-loss   | 1.086          | 1.089            |
+| after 20:00, top-1      | 77.23%         | 77.21%           |
+| after 20:00, log-loss   | 0.739          | 0.742            |
+
+These scores have no intervals. The scores do not separate the two policies;
+the shipped one was chosen because it played the
+[games that passed the milestone](reference/evaluation.md#phase-3-against-stock-barb).
+
+`neural_policy_v4_attention_stage2_opt1_v4` is Stage 2 outcome- and
 action-weighted fine-tuning with a 0.05 forward KL anchor on top of
 `neural_policy_v4_attention_seed1`. On the test split it also scores 88.1%
 top-3 (87.8–88.4%), 45.6% factory top-1 (44.4–46.9%), and 92.4% stop right
@@ -61,9 +78,9 @@ policies are trainings of one recipe without attention from seeds 1, 0 and 2.
 They score nearly identically on held-out replays yet play very differently in
 games (ranging from 38% to 88% of BARb's built metal at 20:00 with limits
 off). See [`docs/README.md`](README.md#how-it-compares-to-barb-right-now) and
-[`evaluation.md`](reference/evaluation.md#the-shipped-policy-against-barb) for
-the shipped policy's current in-game standing (102.1% of BARb's built metal at
-10:00 and 124.4% at 20:00 under the default options), and
+[`evaluation.md`](reference/evaluation.md#the-phase-1-policy-against-barb) for
+the games of `stage2_opt1_v4` (102.1% of BARb's built metal at 10:00 and
+124.4% at 20:00 under the default options), and
 [`policy-on-whole-games.md`](research/policy-on-whole-games.md) for the
 between-seed comparison.
 

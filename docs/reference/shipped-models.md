@@ -17,7 +17,7 @@ required:
 : The army model, which answers threats: `models/NAME.r8army`, or `none`.
 
 `army_general`
-: The [army general](army-general-file.md), which places the whole army: the
+: The [army general](army-general-file.md), which commands the whole army: the
   folder `models/NAME/`, or `none`.
 
 `NAME` is a name in the data directory's `models/`, without a path or file

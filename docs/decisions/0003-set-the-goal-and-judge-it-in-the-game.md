@@ -45,12 +45,12 @@ map halves. To separate faction from starting side, repeat with the factions
 reversed. Seeds identify starts. Neither AI repeats the same game reliably, so
 compare independent games. Positions in the same game share an outcome.
 
-**Phase 2 measures the player's ability to supply the army.** The default
-player still relies on BARb to direct fights. Requiring wins before working on
-army control would leave a major cause of losses outside the work we could
-test. Measure the opening before many late fights have accumulated and count
-subsequent production even if the player loses those units. Combat can still
-reduce production by cutting income or destroying a factory.
+**Phase 2 measures the player's ability to supply the army.** It is measured
+with BARb directing the fights. Requiring wins before working on army control
+would leave a major cause of losses outside the work we could test. Measure
+the opening before many late fights have accumulated and count subsequent
+production even if the player loses those units. Combat can still reduce
+production by cutting income or destroying a factory.
 
 Use the [roadmap thresholds](../../README.md#roadmap) on one build with the
 usual limits, pooling metal across balanced starts on Supreme Isthmus, All
