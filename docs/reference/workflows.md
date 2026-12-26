@@ -199,20 +199,18 @@ benchmark. The other options are in
 ### 4. Benchmark it
 
 `eval benchmark` plays full games from balanced starts: each seed gives both
-sides and both faction orders on all three maps, 12 games. With `--host` it
-adds one job per game to the queue. The worker refuses to play when its files
-differ from the submitter's, so copy the engine folder there instead of
-building it again:
+sides and both faction orders on all three maps, 12 games. With `--host`
+(repeatable) it adds one job per game to the queue. Unless `--host-engine-dir`
+is given, each job uses `--stage-verified` to sync and verify the full
+`--engine-dir` tree into a content-hashed folder under each host's data folder
+(keep the source folder untouched on Fractal — including not playing local
+games from it — until all benchmark games finish), and each worker reads its
+`REASON8_BAR_DIR` from `hosts.toml`:
 
 ```sh
-rsync -a data/bar/engine-variants/candidate/ \
-    <host>:<engine variants on the host>/candidate/
-
 # the plan and its jobs; remove --dry-run to submit them
-uv run reason8 eval benchmark --dry-run --host orb \
-    --data-dir data/bar --host-data-dir <content folder on the host> \
+uv run reason8 eval benchmark --dry-run --host orb --host ryzen \
     --engine-dir data/bar/engine-variants/candidate \
-    --host-engine-dir <engine variants on the host>/candidate \
     --game "Beyond All Reason test-32018-ad135b9" \
     --seeds 111-114 --full-game --minutes 45 --out data/eval/candidate
 
