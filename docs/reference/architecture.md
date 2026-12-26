@@ -150,7 +150,8 @@ samples take most of the disk.
 | decision and policy tables       | 15 min | 6 processes               | 6 GB    |
 | policy samples                   | 15 min | 6 processes               | 27 GB   |
 | train the policy, 10 epochs      | 20 min | one GPU                   | 3 MB    |
-| army table and samples           | 75 min | 4 to 6 processes          | 9 GB    |
+| army table                       | 25 min | 6 processes               | 2 GB    |
+| threat responder's samples       | 50 min | 4 processes, on request   | 7 GB    |
 
 The exported policy file is 3 MB. The first three steps count replays, the
 others the games built into tables. `reason8 workflow plan` gives the time and

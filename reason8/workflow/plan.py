@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,15 +46,24 @@ import polars as pl
 
 from reason8.context import rebuild
 from reason8.context import table as decision_table
-from reason8.context.rebuild_cache import MARKER, read_record
+from reason8.context.rebuild_cache import MARKER, fingerprint, read_record
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import default_root
 from reason8.openings import clean
 from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
-from reason8.workflow import cache, candidate, checkout, checks, readers, records, renewals
+from reason8.workflow import (
+    cache,
+    candidate,
+    checkout,
+    checks,
+    readers,
+    rebuild_steps,
+    records,
+    renewals,
+)
 from reason8.workflow.chain import chain
-from reason8.workflow.rebuild_steps import POLICY_STEPS, classes_problem
+from reason8.workflow.rebuild_steps import classes_problem
 from reason8.workflow.records import Action, Decision
 from reason8.workflow.steps import Measured, Step, fingerprints_of, reuse_or_run, shown
 
@@ -168,14 +178,14 @@ def make_plan(
         found.append(checks.Check("sample", f"{args.sample} is missing"))
         sample = pl.DataFrame(schema={"replay_file_name": pl.String, "map": pl.String})
     if getattr(args, "candidate", None) and args.only:
-        raise SystemExit("--only policy stops at samples and cannot build a candidate")
+        raise SystemExit(f"--only {args.only} stops at samples and cannot build a candidate")
     steps = chain(args, sample)
     measured = {step.name: step.measured for step in steps}
     by_name = {step.name: step for step in steps}
     outputs = {step.name: step.output for step in steps if step.tracked}
     # the steps of ``context rebuild``, and those of them its options run
     rebuilt = [step.name for step in steps if step.keeps_record]
-    in_run = [step for step in rebuilt if args.only != "policy" or step in POLICY_STEPS]
+    in_run = [step for step in rebuilt if step not in rebuild.LEFT_OUT[args.only]]
     # the steps the workflow runs and records itself, and with them all it plans
     own = [step.name for step in steps if step.tracked and not step.keeps_record]
     built = [step.name for step in steps if step.name in own or step.name in in_run]
@@ -216,13 +226,12 @@ def make_plan(
         if problem := classes_problem(outputs):
             found.append(checks.Check("unit classes", problem.reason))
     for step in rebuilt:
-        decisions.setdefault(step, Decision(Action.LEFT_OUT, "--only policy"))
-    if (
-        args.sample.is_file()
-        and decisions["clean games"].action is Action.LEFT_OUT
-        and decisions["policy samples"].builds
-    ):
-        found.extend(_unchecked_games(sample))
+        decisions.setdefault(step, Decision(Action.LEFT_OUT, _left_out(step, args.only)))
+    if args.sample.is_file():
+        found.extend(_stopped_by_renewal(rebuild_steps.declared(args, sample), in_run, decisions))
+        if decisions["clean games"].action is Action.LEFT_OUT:
+            building = {step for step in in_run if decisions[step].builds}
+            found.extend(_unchecked_games(sample, building))
     if decisions["decisions"].action not in (Action.REUSE, Action.RENEW) and args.sample.is_file():
         if note := _other_games(outputs["decisions"], sample):
             notes["decisions"] = "\n".join(filter(None, (notes.get("decisions"), note)))
@@ -452,7 +461,7 @@ def _resumed_after_renewal(
     if decision.action is not Action.RESUME:
         return decision
     for before in step.upstream.values():
-        if decisions[before].action is Action.RENEW:
+        if before in decisions and decisions[before].action is Action.RENEW:
             return Decision(
                 Action.REFUSE,
                 f"{decision.reason}, made from the {by_name[before].title}'s record, which the "
@@ -495,27 +504,88 @@ def _checked(step: Step, decision: Decision, decisions: dict[str, Decision]) -> 
     return decision
 
 
-def _unchecked_games(sample: pl.DataFrame) -> list[checks.Check]:
-    """The policy samples need the state of every game with players checked by clean games,
-    which waits for the unit classes that the rebuild makes only after the policy samples:
-    with such games not checked yet the rebuild would stop there, after the tables before
-    it. The games are those `reason8.openings.clean.clean_player_keys` checks."""
+def _left_out(step: str, only: str | None) -> str:
+    if only is not None:
+        return f"--only {only}"
+    asked = next(name for name, steps in rebuild.LEFT_OUT.items() if name and step not in steps)
+    return f"built only when asked for: --only {asked}"
+
+
+def _stopped_by_renewal(
+    rebuilt: list[Step], in_run: list[str], decisions: dict[str, Decision]
+) -> list[checks.Check]:
+    """The unfinished work of steps the run leaves out, made from a record it would renew:
+    as with the steps it runs (`_resumed_after_renewal`), the work could not go on after the
+    renewal. A finished step between the two would be renewed by the next run that takes it,
+    so the work after that one is as lost."""
+    by_name = {step.name: step for step in rebuilt}
+    renewed = {step for step in in_run if decisions[step].action is Action.RENEW}
+    found = []
+    for step in rebuilt:
+        if step.name in in_run:
+            continue
+        sources = {
+            name: by_name[before] for name, before in step.upstream.items() if before in renewed
+        }
+        for folder in dict.fromkeys((step.output, step.work, *step.staged_folders)):
+            record = _record_made_from(folder, sources)
+            if record is None:
+                continue
+            if folder == step.output and "files" in record:
+                renewed.add(step.name)
+                continue
+            made_from = " and ".join(before.title for before in sources.values())
+            problem = (
+                f"{shown(folder)} holds unfinished work made from the {made_from}'s record, "
+                "which the run would renew: finish it with the inputs it was started with, or "
+                "move it aside"
+            )
+            found.append(checks.Check(step.title, problem))
+    return found
+
+
+def _record_made_from(folder: Path, sources: Mapping[str, Step]) -> dict | None:
+    """The record in `folder` when it names the current record of one of `sources`, by the
+    name of the input each is."""
+    try:
+        record = read_record(folder / MARKER)
+    except OSError, ValueError:
+        return None
+    inputs = record.get("inputs")
+    if not isinstance(inputs, dict):
+        return None
+    current = {
+        name: fingerprint([before.record], contents=True) for name, before in sources.items()
+    }
+    return record if any(inputs.get(name) == made for name, made in current.items()) else None
+
+
+def _unchecked_games(sample: pl.DataFrame, building: set[str]) -> list[checks.Check]:
+    """The samples and the army table need the state of their games checked by clean games,
+    which waits for the unit classes that the rebuild makes only for the army table: with
+    such games not checked yet the rebuild would stop there, after the tables before it.
+    The policy samples take players of flagged games too, so they need every game with
+    players checked (`reason8.openings.clean.clean_player_keys`). The army's steps need only
+    the clean ones (`reason8.openings.clean.clean_match_ids`)."""
     directory = clean.dataset_dir()
     if (
         not (directory / clean.GAMES_FILE).is_file()
         or not (directory / clean.PLAYERS_FILE).is_file()
     ):
         return []
+    verdicts = clean.clean_games(directory).select("match_id", "clean", "state_checked")
+    needed = []
+    if "policy samples" in building:
+        needed.append(clean.clean_players(directory).select("match_id"))
+    if building & {"army", "army samples"}:
+        needed.append(verdicts.filter("clean").select("match_id"))
+    if not needed:
+        return []
     games = (
-        clean.clean_players(directory)
-        .filter(pl.col("match_id").is_in(sample["match_id"].implode()))
-        .select("match_id")
+        pl.concat(needed)
         .unique()
-        .join(
-            clean.clean_games(directory).select("match_id", "state_checked"),
-            on="match_id",
-            how="left",
-        )
+        .filter(pl.col("match_id").is_in(sample["match_id"].implode()))
+        .join(verdicts, on="match_id", how="left")
         .filter(~pl.col("state_checked").fill_null(False))
         .sort("match_id")
     )
@@ -524,7 +594,8 @@ def _unchecked_games(sample: pl.DataFrame) -> list[checks.Check]:
     problem = (
         f"games of the sample without a state check: {games.height:,}, e.g. match "
         f"{games['match_id'][0]}; the rebuild makes the unit classes that clean games "
-        "checks them with only after the policy samples, which need the check"
+        "checks them with only for the army table, and the steps that need the check would "
+        "stop it"
     )
     return [checks.Check("clean games", problem)]
 

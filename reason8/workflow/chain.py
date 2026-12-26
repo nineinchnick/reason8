@@ -86,7 +86,7 @@ def chain(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
         steps = [
             step
             for step in steps
-            if not step.keeps_record or step.name in rebuild_steps.POLICY_STEPS
+            if not step.keeps_record or step.name not in rebuild.LEFT_OUT["policy"]
         ]
         steps.extend(candidate.declared(args, steps))
     else:

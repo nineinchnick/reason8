@@ -174,8 +174,9 @@ must be.
   queue ([research](../research/tables-of-format-8.md#queues)).
 
 `context rebuild`
-: Build all the tables and samples in order and skip what is finished
-  (`--only policy` stops before the army's;
+: Build the tables and the policy's samples in order and skip what is finished
+  (`--only policy` stops before the army table, `--only army` builds the army
+  model's samples, which the default leaves out;
   [workflow](workflows.md#rebuilding-the-tables-from-state-format-8)).
 
 `workflow plan`

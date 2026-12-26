@@ -595,10 +595,15 @@ again.
 
 Once the whole games of state format 8 are re-simulated. A game is complete
 when its `game` table exists in `data/state-v8`. One command rebuilds the
-decision table, the policy table, the builders' samples, the army table and
-the army model's samples, each from the ones before it
-([`context-dataset.md`](context-dataset.md),
+decision table, the policy table, the builders' samples and the army table,
+each from the ones before it ([`context-dataset.md`](context-dataset.md),
 [`army-dataset.md`](army-dataset.md)).
+
+It leaves out the samples of the [army model](army-model-file.md), the
+experimental threat responder that is off by default. Nothing else reads them,
+and the army general extracts its own examples. To train that model again, ask
+for them with `--only army`, which also brings the tables they need up to date
+and skips the builders' samples.
 
 [`workflow plan` and `workflow run`](#planning-a-build) wrap this command with
 checks and the job queue. Use them for a normal build and the command itself
@@ -634,7 +639,8 @@ a record, there are 2 ways on, recommended first:
 that end in `-sample`. `--inputs` names another definition of the inputs and
 answers, from which the decision table takes its unit roles.
 
-For the 2,986 games it wrote 125 GB in 5.1 hours with 6 processes in 19 GB.
+For the 2,986 games these steps wrote 103 GB in 2.6 hours with up to 6
+processes in 19 GB. The army model's samples took another 22 GB and 2.4 hours.
 `--memory` bounds what the processes of one step take together. The policy
 table needs the most: 21 GB for its heaviest chunk of games. Leave a few GB
 more under the system's limit for the command's own process, which was not
@@ -736,8 +742,11 @@ Without them it waits, and the next plan runs it. When it runs again, the
 later steps are reused only if its files came out the same.
 
 With no unit classes yet, newly re-simulated games would stop the rebuild at
-the policy samples. The plan then refuses and names the number of such games
-and one of them.
+the policy samples, or at the army table with `--only army`. The army's steps
+wait only for games that passed the other checks of clean games. The policy
+samples wait for flagged games too, since they keep the clean players of
+those. The plan then refuses and names the number of such games and one of
+them.
 
 ### What the plan prints and when it fails
 
@@ -754,6 +763,8 @@ It exits with 1 and names the cause when:
 - a re-simulated game lacks a state table;
 - none of the re-simulated games has its replay in the parsed tables;
 - an input of a step to build is missing;
+- the run would renew a table's record that unfinished work of a step it
+  leaves out was made from. That work could not go on afterwards;
 - a step writes to `/mnt/wsl/reason8-data` while that disk is not mounted;
 - a disk would fall under the floor that `data/jobs/hosts.toml` sets for this
   host or `--host`. A disk that is a file on another drive also counts there;

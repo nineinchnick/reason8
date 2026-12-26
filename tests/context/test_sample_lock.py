@@ -15,6 +15,7 @@ pipeline = test_rebuild.pipeline
 def test_training_allows_reuse_but_excludes_replacement(pipeline, monkeypatch, area, training):
     args, paths, calls = pipeline
     args.replace = True
+    args.only = area
     assert rebuild.run(args) == 0
     calls.clear()
     cache = paths[f"{area} samples"]
@@ -41,6 +42,7 @@ def test_training_allows_reuse_but_excludes_replacement(pipeline, monkeypatch, a
 def test_trainers_cannot_enter_during_either_rename(pipeline, monkeypatch, area):
     args, paths, _ = pipeline
     args.replace = True
+    args.only = area
     assert rebuild.run(args) == 0
     cache = paths[f"{area} samples"]
     change_samples(monkeypatch, area)
@@ -86,6 +88,7 @@ def test_an_old_training_that_started_after_the_plan_keeps_its_samples(pipeline,
 def test_recheck_before_replacing_catches_old_jobs_added_during_staging(pipeline, monkeypatch):
     args, paths, _ = pipeline
     args.replace = True
+    args.only = "army"
     assert rebuild.run(args) == 0
     cache = paths["army samples"]
     old = cache.stat().st_ino
@@ -142,6 +145,7 @@ def change_samples(monkeypatch, area):
 def test_dispatcher_cannot_admit_an_old_trainer_between_check_and_swap(pipeline, monkeypatch):
     args, paths, _ = pipeline
     args.replace = True
+    args.only = "army"
     assert rebuild.run(args) == 0
     queue = JobQueue(default_root())
     (queue.root / "hosts.toml").write_text("[hosts.here]\n")

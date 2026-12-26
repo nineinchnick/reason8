@@ -524,6 +524,11 @@ the threat 20 s later (23.3% of the sends) is not dropped: most of them are
 still on the way. What the cleaning changes in the model and in the game is in
 [`army-targets.md`](../research/army-targets.md).
 
+`context rebuild` leaves these samples out by default. Build them with
+`context rebuild --only army`, which also brings their tables up to date
+([workflow](workflows.md#rebuilding-the-tables-from-state-format-8)), or from
+a finished army table with:
+
 ```sh
 uv run reason8 army prepare                # -> data/cache/army_samples_v6/
 uv run reason8 army prepare --targets all  # every gesture -> data/cache/army_samples_v6_uncleaned/
