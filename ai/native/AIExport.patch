@@ -21,26 +21,32 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  		springai::OOAICallback* clb = springai::WrappOOAICallback::GetInstance(innerCallback, skirmishAIId);
  		circuit::CCircuitAI* ai = new circuit::CCircuitAI(clb);
  
-@@ -61,8 +67,10 @@
+@@ -61,8 +67,12 @@
  		circuit::CCircuitAI* ai = myAIs[skirmishAIId];
  		myAIs.erase(skirmishAIId);
  
 +		reason8::ReleaseArmy(skirmishAIId);  // Reason8: the army's totals, its tasks freed before the AI
  		delete ai;
  		delete clb;
-+		reason8::ReleaseGovernor(skirmishAIId);  // Reason8
++		reason8::ReleaseNextOrder(skirmishAIId);  // Reason8: with the scripts bound to these two gone
++		reason8::ReleaseLiveState(skirmishAIId);
++		reason8::ReleaseGovernor(skirmishAIId);  // the last: the others end their hold on it
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +85,66 @@
+@@ -77,6 +87,70 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
 +		reason8::GovernorUnitEvent(skirmishAIId, topic, data);  // Reason8: before new orders
 +		if (topic == EVENT_LUA_MESSAGE)
 +			reason8::ArmyMarker(skirmishAIId, static_cast<const SLuaMessageEvent*>(data)->inData);
-+		if (topic == EVENT_UPDATE) {  // Reason8: send held commands first; the model's economy
++		if (topic == EVENT_UPDATE)  // Reason8: send held commands first
 +			reason8::UpdateGovernor(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
++		// Reason8: an AI that resigned still gets events, and BARb has freed its managers and units
++		if (!myAIs[skirmishAIId]->IsInitialized())
++			return myAIs[skirmishAIId]->HandleEvent(topic, data);
++		if (topic == EVENT_UPDATE) {  // Reason8: the model's economy
 +			reason8::NextOrderUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
 +			reason8::ArmyUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
 +		}

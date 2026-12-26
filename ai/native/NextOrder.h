@@ -796,6 +796,10 @@ inline int AttentionUsed(const OwnOrder& first, const std::vector<OwnOrder>& bat
  * to the engine log with the prefix "Reason8 next order: team <id>: ". */
 void RegisterNextOrder(asIScriptEngine* engine, circuit::CCircuitAI* circuit);
 
+/* Frees the orders and the model of an AI. Called after the AI is deleted, whose
+ * scripts are bound to them, and before ReleaseGovernor. */
+void ReleaseNextOrder(int skirmishAIId);
+
 /* Called on every frame of an AI before it handles it: the economy the model's
  * inputs read is that of the last whole second, as the state export has it. */
 void NextOrderUpdate(int skirmishAIId, int frame);
