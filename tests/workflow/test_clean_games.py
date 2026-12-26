@@ -129,8 +129,10 @@ def test_the_record_holds_the_inputs_and_the_files_but_not_itself(built):
     assert not any(path.name.endswith(".tmp") for path in output.iterdir())
 
 
-def test_games_that_only_the_classes_could_check_stop_the_plan(data):
+@pytest.mark.parametrize("only", [None, "policy", "army"])
+def test_games_that_only_the_classes_could_check_stop_the_plan(data, only):
     args, _, _ = data
+    args.only = only
     path = clean.dataset_dir() / clean.GAMES_FILE
     pl.read_parquet(path).with_columns(state_checked=pl.lit(False)).write_parquet(path)
     made = plan.make_plan(args)
@@ -152,9 +154,45 @@ def test_a_game_without_players_needs_no_check(data):
         clean.dataset_dir() / clean.GAMES_FILE,
         clean.dataset_dir() / clean.PLAYERS_FILE,
     )
-    pl.read_parquet(games).with_columns(state_checked=pl.lit(False)).write_parquet(games)
+    # its replay's header fails, so it has no players and is not clean
+    unchecked = pl.read_parquet(games).with_columns(
+        state_checked=pl.lit(False), clean=pl.lit(False)
+    )
+    unchecked.write_parquet(games)
     pl.read_parquet(players).clear().write_parquet(players)
     assert not [check for check in plan.make_plan(args).checks if check.subject == "clean games"]
+
+
+@pytest.mark.parametrize(("only", "stops"), [(None, True), ("policy", True), ("army", False)])
+def test_only_the_policy_samples_wait_for_the_check_of_a_flagged_game(data, only, stops):
+    """The policy samples take the clean players of flagged games. The army's steps take clean
+    games only, and all of those are checked here."""
+    args, _, _ = data
+    args.only = only
+    sample = pl.read_parquet(args.sample)
+    pl.concat(
+        [sample, sample.with_columns(match_id=pl.lit(8, sample.schema["match_id"]))]
+    ).write_parquet(args.sample)
+    path = clean.dataset_dir() / clean.GAMES_FILE
+    games = pl.read_parquet(path)
+    flagged = games.with_columns(
+        match_id=pl.lit(8, games.schema["match_id"]),
+        clean=pl.lit(False),
+        state_checked=pl.lit(False),
+    )
+    pl.concat([games, flagged]).write_parquet(path)
+    path = clean.dataset_dir() / clean.PLAYERS_FILE
+    players = pl.read_parquet(path)
+    more = players.with_columns(match_id=pl.lit(8, players.schema["match_id"]))
+    pl.concat([players, more]).write_parquet(path)
+
+    found = [
+        check.problem for check in plan.make_plan(args).checks if check.subject == "clean games"
+    ]
+
+    assert bool(found) is stops
+    if stops:
+        assert found[0].startswith("games of the sample without a state check: 1, e.g. match 8;")
 
 
 def test_without_a_sample_the_plan_refuses_and_does_not_fail(data):

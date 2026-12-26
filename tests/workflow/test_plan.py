@@ -35,7 +35,11 @@ def test_a_finished_build_has_nothing_to_do(built, capsys):
     args, _, calls = built
     assert plan.run(args) == 0
     assert capsys.readouterr().out.rstrip().endswith("nothing to do")
-    assert set(actions(plan.make_plan(args)).values()) == {Action.REUSE}
+    made = plan.make_plan(args)
+    assert made.decisions["army samples"].action is Action.LEFT_OUT
+    assert made.decisions["army samples"].reason == "built only when asked for: --only army"
+    others = {step: action for step, action in actions(made).items() if step != "army samples"}
+    assert set(others.values()) == {Action.REUSE}
     assert not calls
 
 
@@ -77,6 +81,7 @@ def test_a_changed_input_builds_its_step_and_what_follows_apart_from_the_old_one
     built, tmp_path, dependency, step, after
 ):
     args, paths, _ = built
+    args.only = "army" if after == "army samples" else None
     os.utime(tmp_path / dependency, ns=(1, 1))
     made = plan.make_plan(args)
     name = paths[step].name
@@ -125,6 +130,7 @@ def test_an_output_to_replace_is_freed_on_the_disk_once_replaced(built, tmp_path
 def test_a_swap_stopped_between_its_renames_is_resumed_not_refused(built):
     """Its chunks name the staged folder, which a complete record outweighs."""
     args, paths, calls = built
+    args.only = "army"
     samples = paths["army samples"]
     staged = rebuild_cache.staged(samples)
     staged.parent.mkdir(parents=True)
@@ -142,6 +148,7 @@ def test_a_swap_stopped_between_its_renames_is_resumed_not_refused(built):
 
 def test_a_linked_output_is_replaced_on_the_disk_its_link_leads_to(built, tmp_path):
     args, paths, calls = built
+    args.only = "army"
     samples = paths["army samples"]
     real = tmp_path / "samples-disk" / samples.name
     real.parent.mkdir()
@@ -166,6 +173,7 @@ def test_a_linked_output_is_replaced_on_the_disk_its_link_leads_to(built, tmp_pa
 
 def test_a_link_to_a_missing_folder_is_refused(built, tmp_path):
     args, paths, _ = built
+    args.only = "army"
     samples = paths["army samples"]
     shutil.rmtree(samples)
     samples.symlink_to(tmp_path / "gone")
@@ -183,6 +191,7 @@ def test_a_link_to_a_missing_folder_is_refused(built, tmp_path):
 def test_a_rerun_refuses_an_output_without_a_record(built, tmp_path):
     """The rebuild replaces only an output it knows the inputs of."""
     args, paths, _ = built
+    args.only = "army"
     os.utime(tmp_path / "state-v8/date=unknown/game.hits.parquet", ns=(1, 1))
     (paths["army samples"] / rebuild_cache.MARKER).unlink()
     made = plan.make_plan(args)
@@ -192,13 +201,14 @@ def test_a_rerun_refuses_an_output_without_a_record(built, tmp_path):
 
 def test_a_moved_step_runs_again_with_everything_after_it(built, tmp_path):
     args, paths, _ = built
+    args.only = "army"
     paths["army"].rename(tmp_path / "old-army")
     paths["army samples"].rename(tmp_path / "old-army-samples")
     made = plan.make_plan(args)
     assert actions(made) == {
         "decisions": Action.REUSE,
         "policy": Action.REUSE,
-        "policy samples": Action.REUSE,
+        "policy samples": Action.LEFT_OUT,
         "army": Action.RUN,
         "army samples": Action.RUN,
     }
@@ -253,6 +263,7 @@ def test_a_changed_chunk_of_a_leftover_attempt_is_refused(built):
 
 def test_unfinished_samples_resume(built):
     args, paths, _ = built
+    args.only = "army"
     cache = paths["army samples"]
     record = rebuild_cache.read_record(cache / rebuild_cache.MARKER)
     rebuild_cache.write_record(cache / rebuild_cache.MARKER, {"inputs": record["inputs"]})
@@ -269,7 +280,22 @@ def test_only_policy_leaves_the_army_out(built):
     made = plan.make_plan(args)
     assert made.decisions["army"].action is Action.LEFT_OUT
     assert made.decisions["army samples"].action is Action.LEFT_OUT
+    assert made.decisions["army samples"].reason == "--only policy"
     assert made.nothing_to_do
+
+
+def test_only_army_plans_the_army_samples_and_the_tables_they_need(data):
+    args, _, _ = data
+    args.only = "army"
+    made = plan.make_plan(args)
+    assert actions(made) == {
+        "decisions": Action.RUN,
+        "policy": Action.RUN,
+        "policy samples": Action.LEFT_OUT,
+        "army": Action.RUN,
+        "army samples": Action.RUN,
+    }
+    assert not made.failed
 
 
 def test_a_game_version_that_is_not_installed_fails(data, tmp_path):
@@ -323,6 +349,7 @@ def test_an_output_on_a_disk_that_is_not_mounted_fails(data, tmp_path, monkeypat
 @pytest.mark.parametrize(("spare_gb", "failed"), [(0.001, False), (-0.001, True)])
 def test_a_disk_must_keep_its_floor_through_the_steps_peaks(data, monkeypatch, spare_gb, failed):
     args, _, _ = data
+    args.only = "army"
     hosts = checks.Path(plan.default_root() / "hosts.toml")
     hosts.parent.mkdir(parents=True, exist_ok=True)
     floor_path = args.state_dir.parent
@@ -437,6 +464,7 @@ def test_missing_unit_classes_refuse_a_finished_army_table(built, tmp_path):
 
 def test_army_samples_of_other_targets_are_refused(built):
     args, paths, _ = built
+    args.only = "army"
     (paths["army samples"] / rebuild.army_samples.TARGETS_FILE).write_text("all\n")
     record = rebuild_cache.read_record(paths["army samples"] / rebuild_cache.MARKER)
     rebuild_cache.write_record(

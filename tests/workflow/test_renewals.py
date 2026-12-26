@@ -43,8 +43,8 @@ name = "tools"
 version = "0.1.0"
 source = { editable = "tools" }
 """
-#: The steps with records, in the order of the chain.
-STEPS = ("clean games", "decisions", "policy", "policy samples", "army", "army samples")
+#: The steps of a default build with records, in the order of the chain.
+STEPS = ("clean games", "decisions", "policy", "policy samples", "army")
 
 
 @pytest.fixture
@@ -133,11 +133,11 @@ def test_a_lock_that_only_gained_a_package_is_renewed_and_nothing_is_built(
         "policy table" in shown
         and "decisions is the decision table's record, renewed first" in (shown)
     )
-    assert shown.count("the run renews the record and rebuilds nothing") == 6
+    assert shown.count("the run renews the record and rebuilds nothing") == 5
     assert not made.nothing_to_do
     assert running(args) == 0
     out = capsys.readouterr().out
-    assert out.count(": record renewed") == 6
+    assert out.count(": record renewed") == 5
     assert out.rstrip().endswith("nothing to do")
     assert commands == [] and not calls
     renewed = records(outputs)
@@ -348,13 +348,15 @@ def test_renewing_stopped_after_a_step_goes_on_from_the_records(stored, monkeypa
     monkeypatch.setattr(renewals, "renew", write)
     capsys.readouterr()
     assert running(args) == 0
-    assert capsys.readouterr().out.count(": record renewed") == 4
+    assert capsys.readouterr().out.count(": record renewed") == 3
 
 
 def test_a_step_that_reads_two_renewed_records_is_renewed_with_them(stored, monkeypatch, capsys):
     """A step declared outside the rebuild, whose inputs of other names than the rebuild's
     hold the records of the army table and its samples."""
     args, outputs, repository, _ = stored
+    args.only = "army"
+    assert rebuild.run(args) == 0
     sources = {"source": outputs["army samples"] / MARKER, "units": outputs["army"] / MARKER}
     output = data_dir() / "made_up"
     step = Step(
@@ -378,7 +380,7 @@ def test_a_step_that_reads_two_renewed_records_is_renewed_with_them(stored, monk
     assert "source is the army samples's record, renewed first" in made.decisions["made up"].reason
     assert "units is the army table's record, renewed first" in made.decisions["made up"].reason
     assert running(args) == 0
-    assert capsys.readouterr().out.count(": record renewed") == 7
+    assert capsys.readouterr().out.count(": record renewed") == 6
     renewed = read_record(output / steps.RECORD)["inputs"]
     assert renewed == {name: fingerprint([path], contents=True) for name, path in sources.items()}
     assert plan.make_plan(args).decisions["made up"].action is Action.REUSE
@@ -408,6 +410,76 @@ def test_unfinished_work_after_a_record_to_renew_is_refused_and_nothing_renewed(
     assert commands == [] and not calls
     after = {step: record_path(outputs, step).read_bytes() for step in ("clean games", "decisions")}
     assert after == before
+
+
+def unfinished(output):
+    """Leaves of a finished sample folder what a stopped build of it holds."""
+    record = read_record(output / MARKER)
+    del record["files"]
+    (output / MARKER).write_text(json.dumps(record))
+    (output / "manifest.json").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    ("only", "step", "made_from"),
+    [
+        (None, "army samples", "army table"),
+        ("policy", "army samples", "army table"),
+        ("army", "policy samples", "policy table"),
+    ],
+)
+def test_unfinished_samples_a_run_leaves_out_stop_the_renewal_of_their_table(
+    stored,
+    commands,  # noqa: F811
+    only,
+    step,
+    made_from,
+):
+    args, outputs, repository, calls = stored
+    args.only = "army"
+    assert rebuild.run(args) == 0
+    calls.clear()
+    unfinished(outputs[step])
+    args.only = only
+    assert not plan.make_plan(args).failed  # nothing to renew yet
+
+    add_package(repository)
+    before = records(outputs)
+    made = plan.make_plan(args)
+
+    (stopped,) = [check for check in made.checks if check.failed]
+    assert stopped.subject == step
+    assert f"unfinished work made from the {made_from}'s record" in stopped.problem
+    assert running(args) == 1
+    assert records(outputs) == before
+    assert commands == [] and not calls
+
+
+def test_a_table_left_out_and_built_halfway_stops_the_renewal_before_it(stored):
+    args, outputs, repository, _ = stored
+    army = outputs["army"]
+    army.rename(army.with_name(army.name + ".building"))
+    args.only = "policy"
+    add_package(repository)
+    (stopped,) = [check for check in plan.make_plan(args).checks if check.failed]
+    assert stopped.subject == "army table"
+    assert "unfinished work made from the policy table's record" in stopped.problem
+
+
+def test_unfinished_samples_of_an_earlier_table_do_not_stop_a_renewal(stored, capsys):
+    """Nothing can go on with them already, so the renewal loses nothing."""
+    args, outputs, repository, _ = stored
+    args.only = "army"
+    assert rebuild.run(args) == 0
+    unfinished(outputs["army samples"])
+    marker = outputs["army samples"] / MARKER
+    record = read_record(marker)
+    record["inputs"]["table"] = "earlier"
+    marker.write_text(json.dumps(record))
+    args.only = None
+    add_package(repository)
+    assert running(args) == 0
+    assert capsys.readouterr().out.count(": record renewed") == 5
 
 
 def test_a_record_left_out_of_two_renewals_is_renewed_after_both(

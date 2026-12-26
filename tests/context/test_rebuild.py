@@ -94,11 +94,38 @@ def pipeline(tmp_path, monkeypatch):
     return args, rebuild.names(args.suffix), calls
 
 
+def build_every_step(args):
+    """The default rebuild, then the army model's samples, which it leaves out."""
+    for only in (None, "army"):
+        args.only = only
+        assert rebuild.run(args) == 0
+    args.only = None
+
+
+def test_the_default_rebuild_leaves_out_the_army_samples(pipeline):
+    args, paths, calls = pipeline
+    assert rebuild.run(args) == 0
+    assert list(calls) == [
+        paths[name] for name in ("decisions", "policy", "policy samples", "army")
+    ]
+
+
+def test_only_army_builds_the_army_samples_and_the_tables_they_need(pipeline):
+    args, paths, calls = pipeline
+    args.only = "army"
+    assert rebuild.run(args) == 0
+    assert list(calls) == [paths[name] for name in ("decisions", "policy", "army", "army samples")]
+    calls.clear()
+    args.only = None
+    assert rebuild.run(args) == 0
+    assert list(calls) == [paths["policy samples"]]
+
+
 def test_replace_builds_apart_from_what_other_inputs_made_and_swaps_it_in(pipeline, monkeypatch):
     """With --replace a changed input rebuilds every step after it in a staged folder,
     which stays as it was until the new one is complete. Without it the rebuild refuses."""
     args, paths, calls = pipeline
-    assert rebuild.run(args) == 0
+    build_every_step(args)
     calls.clear()
     old = {name: (path / rebuild_cache.MARKER).read_bytes() for name, path in paths.items()}
     original = rebuild.policy_inputs
@@ -116,7 +143,7 @@ def test_replace_builds_apart_from_what_other_inputs_made_and_swaps_it_in(pipeli
         (out / "manifest.json").write_text("{}")
 
     monkeypatch.setattr(rebuild.army_samples, "prepare", samples_seen_staged)
-    assert rebuild.run(args) == 0
+    build_every_step(args)
     assert seen["old army samples"] == old["army samples"]
     assert set(calls) == {
         rebuild_cache.staged(paths[name])
@@ -127,13 +154,14 @@ def test_replace_builds_apart_from_what_other_inputs_made_and_swaps_it_in(pipeli
         assert not path.with_name(path.name + ".building").exists()
     assert not rebuild_cache.staged(paths["policy"]).parent.parent.exists()
     calls.clear()
-    assert rebuild.run(args) == 0
+    build_every_step(args)
     assert not calls
 
 
 def test_a_swap_stopped_between_its_renames_is_finished_by_the_next_rebuild(pipeline):
     args, paths, calls = pipeline
     args.replace = True
+    args.only = "army"
     assert rebuild.run(args) == 0
     samples = paths["army samples"]
     staged = rebuild_cache.staged(samples)
@@ -219,7 +247,7 @@ def test_the_decision_table_gets_the_processes_that_fit(pipeline, memory, worker
 def test_rebuild_only_skips_cache_for_the_current_players(pipeline):
     args, paths, calls = pipeline
     assert rebuild.run(args) == 0
-    assert list(calls) == list(paths.values())
+    assert list(calls) == [path for name, path in paths.items() if name != "army samples"]
     calls.clear()
     args.workers = 1
     assert rebuild.run(args) == 0
@@ -250,6 +278,7 @@ def test_rebuild_rejects_changed_code_for_each_step(pipeline, tmp_path, source, 
     path = root / source
     path.parent.mkdir(parents=True)
     path.write_text("before")
+    args.only = "army" if step == "army samples" else None
     rebuild.run(args)
     calls.clear()
     path.write_text("after!")
@@ -261,6 +290,7 @@ def test_rebuild_rejects_changed_code_for_each_step(pipeline, tmp_path, source, 
 @pytest.mark.parametrize("step", rebuild.PEAK_GB)
 def test_rebuild_rejects_missing_or_changed_files_even_with_a_manifest(pipeline, step):
     args, paths, _ = pipeline
+    args.only = "army" if step == "army samples" else None
     rebuild.run(args)
     directory = paths[step]
     if step.endswith("samples"):
@@ -409,6 +439,7 @@ def test_policy_table_chunk_cannot_replace_another_game_range(tmp_path):
 
 def test_first_army_build_can_resume_after_creating_classes(pipeline, monkeypatch, tmp_path):
     args, paths, calls = pipeline
+    args.only = "army"
     build = rebuild.army.build
 
     def stop_after_classes(out, *, data, policy_dir, **kwargs):
