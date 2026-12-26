@@ -88,7 +88,8 @@ The library refuses such a general at the start of the game when:
 - it does not answer this map without units on it.
 
 During the game the general stops with a `general_failed` notice, which
-`reason8 bot check` reports as an error, when an answer is not valid:
+`reason8 bot check` reports as an error, and BARb commands the army from then
+on, when an answer is not valid:
 
 - a share is negative, not a number or off the map, or a class's shares do not
   add up to one;

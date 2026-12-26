@@ -796,6 +796,10 @@ inline int AttentionUsed(const OwnOrder& first, const std::vector<OwnOrder>& bat
  * to the engine log with the prefix "Reason8 next order: team <id>: ". */
 void RegisterNextOrder(asIScriptEngine* engine, circuit::CCircuitAI* circuit);
 
+/* Frees the orders and the model of an AI. Called after the AI is deleted, whose
+ * scripts are bound to them, and before ReleaseGovernor. */
+void ReleaseNextOrder(int skirmishAIId);
+
 /* Called on every frame of an AI before it handles it: the economy the model's
  * inputs read is that of the last whole second, as the state export has it. */
 void NextOrderUpdate(int skirmishAIId, int frame);
@@ -825,6 +829,10 @@ void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic);
  * the engine is moving one of its units to another team, given away or
  * captured, and the order of the unit ends as given, not destroyed. */
 void NextOrderUnitCaptured(int skirmishAIId, int unitId);
+
+/* Called with every unit-given event of an AI, before the AI handles it: a unit
+ * is the team's now (`own`), or an ally's that was the enemy's. */
+void NextOrderUnitGiven(int skirmishAIId, int unitId, bool own);
 
 /* Called with every unit-destroyed event of an AI, before the AI handles it:
  * the engine keeps listing a destroyed unit while its death script runs. */

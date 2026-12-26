@@ -210,9 +210,12 @@ public:
 		return gained;
 	}
 
-	/* A unit of the team's was given away or destroyed: its id can be the
-	 * enemy's again before the next look. */
+	/* A unit of the team's was given away or destroyed, or an ally's came into
+	 * sight as the enemy's: its id can be the enemy's again before the next look. */
 	void Disowned(int unitId) { friendly.erase(unitId); }
+
+	/* Whether the last look or a gain since had the unit as the team's or an ally's. */
+	bool IsFriendly(int unitId) const { return friendly.contains(unitId); }
 
 	/* Whether a sighting counts the enemy now: once a stretch of sight, and
 	 * only a unit Admits. */

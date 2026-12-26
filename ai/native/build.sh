@@ -227,6 +227,7 @@ native_sources=(
 	"$here/GeneralExplore.h"
 	"$here/GeneralNetwork.h"
 	"$here/GeneralPings.h"
+	"$here/ScriptStarts.h"
 	"$here/SightMap.h"
 	"$here/TeamSight.h"
 	"$here/RetreatInputs.h"
@@ -253,10 +254,6 @@ if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	fi
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::ArmyMarker' "$barb/src/AIExport.cpp"; then
-	git -C "$barb" checkout -q src/AIExport.cpp
-	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
-fi
 if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.cpp"; then
 	git -C "$barb" checkout -q src/circuit/script/InitScript.cpp
 	patch -s -d "$barb" -p1 <"$here/InitScript.patch"
@@ -268,6 +265,7 @@ if ! grep -q 'reason8::NextOrderRecoverBuild' "$barb/src/circuit/task/UnitTask.c
 	patch -s -d "$barb" -p1 <"$here/OrderEvents.patch"
 	patch -s -d "$barb" -p1 <"$here/Cheating.patch"
 fi
+"$here/patch_barb.sh" "$barb" "$barb_commit" "$here/AIExport.patch"
 "$here/patch_barb.sh" "$barb" "$barb_commit" "$here/FriendlyFrames.patch"
 
 # 4. the tests of the parts that need no engine (test.sh), with the same

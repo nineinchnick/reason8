@@ -90,6 +90,7 @@ add_native_test(test_general_explore USES_JSON ARGS "${FIXTURE_ROOT}/general_exp
 add_native_test(test_army_state USES_JSON ARGS "${FIXTURE_ROOT}/army_losses.json")
 add_native_test(test_enemy_sightings USES_JSON)
 add_native_test(test_team_pings USES_JSON)
+add_native_test(test_script_starts USES_JSON)
 
 if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	function(add_engine_test target)
@@ -104,11 +105,55 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_engine_test(test_empty_wait SOURCES "${NATIVE_DIR}/Events.cpp")
 	add_engine_test(test_enemy_units USES_JSON)
 	add_engine_test(test_friendly_frames USES_JSON)
+	add_engine_test(test_live_state USES_JSON SOURCES "${NATIVE_DIR}/Events.cpp")
+	# AngelScript casts each method it binds to one common type.
+	target_compile_options(test_live_state PRIVATE -Wno-cast-function-type)
+
+	# These run our files that use BARb's own on small stand-ins for them
+	# (BarbFakes.h), so BARb's sources are not among their include folders.
+	set(FAKES_DIR "${CMAKE_BINARY_DIR}/fakes")
+	foreach(
+		header
+		CircuitAI.h OOAICallback.h WrappOOAICallback.h circuit/CircuitAI.h map/MapManager.h module/BuilderManager.h module/FactoryManager.h
+		module/MilitaryManager.h setup/SetupManager.h spring/SpringMap.h task/IdleTask.h
+		task/UnitTask.h terrain/TerrainData.h terrain/TerrainManager.h unit/CircuitDef.h
+		unit/CircuitUnit.h util/Profiler.h util/math/Geometry.h
+	)
+		file(CONFIGURE OUTPUT "${FAKES_DIR}/${header}" CONTENT "#include \"BarbFakes.h\"\n" @ONLY)
+	endforeach()
+	file(CONFIGURE OUTPUT "${FAKES_DIR}/Reason8Build.h" CONTENT "#define REASON8_ENGINE_TAG \"test\"\n" @ONLY)
+	function(add_barb_test target)
+		add_native_test(${target} ${ARGN})
+		target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${FAKES_DIR}")
+		target_include_directories(${target} SYSTEM PRIVATE "${RECOIL_DIR}/rts")
+	endfunction()
+
+	add_barb_test(
+		test_army_control
+		USES_JSON
+		SOURCES
+			"${NATIVE_DIR}/Events.cpp"
+			"${NATIVE_DIR}/GeneralController.cpp"
+			"${NATIVE_DIR}/Governor.cpp"
+			"${NATIVE_DIR}/OnnxPolicy.cpp"
+		ARGS "${FIXTURE_ROOT}/army_general"
+	)
+
+	# BARb's own file with AIExport.patch on it, as build.sh leaves it. A copy,
+	# because an include in quotes looks next to the file first.
+	foreach(file AIExport.cpp AIExport.h)
+		configure_file("${RECOIL_DIR}/AI/Skirmish/BARb/src/${file}" "${CMAKE_BINARY_DIR}/patched/${file}" COPYONLY)
+	endforeach()
+	add_barb_test(test_ai_export USES_JSON SOURCES "${CMAKE_BINARY_DIR}/patched/AIExport.cpp")
+	target_include_directories(test_ai_export PRIVATE "${CMAKE_BINARY_DIR}/patched")
+	target_compile_definitions(test_ai_export PRIVATE BUILDING_AI BUILDING_SKIRMISH_AI)
+	set(ENGINE_TESTS_WITH_ONNX_RUNTIME test_army_control)
 endif()
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
 set_tests_properties(
 	test_policy test_onnx_model test_onnx_model_on_another_graph test_army_general
+	${ENGINE_TESTS_WITH_ONNX_RUNTIME}
 	PROPERTIES ENVIRONMENT "ASAN_OPTIONS=${TEST_POLICY_ASAN_OPTIONS}"
 )

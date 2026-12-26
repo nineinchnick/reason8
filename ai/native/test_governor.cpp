@@ -41,6 +41,14 @@ std::vector<Delivery> observed;
 std::string aiFolder;               // the AI's data folder the engine names
 std::vector<std::string> logged;  // the engine log's lines
 
+/* The unit of a command the engine gets, read from the topic's own struct; -1 for a command
+ * to no unit. */
+int UnitOf(int topic, const void* data)
+{
+	HeldCommand copy;
+	return Copy(topic, data, copy) ? copy.command.unitId : -1;
+}
+
 SSkirmishAICallback Engine()
 {
 	SSkirmishAICallback engine{};
@@ -73,7 +81,7 @@ SSkirmishAICallback Engine()
 			transfer.ret_sentUnits = transfer.receivingTeamId == TEAM ? 0 : 1;
 			return 0;
 		}
-		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
+		const int unit = UnitOf(topic, data);
 		sent.emplace_back(frame, unit, topic);
 		return unit == LOST ? rejection : 0;
 	};
@@ -103,8 +111,8 @@ void CheckLoss(int topic, const void* event, int error = 0)
 	observed.clear();
 	const auto engine = Engine();
 	const auto* callback = InstallGovernor(AI, &engine);
-	SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
-		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
+	SetCommandObserver(AI, [](int when, const UnitCommand& command, const void*, bool) {
+		observed.emplace_back(when, command.unitId, command.topic);
 	});
 	const auto& total = governors.at(AI)->throttle->Total();
 	auto stop = [&](int unit, short options = 0) {
@@ -203,7 +211,7 @@ void CheckArmyMoveExpiry()
 	static float route;
 	route = 0;
 	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
-		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
+		const int unit = UnitOf(topic, data);
 		sent.emplace_back(frame, unit, topic);
 		if (topic == COMMAND_UNIT_MOVE && unit == LIVE) {
 			route = static_cast<SMoveUnitCommand*>(data)->toPos_posF3[0];
@@ -211,8 +219,8 @@ void CheckArmyMoveExpiry()
 		return unit == LOST ? -3 : 0;
 	};
 	const auto* callback = InstallGovernor(AI, &engine);
-	SetCommandObserver(AI, [](int when, int topic, const void* data, bool) {
-		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, topic);
+	SetCommandObserver(AI, [](int when, const UnitCommand& command, const void*, bool) {
+		observed.emplace_back(when, command.unitId, command.topic);
 	});
 	const auto& total = governors.at(AI)->throttle->Total();
 	auto move = [&](int unit, int lastFrame, float x) {
@@ -249,10 +257,10 @@ void CheckArmyMoveExpiry()
 	AdvanceTo(SIXTH_ACTION + 1);
 	int rejected = -1;
 	SetCommandObserver(AI,
-		[](int, int, const void*, bool) { assert(false); },
-		[&rejected](int when, int topic, const void* data) {
-			assert(when > SIXTH_ACTION + 1 && topic == COMMAND_UNIT_MOVE);
-			rejected = static_cast<const SMoveUnitCommand*>(data)->unitId;
+		[](int, const UnitCommand&, const void*, bool) { assert(false); },
+		[&rejected](int when, const UnitCommand& command) {
+			assert(when > SIXTH_ACTION + 1 && command.topic == COMMAND_UNIT_MOVE);
+			rejected = command.unitId;
 		});
 	const SUnitCreatedEvent reused{LOST, LIVE};
 	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &reused);
@@ -326,10 +334,9 @@ void CheckBuildRecovery()
 	const auto* callback = InstallGovernor(AI, &engine);
 	auto& governor = *governors.at(AI);
 	const auto& total = governor.throttle->Total();
-	SetCommandObserver(AI, [](int when, int topic, const void* data, bool) {
-		const int unit = static_cast<const SStopUnitCommand*>(data)->unitId;
-		observed.emplace_back(when, unit, topic);
-		if (topic == COMMAND_UNIT_CUSTOM) {
+	SetCommandObserver(AI, [](int when, const UnitCommand& command, const void* data, bool) {
+		observed.emplace_back(when, command.unitId, command.topic);
+		if (command.topic == COMMAND_UNIT_CUSTOM) {
 			const auto& insert = *static_cast<const SCustomUnitCommand*>(data);
 			assert(insert.cmdId == CMD_INSERT && insert.options == UNIT_COMMAND_OPTION_SHIFT_KEY && insert.timeOut >= when);
 			assert(insert.params_size == 6 && insert.params[0] == head && insert.params[1] == CMD_MOVE);
@@ -402,8 +409,8 @@ void CheckTransferPriority()
 	const auto* callback = InstallGovernor(AI, &engine);
 	auto& governor = *governors.at(AI);
 	const auto& total = governor.throttle->Total();
-	SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
-		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
+	SetCommandObserver(AI, [](int when, const UnitCommand& command, const void*, bool) {
+		observed.emplace_back(when, command.unitId, command.topic);
 	});
 	auto build = [&](int unit) {
 		SBuildUnitCommand command{};
@@ -494,8 +501,8 @@ void CheckTransferModes()
 		};
 		engine.Unit_getTeam = [](int, int unit) { return unit == LOST ? 2 : TEAM; };
 		InstallGovernor(AI, &engine);
-		SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
-			observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
+		SetCommandObserver(AI, [](int when, const UnitCommand& command, const void*, bool) {
+			observed.emplace_back(when, command.unitId, command.topic);
 		});
 		assert(!SendTransfer(AI, LOST, 2) && sent.empty());
 		assert(!SendTransfer(AI, LIVE, TEAM) && observed.empty());
@@ -524,8 +531,8 @@ void CheckObserverModes()
 			return std::strcmp(key, "command_budget") == 0 ? selected : "off";
 		};
 		const auto* callback = InstallGovernor(AI, &engine);
-		SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
-			observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
+		SetCommandObserver(AI, [](int when, const UnitCommand& command, const void*, bool) {
+			observed.emplace_back(when, command.unitId, command.topic);
 		});
 		SStopUnitCommand unit{LIVE, -1, 0, INT_MAX};
 		SStopUnitCommand group{-1, 2, 0, INT_MAX};
@@ -622,7 +629,7 @@ SSkirmishAICallback ConstructionEngine()
 	engine.Unit_isBeingBuilt = [](int, int unit) { return unit == LIVE && beingBuilt; };
 	engine.Unit_getStockpileQueued = [](int, int unit) { return unit == LIVE ? missilesQueued : -1; };
 	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
-		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
+		const int unit = UnitOf(topic, data);
 		sent.emplace_back(frame, unit, topic);
 		if (topic == COMMAND_UNIT_SET_FIRE_STATE) {
 			settings.emplace_back(frame, unit, topic, static_cast<SSetFireStateUnitCommand*>(data)->fireState);
@@ -671,6 +678,121 @@ void SpendBudget()
 	assert(governors.at(AI)->throttle->Total().actions == 5 && sent.size() == 5);
 }
 
+/* Gives one command of a topic by its own struct, with every field set that the observers are
+ * told, and one to a group: sent at once in each mode, and held first when the budget is spent. */
+template <typename Command>
+void CheckObserverOf(int topic)
+{
+	constexpr short options = UNIT_COMMAND_OPTION_SHIFT_KEY | UNIT_COMMAND_OPTION_ALT_KEY;
+	struct Case {
+		const char* mode;
+		bool spent;
+		int result;
+	};
+	for (const Case& run : {Case{"off", false, 0}, Case{"count", false, 0}, Case{"defer", false, 0},
+			 Case{"defer", true, 0}, Case{"defer", true, -3}}) {
+		frame = 0;
+		sent.clear();
+		static const char* mode;
+		mode = run.mode;
+		static int result;
+		result = run.result;
+		static int received;  // by the engine, for LIVE
+		received = 0;
+		auto engine = Engine();
+		engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+			return std::strcmp(key, "command_budget") == 0 ? mode : "off";
+		};
+		engine.Engine_handleCommand = [](int, int, int, int given, void* data) {
+			const int unit = UnitOf(given, data);
+			sent.emplace_back(frame, unit, given);
+			if (unit != LIVE) {
+				return 0;
+			}
+			++received;
+			assert(static_cast<const Command*>(data)->options == options);
+			return result;
+		};
+		InstallGovernor(AI, &engine);
+		if (run.spent) {
+			SpendBudget();
+		}
+		std::vector<UnitCommand> told, rejected;
+		SetCommandObserver(AI,
+			[&told](int, const UnitCommand& command, const void* data, bool marked) {
+				const auto& own = *static_cast<const Command*>(data);
+				assert(marked && own.unitId == LIVE && own.groupId == -1 && own.options == options);
+				told.push_back(command);
+			},
+			[&rejected](int, const UnitCommand& command) { rejected.push_back(command); });
+		Command command{};
+		command.unitId = LIVE;
+		command.groupId = -1;
+		command.options = options;
+		command.timeOut = INT_MAX;
+		MarkCommands(AI, true);
+		Give(topic, command);
+		command.unitId = -1;
+		command.groupId = 2;
+		Give(topic, command);
+		MarkCommands(AI, false);
+		assert(GovernorHolds(AI, LIVE) == run.spent && received == (run.spent ? 0 : 1));
+		AdvanceTo(EIGHTH_ACTION);
+		assert(!GovernorHolds(AI, LIVE) && received == 1);
+		const auto& heard = run.result == 0 ? told : rejected;
+		assert(heard.size() == 1 && told.size() + rejected.size() == 1);
+		assert(heard[0].topic == topic && heard[0].unitId == LIVE && heard[0].options == options);
+		ReleaseGovernor(AI);
+	}
+}
+
+void CheckObserverOfEveryTopic()
+{
+	CheckObserverOf<SBuildUnitCommand>(COMMAND_UNIT_BUILD);
+	CheckObserverOf<SStopUnitCommand>(COMMAND_UNIT_STOP);
+	CheckObserverOf<SWaitUnitCommand>(COMMAND_UNIT_WAIT);
+	CheckObserverOf<STimeWaitUnitCommand>(COMMAND_UNIT_WAIT_TIME);
+	CheckObserverOf<SDeathWaitUnitCommand>(COMMAND_UNIT_WAIT_DEATH);
+	CheckObserverOf<SSquadWaitUnitCommand>(COMMAND_UNIT_WAIT_SQUAD);
+	CheckObserverOf<SGatherWaitUnitCommand>(COMMAND_UNIT_WAIT_GATHER);
+	CheckObserverOf<SMoveUnitCommand>(COMMAND_UNIT_MOVE);
+	CheckObserverOf<SPatrolUnitCommand>(COMMAND_UNIT_PATROL);
+	CheckObserverOf<SFightUnitCommand>(COMMAND_UNIT_FIGHT);
+	CheckObserverOf<SAttackUnitCommand>(COMMAND_UNIT_ATTACK);
+	CheckObserverOf<SAttackAreaUnitCommand>(COMMAND_UNIT_ATTACK_AREA);
+	CheckObserverOf<SGuardUnitCommand>(COMMAND_UNIT_GUARD);
+	CheckObserverOf<SGroupAddUnitCommand>(COMMAND_UNIT_GROUP_ADD);
+	CheckObserverOf<SGroupClearUnitCommand>(COMMAND_UNIT_GROUP_CLEAR);
+	CheckObserverOf<SRepairUnitCommand>(COMMAND_UNIT_REPAIR);
+	CheckObserverOf<SSetFireStateUnitCommand>(COMMAND_UNIT_SET_FIRE_STATE);
+	CheckObserverOf<SSetMoveStateUnitCommand>(COMMAND_UNIT_SET_MOVE_STATE);
+	CheckObserverOf<SSetBaseUnitCommand>(COMMAND_UNIT_SET_BASE);
+	CheckObserverOf<SSelfDestroyUnitCommand>(COMMAND_UNIT_SELF_DESTROY);
+	CheckObserverOf<SLoadUnitsUnitCommand>(COMMAND_UNIT_LOAD_UNITS);
+	CheckObserverOf<SLoadUnitsAreaUnitCommand>(COMMAND_UNIT_LOAD_UNITS_AREA);
+	CheckObserverOf<SLoadOntoUnitCommand>(COMMAND_UNIT_LOAD_ONTO);
+	CheckObserverOf<SUnloadUnitsAreaUnitCommand>(COMMAND_UNIT_UNLOAD_UNITS_AREA);
+	CheckObserverOf<SUnloadUnitCommand>(COMMAND_UNIT_UNLOAD_UNIT);
+	CheckObserverOf<SSetOnOffUnitCommand>(COMMAND_UNIT_SET_ON_OFF);
+	CheckObserverOf<SReclaimUnitUnitCommand>(COMMAND_UNIT_RECLAIM_UNIT);
+	CheckObserverOf<SReclaimAreaUnitCommand>(COMMAND_UNIT_RECLAIM_AREA);
+	CheckObserverOf<SCloakUnitCommand>(COMMAND_UNIT_CLOAK);
+	CheckObserverOf<SStockpileUnitCommand>(COMMAND_UNIT_STOCKPILE);
+	CheckObserverOf<SDGunUnitCommand>(COMMAND_UNIT_D_GUN);
+	CheckObserverOf<SDGunPosUnitCommand>(COMMAND_UNIT_D_GUN_POS);
+	CheckObserverOf<SRestoreAreaUnitCommand>(COMMAND_UNIT_RESTORE_AREA);
+	CheckObserverOf<SSetRepeatUnitCommand>(COMMAND_UNIT_SET_REPEAT);
+	CheckObserverOf<SSetTrajectoryUnitCommand>(COMMAND_UNIT_SET_TRAJECTORY);
+	CheckObserverOf<SResurrectUnitCommand>(COMMAND_UNIT_RESURRECT);
+	CheckObserverOf<SResurrectAreaUnitCommand>(COMMAND_UNIT_RESURRECT_AREA);
+	CheckObserverOf<SCaptureUnitCommand>(COMMAND_UNIT_CAPTURE);
+	CheckObserverOf<SCaptureAreaUnitCommand>(COMMAND_UNIT_CAPTURE_AREA);
+	CheckObserverOf<SSetAutoRepairLevelUnitCommand>(COMMAND_UNIT_SET_AUTO_REPAIR_LEVEL);
+	CheckObserverOf<SSetIdleModeUnitCommand>(COMMAND_UNIT_SET_IDLE_MODE);
+	CheckObserverOf<SReclaimFeatureUnitCommand>(COMMAND_UNIT_RECLAIM_FEATURE);
+	CheckObserverOf<SCustomUnitCommand>(COMMAND_UNIT_CUSTOM);
+}
+
 const SUnitCreatedEvent CREATED{LIVE, 101};
 
 /* The fire and move states given at the start of the construction reach the
@@ -682,8 +804,8 @@ void CheckSettingsKeptUntilFinished()
 	const auto& total = governors.at(AI)->throttle->Total();
 	using Seen = std::tuple<int, int, bool>;  // unit, topic, marked
 	std::vector<Seen> seen;
-	SetCommandObserver(AI, [&seen](int, int topic, const void* data, bool marked) {
-		seen.emplace_back(static_cast<const SStopUnitCommand*>(data)->unitId, topic, marked);
+	SetCommandObserver(AI, [&seen](int, const UnitCommand& command, const void*, bool marked) {
+		seen.emplace_back(command.unitId, command.topic, marked);
 	});
 	SpendBudget();
 	seen.clear();
@@ -1110,6 +1232,7 @@ int main()
 	CheckTransferExemptions();
 	CheckTransferModes();
 	CheckObserverModes();
+	CheckObserverOfEveryTopic();
 	CheckSettingsKeptUntilFinished();
 	CheckSettingsSentAsGiven();
 	CheckKeptSettingsOfLostUnits();

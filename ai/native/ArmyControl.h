@@ -33,7 +33,8 @@
  *            as the controller (GeneralController.h). A general that cannot
  *            play this game, because its files do not read or it does not know
  *            the map or the number of players, takes no unit: BARb's military
- *            manager commands the army as in `barb`.
+ *            manager commands the army as in `barb`. One that fails during the
+ *            game gives its units back, and BARb commands the army from then on.
  *
  * Every line goes to the engine log with the prefix
  * "Reason8 army control: team <id>: ". */
@@ -114,8 +115,18 @@ public:
 	virtual std::vector<Gesture::Order> Give(const Gesture& gesture) = 0;
 };
 
-/* What happened to a unit of the team, for the controller's roster. */
-enum class UnitChange { CREATED, FINISHED, DESTROYED, GIVEN_AWAY, RECEIVED };
+/* What happened to a unit of the team, for the controller's roster. The engine also
+ * tells an AI what its allies gain from the enemy: ALLY_RECEIVED, of a unit that never
+ * was in the roster but is no enemy any more. It does not tell what they lose to the
+ * enemy: such a unit comes into sight as the enemy's (EnemySight). */
+enum class UnitChange {
+	CREATED,
+	FINISHED,
+	DESTROYED,
+	GIVEN_AWAY,
+	RECEIVED,
+	ALLY_RECEIVED,
+};
 
 /* A hit on a unit of the team: the engine's EVENT_UNIT_DAMAGED. `attackerId` is
  * -1 when no unit did it or the attacker is out of the team's sight. */
@@ -133,13 +144,18 @@ class ArmyController {
 public:
 	virtual ~ArmyController() = default;
 	virtual void Update(int frame, ArmyControl& control) = 0;
+	/* Whether it still gives orders, asked after each update. When it does not, the
+	 * control task gives its units back to BARb and takes no more: they would stand
+	 * where their last order left them. */
+	virtual bool CanCommand() const { return true; }
 	/* An order the controller gave to a unit of the task goes to the engine now:
 	 * at once, or later when the governor held it. */
 	virtual void OrderSent(int /*unitId*/, int /*frame*/) {}
 	virtual void OrderRejected(int /*unitId*/, int /*frame*/) {}
 	/* A unit of the task could not move on: the engine's EVENT_UNIT_MOVE_FAILED. */
 	virtual void MoveFailed(int /*unitId*/, ArmyControl& /*control*/) {}
-	/* A unit of the team was created, finished, destroyed or changed hands. */
+	/* A unit of the team was created, finished, destroyed or changed hands, or
+	 * an ally got one of the enemy's. */
 	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
 	/* An enemy came into or left the team's sight, or died. */
 	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}

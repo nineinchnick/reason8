@@ -253,7 +253,8 @@ public:
 					.Str("text", hasReactions ? reactionsError : std::string(REACTIONS_FILE) + " missing");
 			}
 		}
-		SetCommandObserver(Id(), [this](int frame, int topic, const void* data, bool) { CommandSent(frame, topic, data); });
+		SetCommandObserver(Id(),
+			[this](int frame, const UnitCommand& sent, const void* data, bool) { CommandSent(frame, sent, data); });
 		Log("model " + network->Name() + " (the army model) from " + ARMY_FILE + ": " + std::to_string(network->Weights())
 			+ " weights, " + (loaded ? "read in " + Number(seconds) + " s, " + Number(network->Bytes() / 1e6) + " MB"
 			                         : "shared with an AI of this process")
@@ -969,7 +970,7 @@ private:
 	}
 
 	/* A command of the team on its way to the engine, for the army's current orders. */
-	void CommandSent(int frame, int topic, const void* data)
+	void CommandSent(int frame, const UnitCommand& sent, const void* data)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		GivenCommand command;
@@ -990,7 +991,7 @@ private:
 				command.z = position[2];
 			}
 		};
-		switch (topic) {
+		switch (sent.topic) {
 			case COMMAND_UNIT_STOP: command.command = STOP_COMMAND; command.order = 6; break;
 			case COMMAND_UNIT_MOVE: {
 				command.command = MOVE_COMMAND;
@@ -1059,14 +1060,13 @@ private:
 			case COMMAND_UNIT_D_GUN: case COMMAND_UNIT_SET_REPEAT: case COMMAND_UNIT_SET_TRAJECTORY: case COMMAND_UNIT_RESURRECT:
 			case COMMAND_UNIT_CAPTURE: case COMMAND_UNIT_SET_AUTO_REPAIR_LEVEL: case COMMAND_UNIT_SET_IDLE_MODE:
 			case COMMAND_UNIT_RECLAIM_FEATURE:
-				command.command = 1000 + topic;  // another command: the topic tells them apart
+				command.command = 1000 + sent.topic;  // another command: the topic tells them apart
 				break;
 			default:
 				return;  // not a unit command
 		}
-		const auto* common = static_cast<const SStopUnitCommand*>(data);
-		command.unitId = common->unitId;
-		command.shift = (common->options & UNIT_COMMAND_OPTION_SHIFT_KEY) != 0;
+		command.unitId = sent.unitId;
+		command.shift = (sent.options & UNIT_COMMAND_OPTION_SHIFT_KEY) != 0;
 		if (command.unitId < 0) {
 			return;
 		}

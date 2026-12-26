@@ -201,9 +201,6 @@ constexpr int TIMES_LOGGED_EVERY = 512;
 /* A decision that takes this long writes where its time went (slow_decision):
  * a hitch a player would see. */
 constexpr double SLOW_DECISION_MS = 50.0;
-/* Sentinel frame for uninitialized or invalidated per-frame caches (frame -1
- * can occur during AI initialization before frame 0). */
-constexpr int NO_CACHED_FRAME = std::numeric_limits<int>::min();
 /* The option of a command queued after the unit's others (shift). */
 constexpr short SHIFT_OPTION = 32;
 
@@ -409,13 +406,25 @@ public:
 		}
 	}
 
+	/* After the AI and its scripts: BARb's managers let go of the orders' tasks
+	 * without ending them, so our references are the last. */
+	~NextOrders() override
+	{
+		for (IUnitTask* task : released) {
+			task->Release();
+		}
+		for (auto& [unitId, given] : orders) {
+			given.task->Release();
+		}
+	}
+
 	/* Called on every frame before the AI handles it: the economy of whole seconds,
 	 * as the state export writes it, and the model's orders whose task has lasted
 	 * long enough to be carried out. */
 	void Update(int frame)
 	{
 		leaving = -1;  // a unit given away that had no task of ours
-		if (!on) {
+		if (!on || !circuit->IsInitialized()) {
 			return;
 		}
 		InvalidateEntityCaches();
@@ -1308,6 +1317,22 @@ public:
 		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
 	}
 
+	/* The engine moved `unitId` to the team (`own`) or, from the enemy, to an ally. */
+	void UnitGiven(int unitId, bool own)
+	{
+		BecameFriendly(unitId, dyingUnits, enemyExtractors, friendlyCache.frame, enemyCache.frame,
+			cachedFriendlyExtractorsFrame);
+		if (!own) {
+			return;
+		}
+		// its work so far was for others, or of a gone unit whose id it has
+		worked.erase(unitId);
+		rezbotWaits.erase(unitId);
+		stuckBuilders.Forget(unitId);
+		lastStarted.erase(unitId);
+		factoryRests.erase(unitId);
+	}
+
 	/* The engine destroyed one of the team's units: it keeps listing it in
 	 * getTeamUnits and getFriendlyUnits until its death script finishes. */
 	void UnitDestroyed(int unitId)
@@ -1357,7 +1382,7 @@ public:
 		if (!on || !circuit->IsInitialized()) {
 			return;
 		}
-		enemyCache.frame = NO_CACHED_FRAME;
+		EnemyCameIntoSight(enemyCache.frame, friendlyCache.frame, cachedFriendlyExtractorsFrame);
 		const SSkirmishAICallback* engine = Engine();
 		if (engine == nullptr) {
 			return;
@@ -5225,6 +5250,14 @@ void NextOrderUnitCaptured(int skirmishAIId, int unitId)
 	}
 }
 
+void NextOrderUnitGiven(int skirmishAIId, int unitId, bool own)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->UnitGiven(unitId, own);
+	}
+}
+
 void NextOrderUnitDestroyed(int skirmishAIId, int unitId)
 {
 	const auto found = nextOrders.find(skirmishAIId);
@@ -5333,6 +5366,11 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 		asMETHOD(NextOrders, LogStart));
 	StartArmy(circuit, object);
 	nextOrders[circuit->GetSkirmishAIId()] = std::move(orders);
+}
+
+void ReleaseNextOrder(int skirmishAIId)
+{
+	nextOrders.erase(skirmishAIId);
 }
 
 }  // namespace reason8

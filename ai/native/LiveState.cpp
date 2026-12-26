@@ -254,4 +254,10 @@ void RegisterLiveState(asIScriptEngine* engine, int skirmishAIId)
 	}
 }
 
+void ReleaseLiveState(int skirmishAIId)
+{
+	states.erase(skirmishAIId);
+	contacts.erase(skirmishAIId);
+}
+
 }  // namespace reason8

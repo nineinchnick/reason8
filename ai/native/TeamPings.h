@@ -337,72 +337,124 @@ namespace PingHost {
 
 enum Seen { ALLIES, SPECTATORS, ENEMIES, UNKNOWN };
 
-/* The sections of a start script (`[name] { key=value; ... }`), each a map of
- * its keys, names and keys in lower case; nested sections are listed by their
- * own name. */
-inline std::map<std::string, std::map<std::string, std::string>> Sections(const std::string& script)
+/* The numbers the engine looks for in a script's names (MAX_TEAMS and MAX_PLAYERS of
+ * its GlobalConstants.h); it reads as many AIs as players. */
+constexpr int SCRIPT_TEAMS = 255;
+constexpr int SCRIPT_PLAYERS = 251;
+
+/* The sections of a start script, each with its keys, by the names of the sections
+ * around it and its own: `[GAME] { [AI0] { Host=0; } }` has {"game", "ai0"}. */
+using Path = std::vector<std::string>;
+using ScriptSections = std::map<Path, std::map<std::string, std::string>>;
+
+/* The first place from `at` on that is no whitespace and no comment. */
+inline std::size_t AfterSpace(const std::string& script, std::size_t at)
 {
-	std::map<std::string, std::map<std::string, std::string>> found;
-	std::vector<std::string> open;  // the sections around, innermost last
-	std::string pending;           // a name waiting for its brace
-	std::size_t at = 0;
+	while (at < script.size()) {
+		if (std::isspace(static_cast<unsigned char>(script[at]))) {
+			++at;
+		} else if (script.compare(at, 2, "//") == 0) {
+			at = std::min(script.find_first_of("\r\n", at), script.size());
+		} else if (const std::size_t end = script.find("*/", at + 2);
+			script.compare(at, 2, "/*") == 0 && end != std::string::npos) {
+			at = end + 2;
+		} else {
+			break;
+		}
+	}
+	return at;
+}
+
+/* Reads a start script as the engine does (gamedata/parse_tdf.lua): names and keys in
+ * lower case and otherwise as they stand, a space in them included; a value up to its
+ * semicolon, whatever brackets and braces it holds; of two elements of a section with
+ * one name, the later. Nothing of a script the engine refuses. */
+inline ScriptSections Sections(const std::string& script)
+{
+	ScriptSections found;
+	Path open;  // the sections around, innermost last
 	const auto lower = [](std::string text) {
 		std::ranges::transform(text, text.begin(), [](unsigned char c) { return std::tolower(c); });
 		return text;
 	};
-	const auto trim = [](const std::string& text) {
-		const std::size_t begin = text.find_first_not_of(" \t\r\n");
-		const std::size_t end = text.find_last_not_of(" \t\r\n");
-		return begin == std::string::npos ? std::string() : text.substr(begin, end - begin + 1);
-	};
-	while (at < script.size()) {
-		const char c = script[at];
-		if (c == '[') {
-			const std::size_t close = script.find(']', at);
-			if (close == std::string::npos) {
-				break;
-			}
-			pending = lower(trim(script.substr(at + 1, close - at - 1)));
-			at = close + 1;
-		} else if (c == '{') {
-			open.push_back(pending);
-			found[pending];
-			pending.clear();
-			++at;
-		} else if (c == '}') {
-			if (!open.empty()) {
-				open.pop_back();
-			}
-			++at;
-		} else if (c == ';' || std::isspace(static_cast<unsigned char>(c))) {
-			++at;
-		} else {
-			// a value runs to the semicolon: names may hold brackets ("[TAG]name")
-			const std::size_t end = script.find_first_of(";{}", at);
-			const std::string statement = script.substr(at, end == std::string::npos ? std::string::npos : end - at);
-			const std::size_t equals = statement.find('=');
-			if (equals != std::string::npos && !open.empty()) {
-				found[open.back()][lower(trim(statement.substr(0, equals)))] = trim(statement.substr(equals + 1));
-			}
-			at = end == std::string::npos ? script.size() : end;
+	const auto drop = [&found](const Path& path) {
+		auto section = found.lower_bound(path);
+		while (section != found.end() && section->first.size() >= path.size()
+			&& std::equal(path.begin(), path.end(), section->first.begin())) {
+			section = found.erase(section);
 		}
+	};
+	for (std::size_t at = AfterSpace(script, 0); at < script.size(); at = AfterSpace(script, at)) {
+		if (script[at] == '}') {
+			if (open.empty()) {
+				return {};
+			}
+			open.pop_back();
+			++at;
+			continue;
+		}
+		if (script[at] == '[') {
+			const std::size_t close = script.find(']', at);
+			if (close == std::string::npos || close == at + 1) {
+				return {};
+			}
+			const std::string name = lower(script.substr(at + 1, close - at - 1));
+			at = AfterSpace(script, close + 1);
+			if (at == script.size() || script[at] != '{') {
+				return {};
+			}
+			++at;
+			found[open].erase(name);
+			open.push_back(name);
+			drop(open);
+			found[open];
+			continue;
+		}
+		const std::size_t keyEnd = script.find_first_of("= \t\r\n\v\f", at);
+		const std::size_t equals = script.find_first_not_of(" \t", keyEnd);
+		if (keyEnd == at || equals == std::string::npos || script[equals] != '=') {
+			return {};
+		}
+		const std::string key = lower(script.substr(at, keyEnd - at));
+		std::size_t begin = script.find_first_not_of(" \t", equals + 1);
+		if (begin == std::string::npos) {
+			return {};
+		}
+		std::size_t end = script.find_first_of("\r\n;", begin);
+		at = end;
+		if (script[begin] == '"') {
+			const std::size_t quote = script.find_first_of("\r\n\"", begin + 1);
+			const std::size_t semicolon = quote == std::string::npos || script[quote] != '"'
+				? std::string::npos : script.find_first_not_of(" \t", quote + 1);
+			if (semicolon != std::string::npos && script[semicolon] == ';') {
+				++begin;  // a quoted value may hold semicolons
+				end = quote;
+				at = semicolon;
+			}
+		}
+		if (at == std::string::npos || script[at] != ';') {
+			return {};
+		}
+		Path replaced = open;
+		replaced.push_back(key);
+		drop(replaced);
+		found[open][key] = script.substr(begin, end - begin);
+		at = std::min(script.find_first_not_of(';', at), script.size());
 	}
-	return found;
+	return open.empty() ? found : ScriptSections();
 }
 
-/* The numbers of the sections named `prefix` and a number, in order: the
- * engine numbers teams by their place among them, closing gaps in the script's
- * numbering (CGameSetup::RemapTeams). */
-inline std::vector<int> Numbered(const std::map<std::string, std::map<std::string, std::string>>& sections, const std::string& prefix)
+/* The numbers below `limit` that name a section of the game with `prefix` before them,
+ * in order: the engine numbers teams by their place among them, closing gaps in the
+ * script's numbering (CGameSetup::RemapTeams). */
+inline std::vector<int> Numbered(const ScriptSections& sections, const std::string& prefix, int limit)
 {
 	std::vector<int> found;
-	for (const auto& [name, keys] : sections) {
-		if (name.size() > prefix.size() && name.starts_with(prefix)
-			&& std::all_of(name.begin() + prefix.size(), name.end(), [](unsigned char c) { return std::isdigit(c); })) {
-			found.push_back(std::atoi(name.c_str() + prefix.size()));
+	for (int number = 0; number < limit; ++number) {
+		if (sections.contains({"game", prefix + std::to_string(number)})) {
+			found.push_back(number);
 		}
 	}
-	std::ranges::sort(found);
 	return found;
 }
 
@@ -415,17 +467,13 @@ template <typename AllyTeamOf>
 Seen Of(const std::string& script, int team, int allyTeam, AllyTeamOf allyTeamOf)
 {
 	const auto sections = Sections(script);
-	const std::vector<int> teams = Numbered(sections, "team");
+	const std::vector<int> teams = Numbered(sections, "team", SCRIPT_TEAMS);
 	const auto engineTeam = [&teams](const std::string& raw) {
 		const auto at = std::ranges::find(teams, std::atoi(raw.c_str()));
 		return at == teams.end() ? -1 : static_cast<int>(at - teams.begin());
 	};
-	for (const int number : Numbered(sections, "ai")) {
-		const auto section = sections.find("ai" + std::to_string(number));
-		if (section == sections.end()) {
-			continue;  // named with leading zeros: not a script the engine writes
-		}
-		const auto& keys = section->second;
+	for (const int number : Numbered(sections, "ai", SCRIPT_PLAYERS)) {
+		const auto& keys = sections.at({"game", "ai" + std::to_string(number)});
 		const auto teamKey = keys.find("team");
 		const auto hostKey = keys.find("host");
 		if (teamKey == keys.end() || engineTeam(teamKey->second) != team) {
@@ -434,7 +482,7 @@ Seen Of(const std::string& script, int team, int allyTeam, AllyTeamOf allyTeamOf
 		if (hostKey == keys.end()) {
 			return UNKNOWN;
 		}
-		const auto player = sections.find("player" + std::to_string(std::atoi(hostKey->second.c_str())));
+		const auto player = sections.find({"game", "player" + std::to_string(std::atoi(hostKey->second.c_str()))});
 		if (player == sections.end()) {
 			return UNKNOWN;
 		}
