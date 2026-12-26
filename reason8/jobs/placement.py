@@ -7,6 +7,7 @@ compute processes that are not ours.
 
 from __future__ import annotations
 
+from reason8.jobs import stage
 from reason8.jobs.hosts import Host
 from reason8.jobs.queue import PRIORITIES, Job
 
@@ -19,6 +20,13 @@ def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None
     job that shrank after its peak, as engines do under kernel page merging, holds nothing."""
     if job.hosts and host.name not in job.hosts:
         return "not one of the job's hosts"
+    if job.stage:
+        if host.data_path is None:
+            return "no data folder for staged inputs"
+        if overlap := stage.local_stage_overlap(job, host):
+            return overlap
+        if conflict := stage_conflict(job, running):
+            return conflict
     thread_limit = host.threads or probe["cpus"]
     threads = sum(other.threads for other in running) + job.threads
     if threads > thread_limit:
@@ -44,11 +52,36 @@ def could_ever_run(job: Job, host: Host) -> bool:
     """Whether the job can fit on the host at all, as far as its settings alone tell."""
     if job.hosts and host.name not in job.hosts:
         return False
+    if job.stage:
+        if host.data_path is None:
+            return False
+        if stage.local_stage_overlap(job, host) is not None:
+            return False
     if job.gpu and not host.gpu:
         return False
     if host.max_engines is not None and job.engines > host.max_engines:
         return False
     return host.threads is None or job.threads <= host.threads
+
+
+def stage_conflict(job: Job, running: list[Job]) -> str | None:
+    """Whether any running job on the host uses an overlapping staged target incompatibly."""
+    for declaration in job.stage:
+        target = declaration["target"]
+        digest = declaration.get("digest")
+        for other in running:
+            for other_decl in other.stage:
+                other_target = other_decl["target"]
+                if not stage.targets_overlap(target, other_target):
+                    continue
+                if (
+                    target == other_target
+                    and digest is not None
+                    and digest == other_decl.get("digest")
+                ):
+                    continue
+                return f"staged target {target!r} in use by {other.name}"
+    return None
 
 
 def memory_reached_gb(attempt: dict) -> float:

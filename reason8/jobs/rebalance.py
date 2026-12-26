@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 
+from reason8.jobs import stage
 from reason8.jobs.dispatcher import add_root_argument
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root, start_order
@@ -82,6 +83,10 @@ def check_destination(job: Job, host: Host) -> None:
         raise SystemExit(f"{job.id} exceeds the thread limit on {host.name}")
     if host.max_engines is not None and job.engines > host.max_engines:
         raise SystemExit(f"{job.id} exceeds the engine limit on {host.name}")
+    if job.stage and host.data_path is None:
+        raise SystemExit(f"{job.id} stages inputs but {host.name} has no data folder")
+    if overlap := stage.local_stage_overlap(job, host):
+        raise SystemExit(f"{job.id}: {overlap}")
 
 
 def move_jobs(

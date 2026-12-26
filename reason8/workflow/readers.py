@@ -7,6 +7,7 @@ from pathlib import Path
 
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root
+from reason8.jobs.stage import StageSourceMissing, local_source_path
 
 
 def conflicts(outputs: Iterable[Path]) -> list[str]:
@@ -20,15 +21,24 @@ def conflicts(outputs: Iterable[Path]) -> list[str]:
     hosts = load_hosts(settings) if settings.is_file() else {}
     reasons = []
     for state, job in _unfinished(JobQueue(root)):
-        if not _can_run_here(state, job, hosts):
+        staged_sources = []
+        for entry in job.stage:
+            try:
+                staged_sources.append(local_source_path(entry["source"]))
+            except StageSourceMissing:
+                continue
+        runs_here = _can_run_here(state, job, hosts)
+        if not runs_here and not staged_sources:
             continue
-        if job.reads is None or any(not Path(path).is_absolute() for path in job.reads):
-            reasons.append(
-                f"{state} job {job.id} has no absolute sample declaration. Wait for it "
-                "to finish or cancel it and resubmit with --reads or --no-samples"
-            )
-            continue
-        sources = [Path(path) for path in job.reads]
+        sources = list(staged_sources)
+        if runs_here:
+            if job.reads is None or any(not Path(path).is_absolute() for path in job.reads):
+                reasons.append(
+                    f"{state} job {job.id} has no absolute sample declaration. Wait for it "
+                    "to finish or cancel it and resubmit with --reads or --no-samples"
+                )
+                continue
+            sources.extend(Path(path) for path in job.reads)
         for folder in folders:
             if any(_contains(folder, path) or _contains(path, folder) for path in sources):
                 reasons.append(

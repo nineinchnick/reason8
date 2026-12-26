@@ -31,6 +31,7 @@ from reason8.jobs.collection import stop_copy
 from reason8.jobs.dispatcher import HostWorker, add_root_argument
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import JobQueue, default_root
+from reason8.jobs.stage import stop_stage
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -74,8 +75,9 @@ def run_resume(args: argparse.Namespace) -> int:
 
 def stop_host(queue: JobQueue, host: Host, outcomes: dict[str, str]) -> None:
     copy_note = "; its copy of outputs stopped" if stop_copy(queue, host.name) else ""
+    stage_note = "; its input staging stopped" if stop_stage(queue, host.name) else ""
     stop_jobs(queue, host, outcomes)
-    outcomes[host.name] += copy_note
+    outcomes[host.name] += stage_note + copy_note
 
 
 def stop_jobs(queue: JobQueue, host: Host, outcomes: dict[str, str]) -> None:

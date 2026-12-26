@@ -51,7 +51,7 @@ from pathlib import Path
 
 from reason8.jobs.collect import add_declaration_arguments, declarations
 from reason8.jobs.dispatcher import add_root_argument
-from reason8.jobs.hosts import load_hosts
+from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import (
     DEFAULT_PRIORITY,
     PRIORITIES,
@@ -59,6 +59,12 @@ from reason8.jobs.queue import (
     JobQueue,
     default_root,
     new_job_id,
+)
+from reason8.jobs.stage import (
+    StageDeclaration,
+    StageSourceMissing,
+    check_no_overlapping_targets,
+    local_source_path,
 )
 from reason8.paths import REPO_ROOT
 
@@ -85,6 +91,22 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     inputs.add_argument("--no-samples", action="store_true", help="the job reads no samples")
     parser.add_argument("--commit", help="run this commit's tree (a commit, branch or tag)")
     parser.add_argument(
+        "--stage",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("SOURCE", "TARGET"),
+        help="sync SOURCE on Fractal (data-relative or absolute) to TARGET under the host's data",
+    )
+    parser.add_argument(
+        "--stage-verified",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("SOURCE", "TARGET", "DIGEST"),
+        help="sync SOURCE to TARGET, verify manifest DIGEST on both sides, and publish atomically",
+    )
+    parser.add_argument(
         "--result", action="append", default=[], help="a path to copy back on success"
     )
     add_declaration_arguments(parser)
@@ -101,12 +123,29 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     batch.add_argument("--count", type=int, help="this many jobs, {index} from 0")
 
 
-def run(args: argparse.Namespace) -> int:
-    queue = JobQueue(args.root or default_root())
-    hosts = load_hosts(queue.root / "hosts.toml")
+def validate_hosts(hosts: dict[str, Host], args: argparse.Namespace) -> None:
     unknown = sorted(set(args.host) - set(hosts))
     if unknown:
         raise SystemExit(f"no such host: {', '.join(unknown)} (hosts: {', '.join(hosts)})")
+    eligible = [hosts[name] for name in args.host] if args.host else list(hosts.values())
+    if args.stage or args.stage_verified:
+        if not any(host.data_path is not None for host in eligible):
+            raise SystemExit(
+                "--stage requires a host with data_directory or REASON8_DATA_DIR in hosts.toml"
+            )
+    if any(not source.startswith(("/", "~")) for source, _ in args.collect):
+        missing_data = [host.name for host in eligible if host.data_path is None]
+        if missing_data and args.host:
+            raise SystemExit(
+                f"relative --collect source requires data_directory or REASON8_DATA_DIR on:"
+                f" {', '.join(missing_data)}"
+            )
+
+
+def run(args: argparse.Namespace) -> int:
+    queue = JobQueue(args.root or default_root())
+    hosts = load_hosts(queue.root / "hosts.toml")
+    validate_hosts(hosts, args)
     commit = resolve_commit(args.commit) if args.commit else None
     jobs = make_jobs(args, commit, time.time())
     queue.add(jobs)
@@ -126,21 +165,40 @@ def make_jobs(args: argparse.Namespace, commit: str | None, added: float) -> lis
         name = args.name
         command = args.command
         reads = list(args.reads)
+        raw_stage = [(src, dst, None) for src, dst in args.stage] + [
+            (src, dst, digest) for src, dst, digest in args.stage_verified
+        ]
         if item is not None:
             name = fill(name, item, index)
             if name == args.name:
                 name = f"{args.name}-{index}"
             command = fill(command, item, index)
             reads = [fill(path, item, index) for path in reads]
+            raw_stage = [
+                (fill(src, item, index), fill(dst, item, index), digest)
+                for src, dst, digest in raw_stage
+            ]
         for path in reads:
             if not Path(path).is_absolute():
                 raise SystemExit(f"{name}: --reads needs an absolute directory path, got {path!r}")
+        try:
+            stage_declarations = [
+                StageDeclaration(source=source, target=target, digest=digest)
+                for source, target, digest in raw_stage
+            ]
+            for declaration in stage_declarations:
+                local_source_path(declaration.source)
+            check_no_overlapping_targets(stage_declarations)
+            staged = [declaration.to_dict() for declaration in stage_declarations]
+        except (ValueError, StageSourceMissing) as error:
+            raise SystemExit(f"{name}: {error}") from None
         jobs.append(
             Job(
                 id=new_job_id(name, index, added),
                 name=name,
                 command=command,
                 reads=reads,
+                stage=staged,
                 threads=args.threads,
                 memory_gb=args.memory_gb,
                 gpu=args.gpu,
