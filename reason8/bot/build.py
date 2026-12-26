@@ -254,13 +254,7 @@ def live_state_script(available: bool) -> str:
     if available:
         body = (
             "const bool LIVE_STATE = true;\n"
-            "float CurrentWind() { return Reason8CurrentWind(); }\n"
-            "float Resource(const string& in resource, const string& in what)\n"
-            "{ return Reason8Resource(resource, what); }\n"
-            "int UnitCount(const string& in unitName) { return Reason8UnitCount(unitName); }\n"
-            "string Standing() { return Reason8Standing(); }\n"
             "int FirstContactFrame() { return Reason8FirstContactFrame(); }\n"
-            "string FirstContact() { return Reason8FirstContact(); }\n"
             "bool ReactionDelays() { return Reason8ReactionDelays(); }\n"
             "bool ModelOrders() { return Reason8ModelOrders(); }\n"
             "IUnitTask@ GiveOrder(CCircuitUnit@ unit) { return Reason8GiveOrder(unit); }\n"
@@ -282,12 +276,7 @@ def live_state_script(available: bool) -> str:
     else:
         body = (
             "const bool LIVE_STATE = false;  // the engine's own library has no live state\n"
-            "float CurrentWind() { return -1.f; }\n"
-            "float Resource(const string& in, const string& in) { return -1.f; }\n"
-            "int UnitCount(const string& in) { return -1; }\n"
-            'string Standing() { return ""; }\n'
             "int FirstContactFrame() { return -1; }  // never: no contact without our library\n"
-            'string FirstContact() { return ""; }\n'
             "bool ReactionDelays() { return true; }  // the option is read by our library\n"
             "bool ModelOrders() { return false; }  // the model decides only with our library\n"
             "IUnitTask@ GiveOrder(CCircuitUnit@) { return null; }\n"

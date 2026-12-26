@@ -11,27 +11,21 @@ namespace reason8 {
 
 /* Registers, for the scripts of one AI, the global functions
  *
- *   float Reason8CurrentWind()       the wind's strength now
- *   float Reason8Resource(const string& in resource, const string& in what)
- *                                    resource "metal" or "energy"; what
- *                                    "current" (stored), "storage", "income",
- *                                    "expense" or "pull"; -1 when unknown
- *   int Reason8UnitCount(const string& in unitName)
- *                                    the team's finished units of that name
- *   string Reason8Standing()         every finished unit of the team, counted
- *                                    by name: "armmex 3, armwin 4"
  *   int Reason8FirstContactFrame()   the frame a unit of the team other than a
  *                                    scout was first damaged by an enemy unit
  *                                    (UnitDamaged), -1 before that
- *   string Reason8FirstContact()     that hit: "armck by corak", the attacker
- *                                    "unseen" when the AI could not see it
- *   void Reason8LogState()           the state now, the values above, as an
- *                                    event (Events.h)
+ *   bool Reason8ReactionDelays()     whether idle units wait a reaction delay,
+ *                                    the AI option reaction_delays
+ *   void Reason8LogState()           the state now (the wind, the team's metal
+ *                                    and energy, its finished units by name) as
+ *                                    an event (Events.h)
  *   void Reason8LogWait(int unitId, int frames)
  *                                    an idle unit waits its reaction delay
- *   void Reason8LogContact()         the first contact, as an event
+ *   void Reason8LogContact()         the first contact, as an event: "armck by
+ *                                    corak", the attacker "unseen" when the AI
+ *                                    could not see it
  *
- * The values are the engine's, the same that Spring.GetWind and
+ * The state's values are the engine's, the same that Spring.GetWind and
  * Spring.GetTeamResources give a widget. */
 void RegisterLiveState(asIScriptEngine* engine, int skirmishAIId);
 

@@ -30,7 +30,6 @@ namespace Reason8 {
 
 bool isModeChecked = false;
 bool areModelOrders = false;
-bool areModelOrdersOver = false;  // never set: the model decides to the end of the game
 bool isContactLogged = false;
 
 // The usual metal spots of the AI's map and position, in the order players take them
@@ -132,7 +131,7 @@ void LeaveToBarb(int unitId)
  */
 IUnitTask@ NextOrderFor(CCircuitUnit@ unit, bool isFactory)
 {
-	if (!ModelOrdersMode() || areModelOrdersOver)
+	if (!ModelOrdersMode())
 		return null;
 	if (barbUnits.find(unit.id) >= 0)
 		return null;  // BARb has not given it anything yet since it was left to BARb
@@ -149,7 +148,7 @@ void BarbGave(CCircuitUnit@ unit, IUnitTask@ task)
 {
 	if (task is null || task.GetType() == Task::Type::WAIT)
 		return;
-	if (areModelOrders && !areModelOrdersOver)
+	if (areModelOrders)
 		BarbOrdered(unit, task);  // an order of the bot all the same, for the model's history
 	ForgetBarbUnit(unit.id);  // at its next idle the model decides again
 }
@@ -169,13 +168,13 @@ void ForgetBarbUnit(int unitId)
  */
 bool FactoryTakesModelOrders(CCircuitUnit@ factory)
 {
-	return ModelOrdersMode() && !areModelOrdersOver;
+	return ModelOrdersMode();
 }
 
 /* Called once a second from main.as. */
 void Update()
 {
-	if (!ModelOrdersMode() || areModelOrdersOver)
+	if (!ModelOrdersMode())
 		return;
 	LogStateEvery30Seconds();
 	const int contactFrame = FirstContactFrame();

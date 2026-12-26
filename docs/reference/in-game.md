@@ -360,14 +360,12 @@ The live state
 
 : Functions for the scripts, read from the engine when called:
 
-  - `Reason8CurrentWind()`;
-  - `Reason8Resource(resource, what)` with `metal` or `energy` and `current`,
-    `storage`, `income`, `expense` or `pull`;
-  - `Reason8UnitCount(name)`, the team's finished units of that name, and
-    `Reason8Standing()`, all of them by name;
-  - `Reason8FirstContactFrame()`, the frame a unit of the team other than a
-    scout was first damaged by an enemy unit (-1 before that), and
-    `Reason8FirstContact()`, what was hit by what (`armck by corak`).
+  - `Reason8FirstContactFrame()`: the frame a unit of the team other than a
+    scout was first damaged by an enemy unit (-1 before that);
+  - `Reason8ReactionDelays()`: whether idle units wait a reaction delay;
+  - `Reason8LogState()`, `Reason8LogWait(unit, frames)` and
+    `Reason8LogContact()`: write the state, a unit's wait and the first
+    contact, with what was hit by what (`armck by corak`), as events.
 
   A hit counts when the attacker is an enemy unit, or a weapon whose unit the
   AI cannot see (an ally's it always sees). Damage with no unit behind it
@@ -375,9 +373,10 @@ The live state
   [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md).
 
   The scripts call them through `live_state.as`, which `reason8 bot build`
-  generates for the library it installs. With the stock library they return -1
-  and an empty string, so the same scripts compile with either. `state.as`
-  writes them every 30 s as a `state` event, through `Reason8LogState()`.
+  generates for the library it installs. With the stock library they do
+  nothing and report no contact, so the same scripts compile with either.
+  `state.as` calls `Reason8LogState()` every 30 s: the event has the wind, the
+  team's metal and energy and its finished units by name.
 
 The next order
 

@@ -624,7 +624,7 @@ and whether that is exactly what the models were trained on.
   in their manifest left them out: `policy prepare` does not resume those, and
   `policy retrain` uses them only with `--keep-samples`.
 : *Library:* `getTeamUnits`, `Unit_getDef`, `UnitDef_getName` and
-  `Unit_isBeingBuilt`, as the live state's `Reason8Standing` does, counting
+  `Unit_isBeingBuilt`, as the live state's `Reason8LogState` does, counting
   the units being built too.
 : *Exact:* yes.
 
