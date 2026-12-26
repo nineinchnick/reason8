@@ -54,7 +54,7 @@ JSON
 `response`. If the matching mod options are on, it also adds `_leg` (Legion
 faction), scav-unit and extra-unit files.
 
-**Loading:** with the `game_config` option on (the default), the AI reads
+**Loading:** with BARb's `game_config` option on (its default), the AI reads
 scripts and configs **from the game archive first**. It only falls back to
 copies bundled next to the DLL. *So BARb's behaviour can change with a BAR
 game update even when the engine and DLL stay the same.* (`SetupManager.cpp`,

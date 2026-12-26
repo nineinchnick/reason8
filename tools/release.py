@@ -56,7 +56,7 @@ from reason8.data import storage
 from reason8.game.maps import fetch_map_list, load_map_list
 from reason8.paths import REPO_ROOT
 
-PROFILE = "hard"
+PROFILE = build.PROFILE
 GAME_SIDE = Path("luarules/configs/BARb/stable")
 MARKERS_WIDGET = REPO_ROOT / "ai" / "lua" / "reason8_markers.lua"
 MARKERS_WIDGET_NAME = "LuaUI/Widgets/reason8_markers.lua"
