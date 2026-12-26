@@ -121,11 +121,9 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(general_retreat_inputs, "moment unit risk inputs") \
 	KIND(slow_retreat, "ms units_ms neighbours_ms rate_ms log_ms orders_ms units rated neighbours sent") \
 	KIND(pings_state, "on text") \
-	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
-	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \
+	KIND(ping, "ping label x z") \
+	KIND(ping_held_back, "ping limit x z") \
 	KIND(general_ping_eval, "moment probs cells ping cell p limit label x z") \
-	KIND(fight_over, "fight threat threat_kind seconds big tally") \
-	KIND(ping_totals, "pings held_back fights big") \
 	KIND(tech_role, "position x z distance was") \
 	KIND(unit_given, "unit_kind unit unit_def to to_role paid made given") \
 	KIND(unit_not_given, "unit_kind unit unit_def to gives_up") \

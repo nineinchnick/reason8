@@ -452,17 +452,8 @@ KINDS: dict[str, tuple[str, ...]] = {
         "sent",
     ),
     "pings_state": ("on", "text"),
-    "ping": ("ping", "label", "x", "z", "fight", "threat", "threat_kind", "after_s", "tally"),
-    "ping_held_back": (
-        "ping",
-        "limit",
-        "x",
-        "z",
-        "fight",
-        "threat",
-        "threat_kind",
-        "tally",
-    ),
+    "ping": ("ping", "label", "x", "z"),
+    "ping_held_back": ("ping", "limit", "x", "z"),
     "general_ping_eval": (
         "moment",
         "probs",
@@ -475,8 +466,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "x",
         "z",
     ),
-    "fight_over": ("fight", "threat", "threat_kind", "seconds", "big", "tally"),
-    "ping_totals": ("pings", "held_back", "fights", "big"),
     "tech_role": ("position", "x", "z", "distance", "was"),
     "unit_given": ("unit_kind", "unit", "unit_def", "to", "to_role", "paid", "made", "given"),
     "unit_not_given": ("unit_kind", "unit", "unit_def", "to", "gives_up"),
@@ -493,14 +482,19 @@ LEGACY_KINDS: dict[str, tuple[str, ...]] = {
     "helps_build": ("unit",),
     "on_spot": ("unit", "spot"),
     "model_orders_ended": ("reason", "detail"),
+    "fight_over": ("fight", "threat", "threat_kind", "seconds", "big", "tally"),
+    "ping_totals": ("pings", "held_back", "fights", "big"),
 }
 #: Fields only older libraries logged, of kinds that are still logged: whether the general
-#: read every minute after the eighteenth as the eighteenth.
+#: read every minute after the eighteenth as the eighteenth, and the pings that a fixed rule
+#: sent about a fight.
 LEGACY_FIELDS: dict[str, tuple[str, ...]] = {
     "general_models": ("clamp_game_time",),
     "general_decision": ("clamped",),
     "general_times": ("clamped",),
     "general_minute": ("clamped",),
+    "ping": ("fight", "threat", "threat_kind", "after_s", "tally"),
+    "ping_held_back": ("fight", "threat", "threat_kind", "tally"),
 }
 
 #: The kinds of the builders' next orders: what an older library logged as
