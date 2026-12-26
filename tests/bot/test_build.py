@@ -646,6 +646,17 @@ def test_general_files_must_match_their_manifest(tmp_path):
         build.army_general_files(exported)
 
 
+def test_a_general_the_library_would_refuse_is_not_installed(tmp_path):
+    exported = tmp_path / "army_general_v3"
+    shutil.copytree(REPO_ROOT / "tests" / "models" / "army_general", exported)
+    build.army_general_files(exported)
+    manifest = json.loads((exported / "manifest.json").read_text())
+    manifest["settings"]["last_frame"] = 18 * 60 * 30
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="part of the game only"):
+        build.army_general_files(exported)
+
+
 def test_find_army_general(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     assert build.find_army_general(None) is None

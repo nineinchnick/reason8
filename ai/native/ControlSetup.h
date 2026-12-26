@@ -2,24 +2,14 @@
 #ifndef REASON8_CONTROL_SETUP_H
 #define REASON8_CONTROL_SETUP_H
 
-#include "ExternalAI/Interface/SSkirmishAICallback.h"
-
 #include "json/json.h"
 
 #include <array>
-#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
 
 namespace reason8 {
-
-/* Whether an AI option is on: anything but "off", none included. */
-inline bool OptionOn(const SSkirmishAICallback* engine, int id, const char* key)
-{
-	const char* value = engine->SkirmishAI_OptionValues_getValueByKey(id, key);
-	return value == nullptr || *value == '\0' || std::strcmp(value, "off") != 0;
-}
 
 inline bool ReadJson(const std::string& path, Json::Value& document, std::string& error)
 {

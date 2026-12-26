@@ -317,6 +317,10 @@ def fit(arguments, command: Sequence[str] | None = None) -> None:
         raise ValueError(
             "--pings > 0 requires --hide < 1 and --home < 1 so unmasked examples exist"
         )
+    if arguments.late_share and late_examples(arguments.late_share, arguments.batch) < 1:
+        raise ValueError(
+            f"--late-share {arguments.late_share} puts no example in a batch of {arguments.batch}"
+        )
     if arguments.inputs_folder and not arguments.cpu_inputs:
         raise ValueError("--inputs-folder needs --cpu-inputs")
     layers = {name: getattr(arguments, name) for name in DENSE_LAYERS}
@@ -650,10 +654,15 @@ def _distances_on(device):
     return _DISTANCES[device]
 
 
+def late_examples(late_share: float | None, batch: int) -> int:
+    """How many moments after ``--last-minute`` each batch holds."""
+    return round(batch * (late_share or 0))
+
+
 def _mixed_batches(pool, late_pool, late_share, batch):
     """Batches of `pool` and `late_pool`, the late moments as `late_share` of each batch,
     each drawn at random."""
-    late = round(batch * late_share)
+    late = late_examples(late_share, batch)
     while True:
         early = pool[torch.randint(len(pool), (batch - late,), device=pool.device)]
         chosen = late_pool[torch.randint(len(late_pool), (late,), device=pool.device)]

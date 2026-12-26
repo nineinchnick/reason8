@@ -314,7 +314,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "starts",
         "across_team",
         "across_spot",
-        "clamp_game_time",
         "retreat_cut",
         "retreat_cut_source",
         "log_inputs",
@@ -331,7 +330,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "moment",
         "tick",
         "kinds",
-        "clamped",
         "army_metal",
         "army_units",
         "explore_block",
@@ -389,7 +387,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "first_orders",
         "sent_elsewhere",
         "sent_again",
-        "clamped",
         "mean_ms",
         "max_ms",
         "slow",
@@ -411,7 +408,6 @@ KINDS: dict[str, tuple[str, ...]] = {
         "first_orders",
         "sent_elsewhere",
         "sent_again",
-        "clamped",
     ),
     "general_retreats": (
         "started",
@@ -498,7 +494,14 @@ LEGACY_KINDS: dict[str, tuple[str, ...]] = {
     "on_spot": ("unit", "spot"),
     "model_orders_ended": ("reason", "detail"),
 }
-
+#: Fields only older libraries logged, of kinds that are still logged: whether the general
+#: read every minute after the eighteenth as the eighteenth.
+LEGACY_FIELDS: dict[str, tuple[str, ...]] = {
+    "general_models": ("clamp_game_time",),
+    "general_decision": ("clamped",),
+    "general_times": ("clamped",),
+    "general_minute": ("clamped",),
+}
 
 #: The kinds of the builders' next orders: what an older library logged as
 #: ``Reason8 next order:``.
@@ -595,15 +598,19 @@ def _record_class(kind: str, names: tuple[str, ...]) -> type[Event]:
     )
 
 
+#: The fields a record of every kind can have.
+_FIELDS: dict[str, tuple[str, ...]] = {
+    kind: names + LEGACY_FIELDS.get(kind, ()) for kind, names in {**KINDS, **LEGACY_KINDS}.items()
+}
 #: The record class of every kind.
 RECORDS: dict[str, type[Event]] = {
-    kind: _record_class(kind, names) for kind, names in {**KINDS, **LEGACY_KINDS}.items()
+    kind: _record_class(kind, names) for kind, names in _FIELDS.items()
 }
 
 
 def make(kind: str, frame: int = -1, team: int = -1, ai: int = -1, **fields: Any) -> Event:
     """A record of `kind`; fields its kind does not have are left out."""
-    names = KINDS.get(kind) or LEGACY_KINDS[kind]
+    names = _FIELDS[kind]
     return RECORDS[kind](
         kind=kind,
         frame=frame,

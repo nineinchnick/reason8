@@ -102,10 +102,10 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(control_minute, "minute part units taken left gone withdrawn foreign_orders foreign_settings move_failed") \
 	KIND(control_totals, "taken left gone held_at_end withdrawn foreign_orders foreign_settings move_failed gestures " \
 		"orders_given") \
-	KIND(general_models, "folder manifest_sha256 general_sha256 starts across_team across_spot clamp_game_time " \
+	KIND(general_models, "folder manifest_sha256 general_sha256 starts across_team across_spot " \
 		"retreat_cut retreat_cut_source log_inputs") \
 	KIND(general_explore, "mode seed strengths block_frames first_frame end_frame") \
-	KIND(general_decision, "moment tick kinds clamped army_metal army_units explore_block explore_control explore_draw " \
+	KIND(general_decision, "moment tick kinds army_metal army_units explore_block explore_control explore_draw " \
 		"classes orders " \
 		"kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
 	KIND(general_inputs, "moment grid enemies remembered") \
@@ -113,10 +113,10 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(general_gesture_resolved, "decision gesture held sent_later replaced gone") \
 	KIND(general_minute, "minute units metal_own_half metal_middle metal_enemy_half class_units class_metal_own_half " \
 		"class_metal_middle class_metal_enemy_half never_ordered never_placed idle_60s decisions ticks events gestures " \
-		"orders sent_at_once held sent_later replaced reassigned first_orders sent_elsewhere sent_again clamped mean_ms " \
+		"orders sent_at_once held sent_later replaced reassigned first_orders sent_elsewhere sent_again mean_ms " \
 		"max_ms slow") \
 	KIND(general_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures orders sent_at_once held sent_later " \
-		"replaced reassigned first_orders sent_elsewhere sent_again clamped") \
+		"replaced reassigned first_orders sent_elsewhere sent_again") \
 	KIND(general_retreats, "started returned lost failed at_end unit_seconds trigger cut checks rated mean_ms max_ms") \
 	KIND(general_retreat_inputs, "moment unit risk inputs") \
 	KIND(slow_retreat, "ms units_ms neighbours_ms rate_ms log_ms orders_ms units rated neighbours sent") \

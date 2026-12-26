@@ -486,6 +486,12 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
     manifest = json.loads(manifest_bytes)
     if manifest.get("format") != ARMY_GENERAL_FORMAT:
         raise SystemExit(f"{manifest_path}: not {ARMY_GENERAL_FORMAT}")
+    # The library reads the same field, and turns the general off in every game.
+    if (manifest.get("settings") or {}).get("last_frame") is not None:
+        raise SystemExit(
+            f"{manifest_path}: trained on part of the game only (settings.last_frame is not "
+            "null), which the library refuses to play"
+        )
     for required in ("general", "unit_classes", "maps"):
         entry = manifest.get(required)
         if not isinstance(entry, Mapping) or "file" not in entry or "sha256" not in entry:

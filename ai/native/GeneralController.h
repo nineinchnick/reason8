@@ -21,9 +21,8 @@
  *      through the governor (ArmyControl::Give). Only nine-class
  *      models place scouts.
  *
- * A second labelled stopgap, `clamp_game_time` (on unless turned off), reads
- * time after 18:00 as 18:00 for models trained only up to that minute.
- * Models trained on whole games always read the actual time.
+ * Only a general trained on whole games plays: one trained up to a minute has
+ * not learned what the time after it means.
  *
  * The events (docs/reference/event-file.md): `general_models`, a
  * `general_decision` for each moment, `general_gesture_resolved` when the
@@ -42,7 +41,6 @@ class CCircuitAI;
 
 namespace reason8 {
 
-constexpr const char* CLAMP_GAME_TIME_OPTION = "clamp_game_time";
 /* `learned` sends a hit unit whose risk of dying, by the trees in the
  * general's folder, is at or above the cut back to a haven, out of the
  * matching until it is repaired; on by default. */
