@@ -6,6 +6,7 @@ import shlex
 import subprocess
 from collections import Counter
 from itertools import product
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -513,6 +514,30 @@ def test_a_stopped_local_run_goes_on_with_the_same_plan_only(local_run, tmp_path
     assert local_run(True, True, True) == 0
     assert len(local_run.played) == 5  # the first game was not played again
     assert folders(tmp_path / "run/raw") == ["00", "01", "02", "03"]
+
+
+def test_an_installed_key_a_start_script_cannot_hold_stops_the_plan(local_run, engine, tmp_path):
+    menu = Path(engine) / "AI/Skirmish/Reason8/0.1/AIOptions.lua"
+    start = "local options = {"
+    custom = "{ key = 'custom:key', type = 'list', items = { { key = 'on' } } },"
+    text = menu.read_text()
+    assert start in text
+    menu.write_text(text.replace(start, start + custom))
+    with pytest.raises(SystemExit, match="bad AI option custom:key=on"):
+        local_run(options=["--ai-option", "custom:key=on", "--dry-run"])
+    assert not (tmp_path / "run").exists()
+
+
+def test_an_option_the_installed_ai_lacks_stops_the_plan(local_run, tmp_path):
+    with pytest.raises(SystemExit, match="has no option 'army_model'"):
+        local_run(options=["--ai-option", "army_model=on"])
+    assert not (tmp_path / "run").exists()
+
+
+def test_a_value_the_option_does_not_take_stops_the_plan(local_run, tmp_path):
+    with pytest.raises(SystemExit, match="one of on, off"):
+        local_run(options=["--ai-option", "team_pings=of", "--dry-run"])
+    assert not (tmp_path / "run").exists()
 
 
 def test_win_interval_counts_time_limits_as_nonwins():

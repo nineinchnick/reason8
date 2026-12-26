@@ -1,18 +1,26 @@
 """Tests for `reason8 bot game` (no engine needed)."""
 
 import argparse
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from reason8.bot.game import (
+    MenuOption,
+    NumberRange,
     add_arguments,
     ai_fields,
     ai_options,
+    menu_options,
     parse_options,
+    run,
     team_game_script,
     team_positions,
 )
 from reason8.game.maps import Layout, SpawnPoint
+
+REPO_MENU = Path(__file__).parents[2] / "ai/Reason8/AIOptions.lua"
 
 LAYOUT = Layout(
     2,
@@ -180,13 +188,167 @@ def test_team_game_script_with_options_of_the_second_ally_team():
 def test_ai_options_are_checked():
     with pytest.raises(SystemExit, match="bad AI option"):
         ai_options({"skill": "30; cheating=1"})
+
+
+MENU = """-- { key = 'commented', type = 'string' },
+--[[ { key = 'commented_block' }, ]]
+--[=[ { key = 'long_comment' }, ]] still a comment, { key = 'second' }, ]=]
+local options = {
+	{ key = 'performance', type = 'section' },
+	{ -- a list, whose values have keys as well
+		key    = 'mode',
+		desc   = 'Braces } in \\'text\\' { and key = "text"',
+		type   = -- of the choice below
+			--[==[ not 'string' ]==] 'list',
+		items  = { { key = 'fast' }, { key = 'slow' } },
+	},
+	{ key = "branch_only", type = 'string', def = '', desc = [=[ a ]] } { b ]=] },
+	{ key = 'cap', type = 'number', def = 16 },
+	{ key = 'lean', type = 'number', def = 0.5, min = -1.0, max = 2, step = 0.1 },
+}
+return options
+"""
+
+
+def install_menu(engine: Path, ai: str, menu: str, *, version: str = "0.1") -> None:
+    folder = engine / "AI/Skirmish" / ai / version
+    folder.mkdir(parents=True)
+    (folder / "AIOptions.lua").write_text(menu)
+    info = {"shortName": ai, "version": version}
+    fields = (f"{{ key = '{key}', value = '{value}' }}" for key, value in info.items())
+    (folder / "AIInfo.lua").write_text(f"return {{ {', '.join(fields)} }}")
+
+
+def test_a_menu_is_read_without_its_comments_and_headings():
+    assert menu_options(MENU) == {
+        "mode": MenuOption("list", ("fast", "slow")),
+        "branch_only": MenuOption("string"),
+        "cap": MenuOption("number", numbers=NumberRange(default=Decimal(16))),
+        "lean": MenuOption(
+            "number",
+            numbers=NumberRange(
+                default=Decimal("0.5"), least=Decimal(-1), most=Decimal(2), step=Decimal("0.1")
+            ),
+        ),
+    }
+
+
+def test_the_committed_menu_is_read_whole():
+    menu = menu_options(REPO_MENU.read_text())
+    assert menu["reaction_delays"] == MenuOption("list", ("on", "off"))
+    assert menu["general_retreat_cut"] == MenuOption("string")
+    assert menu["comm_merge"] == MenuOption("bool")
+    assert "performance" not in menu  # a section
+    assert all(option.values for option in menu.values() if option.kind == "list")
+
+
+def test_an_option_the_installed_ai_does_not_have_is_refused(tmp_path):
+    install_menu(tmp_path, "Reason8", MENU)
+    install_menu(tmp_path, "Other", REPO_MENU.read_text())
+
+    def parse(*options, ai="Reason8"):
+        return parse_options(options, engine_dir=tmp_path, ai=ai)
+
+    assert parse("mode=slow", "branch_only=d-e") == {
+        "log_inputs": "on",
+        "mode": "slow",
+        "branch_only": "d-e",
+    }
+    for deleted_or_misspelled in ("mod=slow", "army_model=on", "fast=1", "performance=1"):
+        with pytest.raises(SystemExit, match=r"has no option .*branch_only, cap, lean, mode"):
+            parse(deleted_or_misspelled)
+    with pytest.raises(SystemExit, match="has no option 'branch_only'"):
+        parse("branch_only=x", ai="Other")
     with pytest.raises(SystemExit, match="KEY=VALUE"):
-        parse_options(["skill"])
-    assert parse_options(["a=b", "c=d=e"]) == {"log_inputs": "on", "a": "b", "c": "d=e"}
-    with pytest.raises(SystemExit, match="army_control=threats"):
-        parse_options(["army_model=on"])
+        parse("mode")
+    with pytest.raises(SystemExit, match="unique Missing installation"):
+        parse("mode=slow", ai="Missing")
 
 
-def test_our_games_log_the_inputs_unless_told_otherwise():
-    assert parse_options([]) == {"log_inputs": "on"}
-    assert parse_options(["log_inputs=off"]) == {"log_inputs": "off"}
+@pytest.mark.parametrize(
+    ("option", "reason"),
+    [
+        pytest.param("reaction_delays=of", "one of on, off", id="misspelled"),
+        pytest.param("reaction_delays=", "one of on, off", id="empty list"),
+        pytest.param("batch_cap=", "only a text option can be empty", id="empty number"),
+        pytest.param("batch_cap=oops", "a number at least 1 at most 16", id="no number"),
+        pytest.param("batch_cap=nan", "a number at least 1", id="not a number"),
+        pytest.param("batch_cap=0", "a number at least 1", id="below the range"),
+        pytest.param("batch_cap=17", "at most 16", id="above the range"),
+        pytest.param("batch_cap=2.5", "in steps of 1 from 16", id="between steps"),
+        pytest.param("skill=30; cheating=1", "bad AI option skill=", id="another option inside"),
+    ],
+)
+def test_a_value_the_option_does_not_take_is_refused(tmp_path, option, reason):
+    install_menu(tmp_path, "Reason8", REPO_MENU.read_text())
+    with pytest.raises(SystemExit, match=reason):
+        parse_options([option], engine_dir=tmp_path, ai="Reason8")
+
+
+@pytest.mark.parametrize("value", ["1", "7", "16", "16.0"])
+def test_a_number_within_the_menus_range_is_taken(tmp_path, value):
+    install_menu(tmp_path, "Reason8", REPO_MENU.read_text())
+    options = parse_options([f"batch_cap={value}"], engine_dir=tmp_path, ai="Reason8")
+    assert options["batch_cap"] == value
+
+
+def test_a_number_is_held_to_what_its_own_menu_says(tmp_path):
+    install_menu(tmp_path, "Reason8", MENU)
+    for option in ("cap=-3.75", "lean=-1", "lean=0.3", "lean=2.0"):
+        parse_options([option], engine_dir=tmp_path, ai="Reason8")
+    for option in ("cap=1e3", "lean=-1.1", "lean=2.1", "lean=0.35"):
+        with pytest.raises(SystemExit, match="expected a number"):
+            parse_options([option], engine_dir=tmp_path, ai="Reason8")
+
+
+def test_an_empty_option_clears_an_earlier_one_and_reaches_the_ai_as_empty(tmp_path):
+    install_menu(tmp_path, "Reason8", REPO_MENU.read_text())
+    given = ["general_retreat_cut=0.80", "army_control=general", "general_retreat_cut="]
+    options = parse_options(given, engine_dir=tmp_path, ai="Reason8")
+    assert options["general_retreat_cut"] == ""
+    assert ai_options(options) == (
+        " [OPTIONS] { log_inputs=on; general_retreat_cut=; army_control=general; }"
+    )
+
+
+def test_an_explicit_empty_option_is_not_left_to_the_menus_default():
+    # the engine fills in the default, 0.50, only for an option missing from the script
+    assert ai_options({"general_retreat_cut": ""}) == " [OPTIONS] { general_retreat_cut=; }"
+    assert ai_options({}) == ""
+
+
+def test_options_are_checked_against_the_installation_a_game_plays(tmp_path):
+    development = MENU.replace("'fast'", "'faster'").replace("branch_only", "in_development")
+    install_menu(tmp_path, "BARb", MENU, version="stable")
+    install_menu(tmp_path, "BARb", development, version="dev")
+    assert parse_options(["mode=fast"], engine_dir=tmp_path, ai="BARb")["mode"] == "fast"
+    for option in ("mode=faster", "in_development=x"):
+        with pytest.raises(SystemExit, match="one of fast, slow|has no option"):
+            parse_options([option], engine_dir=tmp_path, ai="BARb")
+
+    install_menu(tmp_path, "Reason8", MENU)
+    install_menu(tmp_path, "Reason8", development, version="0.2")
+    with pytest.raises(SystemExit, match="unique Reason8 installation"):
+        parse_options(["mode=slow"], engine_dir=tmp_path, ai="Reason8")
+
+
+def test_our_games_log_the_inputs_unless_told_otherwise(tmp_path):
+    # also for an AI whose menu has no such option, as stock BARb's in an A/A test
+    assert parse_options([], engine_dir=None, ai="BARb") == {"log_inputs": "on"}
+    install_menu(tmp_path, "Reason8", REPO_MENU.read_text())
+    options = parse_options(["log_inputs=off"], engine_dir=tmp_path, ai="Reason8")
+    assert options == {"log_inputs": "off"}
+
+
+def test_a_start_script_with_an_option_needs_the_engine_it_is_for(tmp_path, monkeypatch):
+    monkeypatch.setattr("reason8.bot.game.team_game_layout", lambda *_: LAYOUT)
+    install_menu(tmp_path / "engine", "Reason8", MENU)
+    out = tmp_path / "script.txt"
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    command = ["--map", "M", "--game", "G", "--out", str(out), "--ai-option", "mode=slow"]
+    with pytest.raises(SystemExit, match="needs --engine-dir"):
+        run(parser.parse_args(command))
+    assert not out.exists()
+    assert run(parser.parse_args([*command, "--engine-dir", str(tmp_path / "engine")])) == 0
+    assert "mode=slow;" in out.read_text()
