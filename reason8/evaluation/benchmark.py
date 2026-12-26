@@ -15,7 +15,7 @@ from functools import cache
 from pathlib import Path
 
 from reason8 import paths
-from reason8.bot import build
+from reason8.bot import build, installed_ais
 from reason8.evaluation import games
 from reason8.jobs import add, queue, stage
 from reason8.jobs import hosts as job_hosts
@@ -146,7 +146,7 @@ def run(args: argparse.Namespace) -> int:
 def default_options(engine: Path) -> tuple[str, ...]:
     """`DEFAULT_OPTIONS`, without the learned retreat when the installed general has no trees
     for it: asking for them would fail every game."""
-    _, folder = games.installed_ai(engine, "Reason8")
+    _, folder = installed_ais.played_installation(engine, "Reason8")
     manifest = folder / build.ARMY_GENERAL / build.ARMY_GENERAL_MANIFEST
     if not manifest.is_file():
         raise SystemExit(f"{engine}: missing benchmark file {manifest}")
@@ -162,7 +162,7 @@ def installed_general(engine: Path) -> dict:
     """What the installed general's manifest sets for its teams, which the scoreboard
     holds them to: the cut of its learned retreat, when a game names no other, and the
     last frame it was trained on, None for a general trained on whole games."""
-    _, folder = games.installed_ai(engine, "Reason8")
+    _, folder = installed_ais.played_installation(engine, "Reason8")
     manifest = folder / build.ARMY_GENERAL / build.ARMY_GENERAL_MANIFEST
     held = json.loads(manifest.read_bytes())
     return {
