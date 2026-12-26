@@ -261,7 +261,7 @@ def promote(
 
     action = _choose_action(checked.source, destination, overwrite=overwrite)
     installed_files = (
-        checked.files
+        dict(checked.files)  # what is added below is not among the candidate's files
         if kind == ARMY_GENERAL_KIND
         else {destination.name: next(iter(checked.files.values()))}
     )
