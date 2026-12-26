@@ -1,4 +1,4 @@
 format = "reason8.shipped-models/1"
-policy = "neural_policy_v4_attention_stage2_opt1_v4"
+policy = "neural_policy_v4_attention_stage2_outcomes533_v4_t2only"
 army_model = "none"
-army_general = "none"
+army_general = "army_general_v5"

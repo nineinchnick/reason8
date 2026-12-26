@@ -594,13 +594,13 @@ fails. A full 20-game paired comparison (or a multi-map full-game run) takes
 metal at 20:00 only when it is as large as ×1.38
 ([`evaluation.md`](evaluation.md#telling-runs-apart)).
 
-| tier | check                                                               | wall time | purpose and stop rule                                        |
-| ---- | ------------------------------------------------------------------- | --------- | ------------------------------------------------------------ |
-| 0    | fast dev training + 1-game `bot check --state --max-decision-ms 50` | 2–5 min   | verify loss trend, C++/Python input parity, no >50 ms stalls |
-| 1    | `eval scenario all --jobs 6` (30 games) or 8v8 `--minutes 5`        | 4–6 min   | scenarios for army/commander/C++; 5m 8v8 for opening/sea     |
-| 2    | 12-game 10-minute 8v8 screen (`--minutes 10.5`)                     | ~10 min   | kill macro regressions early (>8% behind or >2× overflow)    |
-| 3    | interleaved 20+20 games to 20:30 (`eval compare`)                   | 45–90 min | confirm economy/fight winners with Student's *t*             |
-| 4    | full games on all maps (`eval benchmark`, `eval scoreboard`)        | 2–4 hr    | confirm the win rate and the economy on each map             |
+| tier | check                                                                                      | wall time | purpose and stop rule                                        |
+| ---- | ------------------------------------------------------------------------------------------ | --------- | ------------------------------------------------------------ |
+| 0    | fast dev training + 1-game `bot check --state --max-decision-ms 50`                        | 2–5 min   | verify loss trend, C++/Python input parity, no >50 ms stalls |
+| 1    | `eval scenario all --jobs 6 --ai-option army_control=barb` (30 games) or 8v8 `--minutes 5` | 4–6 min   | scenarios for army/commander/C++; 5m 8v8 for opening/sea     |
+| 2    | 12-game 10-minute 8v8 screen (`--minutes 10.5`)                                            | ~10 min   | kill macro regressions early (>8% behind or >2× overflow)    |
+| 3    | interleaved 20+20 games to 20:30 (`eval compare`)                                          | 45–90 min | confirm economy/fight winners with Student's *t*             |
+| 4    | full games on all maps (`eval benchmark`, `eval scoreboard`)                               | 2–4 hr    | confirm the win rate and the economy on each map             |
 
 Rules for applying the funnel:
 

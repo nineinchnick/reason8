@@ -102,13 +102,20 @@ to summarise a strategy so that it does is not settled
 
 ### The army head
 
-The current army model answers threats and BARb's military manager keeps
-everything else. It is off by default (`army_control=barb`) because it loses
-more fighters in the front push. Test independent control in parallel with
-production. To replace the manager, the player must also be able to take the
-initiative and direct a group after contact. Measure the results in games
-before changing who controls the army
+**The army general commands the whole army by default.** It is one network
+that says how much of each class of unit each area of the map holds, and when
+to push at which enemy start. It took the army over from BARb's military
+manager after it passed the roadmap's milestone against stock BARb in full
+games
+([`evaluation.md`](../reference/evaluation.md#phase-3-against-stock-barb)).
+Another way of commanding the army replaces it only after such games
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
+
+BARb's manager keeps the army in a build without a general and in BARbLimited,
+which plays as BARb plays. A game can give it the army with
+`army_control=barb`. The older army model, which answers threats and leaves
+everything else to BARb's manager, stays off because it loses more fighters in
+the front push.
 
 For the next army model, learn the player's command sequence across the team.
 An order can come before contact, return to a selection after a fight or send
@@ -158,8 +165,8 @@ The existing threat responder works as follows.
 - Builder and army tables can evolve their own coordinate frames and entity
   truncations while sharing the same live-state visibility and unit-tracking
   helpers in the library.
-- A model can be switched off in the game: BARb's army plays while the army
-  model does not command as well as it does.
+- A model can be switched off in the game: BARb's manager takes the army when
+  a game asks for it.
 - Changes to the builder network do not block or require retraining the army
   network (and vice versa). Revisit unification only after both models
   independently match or beat stock BARb.
@@ -174,8 +181,8 @@ The existing threat responder works as follows.
 - How each head predicts and plays today is not recorded here: the held-out
   scores are in [`results.md`](../results.md), the comparisons in the game in
   [`evaluation.md`](../reference/evaluation.md).
-- The army head cannot pull back units after a threat closes: BARb's manager
-  has them again by then.
+- The older army model cannot pull back units after a threat closes: BARb's
+  manager has them again by then.
 - Separate models coordinated by a strategist above them are not built. Which
   areas to hold, attacking, scouting and team play (answering help requests,
   following a captain) come as further heads or inputs of this network.

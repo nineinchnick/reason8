@@ -11,13 +11,14 @@ Reason8 runs on top of BARb's library and replaces parts of it step by step
 ([ADR 0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
 In the default build:
 
-| area of play                         | who decides today                                       |
-| ------------------------------------ | ------------------------------------------------------- |
-| builders and commander build orders  | Reason8's neural network (trained from human replays)   |
-| factories (which unit to build next) | Reason8's neural network + unit-count table             |
-| army (raids, defence, fights, micro) | BARb's military manager; Reason8's general as an option |
-| sharing T2 builders & fight pings    | small hand-written rules                                |
-| action speed and reaction delays     | command governor (limits off or on, see below)          |
+| area of play                         | who decides today                                     |
+| ------------------------------------ | ----------------------------------------------------- |
+| builders and commander build orders  | Reason8's neural network (trained from human replays) |
+| factories (which unit to build next) | Reason8's neural network + unit-count table           |
+| army (raids, defence, pushes)        | Reason8's army general, a second neural network       |
+| pings to teammates                   | the army general                                      |
+| sharing T2 builders                  | small hand-written rules                              |
+| action speed and reaction delays     | command governor (limits off or on, see below)        |
 
 Reason8 learns from human replays and can queue several orders at once. When a
 constructor or factory runs out of orders, the model uses the team's
@@ -26,9 +27,26 @@ work. The player can give orders elsewhere while a queue runs.
 
 ## How it compares to BARb right now
 
-Reason8 passed the
-[three-map production check](reference/evaluation.md#phase-2-production). Ten
-minutes in, the player owned about as much as stock BARb but had made a
+**Reason8 won 17 of 48 full games against BARb at full strength and lost
+one.** The other 30 were still undecided after 45 minutes and count as draws.
+On the same starts an army general without pushes won 5 and lost 4. That
+passes the [second milestone](../README.md#roadmap) of 35% wins, but only
+just: one win fewer would have missed it. The goal of this phase is half of
+all games.
+
+- It is ahead more often than it wins. After 30 minutes its side owned 1.6
+  times as much as BARb's. In 16 of the 30 draws it still had not killed a
+  single enemy commander.
+- It won 9 of 16 games on All That Glitters, 4 of 16 on Rosetta and 4 of 16 on
+  Supreme Isthmus. Rosetta is where it loses the most commanders.
+- The bot plays the two networks that played these games
+  ([details](reference/evaluation.md#phase-3-against-stock-barb)). On other
+  maps, or when the larger side does not have exactly eight players, BARb
+  commands its army.
+
+The numbers below are from before Reason8 commanded its own army. It passed
+the [three-map production check](reference/evaluation.md#phase-2-production).
+Ten minutes in, the player owned about as much as stock BARb but had made a
 smaller army on every map. By twenty minutes the factories had nearly caught
 up. Much of the early army had already been lost, and the player had far fewer
 extractors left.
@@ -40,15 +58,20 @@ extractors left on the map together.
 
 ## Who orders an attack?
 
-BARb still directs raids, defence and individual fights in the default game.
-With the AI option `army_control=general`, Reason8 commands the whole army
-itself: every 30 seconds and after events such as a sighting or a loss, it
-decides how much of each kind of unit goes to each part of the map, and pulls
-hit units back when they would likely die. Against BARb held to the same human
-limits (`BARbLimited`), it won 33 of 48 full games, losing none; the rest were
-draws at 45 minutes, most of them on Supreme Isthmus
-([results](reference/evaluation.md#phase-3-against-barblimited)). It has not
-yet won against BARb at full strength.
+Reason8 does, for its whole army. Every 30 seconds, and after events such as a
+sighting or a loss, it decides how much of each kind of unit goes to each part
+of the map.
+
+When its side has a clear lead, it can decide to push: it then sends the army
+to one enemy start position. Its teammates usually pick the same one, because
+each judges by what the whole side knows. The first push comes at about 21
+minutes.
+
+A unit that is hit goes back for repairs when it has at least an even chance
+of dying in the next 20 seconds.
+
+The AI option `army_control=barb` gives the army back to BARb's military
+manager.
 
 Reason8's experimental threat responder can respond to a threat, send a group
 or pull it back. It cannot start a push on a quiet front. Turning it on cost
@@ -56,17 +79,16 @@ more fighters in a
 [defensive test](reference/evaluation.md#phase-3-army-control) without a clear
 increase in enemy losses.
 
-In ordinary games most of Reason8's early combat units do fight. A smaller
-share damages enemy buildings, and a larger share dies. The
-[opening test](reference/evaluation.md#human-likeness) also shows that the
-player's early builds are harder to distinguish from human builds than BARb's.
-It cannot tell us how a human would use that army.
+With BARb in command, most of Reason8's early combat units did fight. A
+smaller share than BARb's own damaged enemy buildings, and a larger share
+died. The [opening test](reference/evaluation.md#human-likeness) also shows
+that the player's early builds are harder to distinguish from human builds
+than BARb's. It cannot tell us how a human would use that army.
 
 Human players sometimes send a group forward before a nearby fight and then
 give it more orders as the situation changes. We are testing how to keep track
 of that group, verify which orders reach it and measure what it saves or
-destroys. The [roadmap](../README.md#roadmap) keeps full-game wins as a
-requirement for replacing BARb's army control.
+destroys.
 
 ## How the docs are organized
 

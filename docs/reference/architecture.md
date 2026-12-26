@@ -172,19 +172,22 @@ flowchart TB
         orders["own orders:<br/>places, targets, commands"]
         governor["command governor:<br/>action budget, reaction delays"]
         rules["rules on top:<br/>sharing builders"]
-        army["BARb's military manager"]
+        army["army general:<br/>places and pushes"]
+        barbarmy["BARb's military manager<br/>(off by default)"]
         armymodel["army model<br/>(off by default)"]
         events["event file"]
     end
 
     engine -- "units, sightings, idle units" --> live
     live --> inputs --> policy --> orders --> governor
+    inputs --> army --> governor
     rules --> governor
-    army --> governor
+    barbarmy -.-> governor
     armymodel -.-> governor
     governor -- "commands" --> engine
     policy --> events
     orders --> events
+    army --> events
 ```
 
 When the player acts
@@ -202,8 +205,8 @@ Live state and inputs
 
 Policy evaluation
 : Plain C++ reading the policy file; every size comes from the file
-  ([`policy-file.md`](policy-file.md)). The neural policy is the only model
-  the default build plays. It decides when a builder or factory goes idle.
+  ([`policy-file.md`](policy-file.md)). The neural policy decides when a
+  builder or factory goes idle.
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
   and
   [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md).
@@ -224,8 +227,12 @@ Rules on top
   ([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)).
 
 The army
-: BARb's military manager commands it. An army model that answers threats
-  exists and is off: it does not command the army as well as BARb does
+: The army general commands it: a second network that places each class of
+  unit on the map and decides when to push at an enemy start
+  ([Placing the army by class](in-game.md#placing-the-army-by-class)). With
+  `army_control=barb` BARb's military manager commands it instead. An army
+  model that answers threats exists and is off: it does not command the army
+  as well as BARb does
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
 
 Event file
@@ -289,7 +296,8 @@ In plain words, in the order a reader meets them.
 
 Model
 : Anything trained from data that turns a situation into an answer. Reason8's
-  default build plays one model for builders and factories.
+  default build plays two, one for builders and factories and one for the
+  army.
 
 Neural network
 : A model made of layers of numbers (weights) that are adjusted during
@@ -307,8 +315,9 @@ Army model
 
 Army general
 : The neural network that predicts what share of each army unit class's metal
-  belongs in each map cell sixty seconds ahead; a matching assigns units to
-  those cells when `army_control=general`.
+  belongs in each map cell sixty seconds ahead. It can also decide when to
+  push at an enemy start. A matching assigns units to those cells. It commands
+  the army in the default build.
 
 Boosted decision trees
 : A sequence of small yes/no decision trees whose leaf scores add up to a

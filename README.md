@@ -35,23 +35,24 @@ judged in games against stock BARb
 
 ## Where it stands
 
-Reason8 plays one position in an 8v8 game. Against BARb held to the same human
-limits, and with its own army control, it
-[won 33 of 48 full games](docs/reference/evaluation.md#phase-3-against-barblimited)
-and lost none. It has not yet been shown to win against BARb at full strength.
+Reason8 plays one position in an 8v8 game and commands its own army. Against
+BARb at full strength it
+[won 17 of 48 full games](docs/reference/evaluation.md#phase-3-against-stock-barb)
+and lost one. The other 30 were draws after 45 minutes. The next goal is to
+win half of them.
 
 Two neural networks (models trained on examples of human play) give its
 orders:
 
-- **Builders and factories, always.** A network called the policy chooses the
-  unit or structure to build and where, or a job such as repair or reclaim and
-  its target
+- **Builders and factories.** A network called the policy chooses the unit or
+  structure to build and where, or a job such as repair or reclaim and its
+  target
   ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
   [ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
   It reads the team's economy and single units, features and metal spots.
-- **The army, as an option.** By default BARb still commands it. With
-  `army_control=general`, a second network, the army general, places the whole
-  army on the map.
+- **The army.** A second network, the army general, places the whole army on
+  the map and decides when to push at an enemy start. The AI option
+  `army_control=barb` gives the army back to BARb.
 
 Our build of BARb's library evaluates the networks in the game and gives the
 commands itself. The goal is to hold expansions and win with Reason8 in
@@ -135,10 +136,12 @@ copy again.
 [`workflows.md`](docs/reference/workflows.md#playing-a-lobby-game-with-the-bot)
 has the commands.
 
-Building a bot that plays needs the neural policy's file, the model that
-decides the bot's orders. It is trained from players' data and is published
-only inside the archives of a tagged release, never in this repo:
-`reason8 bot build` stops without it.
+The default build needs two models: the neural policy, which decides what
+builders and factories do, and the army general, which commands the army. Both
+are trained from players' data and are published only inside the archives of a
+tagged release, never in this repo. `reason8 bot build` stops when either is
+missing. To build without the general and let BARb command the army, pass
+`--army-general none`.
 
 ## Getting started
 
@@ -204,7 +207,7 @@ Key work
 
 Exit gate (20 games on Supreme Isthmus with default options)
 : Passed the
-  [economy, storage and fighter production checks](docs/reference/evaluation.md#the-shipped-policy-against-barb).
+  [economy, storage and fighter production checks](docs/reference/evaluation.md#the-phase-1-policy-against-barb).
 
 ### Phase 2: Supply the army across all three maps *(completed)*
 

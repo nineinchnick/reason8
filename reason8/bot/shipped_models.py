@@ -14,7 +14,7 @@ FORMAT = "reason8.shipped-models/1"
 # from players' data and not published: `reason8 policy train` trains it and
 # `reason8 policy export` writes this file (docs/reference/workflows.md)
 POLICY_SUFFIX = ".r8onnx"
-# none by default: BARb's military manager keeps the army until the army model plays better
+# none by default: BARb's military manager answers threats better than the army model
 ARMY_MODEL_SUFFIX = ".r8army"
 NO_MODEL = "none"
 NAME_PATTERN = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*")

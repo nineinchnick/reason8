@@ -153,8 +153,8 @@ failed job and its folder stays on the host. Its report is in
 
 ### 2. Export the army general
 
-The army general is the network that places the whole army when a game sets
-`army_control=general`. Its training has no `reason8` command yet: follow
+The army general is the network that places the whole army. Its training has
+no `reason8` command yet: follow
 [the training recipe](../research/learned-retreat.md#train-with-the-same-games-and-settings).
 Then turn the training run into the folder that the bot reads:
 
@@ -162,16 +162,19 @@ Then turn the training run into the folder that the bot reads:
 uv run reason8 army export-general <training run> \
     --packed <packed examples> \
     --unit-classes <examples>/unit_kinds.parquet \
-    --retreat-from army_general_v4 \
-    --out data/scratch/army_general_v5
+    --retreat-from army_general_v5 \
+    --out data/scratch/army_general_v6
 ```
 
 `--retreat-from` copies the learned retreat of an existing general, which
 decides when a damaged unit pulls back. The command checks the exported
 network against PyTorch and every file against its recorded hash before it
-puts the folder in place. The folder's `provenance.json` holds this command,
-the command and commit that started the training, and its settings. For a run
-trained before the trainer recorded its command, it holds the settings alone.
+puts the folder in place. It exports a general that only places the army. One
+that also decides pushes comes from
+[`tools.export_army_general_push`](army-general-file.md#a-general-that-decides-pushes).
+The folder's `provenance.json` holds this command, the command and commit that
+started the training, and its settings. For a run trained before the trainer
+recorded its command, it holds the settings alone.
 
 ### 3. Build the candidate
 
@@ -182,13 +185,12 @@ build stays as it is:
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --policy data/runs/v6-stage2/neural_policy_v6.r8onnx \
-    --army-general data/scratch/army_general_v5 \
+    --army-general data/scratch/army_general_v6 \
     --engine-copy data/bar/engine-variants/candidate
 ```
 
 The benchmark needs a build with an army general. When you skipped step 2,
-name an existing one, such as `--army-general army_general_v4`, because the
-shipped choice is `none`.
+leave `--army-general` out: the build then takes the shipped one.
 
 Check [one game](#running-a-headless-game-and-checking-it) before a whole
 benchmark. The other options are in
@@ -240,7 +242,7 @@ uv run reason8 bot promote --ship \
     --policy data/runs/v6-stage2/neural_policy_v6.r8onnx \
     --benchmark data/eval/candidate/scoreboard.json
 uv run reason8 bot promote --ship --sync \
-    --army-general data/scratch/army_general_v5 \
+    --army-general data/scratch/army_general_v6 \
     --benchmark data/eval/candidate/scoreboard.json
 ```
 
@@ -932,7 +934,7 @@ trained weights are, since they are in another folder:
 uv run reason8 bot promote --ship --name neural_policy_v6 \
     --policy data/candidates/trial/builder-export/model.r8onnx \
     --checkpoint data/candidates/trial/builder-stage2/model.pt
-uv run reason8 bot promote --ship --sync --name army_general_v5 \
+uv run reason8 bot promote --ship --sync --name army_general_v6 \
     --army-general data/candidates/trial/army-model/model
 ```
 
@@ -983,10 +985,11 @@ uv run reason8 policy export data/models/my_policy.pt
 uv run reason8 policy vectors --model data/models/my_policy.pt
 ```
 
-The bot plays `neural_policy_v4_attention_stage2_opt1_v4`. It was fine-tuned
-from `neural_policy_v4_attention_seed1` with more weight on good outcomes and
-important orders, and with a penalty (the *KL anchor*) that keeps it close to
-that first model. In both, the entities nearest to the builder
+The bot plays `neural_policy_v4_attention_stage2_outcomes533_v4_t2only`. It
+was fine-tuned from `neural_policy_v4_attention_seed1` with more weight on
+good outcomes and important orders, and with a penalty (the *KL anchor*) that
+keeps it close to that first model. In both, the entities nearest to the
+builder
 [take each other into account](../research/neural-policy.md#attention-between-nearby-entities).
 
 ## Exporting for the bot and building it
@@ -1235,7 +1238,7 @@ sequenceDiagram
 
 ```sh
 # once per build: the AI in a copy of the engine, here with the army model
-# besides the neural policy (the AI option army_control=threats turns it on)
+# besides the shipped ones (the AI option army_control=threats turns it on)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" --army-model army_v6 \
     --engine-copy data/bar/engine-variants/reason8
@@ -1253,6 +1256,8 @@ uv run reason8 eval scenario raid_on_extractors ... \
     --out data/eval/scenarios/raid-army-on
 
 # two builds, or two settings of one: every scenario both played
+# (army-off: the command above with army_control=barb, never without the option:
+# the shipped general cannot play a scenario, and every game would count as failed)
 uv run reason8 eval scenario-compare data/eval/scenarios/army-off \
     data/eval/scenarios/army-on
 

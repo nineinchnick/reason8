@@ -19,11 +19,15 @@ code in `reason8/evaluation/`.
 
 ## Phase 3 army control
 
-BARb commands the army in default games. There are 2 ways to replace it, set
-with the AI option `army_control`:
+The AI option `army_control` says who commands the army:
 
-- `general`: Reason8 commands the whole army with a network that places it on
-  the map. It passed the [first milestone](#phase-3-against-barblimited).
+- `general`, the default of a build that holds a general: Reason8 commands the
+  whole army with a network that places it on the map. The shipped one also
+  decides when to push. It passed the milestone against
+  [stock BARb](#phase-3-against-stock-barb). An earlier general without pushes
+  passed the one against [BARbLimited](#phase-3-against-barblimited).
+- `barb`: BARb's military manager commands it. The results of Phases 1 and 2
+  below were played this way.
 - `threats`: the experimental `army_v6` answers threats, and BARb commands the
   rest. It [lost more fighters](#front-push-with-the-usual-player-limits), so
   keep it off.
@@ -85,6 +89,11 @@ three maps, under default human limits with commander victory and a cap of
 45:00. Both games of a start ran on the same host. All 384 teams of each
 version kept within the governor's limits. The network was chosen after 12
 other starts, where it won 7, so quote the 17 of 48.
+
+The shipped files differ from the ones that played in two ways that do not
+change play on these maps. The policy file lacks the debug text of its export,
+and gives the same outputs bit for bit on 64 decisions. The library now leaves
+the army to BARb where the general cannot play.
 
 `eval scoreboard` counts every commander that died, also one that joined a
 side after the start. It gives 195 killed and 78 lost for `army_general_v5`,
@@ -216,11 +225,11 @@ the last order credit for a good position can teach the wrong lesson.
 
 ## Phase 2 production
 
-The question is whether the player can supply the army on three maps while
-BARb still directs it. The [roadmap](../../README.md#roadmap) sets the
-thresholds. Compare one build against stock BARb under the usual player
-limits. Play both map halves with Armada and Cortex in both assignments on
-Supreme Isthmus, All That Glitters and Rosetta.
+The question was whether the player can supply the army on three maps while
+BARb directs it. The [roadmap](../../README.md#roadmap) sets the thresholds.
+Compare one build against stock BARb under the usual player limits. Play both
+map halves with Armada and Cortex in both assignments on Supreme Isthmus, All
+That Glitters and Rosetta.
 
 - **Standing at 10:00** counts the metal cost of every finished unit and
   structure still owned at that moment. Include buildings even when they no
@@ -239,7 +248,7 @@ Do not average percentages or pool different builds. Report splits to show
 what the totals hide. Each game has eight teammates per side, so eight matched
 positions don't give eight independent games.
 
-### Verification on the shipped v4 economy
+### Verification on the v4 economy
 
 **Phase 2 passed.** Standing metal cleared the 95% target and combat
 production cleared 85%. Both seed sets also cleared both thresholds
@@ -294,13 +303,14 @@ The gap in damaging buildings appeared on all three maps. Enemy fire destroyed
 timing, unit mix and losses can all affect these figures. Both sides used
 BARb's army controller, with different economies and action limits.
 
-## The shipped policy against BARb
+## The Phase 1 policy against BARb
 
 In the 20-game confirmation against stock BARb (`Supreme Isthmus v2.1`,
 `seeds 11–20`, 20.5 minutes, default options: human-like limits on and
-16-order batch cap), the shipped policy
+16-order batch cap), the policy that shipped then
 (`neural_policy_v4_attention_stage2_opt1_v4`) cleared all four Phase 1 exit
-gates:
+gates. BARb commanded the army. The policy that ships now has not repeated
+this test. It was judged in [full games](#phase-3-against-stock-barb):
 
 | measure (20 games vs stock BARb, default options) | value                             | Phase 1 gate |
 | ------------------------------------------------- | --------------------------------- | ------------ |
@@ -333,13 +343,13 @@ A follow-up training on the expanded 4,498-game leak-free sample cache
 `--loss-weighting uniform` and Stage 2 `--loss-weighting sqrt`) reached 103.0%
 at 10:00, 111.7% at 20:00, 7.81% metal full-storage time, and 83.3% fighter
 metal (9,642 absolute vs 11,569, K/D 1.39, 4× tighter 20:00 variance).
-`neural_policy_v4_attention_stage2_opt1_v4` is shipped because it cleared all
+`neural_policy_v4_attention_stage2_opt1_v4` shipped because it cleared all
 four exit gates cleanly.
 
 On held-out human replays (`policy_samples_v4`, 285 games, 1,107,569 steps),
-the shipped policy guesses 68.2% of players' orders, with a log-loss of 0.984.
-That is 0.6 points below the policy it was fine-tuned from (68.8%, 0.965), yet
-it builds 74 points more metal by 20:00 in live games.
+this policy guesses 68.2% of players' orders, with a log-loss of 0.984. That
+is 0.6 points below the policy it was fine-tuned from (68.8%, 0.965), yet it
+builds 74 points more metal by 20:00 in live games.
 [Replay scores](../results.md#the-shipped-policy-policy_v2-whole-games) and
 the [comparison between trainings](../research/policy-on-whole-games.md) give
 the details.
@@ -386,7 +396,7 @@ games of the `openings_v2` test split. They cover twice as many test games as
 
 On the 20-game Supreme Isthmus confirmation run
 (`neural_policy_v4_attention_stage2_opt1_v4`, 160 bot openings versus 160
-matched human openings from `data/state`), the shipped policy is 15.4
+matched human openings from `data/state`), the Phase 1 policy is 15.4
 percentage points closer to human openings than stock BARb and 10.3 points
 closer than the retired opening-table bot:
 
@@ -703,6 +713,13 @@ With `army_v2` on, the tested bot lost more fighters in each of the three
 scenarios (2.8 more in the raid, 7.8 in the push, 5.7 in the attack on its
 base) and saved no more of what it defended. In the raid it lost 3.6 of the 4
 outlying extractors either way.
+
+**The shipped army general cannot play a scenario.** It knows only games of
+eight a side on three maps, and a scenario is one against one. With
+`army_control=general`, the default of a build that holds one, BARb commands
+the army instead and the runner counts every game as failed. Pass
+`--ai-option army_control=barb` to test the builders or BARb's army, or
+`army_control=threats` for the army model.
 
 Until the bot acts, a game repeats to a tenth of a second. What the bot then
 does differs from game to game whatever the seed, so two builds are compared

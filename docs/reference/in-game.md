@@ -28,10 +28,11 @@ build of BARb's library and a model that decides what to build.
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md).
   Its inputs are gathered from the live game as its training samples hold
   them, and checked against a recording of the game.
-- **BARb's military manager controls the army in the default build.** The AI
-  option `army_control=general` gives the army to
-  [our own general](#placing-the-army-by-class) instead. The latest results
-  are in [`evaluation.md`](evaluation.md).
+- **Our own general commands the army in the default build.** A
+  [network](#placing-the-army-by-class) places it on the map and decides when
+  to push. The AI option `army_control=barb` gives the army back to BARb's
+  military manager. The latest results are in
+  [`evaluation.md`](evaluation.md).
 - **Failures are silent.** A missing AI or a script error leaves the team
   standing still while the game runs on and exits normally. Check every game
   with [`reason8 bot check`](#what-bot-check-reads).
@@ -553,9 +554,9 @@ The model
   ([`policy-file.md`](policy-file.md)). It decides the answer, and for it the
   target, the metal spot or the place and facing, and whether another order of
   the batch follows. By default `bot build` installs
-  `neural_policy_v4_attention_stage2_opt1_v4`, trained in two stages on whole
-  games ([`neural-policy.md`](../research/neural-policy.md),
-  [the result](evaluation.md#the-shipped-policy-against-barb)).
+  `neural_policy_v4_attention_stage2_outcomes533_v4_t2only`, trained in two
+  stages on whole games ([`neural-policy.md`](../research/neural-policy.md),
+  [the result](evaluation.md#phase-3-against-stock-barb)).
 
   The library reads the file once per process and logs the policy it read when
   the AI starts. When the AI's folder has no policy, or one it cannot read,
@@ -1947,8 +1948,9 @@ positions, eight Reason8 teams against eight stock BARb teams.
 `--ai-option KEY=VALUE` gives the Reason8 teams an AI option, such as
 `reaction_delays=off` or `skill=30`.
 
-For a quick look, one Reason8 (Armada) can play one stock BARb (Cortex). Build
-the AI with `--skirmish-dir data/runs/reason8/AI/Skirmish`, then:
+For a quick look, one Reason8 (Armada) can play one stock BARb (Cortex). The
+army general does not know games of this size, so BARb commands the army.
+Build the AI with `--skirmish-dir data/runs/reason8/AI/Skirmish`, then:
 
 ```sh
 uv run reason8 headless run --data-dir data/bar --threads 1 \
@@ -1956,7 +1958,7 @@ uv run reason8 headless run --data-dir data/bar --threads 1 \
     --var "MAP=Supreme Isthmus v2.1" \
     --var "GAME=Beyond All Reason test-32018-ad135b9" \
     --var SEED=1 --var FRAMES=9000 \
-    --var "AI0=ShortName=Reason8; [OPTIONS] { log_inputs=on; }" \
+    --var "AI0=ShortName=Reason8; [OPTIONS] { log_inputs=on; army_control=barb; }" \
     --var "AI1=ShortName=BARb; Version=stable;" \
     reason8/headless/startscripts/ai_vs_ai.txt
 ```
