@@ -2,9 +2,17 @@
 
 **The army controller passed both game screens at a death risk of 0.80.** In
 24 full games against BARbLimited it won 9, lost 1 and drew 14. Seven wins
-came on All That Glitters, two on Rosetta and none on Supreme Isthmus. *Keep
-0.80 for the next comparison. Two seeds per map leave the size of the gain
-uncertain.* These games tested BARb under human command limits.
+came on All That Glitters, two on Rosetta and none on Supreme Isthmus. *Two
+seeds per map leave the size of the gain uncertain.* These games tested BARb
+under human command limits.
+
+**The bot now plays 0.50, because the general that ships was confirmed at that
+cut.** Whether 0.50 beats 0.80 with this general was not tested. With an
+earlier general that did not decide pushes, 48 starts against stock BARb gave
+4 wins, 5 losses and 39 draws at 0.50, and 5, 8 and 35 at 0.80. At 0.50 the
+army traded better: over the first 20 minutes it destroyed 1.105 enemy army
+metal per metal lost, against 0.837. *The lower cut saves units. It has not
+been shown to win games by itself.*
 
 ## What the models learned
 

@@ -1,6 +1,7 @@
 """Balanced benchmark starts and replay scoreboards, without a live engine."""
 
 import json
+import re
 import shlex
 import subprocess
 from collections import Counter
@@ -9,11 +10,27 @@ from itertools import product
 import polars as pl
 import pytest
 
-from reason8 import cli
-from reason8.bot import provenance
+from reason8 import cli, paths
+from reason8.bot import build, provenance
 from reason8.evaluation import benchmark, games
 from reason8.evaluation import scoreboard as score
 from reason8.jobs import queue
+from tests.evaluation.test_games import install_fake_ai
+
+RETREAT_TREES = {"trees": {"file": "trees.json"}, "units": {"file": "units.json"}}
+
+
+def install_general(engine, retreat):
+    folder = install_fake_ai(engine, "Reason8").parent / build.ARMY_GENERAL
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / build.ARMY_GENERAL_MANIFEST).write_text(json.dumps({"retreat": retreat}))
+
+
+@pytest.fixture
+def engine(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("engine")
+    install_general(folder, {"cut": 0.8, **RETREAT_TREES})
+    return folder
 
 
 def test_each_seed_balances_all_maps_slots_and_faction_orders():
@@ -30,6 +47,15 @@ def test_each_seed_balances_all_maps_slots_and_faction_orders():
     )
     with pytest.raises(SystemExit, match="repeat"):
         benchmark.starts("1,1", "all", "BARb")
+
+
+def test_a_benchmark_plays_the_defaults_of_a_build_with_a_general():
+    source = (paths.REPO_ROOT / "ai" / "Reason8" / "AIOptions.lua").read_text(encoding="utf-8")
+    options = build.ai_options(source, limits_only=False, holds_general=True, holds_retreat=True)
+    defaults = dict(re.findall(r"key = '(\w+)',[^{}]*?\bdef = '([^']*)'", options))
+    played = dict(option.split("=") for option in benchmark.DEFAULT_OPTIONS)
+    assert played["general_retreat_cut"] == "0.50"
+    assert played == {name: defaults[name] for name in played}
 
 
 def installed():
@@ -51,7 +77,38 @@ def installed():
     }
 
 
-def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(("trees", "retreat"), [(RETREAT_TREES, "learned"), ({}, "off")])
+def test_a_benchmark_asks_for_the_retreat_only_where_the_build_holds_it(
+    engine, tmp_path, monkeypatch, capsys, trees, retreat
+):
+    monkeypatch.setattr(games, "installed_content", lambda *args: installed())
+    install_general(engine, {"cut": 0.8, **trees})
+    source = (paths.REPO_ROOT / "ai" / "Reason8" / "AIOptions.lua").read_text(encoding="utf-8")
+    menu = build.ai_options(
+        source, limits_only=False, holds_general=True, holds_retreat=bool(trees)
+    )
+    menu_default = re.search(r"key = 'general_retreat',[^{}]*?\bdef = '([^']*)'", menu)[1]
+    command = ["eval", "benchmark", "--dry-run", "--data-dir", "bar", "--game", "BAR test"]
+    command += ["--engine-dir", str(engine), "--out", str(tmp_path / "run")]
+
+    def planned(*options):
+        assert cli.main([*command, *options]) == 0
+        return json.loads(capsys.readouterr().out)["options"]["general_retreat"]
+
+    assert planned() == menu_default == retreat
+    assert planned("--ai-option", "general_retreat=learned") == "learned"
+    assert planned("--ai-option", "general_retreat=off") == "off"
+
+
+def test_a_benchmark_needs_an_installed_general(tmp_path):
+    install_fake_ai(tmp_path, "Reason8")
+    with pytest.raises(SystemExit, match="missing benchmark file .*manifest.json"):
+        benchmark.default_options(tmp_path)
+
+
+def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(
+    engine, tmp_path, monkeypatch, capsys
+):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     content = installed()
     monkeypatch.setattr(games, "installed_content", lambda *args: content)
@@ -65,7 +122,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
         "--game",
         "BAR test",
         "--engine-dir",
-        "engine",
+        str(engine),
         "--host",
         "orb",
         "--priority",
@@ -134,7 +191,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
 
 
 @pytest.fixture
-def local_run(tmp_path, monkeypatch):
+def local_run(engine, tmp_path, monkeypatch):
     """Runs a benchmark of four starts whose games end as `outcomes` say, in turn."""
     monkeypatch.setattr(games, "installed_content", lambda *args: installed())
     monkeypatch.setattr(games, "game_unit_defs", lambda *args: {})
@@ -157,7 +214,7 @@ def local_run(tmp_path, monkeypatch):
             return result
 
         monkeypatch.setattr(games, "play_game", play)
-        command = ["eval", "benchmark", "--data-dir", "bar", "--engine-dir", "engine"]
+        command = ["eval", "benchmark", "--data-dir", "bar", "--engine-dir", str(engine)]
         command += ["--game", "BAR test", "--maps", "Glitters", "--out", str(tmp_path / "run")]
         return cli.main([*command, *options])
 

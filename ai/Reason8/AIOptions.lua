@@ -30,7 +30,8 @@
 --                        of dying, by the trees of the general's folder, is
 --                        at or above the cut goes back to a haven until
 --                        repaired.
---   general_retreat_cut  The learned retreat's cut; empty: the manifest's.
+--   general_retreat_cut  The learned retreat's cut; empty: the manifest's. The
+--                        default wins over the manifest's.
 --   general_explore      off (the default) or blocks: shift the general's plan
 --                        at random for four minutes at a time, to collect
 --                        games that compare plans; not for play.
@@ -247,7 +248,7 @@ local options = {
 		name = 'General\'s retreat cut',
 		desc = 'With the learned retreat: the risk of dying at or above which a hit unit goes back; empty takes the general\'s manifest\'s.\nkey: general_retreat_cut',
 		type = 'string',
-		def = '0.80',
+		def = '0.50',
 	},
 	{
 		key = 'general_explore',
