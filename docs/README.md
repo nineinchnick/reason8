@@ -242,6 +242,8 @@ The models and the bot:
   and what it does in the game.
 - [`evaluation.md`](reference/evaluation.md): how the bot is measured against
   BARb, and the results.
+- [`recoil-traps.md`](reference/recoil-traps.md): the engine, BARb and
+  game-checking traps to check before a review.
 
 ## Research
 
