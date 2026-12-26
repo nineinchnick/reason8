@@ -51,6 +51,7 @@ from reason8.game.metal_spots import archive_name
 from reason8.game.unitdefs import UnitDef
 from tests.openings.test_contact import hit, state_lines, write_state
 
+AI_OPTIONS = Path(__file__).parents[2] / "ai/Reason8/AIOptions.lua"
 UNIT_DEFS = {
     "armcom": UnitDef("armcom", {"metalcost": 1000, "energycost": 10000}),
     "cormex": UnitDef("cormex", {"metalcost": 50, "energycost": 500}),
@@ -207,7 +208,8 @@ def test_interleave_tasks_alternates_baseline_and_candidate(tmp_path):
 def install_fake_ai(
     engine_dir: Path, short_name: str, version: str = "0.1", *, info_short_name: str | None = None
 ) -> Path:
-    """Create a minimal ``AI/Skirmish/<short_name>/<version>/AIInfo.lua`` under `engine_dir`."""
+    """Create a minimal ``AI/Skirmish/<short_name>/<version>/AIInfo.lua`` under `engine_dir`,
+    next to the menu of options of this repo's AI."""
     ai_dir = engine_dir / "AI" / "Skirmish" / short_name / version
     ai_dir.mkdir(parents=True, exist_ok=True)
     declared = short_name if info_short_name is None else info_short_name
@@ -220,6 +222,7 @@ def install_fake_ai(
         "return infos\n",
         encoding="utf-8",
     )
+    shutil.copyfile(AI_OPTIONS, ai_dir / "AIOptions.lua")
     return ai_info
 
 
@@ -228,7 +231,7 @@ def installed_engine(tmp_path, monkeypatch):
     engine = tmp_path / "engine" / "recoil_test"
     for name in ("Reason8", "BARb", "BARbLimited"):
         folder = install_fake_ai(engine, name, "stable" if name == "BARb" else "0.1").parent
-        for relative in ("libSkirmishAI.so", "script/main.as", "config/hard.json", "AIOptions.lua"):
+        for relative in ("libSkirmishAI.so", "script/main.as", "config/hard.json"):
             path = folder / relative
             path.parent.mkdir(exist_ok=True)
             path.write_text(name)
@@ -1010,6 +1013,35 @@ def test_comparison_checks_both_arms_before_launch(tmp_path, launches, nested):
     with pytest.raises(SystemExit, match="options"):
         evaluation_games.run_compare(args)
     assert not launches and not args.out_a.exists()
+
+
+@pytest.mark.parametrize("option", ["army_model=on", "army_controls=general"])
+def test_an_option_the_installed_ai_lacks_stops_before_launch(tmp_path, launches, option):
+    args = suite_args(tmp_path)
+    args.ai_option = [option]
+    with pytest.raises(SystemExit, match="has no option"):
+        evaluation_games.run(args)
+    args = suite_args(tmp_path, compare=True)
+    args.ai_option_b = [option]
+    with pytest.raises(SystemExit, match="has no option"):
+        evaluation_games.run_compare(args)
+    assert not launches
+
+
+def test_compare_checks_each_arms_options_against_its_own_build(
+    tmp_path, installed_engine, launches
+):
+    branch = tmp_path / "branch"
+    shutil.copytree(installed_engine, branch)
+    menu = branch / "AI/Skirmish/Reason8/0.1/AIOptions.lua"
+    menu.write_text("return { { key = 'branch_only', type = 'string', def = '' } }")
+    args = suite_args(tmp_path, compare=True)
+    args.engine_dir_b = str(branch)
+    args.ai_option_b = ["branch_only=on"]
+    assert evaluation_games.run_compare(args) == 0
+    args.ai_option_a = ["branch_only=on"]
+    with pytest.raises(SystemExit, match="has no option 'branch_only'"):
+        evaluation_games.run_compare(args)
 
 
 def test_compare_rejects_equivalent_or_nested_folders(tmp_path, launches):

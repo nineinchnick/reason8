@@ -914,7 +914,7 @@ def run(args: argparse.Namespace) -> int:
     specs = game_specs(
         parse_seeds(args.seeds), args.ai, args.opponent, tuple(args.sides), maps=maps
     )
-    options = parse_options(args.ai_option)
+    options = parse_options(args.ai_option, engine_dir=engine_dir, ai=args.ai)
     tasks = [CompareTask("", spec, args.out, engine_dir, options) for spec in specs]
     return _run_tasks(args, data_dir, tasks)
 
@@ -937,8 +937,8 @@ def run_compare(args: argparse.Namespace) -> int:
     seeds = parse_seeds(args.seeds)
     sides = tuple(args.sides)
     maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
-    options_a = parse_options(args.ai_option_a)
-    options_b = parse_options(args.ai_option_b)
+    options_a = parse_options(args.ai_option_a, engine_dir=engine_a, ai=args.ai_a)
+    options_b = parse_options(args.ai_option_b, engine_dir=engine_b, ai=args.ai_b)
 
     tasks_a = [
         CompareTask("A", spec, args.out_a, engine_a, options_a)

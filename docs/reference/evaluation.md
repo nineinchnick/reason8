@@ -365,7 +365,10 @@ screens, 20-game comparisons and full games. The notes here say what the
 options change.
 
 - `--ai-option KEY=VALUE` gives the evaluated AI an option of its
-  `AIOptions.lua` in both games of a seed.
+  `AIOptions.lua` in both games of a seed. The command stops before any game
+  when the installed AI's menu has no such option or its list no such value,
+  since the engine would accept it and the AI would play its default. `KEY=`
+  leaves a text option to the AI.
 - `--threads N` lets each engine simulate with N threads instead of 1. A
   folder resumes only with the number it was played with, and
   `eval scoreboard` refuses runs that differ in it. When it saves time:

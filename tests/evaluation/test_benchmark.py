@@ -5,6 +5,7 @@ import shlex
 import subprocess
 from collections import Counter
 from itertools import product
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -14,6 +15,7 @@ from reason8.bot import provenance
 from reason8.evaluation import benchmark, games
 from reason8.evaluation import scoreboard as score
 from reason8.jobs import queue
+from tests.evaluation.test_games import install_fake_ai
 
 
 def test_each_seed_balances_all_maps_slots_and_faction_orders():
@@ -51,7 +53,17 @@ def installed():
     }
 
 
-def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def engine(tmp_path_factory):
+    """An engine folder with nothing but the menu of the installed AI's options."""
+    folder = tmp_path_factory.mktemp("engine")
+    install_fake_ai(folder, "Reason8")
+    return str(folder)
+
+
+def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(
+    tmp_path, engine, monkeypatch, capsys
+):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     content = installed()
     monkeypatch.setattr(games, "installed_content", lambda *args: content)
@@ -65,7 +77,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
         "--game",
         "BAR test",
         "--engine-dir",
-        "engine",
+        engine,
         "--host",
         "orb",
         "--priority",
@@ -134,7 +146,7 @@ def test_dry_run_matches_isolated_queue_and_worker_rechecks_install(tmp_path, mo
 
 
 @pytest.fixture
-def local_run(tmp_path, monkeypatch):
+def local_run(tmp_path, engine, monkeypatch):
     """Runs a benchmark of four starts whose games end as `outcomes` say, in turn."""
     monkeypatch.setattr(games, "installed_content", lambda *args: installed())
     monkeypatch.setattr(games, "game_unit_defs", lambda *args: {})
@@ -157,7 +169,7 @@ def local_run(tmp_path, monkeypatch):
             return result
 
         monkeypatch.setattr(games, "play_game", play)
-        command = ["eval", "benchmark", "--data-dir", "bar", "--engine-dir", "engine"]
+        command = ["eval", "benchmark", "--data-dir", "bar", "--engine-dir", engine]
         command += ["--game", "BAR test", "--maps", "Glitters", "--out", str(tmp_path / "run")]
         return cli.main([*command, *options])
 
@@ -204,6 +216,30 @@ def test_a_stopped_local_run_goes_on_with_the_same_plan_only(local_run, tmp_path
     assert local_run(True, True, True) == 0
     assert len(local_run.played) == 5  # the first game was not played again
     assert folders(tmp_path / "run/raw") == ["00", "01", "02", "03"]
+
+
+def test_an_installed_key_a_start_script_cannot_hold_stops_the_plan(local_run, engine, tmp_path):
+    menu = Path(engine) / "AI/Skirmish/Reason8/0.1/AIOptions.lua"
+    start = "local options = {"
+    custom = "{ key = 'custom:key', type = 'list', items = { { key = 'on' } } },"
+    text = menu.read_text()
+    assert start in text
+    menu.write_text(text.replace(start, start + custom))
+    with pytest.raises(SystemExit, match="bad AI option custom:key=on"):
+        local_run(options=["--ai-option", "custom:key=on", "--dry-run"])
+    assert not (tmp_path / "run").exists()
+
+
+def test_an_option_the_installed_ai_lacks_stops_the_plan(local_run, tmp_path):
+    with pytest.raises(SystemExit, match="has no option 'army_model'"):
+        local_run(options=["--ai-option", "army_model=on"])
+    assert not (tmp_path / "run").exists()
+
+
+def test_a_value_the_option_does_not_take_stops_the_plan(local_run, tmp_path):
+    with pytest.raises(SystemExit, match="one of on, off"):
+        local_run(options=["--ai-option", "team_pings=of", "--dry-run"])
+    assert not (tmp_path / "run").exists()
 
 
 def test_win_interval_counts_time_limits_as_nonwins():

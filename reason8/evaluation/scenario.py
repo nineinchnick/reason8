@@ -766,7 +766,8 @@ def play_scenario(
 def _prepare_games(
     scenario: Scenario, out_dir: Path, args: argparse.Namespace, *, data_dir: Path, engine_dir: Path
 ) -> list[ScenarioGame]:
-    options = dict(sorted(parse_options(args.ai_option).items()))
+    parsed = parse_options(args.ai_option, engine_dir=engine_dir, ai=args.ai)
+    options = dict(sorted(parsed.items()))
     seeds = parse_seeds(args.seeds)
     if not seeds or len(set(seeds)) != len(seeds) or args.repeats < 1:
         raise SystemExit("Select distinct seeds and at least one game per seed.")

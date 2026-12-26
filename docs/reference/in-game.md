@@ -1987,7 +1987,9 @@ folder is never changed: `--engine-copy` makes a copy with the AI inside.
 `reason8 bot game` writes the start script of a game on the map's recommended
 positions, eight Reason8 teams against eight stock BARb teams.
 `--ai-option KEY=VALUE` gives the Reason8 teams an AI option, such as
-`reaction_delays=off` or `skill=30`.
+`reaction_delays=off` or `skill=30`. It needs `--engine-dir`, the engine the
+game will run in: the command stops when the menu of the AI installed there
+has no such option.
 
 For a quick look, one Reason8 (Armada) can play one stock BARb (Cortex). Build
 the AI with `--skirmish-dir data/runs/reason8/AI/Skirmish`, then:
