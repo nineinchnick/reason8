@@ -24,7 +24,7 @@ under ``data/answering/parts/``:
     previous order to the same unit.
 ``episodes``
     One row per **threat** to a player (`EPISODE_KINDS`): its kind, when and where it began,
-    and what the player did in the 5, 15, 30 and 60 s after (`RESPONSES`), next to the same
+    and what the player did in the 5, 15, 30 and 60 s after (`response_counts`), next to the same
     counts at a **control** moment of the same player without a threat, measured against the
     same place.
 ``fights``
@@ -177,25 +177,6 @@ EPISODE_KINDS = (
     "front",  # an army unit or defence of the player hurt near its structures
     "away",  # an army unit of the player hurt far from its structures
     "commander",  # the player's commander hurt
-)
-#: What a player does after a threat (`response_counts`).
-RESPONSES = (
-    "orders",  # every gesture
-    "clicked",  # clicked gestures
-    "army",  # gestures to army units
-    "army_clicked",
-    "army_toward",  # to army units, with a place or target near the threat
-    "army_away",  # to army units near the threat, to a place farther from it
-    "attack_unit",  # an attack on a unit
-    "defence",  # orders to build a defence, anywhere
-    "defence_near",  # within NEAR_THREAT of the threat
-    "defence_aa",  # an anti-air defence, anywhere
-    "factory",  # factory orders
-    "factory_army",  # factory orders for army units
-    "factory_aa",  # for anti-air units or fighters
-    "builder_move",  # builders near the threat moved, without army
-    "builder_away",  # ... to a place farther from it
-    "repair_near",  # repairs of units near the threat
 )
 #: Fights: hurt events within this of a fight's middle and this long after its last event
 #: belong to it.
@@ -1034,7 +1015,7 @@ def response_counts(
     aa_classes: np.ndarray,
 ) -> dict[str, list[int]]:
     """What `team` did in each window after `start` with respect to a place: counts per
-    `RESPONSES`, one per window of `WINDOWS_S`, and the seconds to the first clicked
+    kind of response, one per window of `WINDOWS_S`, and the seconds to the first clicked
     answer (an order of the army toward the place or away from it, a defence near it, a
     repair near it, a builder moved away; null when none within the last window)."""
     lo = np.searchsorted(orders["key"], (team << 32) | (start + 1), side="left")

@@ -67,7 +67,6 @@ from reason8.headless import tables as state_tables
 from reason8.paths import data_dir
 from reason8.replays.replay import GAME_SPEED
 
-MINUTES = tuple(range(1, 21))
 SCOUT_VALUE = 45  # mobile armed units cheaper than this (fleas, rovers) count as scouts
 BASE_RADIUS = 1600  # elmos around a team's start that count as its base
 MOVED = 64  # elmos a unit must have moved in `MOVED_SECONDS` to count as moving

@@ -313,9 +313,6 @@ AGAIN = "drawn again"
 #: When nothing the decision drew can be given, the library falls back to the most likely
 #: answer that can be, in the same decision.
 FELL_BACK = "fell back"
-#: Why an order could not be given when the library's budget of site search refused a
-#: search for it (ai/native/NextOrder.cpp): not that there is no site.
-SEARCH_REFUSED = engine_log.SEARCH_REFUSED
 UNFINISHED = engine_log.UNFINISHED
 #: The reasons the library gives for an order that ended within a second (OrderBook.h): of a
 #: BARb task it was given as, or, since the bot gives the commands itself, of the order.
