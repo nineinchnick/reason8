@@ -492,10 +492,12 @@ For local games, omit `--host` and both `--host-*-dir` flags. They run one at
 a time. After a stop or a failed game, repeat the command: it goes on with the
 games that are missing.
 
-The defaults are those of a build with a general: army control by the general,
-learned retreats at 0.50, team pings, deferred commands and reaction delays.
-When the installed general has no trees for the learned retreat, it is off.
-Repeat `--ai-option KEY=VALUE` to override them. For a fixed duration, omit
+A benchmark needs an installed army general, and so does its scoreboard. The
+defaults are those of such a build: army control by the general, learned
+retreats at 0.50, team pings, deferred commands and reaction delays. A
+benchmark also logs the models' inputs (`log_inputs=on`). When the installed
+general has no trees for the learned retreat, it is off. Repeat
+`--ai-option KEY=VALUE` to override them. For a fixed duration, omit
 `--full-game` and set `--minutes`. Timing and victory rules follow
 `eval games`.
 
@@ -517,15 +519,44 @@ missing start in the candidate. A larger baseline contributes only starts
 matching the candidate's maps, seeds, AI slots and factions. The engine, game,
 maps, opponent and game settings must match across arms.
 
+A run with the army general in command needs a plan that records what the
+general's manifest says. A run without a plan, or with a plan from a version
+that did not record it, is refused unless it asked for `clamp_game_time=off`
+and named its retreat cut or turned the retreat off. This holds for a baseline
+too.
+
 The scorer checks every replay, two at a time unless `--jobs` says otherwise.
 It compares the policy, the general's network and the general's manifest that
 every Reason8 team's log names with the installed files recorded for the game,
 and runs `bot check` with a 50 ms limit. The report lists the installed hashes
 and, apart from them, the hashes that all teams of all games loaded, which are
-the models the games played. It returns a failure status when any check fails.
-It keeps the results in `scoreboard-checks/` in the data directory and reuses
-them while the replay, the logs and the checker stay the same. `--cache DIR`
-puts them elsewhere.
+the models the games played.
+
+It also reads each Reason8 team's log for what the team played with: its AI
+options, the command budget, who commanded the army, the policy's skill, batch
+cap and input logging, the army model's reaction delays, and the general's
+exploration, clock and retreat cut. It compares the cut with the one asked
+for, or else with the manifest's, and the clock with what the option and the
+manifest ask for, as the benchmark's plan recorded the manifest. It refuses a
+run where a team differs from what its game asked for, or where two teams or
+two games differ from each other. The report lists what was asked (`options`)
+apart from what was played (`settings`).
+
+The scorer reads a log as `bot check` does and refuses what the check would
+leave out: a line that is no record with a whole header or is of a newer
+schema version, and a file that does not name Reason8. It also refuses a team
+that wrote a record twice where it writes one at most, such as a total of the
+game or of a minute. `bot check` fails a game with such a repeat, or with
+action frames that do not match what their minute counted.
+
+A game's saved options name what it asked for. Where they leave an option out,
+the scorer asks for every limit on, the army general in command, no
+exploration and no input logging.
+
+The scorer returns a failure status when any check fails. It keeps the results
+in `scoreboard-checks/` in the data directory and reuses them while the
+replay, the logs and the checker stay the same. `--cache DIR` puts them
+elsewhere.
 
 Read the scoreboard as follows.
 
