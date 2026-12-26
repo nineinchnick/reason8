@@ -556,11 +556,10 @@ The army's answers
   `steps`.
 
 The bot's own control of the whole army, with the AI option
-`army_control=player` or `army_control=general`
-([`in-game.md`](in-game.md#the-bots-own-army-control)):
+`army_control=general` ([`in-game.md`](in-game.md#the-bots-own-army-control)):
 
 `army_control`
-: At the start: `mode` (`player` or `general`).
+: At the start: `mode` (`general`).
 
 `control_taken_late`
 : A unit taken from a task other than BARb's idle one, or with orders the

@@ -195,11 +195,6 @@ local options = {
 				desc = 'The army model (reason8/army.r8army in the AI folder) sends, pulls back and moves army units to answer threats; BARb\'s military manager commands the army otherwise',
 			},
 			{
-				key = 'player',
-				name = 'Player',
-				desc = 'The bot\'s own controller commands every mobile army unit, as one player; BARb\'s military manager gives them no orders',
-			},
-			{
 				key = 'general',
 				name = 'General',
 				desc = 'The army\'s general (reason8/army_general in the AI folder) says how much of the army each area of the map holds, and the matching sends the units there; BARb\'s military manager gives them no orders',

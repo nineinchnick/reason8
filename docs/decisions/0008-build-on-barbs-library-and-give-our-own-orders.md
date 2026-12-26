@@ -124,7 +124,7 @@ answer to a threat the library takes the units it chose from BARb's military
 manager into a task of BARb's player-controlled type, as BARb's own
 `UnitControl` does, gives them their order itself, and hands them back to the
 manager's idle units when the threat closes; BARb's manager commands them
-otherwise. With `army_control=player` the library takes every mobile unit of
+otherwise. With `army_control=general` the library takes every mobile unit of
 BARb's military manager into one task of the player-controlled type for the
 bot's own controller of the army, from the update after BARb gives it its idle
 task, and keeps the military manager as its manager, so that BARb's builders

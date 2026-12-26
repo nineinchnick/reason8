@@ -318,6 +318,14 @@ def test_check_events_fails_a_game_whose_army_controller_stopped():
     ]
 
 
+def test_a_game_with_an_unknown_army_control_fails():
+    # BARb commands the army then, whatever the game was to test
+    text = "unknown value of the AI option army_control: player"
+    notice = events.make("notice", frame=0, team=2, ai=1, code="army_control_unknown", text=text)
+    game = events.GameEvents(source="events", paths=[], events=[notice])
+    assert check.check_events(game)["errors"] == [f"army of team 2: {text}"]
+
+
 def test_general_and_retreat_timings_respect_the_decision_limit():
     for kind in ("general_times", "general_retreats"):
         record = events.make(kind, team=2, max_ms=50.1)

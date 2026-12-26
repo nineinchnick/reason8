@@ -227,6 +227,7 @@ def test_a_menu_is_read_without_its_comments_and_headings():
 def test_the_committed_menu_is_read_whole():
     menu = menu_options(REPO_MENU.read_text())
     assert menu["reaction_delays"] == MenuOption("list", ("on", "off"))
+    assert menu["army_control"] == MenuOption("list", ("barb", "threats", "general"))
     assert menu["general_retreat_cut"] == MenuOption("string")
     assert menu["comm_merge"] == MenuOption("bool")
     assert "performance" not in menu  # a section
@@ -260,6 +261,7 @@ def test_an_option_the_installed_ai_does_not_have_is_refused(tmp_path):
     ("option", "reason"),
     [
         pytest.param("reaction_delays=of", "one of on, off", id="misspelled"),
+        pytest.param("army_control=player", "one of barb, threats, general", id="removed"),
         pytest.param("reaction_delays=", "one of on, off", id="empty list"),
         pytest.param("batch_cap=", "only a text option can be empty", id="empty number"),
         pytest.param("skill=30; cheating=1", "bad AI option skill=", id="another option inside"),

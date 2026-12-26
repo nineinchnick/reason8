@@ -370,8 +370,8 @@ def test_army_control_totals_make_a_game_invalid_when_a_unit_leaves_the_task():
 
 def test_a_game_with_army_control_but_no_totals_is_invalid():
     records = [
-        events.make("army_control", 0, 2, mode="player"),
-        events.make("army_control", 0, 3, mode="player"),
+        events.make("army_control", 0, 2, mode="general"),
+        events.make("army_control", 0, 3, mode="general"),
         events.make(
             "control_totals",
             27000,

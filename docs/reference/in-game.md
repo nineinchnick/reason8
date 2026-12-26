@@ -1458,16 +1458,15 @@ What it reports
 
 ### The bot's own army control
 
-With `army_control=general` or `army_control=player` the library takes the
-whole army from BARb's military manager for the bot's own controller
-(`ai/native/ArmyControl.cpp`). That is every mobile unit whose BARb manager is
-the military manager, scouts and Fleas included, but not the commander,
-builders, factories or static weapons.
+With `army_control=general` the library takes the whole army from BARb's
+military manager for the bot's own controller (`ai/native/ArmyControl.cpp`).
+That is every mobile unit whose BARb manager is the military manager, scouts
+and Fleas included, but not the commander, builders, factories or static
+weapons.
 
 The units go into one task of BARb's player-controlled type, which BARb's
 managers and its military manager's watchdog skip. The army model's answers to
-threats are off in these modes. Team pings run only under
-`army_control=general` with a ping-enabled general.
+threats are off in this mode. Team pings need a ping-enabled general.
 
 - **When a unit is taken.** On the library's next update after BARb gives a
   finished unit its idle task, before BARb gives it a fighting one (20 frames
@@ -1488,9 +1487,9 @@ threats are off in these modes. Team pings run only under
   stockpile; they count as `foreign_settings`, not as errors.
 - **What they do.** The controller's interface (`ArmyControl`,
   `ArmyController`) gives the owned units and sends a gesture, one kind of
-  order to many units in one frame, through the governor. In `player` mode the
-  army keeps its factory orders. In `general` mode the network below decides
-  where each class should go.
+  order to many units in one frame, through the governor. The network below
+  decides where each class should go. If the general cannot be read, the army
+  keeps its factory orders.
 - **What is checked.** Every update the library checks that each unit taken is
   still in the task, and counts commands to it that the controller did not
   give (`control_left`, `control_foreign`, with counts in `control_minute` and
