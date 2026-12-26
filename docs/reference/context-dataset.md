@@ -619,7 +619,7 @@ and whether that is exactly what the models were trained on.
   the definition. The library takes the types from the policy file's
   `own_done_<type>` inputs, which are the definition's.
 : *Library:* `getTeamUnits`, `Unit_getDef`, `UnitDef_getName` and
-  `Unit_isBeingBuilt`, as the live state's `Reason8Standing` does, counting
+  `Unit_isBeingBuilt`, as the live state's `Reason8LogState` does, counting
   the units being built too.
 : *Exact:* yes.
 

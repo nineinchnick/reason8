@@ -52,48 +52,6 @@ class LiveState {
 public:
 	explicit LiveState(int skirmishAIId) : skirmishAIId(skirmishAIId) {}
 
-	float CurrentWind()
-	{
-		return Engine()->Map_getCurWind(skirmishAIId);
-	}
-
-	float Resource(const std::string& resource, const std::string& what)
-	{
-		const SSkirmishAICallback* engine = Engine();
-		int resourceId = -1;
-		if (resource == "metal") {
-			resourceId = engine->getResourceByName(skirmishAIId, "Metal");
-		} else if (resource == "energy") {
-			resourceId = engine->getResourceByName(skirmishAIId, "Energy");
-		}
-		if (resourceId < 0) {
-			return -1.f;
-		}
-		if (what == "current") {
-			return engine->Economy_getCurrent(skirmishAIId, resourceId);
-		}
-		if (what == "storage") {
-			return engine->Economy_getStorage(skirmishAIId, resourceId);
-		}
-		if (what == "income") {
-			return engine->Economy_getIncome(skirmishAIId, resourceId);
-		}
-		if (what == "expense") {
-			return engine->Economy_getUsage(skirmishAIId, resourceId);
-		}
-		if (what == "pull") {
-			return engine->Economy_getPull(skirmishAIId, resourceId);
-		}
-		return -1.f;
-	}
-
-	int UnitCount(const std::string& unitName)
-	{
-		const std::map<std::string, int> standing = CountStanding();
-		const auto found = standing.find(unitName);
-		return found == standing.end() ? 0 : found->second;
-	}
-
 	int FirstContactFrame() { return contacts[skirmishAIId].frame; }
 
 	/* Whether idle units wait a reaction delay: the AI option reaction_delays, on unless
@@ -102,17 +60,6 @@ public:
 	{
 		const char* value = Engine()->SkirmishAI_OptionValues_getValueByKey(skirmishAIId, "reaction_delays");
 		return value == nullptr || std::strcmp(value, "off") != 0;
-	}
-
-	std::string FirstContact() { return contacts[skirmishAIId].hit; }
-
-	std::string Standing()
-	{
-		std::string text;
-		for (const auto& [name, count] : CountStanding()) {
-			text += (text.empty() ? "" : ", ") + name + " " + std::to_string(count);
-		}
-		return text;
 	}
 
 	/* The events of the scripts: the state now, a unit's reaction delay, the
@@ -154,6 +101,38 @@ private:
 		const SSkirmishAICallback* engine = Engine();
 		return events::Event(skirmishAIId, engine->SkirmishAI_getTeamId(skirmishAIId),
 			engine->Game_getCurrentFrame(skirmishAIId), kind);
+	}
+
+	float CurrentWind()
+	{
+		return Engine()->Map_getCurWind(skirmishAIId);
+	}
+
+	float Resource(const std::string& resource, const std::string& what)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		int resourceId = -1;
+		if (resource == "metal") {
+			resourceId = engine->getResourceByName(skirmishAIId, "Metal");
+		} else if (resource == "energy") {
+			resourceId = engine->getResourceByName(skirmishAIId, "Energy");
+		}
+		if (resourceId < 0) {
+			return -1.f;
+		}
+		if (what == "current") {
+			return engine->Economy_getCurrent(skirmishAIId, resourceId);
+		}
+		if (what == "storage") {
+			return engine->Economy_getStorage(skirmishAIId, resourceId);
+		}
+		if (what == "income") {
+			return engine->Economy_getIncome(skirmishAIId, resourceId);
+		}
+		if (what == "expense") {
+			return engine->Economy_getUsage(skirmishAIId, resourceId);
+		}
+		return -1.f;
 	}
 
 	std::map<std::string, int> CountStanding()
@@ -221,22 +200,7 @@ void RegisterLiveState(asIScriptEngine* engine, int skirmishAIId)
 	state = std::make_unique<LiveState>(skirmishAIId);
 	contacts[skirmishAIId] = Contact();
 	LiveState* object = state.get();
-	int result = engine->RegisterGlobalFunction("float Reason8CurrentWind()", asMETHOD(LiveState, CurrentWind), asCALL_THISCALL_ASGLOBAL, object);
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("float Reason8Resource(const string& in, const string& in)", asMETHOD(LiveState, Resource), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("int Reason8UnitCount(const string& in)", asMETHOD(LiveState, UnitCount), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("string Reason8Standing()", asMETHOD(LiveState, Standing), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("int Reason8FirstContactFrame()", asMETHOD(LiveState, FirstContactFrame), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("string Reason8FirstContact()", asMETHOD(LiveState, FirstContact), asCALL_THISCALL_ASGLOBAL, object);
-	}
+	int result = engine->RegisterGlobalFunction("int Reason8FirstContactFrame()", asMETHOD(LiveState, FirstContactFrame), asCALL_THISCALL_ASGLOBAL, object);
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("bool Reason8ReactionDelays()", asMETHOD(LiveState, ReactionDelays), asCALL_THISCALL_ASGLOBAL, object);
 	}
