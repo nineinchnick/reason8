@@ -16,7 +16,7 @@ unit being equally likely. So every model gives every unit a probability, and lo
 is defined for all of them.
 
 The chosen model is saved as JSON with what it was trained on (`TrainedOn`), and
-`load_model()` plus `check_model()` tell whether it fits a given game version.
+`NgramModel.from_json()` plus `check_model()` tell whether it fits a given game version.
 """
 
 from __future__ import annotations
@@ -322,10 +322,6 @@ def save_model(model: NgramModel, path: Path, dataset: Mapping[str, Any]) -> Non
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, separators=(",", ":")) + "\n")
-
-
-def load_model(path: Path) -> NgramModel:
-    return NgramModel.from_json(json.loads(path.read_text()))
 
 
 def check_model(

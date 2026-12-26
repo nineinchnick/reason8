@@ -10,9 +10,9 @@ from reason8.models.evaluate import (
     fit_raw,
     minute_buckets,
     paired_difference,
+    ranks,
     report,
     score,
-    score_probabilities,
     summarize,
 )
 from reason8.models.ngram import UNKNOWN, NgramModel, RepeatModel, chain
@@ -84,35 +84,27 @@ def test_choose_and_report():
     assert "| P2 |" in text
 
 
-def test_score_probabilities_scores_like_score():
+def test_ranks_of_probabilities_agree_with_score():
     training = [opening(match_id) for match_id in range(5)]
     model = NgramModel("bigram", chain(2)).fit(training)
     held_out = [opening(10), opening(11, ("armmex", "armgone"))]
     expected = score(model, held_out, steps=4)
     rows = [(opening, index) for opening in held_out for index in range(len(opening.steps[:4]))]
     unknown = model.index[UNKNOWN]
-    scores = score_probabilities(
-        np.array([model.distribution(opening, index) for opening, index in rows]),
-        np.array([model.index.get(opening.steps[index], unknown) for opening, index in rows]),
-        unknown,
-        expected.match_ids,
-        expected.step_indices,
-        expected.groups,
-    )
-    np.testing.assert_array_equal(scores.top1, expected.top1)
-    np.testing.assert_array_equal(scores.top3, expected.top3)
-    np.testing.assert_allclose(
-        scores.log_loss,
-        expected.log_loss,
-        rtol=1e-5,
-        atol=1e-8,
-        equal_nan=False,
-    )
-    assert paired_difference(scores, expected, np.ones(len(rows), dtype=bool), 20) == (0.0, 0.0)
-    low, high = paired_difference(
-        scores, expected, np.ones(len(rows), dtype=bool), 20, metric="log_loss"
-    )
-    assert low == high == 0.0
+    truth = np.array([model.index.get(opening.steps[index], unknown) for opening, index in rows])
+    rank = ranks(np.array([model.distribution(opening, index) for opening, index in rows]), truth)
+    known = truth != unknown
+    assert 0 < known.sum() < len(rows)
+    np.testing.assert_array_equal((rank < 1) & known, expected.top1)
+    np.testing.assert_array_equal((rank < 3) & known, expected.top3)
+
+
+@pytest.mark.parametrize("metric", ["top1", "log_loss"])
+def test_a_model_does_not_differ_from_itself(metric):
+    model = NgramModel("bigram", chain(2)).fit([opening(match_id) for match_id in range(5)])
+    scores = score(model, [opening(10), opening(11, ("armmex", "armgone"))], steps=4)
+    every = np.ones(len(scores.top1), dtype=bool)
+    assert paired_difference(scores, scores, every, 20, metric=metric) == (0.0, 0.0)
 
 
 def test_minute_buckets():

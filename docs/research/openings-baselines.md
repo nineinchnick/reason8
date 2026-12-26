@@ -215,10 +215,8 @@ The middle row is `reason8 baseline --split test --train-dataset` with the
 `reason8 baseline` saves the n-gram with the lowest validation log-loss to
 `data/models/ngram_v2.json`: its levels, vocabulary and counts, what it was
 trained on (`TrainedOn`: the first and last build and every unit it can order)
-and the dataset's manifest. `load_model()` reads it back and `check_model()`
-runs `check_game_version()`
+and the dataset's manifest. `NgramModel.from_json()` reads it back and
+`check_model()` runs `check_game_version()`
 ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)): it warns
 when the game is a month or an opening-changing patch ahead of the training
 data and refuses when the model can order a unit the game does not have.
-`reason8 context measure` compares the trees of the decision table of the
-openings with it.
