@@ -11,10 +11,9 @@ The strategy is dropped at random, as in AlphaStar's training: the opening and f
 are kept with probability `Config.keep_opening`, the roles at minutes 10 and 20 with
 `Config.keep_counts`, so that the policy also plays without one.
 
-By default training keeps the final weights. With early stopping it keeps the weights
-with the lowest answer loss on a fixed part of the validation split. Choosing the
-weights by the lowest sum of the losses picked early ones: the facing's validation
-loss swings by half a nat between evaluations while the answer's still falls.
+Training keeps the final weights. Choosing the weights by the lowest sum of the losses on
+the validation split picked early ones: the facing's validation loss swings by half a nat
+between evaluations while the answer's still falls.
 """
 
 from __future__ import annotations
@@ -61,7 +60,7 @@ ORDERS = [
 UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR, samples.RECLAIM_UNIT)
 FEATURE_TARGETS = (samples.RESURRECT, samples.RECLAIM_FEATURE)
 HEADS = ("what", "stop", "facing", "target", "spot", "anchor", "cell")
-LOSS_WEIGHTINGS = ("uniform", "frequency", "sqrt")
+LOSS_WEIGHTINGS = ("uniform", "sqrt")
 #: Training parts the mean and spread of the vector's numbers are measured on.
 NORMALISATION_PARTS = 16
 #: Rows of a part read at once for them: a whole part as float32 can take gigabytes.
@@ -90,7 +89,6 @@ class Config:
     keep_counts: float = 0.5
     use_entities: bool = True
     use_strategy: bool = True
-    scaled_pointers: bool = False
     loss_weighting: str = "uniform"
     width: float = 1.0  # every hidden size of the network, times this
     entity: int | None = None  # the size of an entity's encoding, after the width
@@ -107,10 +105,6 @@ class Config:
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
     evaluations_per_epoch: int = 2
-    #: Evaluations without a lower validation loss of the answer before training stops,
-    #: keeping the weights with the lowest; None: train to the end of the schedule.
-    patience: int | None = None
-    compile: bool = False
     cache_validation: bool = True
     seed: int = 0
     init_from: str | None = None
@@ -146,6 +140,21 @@ class Config:
         if self.objectives_dir is None:
             del document["objectives_dir"]
         return document
+
+
+#: Settings that older checkpoints record and this code no longer has, with the value it
+#: always trains with.
+DROPPED_SETTINGS = {"scaled_pointers": False, "patience": None, "compile": False}
+
+
+def saved_settings(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+    """The settings a checkpoint was trained with, as `Config.to_json` gives them now. A
+    dropped setting with another value stays, so that the training is not resumed."""
+    return {
+        name: value
+        for name, value in checkpoint["config"].items()
+        if name not in DROPPED_SETTINGS or value != DROPPED_SETTINGS[name]
+    }
 
 
 def array_names(use_entities: bool, use_strategy: bool) -> list[str]:
@@ -505,18 +514,14 @@ def combine_losses(
     """Combine per-head mean losses into one scalar training loss.
 
     ``"uniform"`` sums every head with weight 1 (the historical default).
-    ``"frequency"`` weights each head by ``count / what_count`` so sparse heads
+    ``"sqrt"`` weights each head by ``sqrt(count / what_count)`` so sparse heads
     with only a few examples in a batch do not inject gradient spikes equal to
-    a full batch of ``what`` orders. ``"sqrt"`` weights by ``sqrt(count / what_count)``
-    as an intermediate compromise. If ``"kl"`` is present and ``kl_weight > 0``,
+    a full batch of ``what`` orders. If ``"kl"`` is present and ``kl_weight > 0``,
     adds ``kl_weight * kl`` on top of the combined prediction loss.
     """
     head_items = [(head, (loss.mean, loss.count)) for head, loss in found.items() if head != "kl"]
     if weighting == "uniform":
         total = sum(value for _, (value, _) in head_items)
-    elif weighting == "frequency":
-        base = found["what"].count.clamp(min=1).float()
-        total = sum(value * (count.float() / base) for _, (value, count) in head_items)
     elif weighting == "sqrt":
         base = found["what"].count.clamp(min=1).float()
         total = sum(value * torch.sqrt(count.float() / base) for _, (value, count) in head_items)
@@ -574,7 +579,6 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_heads=config.attention_heads,
         attention_nearest=config.attention_nearest,
         attention_spots=config.attention_spots,
-        scaled_pointers=config.scaled_pointers,
         numeric_clip=config.numeric_clip,
     )
     shape = shape.widened(config.width)
@@ -743,7 +747,7 @@ def _train(
         config = _keeping_normalisation(config, trained_with, parent)
     elif saved is not None:
         config = _keeping_normalisation(config, saved["config"], checkpoint, explicit)
-    if saved is not None and saved["config"] != config.to_json():
+    if saved is not None and saved_settings(saved) != config.to_json():
         raise RuntimeError(f"{checkpoint} was trained with another config: remove it first")
     started = time.monotonic()
     torch.manual_seed(config.seed)
@@ -824,12 +828,6 @@ def _train(
     history: list[dict[str, Any]] = []
     best_total_validation: dict[str, Any] | None = None
     best_total_validation_state: dict[str, torch.Tensor] | None = None
-    best_answer_validation: dict[str, Any] = {
-        "loss": math.inf,
-        "step": None,
-        "state": None,
-        "since": 0,
-    }
     step = 0
     earlier_minutes = 0.0
     out.mkdir(parents=True, exist_ok=True)
@@ -841,17 +839,10 @@ def _train(
         history = saved["history"]
         best_total_validation = saved["best"]
         best_total_validation_state = saved["best_state"]
-        best_answer_validation = saved.get("best_what", best_answer_validation)
         earlier_minutes = saved["minutes"]
         # the batches after a resumption are drawn anew
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
-    active_model: Any = torch.compile(model) if config.compile else model
-    active_anchor: Any = (
-        torch.compile(anchor_model)
-        if (config.compile and anchor_model is not None)
-        else anchor_model
-    )
     validation_batches = (
         list(
             batches(
@@ -888,13 +879,11 @@ def _train(
 
     model.train()
     for cpu in prefetched(stream(), depth=PREFETCH_DEPTH):
-        if step >= total_steps or (
-            config.patience is not None and best_answer_validation["since"] >= config.patience
-        ):
+        if step >= total_steps:
             break
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
-            found = losses(active_model, batch, masks, anchor_model=active_anchor)
+            found = losses(model, batch, masks, anchor_model=anchor_model)
         loss = combine_losses(found, config.loss_weighting, kl_weight=config.kl_weight)
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
@@ -944,18 +933,6 @@ def _train(
                     name: tensor.detach().cpu().clone()
                     for name, tensor in model.state_dict().items()
                 }
-            if validation["what"] < best_answer_validation["loss"]:
-                best_answer_validation = {
-                    "loss": validation["what"],
-                    "step": step,
-                    "state": {
-                        name: tensor.detach().cpu().clone()
-                        for name, tensor in model.state_dict().items()
-                    },
-                    "since": 0,
-                }
-            else:
-                best_answer_validation["since"] += 1
             torch.save(
                 {
                     "config": config.to_json(),
@@ -968,7 +945,6 @@ def _train(
                     "history": history,
                     "best": best_total_validation,
                     "best_state": best_total_validation_state,
-                    "best_what": best_answer_validation,
                     "minutes": minutes(),
                 },
                 checkpoint.with_suffix(".tmp"),
@@ -978,15 +954,8 @@ def _train(
             window_steps = 0
             window_started = time.monotonic()
 
-    kept_step = step
-    if config.patience is not None and best_answer_validation["state"] is not None:
-        model.load_state_dict(best_answer_validation["state"])
-        kept_step = best_answer_validation["step"]
-        log(
-            f"{config.name}: keeping the weights of step {kept_step} "
-            f"(answer {best_answer_validation['loss']:.4f})"
-        )
     assert best_total_validation is not None
+    best_answer = min(history, key=lambda record: record["validation"]["what"])
     trained_at = datetime.now(UTC).isoformat(timespec="seconds")
     code_version = _code_version()
     total_minutes = minutes()
@@ -1010,7 +979,7 @@ def _train(
                 "torch": torch.__version__,
                 "minutes": total_minutes,
                 "steps": step,
-                "kept_step": kept_step,
+                "kept_step": step,
                 "lowest_validation_loss": best_total_validation,
                 "history": history,
                 "weights": weight_count,
@@ -1035,14 +1004,12 @@ def _train(
                 "train_samples": train_samples,
             },
             "steps": step,
-            "kept_step": kept_step,
+            "kept_step": step,
             "minutes": round(total_minutes, 3),
             "weights": weight_count,
-            "final_validation": history[-1]["validation"] if history else None,
-            "best_validation_what": best_answer_validation["loss"]
-            if best_answer_validation["step"] is not None
-            else None,
-            "best_validation_step": best_answer_validation["step"],
+            "final_validation": history[-1]["validation"],
+            "best_validation_what": best_answer["validation"]["what"],
+            "best_validation_step": best_answer["step"],
         },
     )
     log(f"{path}: {step} steps, {total_minutes:.0f} min")

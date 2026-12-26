@@ -76,7 +76,9 @@ def test_a_policy_without_a_clip_exports_as_before(tmp_path):
     path = tmp_path / "unlimited.r8onnx"
     export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
     committed = export.VECTORS.with_suffix(export.SUFFIX)
-    assert export.read_header(path)["shape"] == export.read_header(committed)["shape"]
+    shape_before = export.read_header(committed)["shape"]
+    assert shape_before.pop("scaled_pointers") is False  # a former switch, no longer written
+    assert export.read_header(path)["shape"] == shape_before
     assert _encoder_operators(path) == _encoder_operators(committed)
 
 

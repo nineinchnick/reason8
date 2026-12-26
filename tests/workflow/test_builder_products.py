@@ -68,7 +68,6 @@ def test_training_reserves_both_checkpoints_even_on_small_samples(candidate):
         (second, 2_781_448, 2_021),
     ):
         cost = stage.measured
-        assert not _training_args(stage).compile
         assert cost.processes == 2
         assert cost.main_process_gb >= 18
         assert cost.size_gb.scaled(60) == cost.size_gb.scaled(5520)
