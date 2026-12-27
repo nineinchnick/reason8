@@ -1767,6 +1767,20 @@ void ABuilderWorksOnceItsTargetIsInRange()
 	EXPECT(workedBuilders.TaskOf(7, reason8::WorkUnderWay(build, distant, builder), WORK_TASK_IDS) == 0);
 }
 
+void HelpingToBuildIsBuilding()
+{
+	using reason8::Work;
+	const reason8::BuildReach turret{.x = 100.f, .z = 200.f, .range = 400.f};
+	reason8::WorkPlace target{.x = 300.f, .z = 200.f, .radius = 30.f, .isBeingBuilt = true};
+	EXPECT(reason8::WorkUnderWay(reason8::CMD_REPAIR_ID, target, turret) == Work::BUILD);
+	EXPECT(reason8::WorkUnderWay(reason8::CMD_RECLAIM_ID, target, turret) == Work::RECLAIM);
+	EXPECT(reason8::WorkUnderWay(reason8::CMD_CAPTURE_ID, target, turret) == Work::CAPTURE);
+	target.isBeingBuilt = false;
+	EXPECT(reason8::WorkUnderWay(reason8::CMD_REPAIR_ID, target, turret) == Work::REPAIR);
+	target = {.x = 900.f, .z = 200.f, .radius = 30.f, .isBeingBuilt = true};
+	EXPECT(reason8::WorkUnderWay(reason8::CMD_REPAIR_ID, target, turret) == Work::NONE);
+}
+
 void ABuilderHasNoTaskUntilItWorks()
 {
 	using reason8::Work;
@@ -1850,6 +1864,7 @@ int main()
 	AJobNamesOnlyWhatItCanWorkOn();
 	AParameterThatIsNoIdNamesNothing();
 	ABuilderWorksOnceItsTargetIsInRange();
+	HelpingToBuildIsBuilding();
 	ABuilderHasNoTaskUntilItWorks();
 	ASearchKeepsTheWaysItBeganWith();
 	AWayOutMayEndOnceItIsFarEnough();

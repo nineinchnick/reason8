@@ -1124,9 +1124,10 @@ Units
   team also has what it works on, from its first command once the target is
   within its build range. On the way there, it works on nothing. Nor does one
   whose guard helps to reclaim, resurrect or terraform: the engine then puts
-  no command of its own in front of the guard. The value is -1 for one that
-  never worked, for factories, which have no work lines in the samples, and
-  for allies and enemies, whose commands the library does not see.
+  no command of its own in front of the guard. Repairing a unit under
+  construction is building it. The value is -1 for one that never worked, for
+  factories, which have no work lines in the samples, and for allies and
+  enemies, whose commands the library does not see.
 : An unfinished unit gets its progress from the last snapshot, at most 150
   frames old. One of a type that moves gets its place and health from there
   too. An unfinished structure is where it stands, with its health unknown,
