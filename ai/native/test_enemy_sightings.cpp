@@ -200,6 +200,65 @@ void TestASecondEntryClosesTheFirst()
 	}));
 }
 
+/* What the team read of an enemy counts from its latest entry into sight. */
+void TestSightBeginsAnewWithEachEntry()
+{
+	EnemySightings sight;
+	EXPECT(!sight.InSightSince(TANK).has_value());
+	EXPECT(sight.Entered(TANK, 100, 1.f, 2.f, 3, false));
+	EXPECT(sight.InSightSince(TANK) == 100);
+	sight.Left(TANK, 160);
+	EXPECT(!sight.InSightSince(TANK).has_value());
+	EXPECT(sight.Entered(TANK, 200, 1.f, 2.f, 3, false));
+	EXPECT(sight.InSightSince(TANK) == 200);
+	EXPECT(sight.Entered(TANK, 230, 1.f, 2.f, 3, false));  // given to another enemy while in sight
+	EXPECT(sight.InSightSince(TANK) == 230);
+	sight.Gone(TANK, 260, Departure::destroyed);
+	EXPECT(!sight.InSightSince(TANK).has_value());
+}
+
+/* Coming into sight and changing hands between two enemies in sight are the
+ * same to the view: the enemy is where it was then until its next position
+ * line, and no line from before counts. */
+void TestAnEnemyIsWhereItCameIntoSightUntilItsNextLine()
+{
+	EnemySightings sight;
+	control::PositionLog positions;
+	const auto isAt = [&](int stateFrame, float x, float z) {
+		const auto place = sight.PlaceInSight(TANK, stateFrame, positions);
+		return place.has_value() && place->x == x && place->z == z;
+	};
+	EXPECT(sight.Entered(TANK, 100, 1.f, 2.f, 3, false));
+	EXPECT(isAt(105, 1.f, 2.f));
+	positions.Add(TANK, 120, 10.f, 20.f);
+	EXPECT(isAt(119, 1.f, 2.f) && isAt(120, 10.f, 20.f) && isAt(125, 10.f, 20.f));
+
+	EXPECT(sight.Entered(TANK, 130, 12.f, 22.f, 3, false));  // given to another enemy
+	EXPECT(isAt(140, 12.f, 22.f));
+	positions.Add(TANK, 150, 30.f, 40.f);
+	EXPECT(isAt(149, 12.f, 22.f) && isAt(150, 30.f, 40.f));
+
+	sight.Left(TANK, 160);
+	EXPECT(sight.Entered(TANK, 170, 50.f, 60.f, 3, false));  // back in sight, its lines kept
+	EXPECT(isAt(175, 50.f, 60.f));
+
+	EXPECT(sight.Entered(TANK, 180, 55.f, 65.f, 3, false));
+	positions.Add(TANK, 180, 56.f, 66.f);  // a line of the very frame counts
+	EXPECT(isAt(180, 56.f, 66.f));
+}
+
+/* The engine tells no coming into sight for a unit built in it. */
+void TestAnEnemyBuiltInSightHasThePlacesOfItsLinesOnly()
+{
+	const EnemySightings sight;
+	control::PositionLog positions;
+	EXPECT(!sight.PlaceInSight(TANK, 95, positions).has_value());
+	positions.Add(TANK, 90, 5.f, 6.f);
+	EXPECT(!sight.PlaceInSight(TANK, 89, positions).has_value());
+	const auto place = sight.PlaceInSight(TANK, 95, positions);
+	EXPECT(place.has_value() && place->frame == 90 && place->x == 5.f && place->z == 6.f);
+}
+
 /* The controller lists the enemy at the engine's frame and asks the rest at
  * the state frame, one earlier. A listing at 331 must not drop the record of
  * a unit destroyed at 30 that the look at 330 still needs. */
@@ -450,6 +509,9 @@ int main()
 	TestTheLookAtFriendsClosesAnAllysGain();
 	TestAnEarlyReplacementGetsItsStretch();
 	TestASecondEntryClosesTheFirst();
+	TestSightBeginsAnewWithEachEntry();
+	TestAnEnemyIsWhereItCameIntoSightUntilItsNextLine();
+	TestAnEnemyBuiltInSightHasThePlacesOfItsLinesOnly();
 	TestAListingKeepsTheRecordAnEarlierFrameNeeds();
 	TestADestroyedUnitsPlaceGoes();
 	TestAGainKeepsTheRecordOfDestruction();

@@ -63,15 +63,18 @@ public:
 	}
 
 	/* The last line before `frame`, null for none. */
-	const Sample* Before(int unitId, int frame) const
+	const Sample* Before(int unitId, int frame) const { return Between(unitId, 0, frame); }
+
+	/* The last line from `fromFrame` on and before `untilFrame`, null for none. */
+	const Sample* Between(int unitId, int fromFrame, int untilFrame) const
 	{
 		const auto found = units.find(unitId);
 		if (found == units.end()) {
 			return nullptr;
 		}
 		for (auto sample = found->second.rbegin(); sample != found->second.rend(); ++sample) {
-			if (sample->frame < frame) {
-				return &*sample;
+			if (sample->frame < untilFrame) {
+				return sample->frame >= fromFrame ? &*sample : nullptr;
 			}
 		}
 		return nullptr;
