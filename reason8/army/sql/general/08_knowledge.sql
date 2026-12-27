@@ -287,9 +287,36 @@ select team, frame, cell.cx, cell.cz, 'enemy_army_before' as name, sum(metal) as
 from placed
 group by all;
 
+-- The enemy commanders each ally team knows the end of, and when. The engine tells a
+-- destruction to those who have the unit in sight or on radar as it is destroyed. A stretch
+-- of sight the destruction ends lasts until the frame after it (`sight_rows` in
+-- `reason8.context.entities`), so one that ends in its frame is one the unit left before
+-- it was destroyed: nobody told that team. As in the library (`EnemySightings::Gone`), the
+-- end counts for a commander in sight up to the frame before at least, not for one long on
+-- radar only. An id that becomes a unit of the team's side is no enemy commander's any
+-- more, whatever the unit: the commander was given to it, or died unseen and the engine
+-- gave its id to a new unit. One given among the enemy lives on, and nobody tells the team.
+create or replace temp table commander_ends as
+select sight.ally_team, life.unit_id, life.until_frame as frame
+from shown_lives as life
+join sight_lines as sight
+    on sight.unit_id = life.unit_id
+    and sight.ally_team <> life.ally_team
+    and sight.from_frame <= life.until_frame
+    and sight.until_frame >= life.until_frame - 1
+anti join shown_lives as next_owner
+    on next_owner.unit_id = life.unit_id and next_owner.from_frame = life.until_frame
+where life.class = 'commander'
+group by all
+having bool_or(sight.in_sight) and bool_or(sight.until_frame > life.until_frame)
+union
+select ally_team, unit_id, from_frame
+from shown_lives;
+
 -- Enemy commanders, and decoys shown as them, where the team last had them in sight, weighed 1 when in sight and
--- less the longer ago: 1 / (1 + minutes). A commander is forgotten once the team saw it
--- end: had it in sight when its life ended.
+-- less the longer ago: 1 / (1 + minutes). As in the library, the team keeps one sighting of
+-- a unit, the newest, whoever of the enemy owned it then, and forgets it once it knows the
+-- unit's end (`commander_ends`).
 create or replace temp table commander_cells as
 with sightings as (
     select
@@ -298,10 +325,8 @@ with sightings as (
         moment.frame,
         life.unit_id,
         life.from_frame,
-        life.until_frame,
         max(least(sighting.seen_until, moment.frame)) as last_seen_frame,
-        max(sighting.seen_until) as seen_until,
-        bool_or(sighting.seen_until = life.until_frame) as end_seen
+        max(sighting.seen_until) as seen_until
     from moments as moment
     join enemy_sightings as sighting
         on sighting.viewer_ally_team = moment.ally_team and sighting.in_sight
@@ -309,12 +334,18 @@ with sightings as (
     join shown_lives as life
         on life.unit_id = sighting.unit_id and life.from_frame = sighting.from_frame
         and life.class = 'commander'
-    group by all
+    group by moment.team, moment.ally_team, moment.frame, life.unit_id, life.from_frame
+    qualify row_number() over (
+        partition by moment.team, moment.frame, life.unit_id order by life.from_frame desc
+    ) = 1
 ),
 known as (
-    select *
+    select sightings.*
     from sightings
-    where not (end_seen and until_frame <= frame)
+    anti join commander_ends as ended
+        on ended.ally_team = sightings.ally_team
+        and ended.unit_id = sightings.unit_id
+        and ended.frame between sightings.last_seen_frame and sightings.frame
 ),
 placed as (
     select

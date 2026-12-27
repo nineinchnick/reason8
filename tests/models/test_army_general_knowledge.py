@@ -71,6 +71,8 @@ def build(
     given_unordered=False,
     decoys=False,
     popups=False,
+    commanders=(),
+    reused_id=None,
     command_lag=0,
     factory_lag=10,
 ):
@@ -95,8 +97,12 @@ def build(
     20, given to it 20 frames after it was finished. The commands reach the queues
     `command_lag` frames before their changes (after them when negative). With `decoys`,
     teams 0 and 1 each have a decoy commander, and the viewer sees team 1's at (2600, 1500)
-    from 840 to 870. With `popups`, the viewer has a pop-up tower at (1500, 1500) and sees
-    one of team 1 at (2600, 1500) from 100 to 1000; an enemy is shown a piece of wall."""
+    from 840 to 870. `commanders` are more of them at (2600, 1500): the teams that own one,
+    by the frame each got it, the frame it is destroyed, and the viewer's stretches of it,
+    each a sense and its two frames. `reused_id` is a tank under the id of the first of
+    them: its team and the frames it is created and destroyed. With `popups`, the viewer
+    has a pop-up tower at (1500, 1500) and sees one of team 1 at (2600, 1500) from 100 to
+    1000; an enemy is shown a piece of wall."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -127,6 +133,16 @@ def build(
             (MATCH, 50, "popup", 0, 1500, 1500, 0, 0, NEVER, False),
             (MATCH, 51, "popup", 1, 2600, 1500, 0, 0, NEVER, False),
         ]
+    for unit_id, (owners, destroyed, _) in enumerate(commanders, start=60):
+        units += [
+            (MATCH, unit_id, "com", team, 2600, 1500, since, 0, until, True)
+            for (since, team), until in zip(
+                owners.items(), [*list(owners)[1:], destroyed], strict=True
+            )
+        ]
+    if reused_id is not None:
+        team, created, destroyed = reused_id
+        units.append((MATCH, 60, "tank", team, 500, 500, created, created, destroyed, True))
     if contacts:
         units.append((MATCH, 24, "tank", 1, 2560, 512, 0, 0, NEVER, True))
     if towers:
@@ -144,6 +160,11 @@ def build(
     ]
     if decoys:
         sight += [(MATCH, 40, 0, "los", 840, 870), (MATCH, 41, 0, "los", 840, 870)]
+    sight += [
+        (MATCH, unit_id, 0, *stretch)
+        for unit_id, (*_, stretches) in enumerate(commanders, start=60)
+        for stretch in stretches
+    ]
     if popups:
         sight.append((MATCH, 51, 0, "los", 100, 1000))
     if contacts:
@@ -503,6 +524,144 @@ def test_commander_memory_excludes_the_exit_frame(game):
     assert cells_named(game, "enemy_commanders", 900) == [
         (2, 2, pytest.approx(1 / (1 + 30 / 1800)))
     ]
+
+
+@pytest.mark.parametrize(
+    ("owners", "destroyed", "stretches", "remembered"),
+    [
+        # the engine tells a destruction to a team with the unit in sight or on radar, whose
+        # stretch then lasts until the frame after it
+        pytest.param({0: 1}, 850, [("los", 100, 851)], False, id="destroyed in sight"),
+        pytest.param(
+            {0: 1},
+            850,
+            [("los", 100, 700), ("los", 850, 851)],
+            False,
+            id="in sight again as it died",
+        ),
+        pytest.param({0: 1}, 850, [("los", 100, 850)], True, id="left sight before it died"),
+        pytest.param(
+            {0: 1},
+            850,
+            [("los", 100, 850), ("radar", 100, 850)],
+            True,
+            id="left sight and radar before it died",
+        ),
+        pytest.param(
+            {0: 1},
+            850,
+            [("los", 100, 850), ("radar", 100, 851)],
+            False,
+            id="left for radar as it died",
+        ),
+        pytest.param(
+            {0: 1},
+            850,
+            [("los", 100, 849), ("radar", 100, 851)],
+            False,
+            id="on radar for a frame",
+        ),
+        pytest.param(
+            {0: 1},
+            850,
+            [("los", 100, 848), ("radar", 100, 851)],
+            True,
+            id="long on radar only",
+        ),
+        pytest.param({0: 1}, NEVER, [("los", 100, NEVER)], True, id="alive in sight"),
+        pytest.param({0: 1}, 1000, [("los", 100, 1001)], True, id="destroyed later"),
+        pytest.param({0: 1, 850: 0}, NEVER, [("los", 100, 850)], False, id="given to the viewer"),
+        pytest.param(
+            {0: 1, 850: 0}, NEVER, [("los", 100, 400)], False, id="given to the viewer unseen"
+        ),
+        pytest.param(
+            {0: 1, 850: 0, 870: 1},
+            NEVER,
+            [("los", 100, 400)],
+            False,
+            id="given to the viewer and back",
+        ),
+        # nobody tells the team that a commander changed hands among the enemy
+        pytest.param(
+            {0: 1, 850: 2},
+            NEVER,
+            [("los", 100, 849), ("radar", 100, NEVER)],
+            True,
+            id="given among the enemy on radar",
+        ),
+        pytest.param(
+            {0: 1, 850: 2},
+            880,
+            [("los", 100, 849), ("radar", 100, 881)],
+            True,
+            id="given among the enemy, destroyed long on radar only",
+        ),
+        pytest.param(
+            {0: 1, 850: 2},
+            880,
+            [("los", 100, 849), ("los", 870, 881)],
+            False,
+            id="given among the enemy, destroyed in sight",
+        ),
+        pytest.param(
+            {0: 1, 850: 2, 880: 0},
+            NEVER,
+            [("los", 100, 849)],
+            False,
+            id="given among the enemy, then to the viewer",
+        ),
+    ],
+)
+def test_a_commander_is_forgotten_when_the_team_is_told_its_end(
+    tmp_path, monkeypatch, owners, destroyed, stretches, remembered
+):
+    tables = build(tmp_path, monkeypatch, commanders=[(owners, destroyed, stretches)])
+    cells = {(cx, cz) for cx, cz, _ in cells_named(tables, "enemy_commanders", 900)}
+    assert cells == ({(2, 1), (2, 2)} if remembered else {(2, 2)})
+
+
+@pytest.mark.parametrize(
+    ("stretches", "unseen_frames"),
+    [
+        pytest.param([("los", 100, NEVER)], 0, id="in sight all along"),
+        pytest.param([("los", 100, 849), ("radar", 100, NEVER)], 51, id="on radar since"),
+        pytest.param(
+            [("los", 100, 849), ("radar", 100, NEVER), ("los", 880, NEVER)], 0, id="in sight again"
+        ),
+        pytest.param(
+            [("los", 100, 849), ("radar", 100, NEVER), ("los", 880, 890)],
+            10,
+            id="in sight again and gone",
+        ),
+    ],
+)
+def test_a_commander_given_among_the_enemy_is_counted_once(
+    tmp_path, monkeypatch, stretches, unseen_frames
+):
+    tables = build(tmp_path, monkeypatch, commanders=[({0: 1, 850: 2}, NEVER, stretches)])
+    assert cells_named(tables, "enemy_commanders", 900) == [
+        (2, 1, pytest.approx(1 / (1 + unseen_frames / 1800))),
+        (2, 2, pytest.approx(1 / (1 + 30 / 1800))),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reused_id", "tank_stretches", "remembered"),
+    [
+        pytest.param((0, 870, NEVER), [], False, id="the team's tank"),
+        pytest.param((0, 870, 890), [], False, id="the team's tank, lost since"),
+        pytest.param((0, 910, NEVER), [], True, id="the team's tank, built later"),
+        pytest.param((1, 870, NEVER), [], True, id="an enemy tank"),
+        pytest.param((1, 870, 890), [("los", 870, 891)], True, id="an enemy tank seen dying"),
+    ],
+)
+def test_a_commander_that_died_unseen_is_forgotten_once_its_id_is_a_friendly_unit(
+    tmp_path, monkeypatch, reused_id, tank_stretches, remembered
+):
+    commander = ({0: 1}, 860, [("los", 100, 850), *tank_stretches])
+    tables = build(tmp_path, monkeypatch, commanders=[commander], reused_id=reused_id)
+    cells = {(cx, cz) for cx, cz, _ in cells_named(tables, "enemy_commanders", 900)}
+    assert cells == ({(2, 1), (2, 2)} if remembered else {(2, 2)})
 
 
 def test_an_enemy_decoy_commander_is_remembered_as_a_commander(tmp_path, monkeypatch):
