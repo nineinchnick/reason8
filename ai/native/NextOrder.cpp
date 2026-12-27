@@ -4764,6 +4764,7 @@ private:
 				if (!LiveUnitTarget(target.id, circuit->GetLastFrame(), place.x, place.z, place.radius)) {
 					return std::nullopt;
 				}
+				place.isBeingBuilt = engine->Unit_isBeingBuilt(Id(), target.id);
 				return place;
 			}
 			case WorkTarget::Kind::FEATURE: {

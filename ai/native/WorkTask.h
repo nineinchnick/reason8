@@ -143,11 +143,13 @@ inline WorkTarget TargetOf(const FrontCommand& command, const GameIds& ids)
 	return {};
 }
 
-/* Where a target is on the map, and its radius. */
+/* Where a target is on the map, its radius, and whether it is a unit still
+ * under construction. */
 struct WorkPlace {
 	float x = 0.f;
 	float z = 0.f;
 	float radius = 0.f;
+	bool isBeingBuilt = false;
 };
 
 /* The work a command is for. */
@@ -169,7 +171,9 @@ inline Work WorkOf(int commandId)
 /* What `builder` works on, with `commandId` at the front of its queue for a
  * target at `place`, none when that is not known. The range the builder covers
  * is that to a target without a radius. On its way to the target it does not
- * work yet, and the export writes no line of it. */
+ * work yet, and the export writes no line of it. A repair of a unit under
+ * construction helps build it: that is how turrets and assisting builders
+ * build, and the engine tells it as building. */
 inline Work WorkUnderWay(int commandId, const std::optional<WorkPlace>& place, const BuildReach& builder)
 {
 	constexpr float NO_MARGIN = 0.f;
@@ -177,7 +181,8 @@ inline Work WorkUnderWay(int commandId, const std::optional<WorkPlace>& place, c
 		|| !WithinWorkReach(builder.x, builder.z, place->x, place->z, builder.range, place->radius, NO_MARGIN)) {
 		return Work::NONE;
 	}
-	return WorkOf(commandId);
+	const Work work = WorkOf(commandId);
+	return work == Work::REPAIR && place->isBeingBuilt ? Work::BUILD : work;
 }
 
 /* The policy's index of each work task, -1 for one it does not have. */
