@@ -686,9 +686,26 @@ def test_command_parses_finetune_flags():
     assert args.objectives_dir == Path("/tmp/objectives")
 
 
-def test_command_refuses_other_scaling_for_a_fine_tuning():
-    args = cli.make_parser().parse_args(
-        ["policy", "train", "--init-from=/tmp/base.pt", "--scale-floor=0.2"]
-    )
-    with pytest.raises(SystemExit, match="scale_floor: a fine-tuned policy keeps that of"):
+@pytest.mark.parametrize("option", ["--scale-floor=0.2", "--numeric-clip=6", "--numeric-clip=none"])
+def test_command_refuses_other_scaling_for_a_fine_tuning(option):
+    args = cli.make_parser().parse_args(["policy", "train", "--init-from=/tmp/base.pt", option])
+    with pytest.raises(SystemExit, match="a fine-tuned policy keeps that of"):
         command.run(args)
+
+
+@pytest.mark.parametrize(
+    ("options", "floor", "clip"),
+    [
+        ([], 0.20, 6.0),
+        (["--scale-floor=0.5", "--numeric-clip=8"], 0.5, 8.0),
+        (["--scale-floor=0", "--numeric-clip=0"], 0.0, None),
+        (["--numeric-clip=none"], 0.20, None),
+    ],
+)
+def test_command_sets_the_scaling_of_a_new_training(monkeypatch, options, floor, clip):
+    configs = []
+    monkeypatch.setattr(
+        training, "train", lambda _samples, _out, config, **_: configs.append(config)
+    )
+    command.run(cli.make_parser().parse_args(["policy", "train", *options]))
+    assert [(config.scale_floor, config.numeric_clip) for config in configs] == [(floor, clip)]

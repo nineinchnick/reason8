@@ -140,6 +140,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "does not read as tens of standard deviations (default: 0.2; 0: no floor)",
     )
     trainer.add_argument(
+        "--numeric-clip",
+        type=_clip,
+        default=None,
+        help="the most standard deviations a number of the vector may read as "
+        "(default: 6; 0 or none: no limit)",
+    )
+    trainer.add_argument(
         "--patience",
         type=int,
         default=None,
@@ -269,6 +276,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     pipeline.add_arguments(retrainer)
 
 
+def _clip(text: str) -> float:
+    return 0.0 if text.lower() == "none" else float(text)
+
+
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
         manifest = samples.prepare(
@@ -384,6 +395,8 @@ def training_config(args: argparse.Namespace) -> tuple[training.Config, list[str
         value = getattr(args, option)
         if value is not None:
             setattr(config, field, value)
+    if args.numeric_clip is not None:
+        config.numeric_clip = args.numeric_clip or None
     if args.init_from is not None:
         config.init_from = str(args.init_from)
     if args.objectives_dir is not None:

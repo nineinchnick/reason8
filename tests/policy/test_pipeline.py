@@ -449,7 +449,11 @@ def test_training_options_the_run_cannot_follow_are_refused(data, options):
     [
         (1, "--scale-floor=-1", "scale_floor must be"),
         (1, "--scale-floor=inf", "scale_floor must be"),
+        (1, "--numeric-clip=-6", "numeric_clip must be"),
+        (1, "--numeric-clip=nan", "numeric_clip must be"),
         (2, "--scale-floor=0.2", "a fine-tuned policy keeps that of init_from"),
+        (2, "--numeric-clip=6", "a fine-tuned policy keeps that of init_from"),
+        (2, "--numeric-clip=none", "a fine-tuned policy keeps that of init_from"),
     ],
 )
 def test_a_scaling_the_training_would_refuse_stops_the_run(data, stage, option, problem):
