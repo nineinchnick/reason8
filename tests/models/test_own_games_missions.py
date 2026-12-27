@@ -1,11 +1,15 @@
 """Tests for reading missions from the bot's event lines
 (`reason8.army.own_games.missions`)."""
 
+import gzip
+import json
+
 import polars as pl
 import pytest
 
 from reason8.army.own_games import missions
 from reason8.army.own_games.missions import SIDE, Layout
+from reason8.bot import events
 
 
 def cell(column: int, row: int) -> int:
@@ -65,3 +69,13 @@ def test_the_approximate_reader_refuses_a_game_of_the_rebuilt_general(line):
         missions.approximate_missions(
             [line], map_x=10240, map_z=10240, starts=STARTS, last_frame=900
         )
+
+
+def test_the_lines_of_an_archived_game_are_read_from_its_gzipped_file(tmp_path):
+    directory = tmp_path / "run" / events.DIRECTORY
+    directory.mkdir(parents=True)
+    line = decision(100, [])
+    text = json.dumps(line, separators=(",", ":")) + "\n"
+    with gzip.open(directory / "2026-12-01_12-00-00_42_Reason8.jsonl.gz", "wt") as file:
+        file.write(text)
+    assert missions.game_lines(tmp_path) == [line]

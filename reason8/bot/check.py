@@ -10,7 +10,8 @@ library wrote none, from the engine log (`reason8.bot.events.load`); ``log.sourc
 which, and --engine-log reads the engine log even when there is a file. A game whose library
 wrote no file (the AI option ``event_file=off``) has only summaries in its engine log: every
 check that reads the records then says "not checked: this game has no event file", and
-none of them fails for it. Every team played by
+none of them fails for it, unless --state, --policy, --general or --max-decision-ms asked
+for a comparison that needs those records. Every team played by
 the AI (--ai, by short name) in the replay is checked in these ways:
 
 Model: the model decides the next order of every idle builder of
@@ -580,6 +581,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def unread_comparisons(args: argparse.Namespace, reason: str) -> list[str]:
+    """An error for each comparison asked for that `reason` kept from being made: a check
+    that was asked for and not made has not passed."""
+    asked = {
+        "--state": args.state,
+        "--policy": args.policy,
+        "--general": args.general,
+        "--max-decision-ms": args.max_decision_ms,
+    }
+    return [f"{option}: {reason}" for option, value in asked.items() if value is not None]
+
+
 def general_problems(by_team: Mapping, bundle: Path | None) -> list[str]:
     """What keeps the general's logged inputs from being compared with the state: damaged
     records, or a folder that is not a general's."""
@@ -614,6 +627,7 @@ def run(args: argparse.Namespace) -> int:
             "policy_inputs_by_team": args.state,
         }
         log |= {name: reason for name, wanted in requested.items() if wanted}
+        log["errors"] += unread_comparisons(args, reason)
     if args.state and any(event.kind == "army_inputs" for event in game.events):
         from reason8.bot import army_inputs
 
@@ -677,13 +691,13 @@ def run(args: argparse.Namespace) -> int:
             for team, team_events in by_team.items()
             if any(event.kind == "inputs" for event in team_events)
         }
-    if args.policy:
+    if args.policy and not reason:
         log["policy_stops_by_team"] = {
             team: policy_inputs.compare_stops(team_events, args.policy)
             for team, team_events in by_team.items()
             if any(event.kind == "batch_follows" for event in team_events)
         }
-    if (args.state or args.policy) and log["inputs_off_teams"]:
+    if (args.state or args.policy) and not reason and log["inputs_off_teams"]:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state and not reason:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(

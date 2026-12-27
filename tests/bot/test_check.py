@@ -1,7 +1,11 @@
 """Tests for `reason8 bot check` (no engine needed)."""
 
 import argparse
+import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from reason8.bot import check, engine_log, events
 from reason8.replays.replay import BuildOrder
@@ -339,3 +343,54 @@ def test_general_times_from_engine_log():
     )
     assert summary.kind == "general_times"
     assert (summary.team, summary.decisions, summary.gestures, summary.max_ms) == (2, 12, 6, 1.2)
+
+
+@pytest.fixture
+def run_check(monkeypatch, capsys):
+    """`check.run` on a game's records, its replay and engine log in order."""
+    replay = SimpleNamespace(ais=[], meta={}, events=[])
+    monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
+    monkeypatch.setattr(check, "Replay", lambda _: replay)
+    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [{"matches": True}])
+    monkeypatch.setattr(check, "check_loading", lambda *_: {"errors": []})
+    parser = argparse.ArgumentParser()
+    check.add_arguments(parser)
+
+    def run(game: events.GameEvents, *options: str) -> tuple[int, dict]:
+        monkeypatch.setattr(events, "load", lambda *_, **__: game)
+        args = ["game.sdfz", "--infolog", "infolog.txt", "--parser", "p", *options]
+        code = check.run(parser.parse_args(args))
+        return code, json.loads(capsys.readouterr().out)["log"]
+
+    return run
+
+
+def summaries(code: str) -> events.GameEvents:
+    """The engine log of a library that reports through its event file."""
+    return events.GameEvents("engine log", [], [events.make("notice", -1, 0, code=code)])
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [("no_event_file", check.NOT_CHECKED), ("event_file", check.SUMMARIES_ONLY)],
+)
+@pytest.mark.parametrize(
+    ("option", "value", "reported"),
+    [
+        ("--state", "file", "policy_inputs_by_team"),
+        ("--policy", "file", "policy_stops_by_team"),
+        ("--general", "folder", None),
+        ("--max-decision-ms", "0", None),
+    ],
+)
+def test_a_comparison_asked_for_and_not_made_fails(
+    run_check, code, reason, option, value, reported
+):
+    status, log = run_check(summaries(code), option, value)
+    assert (status, log["errors"]) == (1, [f"{option}: {reason}"])
+    assert reported is None or log[reported] == reason
+
+
+def test_summaries_alone_pass_when_no_comparison_is_asked_for(run_check):
+    code, log = run_check(summaries("no_event_file"))
+    assert (code, log["errors"]) == (0, [])
