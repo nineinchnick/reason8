@@ -391,10 +391,12 @@ private:
 
 /* A unit as the samples have it at `stateFrame`, from what the game says now
  * (`x`, `z`, health and build in percent) and what the export would have seen
- * (`seen`, null for nothing): a unit that moves or is being built is where it
- * was last seen, with the health and build progress of the last snapshot (0
- * and unknown before the first); a finished structure is where it stands, its
- * health unknown (reason8.context.entities.GameEntities.at).
+ * (`seen`, null for nothing): a unit that moves is where it was last seen,
+ * with the health and build progress of the last snapshot (unknown and 0
+ * before the first); a structure is where it stands, its health unknown, and
+ * one being built has the build progress of the last snapshot, or 0 when it is
+ * the enemy's: the table reads structures' progress for the team and its
+ * allies only (reason8.context.entities.GameEntities.at).
  *
  * For a model of state format 8 (`eachSecond`) a position line later than the
  * snapshot or unit line gives the place, one later than the snapshot the
@@ -408,11 +410,15 @@ inline void PlaceAsSeen(LiveUnit& unit, int stateFrame, const SeenPlaces::Seen* 
 {
 	unit.health = policy::HEALTH_UNKNOWN;
 	unit.ageFrames = 0;
-	const bool timed = unit.moves || !unit.finished;
+	const bool inSnapshot = seen != nullptr && seen->healthFrame >= 0;
 	if (!unit.finished) {
-		unit.build = 0;
+		const bool hasProgress = unit.moves || unit.side != policy::ENEMY;
+		unit.build = hasProgress && inSnapshot ? seen->build : 0;
 	}
-	if (!timed) {
+	if (!unit.moves && !unit.finished) {
+		return;  // the samples have no place or health lines for it
+	}
+	if (!unit.moves) {
 		const int health = seen != nullptr && seen->positionFrame >= 0 ? seen->positionHealth : healthNow;
 		if (eachSecond && health != policy::HEALTH_UNKNOWN) {
 			unit.health = std::clamp(health, 0, 100);
@@ -444,9 +450,6 @@ inline void PlaceAsSeen(LiveUnit& unit, int stateFrame, const SeenPlaces::Seen* 
 	unit.ageFrames = std::max(stateFrame - placeFrame, 0);
 	if (healthFrame >= 0) {
 		unit.health = std::clamp(health, 0, 100);
-		if (!unit.finished) {
-			unit.build = seen->build;
-		}
 	}
 }
 

@@ -1123,8 +1123,11 @@ Units
   team also has what it works on, from its first command. That is -1 for one
   that never had work, for factories, which have no work lines in the samples,
   and for allies and enemies, whose commands the library does not see.
-: An unfinished unit gets its place and progress from the last snapshot, at
-  most 150 frames old.
+: An unfinished unit gets its progress from the last snapshot, at most 150
+  frames old. One of a type that moves gets its place and health from there
+  too. An unfinished structure is where it stands, with its health unknown,
+  because the samples hold neither for it. An enemy's unfinished structure has
+  no progress either.
 
 By the model's state format
 : A model's file names the state format of the entities it was trained on
