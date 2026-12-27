@@ -24,8 +24,8 @@ counts where the two differ:
   library gave its order again after a D-gun shot (``given_again``);
 - the builder: its kind, whether it moves and its build power from ``builders``, its
   type from its name;
-- the order history: the bot's orders in the log (the model's that were carried out, and
-  BARb's), counted and cut into steps as the table does;
+- the order history: the bot's orders in the log (the model's from when they were given,
+  whatever became of them, and BARb's), counted and cut into steps as the table does;
 - the start: the faction of the team's commander, the replay's map, and the start
   position nearest to the commander's start in the map list's layout for two teams of
   eight, with its role;
@@ -40,7 +40,7 @@ the builders' facts are those of the definition of the inputs and answers the mo
 from __future__ import annotations
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
@@ -68,6 +68,10 @@ FACTIONS = {"arm": "Armada", "cor": "Cortex", "leg": "Legion"}
 #: The usual metal spots, and with them the bot's start positions, come from games of two
 #: teams of this many players (`reason8.bot.build.TEAM_SIZE`).
 TEAM_SIZE = 8
+#: The records that begin a unit's batch of orders or tell which of its orders were not sent.
+BATCH_KINDS = frozenset(
+    {"order", "order_wait", "tower_on_fight", "queued_left_out", "batch_not_sent"}
+)
 #: Numbers closer than this are the same (the log writes 9 significant digits).
 TOLERANCE = 1e-4
 
@@ -105,6 +109,8 @@ class History:
         self.builder_previous: dict[int, str] = {}
 
     def record(self, unit_id: int, answer: str, frame: int) -> None:
+        if answer == "reclaim_unit":  # the table has both reclaims under one name
+            answer = "reclaim"
         if not (self.last and self.last[0] == answer and frame - self.last[1] <= STEP_FRAMES):
             self.steps += 1
             self.previous_step = answer
@@ -157,7 +163,7 @@ def logged_decisions(items: Iterable[Event | str]) -> list[dict]:
     history = History()
     snapshot: tuple[int, History] | None = None
     decisions = []
-    for event, order in _with_orders(_records(items), carried_out=True):
+    for event, order in _with_history(_records(items)):
         if order is not None:
             history.record(*order)
         if event is None:
@@ -178,25 +184,92 @@ def logged_decisions(items: Iterable[Event | str]) -> list[dict]:
     return decisions
 
 
+def _with_history(
+    records: list[Event],
+) -> Iterator[tuple[Event | None, tuple[int, str, int] | None]]:
+    """Each record with the order that enters the library's history with it, as (unit,
+    answer, frame), or None: the model's orders as they are given (``RecordGiven`` in
+    ``ai/native/NextOrder.cpp``), and BARb's. For a library that wrote no ``order`` records,
+    the orders `_with_orders` finds.
+
+    The library writes a batch's orders before it sends them, and then the ones it did not
+    send. Older libraries did not write that the first order was not sent: they sent none
+    of the batch, which counts here as given."""
+    if _wrote_no_orders(records):
+        yield from _with_orders(records)
+        return
+    not_sent = _not_sent(records)
+    for index, event in enumerate(records):
+        given = event.kind == "order" and index not in not_sent
+        if given or event.kind == "barb_ordered":
+            yield event, (event.unit, event.answer, event.frame)
+        else:
+            yield event, None
+
+
+def _wrote_no_orders(records: Sequence[Event]) -> bool:
+    """Whether the library that logged `records` is older than the ``order`` records. Every
+    library with an event file writes them, so a file without one is of a team that gave no
+    order. Only its records name the AI (`reason8.bot.engine_log` gives -1)."""
+    return all(event.ai < 0 and event.kind != "order" for event in records)
+
+
+def _not_sent(records: Sequence[Event]) -> set[int]:
+    """The indices of the ``order`` records in `records` whose orders were never sent."""
+    not_sent: set[int] = set()
+    batches: defaultdict[int, dict[int, int]] = defaultdict(dict)
+    for index, event in enumerate(records):
+        batch = batches[event.unit] if event.kind in BATCH_KINDS else {}  # position -> index
+        match event.kind:
+            case "order":
+                position = _batch_position(event)
+                if position == 1:
+                    batch.clear()
+                batch[position] = index
+            case "order_wait" | "tower_on_fight":  # the unit's next order, without an ``order``
+                batch.clear()
+            case "batch_not_sent":
+                not_sent.update(batch.values())
+            case "queued_left_out" if event.position is not None:
+                left_out = batch.get(_batch_position(event))
+                if left_out is not None:
+                    not_sent.add(left_out)
+            case "queued_left_out":  # an older library's: which of two alike is not known
+                alike = [
+                    queued
+                    for position, queued in batch.items()
+                    if position > 1
+                    and records[queued].answer == event.answer
+                    and queued not in not_sent
+                ]
+                not_sent.update(alike[-1:])
+    return not_sent
+
+
+def _batch_position(event: Event) -> int:
+    """The position in its batch of the order an event tells of: 1, the first, when it has
+    none, as `reason8.bot.next_order` reads it. Raises ValueError for one that is no
+    position."""
+    if event.position is None:
+        return 1
+    # `type` rather than `isinstance`: JSON's true is no position
+    if type(event.position) is not int or event.position < 1:
+        raise ValueError(
+            f"frame {event.frame}: the position {event.position!r} of unit {event.unit}'s "
+            f"{event.kind} is not a whole number from 1"
+        )
+    return event.position
+
+
 def _with_orders(
-    records: list[Event], carried_out: bool = False
+    records: list[Event],
 ) -> Iterator[tuple[Event | None, tuple[int, str, int] | None]]:
     """Each record with the order of the bot that the library records just before it, as
     (unit, answer, frame), or None. BARb's orders are recorded at once.
 
     The model's are given at the next decision, BARb order or frame, unless the script
     reports in the same frame that they could not be given (``Failed`` in
-    ``ai/native/NextOrder.cpp``): what makes a builder busy. With `carried_out`, what enters
-    the order history instead: the model's orders the library recorded as carried out, at
-    their frame (``CarriedOut``); a library that recorded none put every given order in the
-    history."""
-    if carried_out and any(event.kind == "carried_out" for event in records):
-        for event in records:
-            if event.kind in ("carried_out", "barb_ordered"):
-                yield event, (event.unit, event.answer, event.frame)
-            else:
-                yield event, None
-        return
+    ``ai/native/NextOrder.cpp``): what makes a builder busy."""
     pending: tuple[int, str, int] | None = None
     for event in records:
         order = None

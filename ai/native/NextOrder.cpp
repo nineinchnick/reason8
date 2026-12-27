@@ -156,6 +156,9 @@ constexpr int ENTITIES_LOGGED_EVERY = 32;
  * from the policy's own earlier ones, whose mistakes carry on, and the
  * builder is not decided for again until the batch is done. */
 constexpr int BATCH_CAP = 16;
+/* The position in the events of the first order queued after a batch's first,
+ * which has position 1. */
+constexpr int FIRST_QUEUED_POSITION = 2;
 /* A structure's place: the cells around the policy's most likely anchors are
  * tried in the order of their joint probability, at most this many of each. */
 constexpr int ANCHORS_TRIED = 3;
@@ -427,7 +430,7 @@ public:
 			sharer->Update(frame);
 		}
 		for (const OrderBook::Order& order : book.Due(frame)) {
-			CarriedOut(order, frame);
+			CarriedOut(order);
 		}
 		for (auto unit = idle.begin(); unit != idle.end();) {  // busy since before this frame, or gone
 			const bool busy = unit->second.busyFrom >= 0 && unit->second.busyFrom < frame;
@@ -575,7 +578,7 @@ public:
 		builder.z = position.z;
 
 		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
-			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
+			CarriedOut(*previous);  // its task did not end at once, and it is idle again
 		}
 
 		last = {builder, model->Predict(builder)};
@@ -1104,8 +1107,10 @@ public:
 		const int priority = PriorityOrder(order, found->second.batch);
 		if (order.command != Command::WAIT && !Send(unit, order, 0, priority == 0)) {
 			found->second.endAt = circuit->GetLastFrame();  // its target went away since it was chosen
+			Event(events::Kind::batch_not_sent).Int("unit", unit->GetId()).Str("answer", order.answer);
 			return;
 		}
+		RecordGiven(order);
 		SendBatch(unit, found->second.batch, priority - 1);
 		CommandsOnTheirWay(order, found->second.batch, QueuedCommands(unit->GetId()));
 	}
@@ -1119,12 +1124,27 @@ public:
 		int index = 0;
 		for (auto queued = batch.begin(); queued != batch.end(); ++index) {
 			if (Send(unit, *queued, factory ? 0 : SHIFT_OPTION, index == priority)) {
+				RecordGiven(*queued);
 				++queued;
 				continue;
 			}
-			Event(events::Kind::queued_left_out).Int("unit", unit->GetId()).Str("answer", queued->answer);
-			ForgetQueued(unit->GetId(), queued->answer);  // never given: not for the history
+			Event(events::Kind::queued_left_out)
+				.Int("unit", unit->GetId())
+				.Str("answer", queued->answer)
+				.Int("position", index + FIRST_QUEUED_POSITION);
+			ForgetQueued(unit->GetId(), queued->answer);  // never given: not carried out
 			queued = batch.erase(queued);
+		}
+	}
+
+	/* The player gave `order`: an order of the history from now on, whatever
+	 * becomes of it, as each order of a replay is. The governor may still hold
+	 * its commands. Giving it again, after a refused site or a D-gun shot, is
+	 * no other order. */
+	void RecordGiven(const OwnOrder& order)
+	{
+		if (EntersHistory(order.command)) {
+			history.Record(order.unitId, order.answer, circuit->GetLastFrame());
 		}
 	}
 
@@ -1166,7 +1186,7 @@ public:
 		if (order.startedUnit < 0) {
 			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
 			found->second.queue = {};
-			queuedAnswers.Drop(unit->GetId());  // and does not enter the history unless it already has
+			queuedAnswers.Drop(unit->GetId());  // and is not reported as carried out
 			WithdrawShot(found->second);  // following it would take the new command for the shot
 			if (order.attempts < PLACE_ATTEMPTS) {
 				const Placed placed = PlaceAgain(unit, order);
@@ -2841,7 +2861,7 @@ private:
 			OrderEvent(order, 1);
 		}
 		for (std::size_t index = 0; index < batch.size(); ++index) {
-			OrderEvent(batch[index], static_cast<int>(index) + 2);
+			OrderEvent(batch[index], static_cast<int>(index) + FIRST_QUEUED_POSITION);
 		}
 		return task;
 	}
@@ -3902,7 +3922,7 @@ private:
 			return "";
 		}
 		if (choice.chosen.name != STAY_IDLE_ANSWER) {
-			book.Chosen(builder.unitId, choice.chosen.name, builder.frame);  // in the history once carried out
+			book.Chosen(builder.unitId, choice.chosen.name, builder.frame);
 			Busy(builder.unitId, builder.frame);
 		}
 		return choice.chosen.name;
@@ -4137,24 +4157,22 @@ private:
 			.Str("then", events::Code(then));
 	}
 
-	/* A queued order of the unit's batch that was not sent: the history does
-	 * not get it when the batch's first order is carried out. */
+	/* A queued order of the unit's batch that was not sent: it is not reported
+	 * as carried out with the batch's first. */
 	void ForgetQueued(int unitId, const std::string& answer)
 	{
 		queuedAnswers.Forget(unitId, answer);
 	}
 
-	/* The model's order was carried out: an order of the history from now on. */
-	void CarriedOut(const OrderBook::Order& order, int frame)
+	/* The model's order was carried out, and with it those queued after it. */
+	void CarriedOut(const OrderBook::Order& order)
 	{
-		history.Record(order.unitId, order.answer, frame);
 		++ordersCarried;
 		UnitOf(Event(events::Kind::carried_out), order.unitId)
 			.Str("answer", order.answer)
 			.Int("chosen_frame", order.frame)
 			.Bool("queued", false);
 		for (const std::string& answer : queuedAnswers.Take(order.unitId, order.frame)) {  // a drag counts each order
-			history.Record(order.unitId, answer, frame);
 			UnitOf(Event(events::Kind::carried_out), order.unitId)
 				.Str("answer", answer)
 				.Int("chosen_frame", order.frame)

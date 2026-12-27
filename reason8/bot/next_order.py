@@ -396,7 +396,7 @@ def new_team() -> dict:
         "orders_chosen": {},
         "extractors": {"usual spot": 0, "BARb's metal spot": 0},
         "barb_orders": 0,  # orders BARb gave the builders left to it, while the model decided
-        "carried_out": 0,  # the model's orders that entered its order history
+        "carried_out": 0,  # the model's orders that did not end at once
         "helped_build": 0,  # orders carried out by helping build one the team was building
         "inputs_logged": 0,  # decisions whose inputs the library logged
         "contact_frame": None,  # the team's first contact, when the model went on past it

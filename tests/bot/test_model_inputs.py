@@ -97,29 +97,123 @@ def test_history_follows_the_orders_the_library_records():
     assert model_inputs._orders(lines) == [(10, 1), (16, 1), (50, 1), (60, 1), (70, 1)]
 
 
-def test_history_has_the_orders_carried_out_when_the_log_says_which():
-    lines = [
-        "frame 10: armcom 1 commander: model chose armmex 0.90; 1 of 2 possible",
-        "frame 10: armcom 1 commander: inputs step_idx=?",
-        # ended at once: given (the builder was busy) but never in the history
-        "frame 12: armcom 1 commander: armmex ended unfinished after 2 frames",
-        "frame 12: armcom 1 commander: cannot carry out armmex: its task ended at once, "
-        "unfinished; left to BARb",
-        "frame 50: armcom 1 commander: BARb ordered armwin",
-        "frame 60: armck 2 construction: model chose armlab 0.50; 1 of 2 possible",
-        # carried out a second later, at that frame
-        "frame 90: armck 2 construction: carried out armlab, chosen at frame 60",
-        "frame 95: armcom 1 commander: model chose armmex 0.90; 1 of 2 possible",
-        "frame 95: armcom 1 commander: inputs step_idx=2",
+COMMANDER = {"unit": 100, "unit_def": "armcom", "builder_kind": "commander"}
+CONSTRUCTOR = {"unit": 101, "unit_def": "armck", "builder_kind": "construction"}
+
+
+def event(kind: str, frame: int, **fields) -> events.Event:
+    """A record as an event file has it: it names its AI, as an engine log's does not."""
+    return events.make(kind, frame, team=0, ai=0, **fields)
+
+
+def chose(frame: int, builder: dict, answer: str) -> events.Event:
+    return event("decision", frame, **builder, answer=answer, outcome="model_chose", again=False)
+
+
+def test_history_has_each_order_from_when_it_is_given():
+    log = [
+        chose(10, COMMANDER, "armmex"),
+        event("order", 10, **COMMANDER, answer="armmex", position=1, command="build"),
+        event("order", 10, **COMMANDER, answer="armwin", position=2, command="build"),
+        event("order", 10, **COMMANDER, answer="reclaim_unit", position=3, command="reclaim_unit"),
+        # its target went away
+        event("queued_left_out", 10, unit=100, answer="armwin", position=2),
+        # another builder in the same frame already sees them
+        chose(10, CONSTRUCTOR, "armlab"),
+        event("inputs", 10, **CONSTRUCTOR, inputs={}),
+        event("order", 10, **CONSTRUCTOR, answer="armlab", position=1, command="build"),
+        # an order that ended at once was given all the same
+        event("not_carried_out", 12, **CONSTRUCTOR, answer="armlab", then="decided_again"),
+        event("barb_ordered", 20, **CONSTRUCTOR, answer="armsolar"),
+        # nothing new: the commander's orders are in the history already
+        event("carried_out", 40, **COMMANDER, answer="armmex", chosen_frame=10, queued=False),
+        event("order_wait", 45, **CONSTRUCTOR, frames=150),
+        chose(50, CONSTRUCTOR, "armwin"),
+        event("inputs", 50, **CONSTRUCTOR, inputs={}),
     ]
-    first, last = model_inputs.logged_decisions(lines)
-    assert first["history"].inputs(1, TYPES)["decision_index"] == 0
-    history = last["history"].inputs(1, TYPES)
-    assert history["decision_index"] == 2  # armwin, armlab
-    assert history["previous_1"] == "armlab" and history["builder_previous"] == "armwin"
-    assert history["ordered_mex"] == 0 and history["ordered_lab"] == 1
-    # busy from the decision of each order given
-    assert model_inputs._orders(lines) == [(10, 1), (50, 1), (60, 2), (95, 1)]
+    same_frame, later = (
+        decision["history"].inputs(101, TYPES) for decision in model_inputs.logged_decisions(log)
+    )
+    assert same_frame["decision_index"] == 2 and same_frame["previous_1"] == "reclaim"
+    assert same_frame["ordered_mex"] == 1 and same_frame["ordered_reclaim"] == 1
+    assert same_frame["ordered_win"] == 0 and same_frame["builder_previous"] == "<start>"
+    assert later["decision_index"] == 4 and later["step_idx"] == 4
+    assert later["previous_1"] == later["builder_previous"] == "armsolar"
+    assert later["ordered_lab"] == 1
+
+
+def batch(frame: int, builder: dict, *answers: str) -> list[events.Event]:
+    return [
+        event("order", frame, **builder, answer=answer, position=position)
+        for position, answer in enumerate(answers, start=1)
+    ]
+
+
+def history_after(log: list[events.Event]) -> dict:
+    """The history inputs of the constructor, which decides after `log`."""
+    decided = [chose(90, CONSTRUCTOR, "armlab"), event("inputs", 90, **CONSTRUCTOR, inputs={})]
+    *_, last = model_inputs.logged_decisions([*log, *decided])
+    return last["history"].inputs(101, TYPES)
+
+
+def test_a_batch_whose_first_order_was_not_sent_is_not_in_the_history():
+    earlier = batch(10, COMMANDER, "armmex", "armwin")
+    others = batch(40, CONSTRUCTOR, "armsolar", "armmex")
+    not_sent = event("batch_not_sent", 40, unit=100, answer="repair")
+    history = history_after(
+        [*earlier, *others, *batch(40, COMMANDER, "repair", "armlab", "armlab"), not_sent]
+    )
+    assert history["decision_index"] == 4 and history["previous_1"] == "armmex"
+    assert history["ordered_repair"] == 0 and history["ordered_lab"] == 0
+    assert history["ordered_mex"] == 2 and history["ordered_win"] == 1
+
+    # an order without an `order` record is not sent: the batch before it was
+    on_fight = event("tower_on_fight", 40, **COMMANDER)
+    assert history_after([*earlier, on_fight, not_sent])["decision_index"] == 2
+
+
+@pytest.mark.parametrize(
+    ("position", "steps", "previous"),
+    [
+        (2, 3, "repair"),  # armmex, reclaim, repair
+        (3, 2, "repair"),  # armmex, repair twice in a row
+        (4, 3, "reclaim"),  # armmex, repair, reclaim
+        (None, 3, "reclaim"),  # an older library's: the last of those alike
+    ],
+)
+def test_a_queued_order_left_out_is_the_one_of_its_position(position, steps, previous):
+    orders = batch(10, COMMANDER, "armmex", "repair", "reclaim", "repair")
+    answer = "reclaim" if position == 3 else "repair"
+    left_out = event("queued_left_out", 10, unit=100, answer=answer, position=position)
+    history = history_after([*orders, left_out])
+    assert (history["decision_index"], history["step_idx"]) == (3, steps)
+    assert history["previous_1"] == previous
+
+
+def test_two_queued_orders_left_out_without_positions_are_two_orders():
+    orders = batch(10, COMMANDER, "armmex", "repair", "repair")
+    left_out = event("queued_left_out", 10, unit=100, answer="repair")
+    assert history_after([*orders, left_out, left_out])["decision_index"] == 1
+
+
+def test_an_event_file_without_orders_has_no_history():
+    idle = [chose(10, COMMANDER, "stay_idle"), event("order_wait", 10, **COMMANDER, frames=900)]
+    assert history_after(idle)["decision_index"] == 0
+
+
+def test_an_order_without_a_position_is_the_first():
+    order = event("order", 10, **COMMANDER, answer="armmex")
+    not_sent = event("batch_not_sent", 10, unit=100, answer="armmex")
+    assert history_after([order])["decision_index"] == 1
+    assert history_after([order, not_sent])["decision_index"] == 0
+
+
+@pytest.mark.parametrize("kind", ["order", "queued_left_out"])
+@pytest.mark.parametrize("position", [True, 0, -1, 2.0, "2"])
+def test_a_damaged_position_is_refused(kind, position):
+    damaged = event(kind, 10, unit=100, answer="armmex", position=position)
+    with pytest.raises(ValueError, match=f"position .* of unit 100's {kind} is not a whole"):
+        history_after([damaged])
 
 
 def resources(frame: int, metal: float, sent_and_shares: bool = False) -> dict:
@@ -177,13 +271,6 @@ def test_compare_finds_what_differs():
     assert math.isclose(result["examples"]["own_building_mex"][0]["expected"], 1.0)
 
 
-COMMANDER = {"unit": 100, "unit_def": "armcom", "builder_kind": "commander"}
-
-
-def event(kind: str, frame: int, **fields) -> events.Event:
-    return events.make(kind, frame, team=0, **fields)
-
-
 @pytest.mark.parametrize(
     ("given_again", "decided", "idle_power"),
     [
@@ -202,16 +289,16 @@ def test_a_commander_whose_order_is_given_again_is_busy(given_again, decided, id
         {"t": "idle", "f": 5, "u": 100, "d": 1, "team": 0},
         {"t": "idle", "f": 150, "u": 100, "d": 1, "team": 0},
     ]
-    chose = {"outcome": "model_chose", "again": False}
     lab = {"unit": 101, "unit_def": "armlab", "builder_kind": "factory"}
     log = [
-        event("decision", 31, **COMMANDER, answer="armmex", **chose),
+        chose(31, COMMANDER, "armmex"),
+        event("order", 31, **COMMANDER, answer="armmex", position=1, command="build"),
         event("carried_out", 61, **COMMANDER, answer="armmex", chosen_frame=31),
-        event("decision", decided, **lab, answer="armck", **chose),
+        chose(decided, lab, "armck"),
         event("inputs", decided, **lab, inputs={"idle_build_power": idle_power}),
     ]
     if given_again is not None:
-        log.insert(2, event("given_again", given_again, **COMMANDER))
+        log.insert(3, event("given_again", given_again, **COMMANDER))
 
     (decision,) = model_inputs.logged_decisions(log)
     history = decision["history"].inputs(100, TYPES)

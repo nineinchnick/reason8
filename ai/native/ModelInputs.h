@@ -230,8 +230,8 @@ inline GlobalAwarenessScalars ComputeGlobalAwarenessScalars(const std::vector<Gl
 	return result;
 }
 
-/* The team's earlier orders, the model's and BARb's, for the order history of
- * the next decision. Each order counts once (a decision of the bot is one
+/* The team's earlier orders, the model's and BARb's, each from when it was
+ * given, for the order history of the next decision. Each order counts once (a decision of the bot is one
  * order; a player's drag counts each building); a run of orders of one answer
  * at most STEP_FRAMES apart is one step. */
 class OrderHistory {

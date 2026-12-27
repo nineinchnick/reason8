@@ -335,12 +335,19 @@ gone only `unit`:
   model decides for it again.
 
 `queued_left_out`
-: `answer`: a queued order whose target went away before it was sent.
+: A queued order whose target went away before it was sent: `answer` and
+  `position`, that of its `order`. Logs of older libraries have no position.
+
+`batch_not_sent`
+: The target of the first order, `answer`, went away before it was sent. None
+  of the unit's last orders (`order`) was sent, the queued ones included.
 
 `carried_out`
 : `answer`, `chosen_frame`, `queued` (an order queued after the batch's
-  first). This records an order in the player's history. Construction at that
-  site can still be interrupted.
+  first). The order's task lasted a second, or finished a build sooner.
+  Construction at that site can still be interrupted. The player's history has
+  the order from when it was given: every `order` but those that
+  `queued_left_out` or `batch_not_sent` tells were not sent.
 
 `order_ended`
 : `answer`, `end` (`done`, `unfinished`, `interrupted`, `nothing_started`,

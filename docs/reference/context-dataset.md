@@ -521,9 +521,9 @@ and whether that is exactly what the models were trained on.
   orders and jobs, a run of orders of one answer at most 6 frames apart being
   one step ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)).
 : *Library:* the number of steps of the bot's earlier orders by the same rule:
-  the model's orders that were carried out (their task lasted a second, or
-  finished a build sooner; [`in-game.md`](in-game.md#when-the-model-decides)),
-  at the frame they were, and BARb's orders to the builders left to it.
+  the model's orders from when they were given, whatever became of them
+  ([`in-game.md`](in-game.md#when-the-model-decides)), and BARb's orders to
+  the builders left to it.
 : *Exact:* the same rule, but on the bot's decisions, not a player's. Over the
   whole game it grows to about 170 steps per player in 20 minutes (up to
   1,250), and a player's widgets add steps of their own; it is kept because it

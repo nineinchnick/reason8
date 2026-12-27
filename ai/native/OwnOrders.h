@@ -67,6 +67,27 @@ inline int FeatureCommandTarget(Command command, int featureId, int unitLimit)
 	return unitLimit + featureId;
 }
 
+/* Whether an order given as `command` is one of the player's orders that the
+ * order history counts. Waiting gives none, and the tables leave out a
+ * construction turret's fight, as they do every fight. */
+inline bool EntersHistory(Command command)
+{
+	switch (command) {
+		case Command::BUILD:
+		case Command::HELP_BUILD:
+		case Command::REPAIR:
+		case Command::RECLAIM:
+		case Command::RECLAIM_UNIT:
+		case Command::RESURRECT:
+		case Command::GUARD:
+			return true;
+		case Command::FIGHT:
+		case Command::WAIT:
+			return false;
+	}
+	return false;
+}
+
 inline const char* CommandName(Command command)
 {
 	switch (command) {
@@ -551,9 +572,9 @@ inline int PriorityOrder(const OwnOrder& first, const std::vector<OwnOrder>& bat
 }
 
 /* The answers queued after the first order of each builder's batch, kept
- * until the first is carried out: then each enters the order history, as a
- * player's drag counts each order. One that was never sent (its target went,
- * or the batch was dropped) is forgotten and does not. */
+ * until the first is carried out: then each is reported as carried out too.
+ * One that was never sent (its target went, or the batch was dropped) is
+ * forgotten and is not. */
 class QueuedAnswers {
 public:
 	/* The builder's batch, its first chosen at `frame`, queued `answers`. */
