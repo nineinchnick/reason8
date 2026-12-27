@@ -356,6 +356,7 @@ struct UnitFacts {
 	bool canFly = false;
 	bool isArmed = false;
 	float buildPower = 0.f;
+	float buildDistance = 0.f;
 	float metalCost = 0.f;
 	int policyType = -1;      // its index among the policy's unit types
 	bool isExtractor = false;  // among the policy's extractors
@@ -1326,6 +1327,7 @@ public:
 		}
 		leaving = unitId;
 		stuckBuilders.Forget(unitId);  // it may come back, from elsewhere
+		workedBuilders.Forget(unitId);
 		friendlyCache.frame = NO_CACHED_FRAME;
 		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
 	}
@@ -1367,6 +1369,7 @@ public:
 		seen.Forget(unitId);
 		idle.erase(unitId);
 		stuckBuilders.Forget(unitId);
+		workedBuilders.Forget(unitId);
 	}
 
 	/* The engine destroyed an enemy in sight or on radar: it keeps listing it
@@ -4313,6 +4316,7 @@ private:
 		facts.canFly = engine->UnitDef_isAbleToFly(Id(), defId);
 		facts.isArmed = engine->UnitDef_getWeaponMounts(Id(), defId) > 0;
 		facts.buildPower = engine->UnitDef_getBuildSpeed(Id(), defId);
+		facts.buildDistance = engine->UnitDef_getBuildDistance(Id(), defId);
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
 		facts.metalCost = def == nullptr ? 0.f : def->GetCostM();
@@ -4617,7 +4621,9 @@ private:
 			unit.finished = !engine->Unit_isBeingBuilt(Id(), id);
 			unit.moves = facts.moves;
 			unit.inSight = true;
-			unit.task = TaskOf(id, facts);
+			// an ally's commands are not told, and it may have worked for the team before
+			const bool showsWork = unit.side == policy::OWN && HasWorkTask(facts.buildPower, facts.kind);
+			unit.task = showsWork ? TaskOf(id, facts) : -1;
 			if (facts.isExtractor) {
 				friendlyCache.extractors.push_back(
 					{unit.x, unit.z, unit.side == policy::OWN ? policy::SPOT_OWN : policy::SPOT_ALLY});
@@ -4625,7 +4631,7 @@ private:
 			// a finished structure with no health line yet was finished since the
 			// last: at full health, as the table has it until its first line
 			PlaceAsSeen(unit, stateFrame, seen.Find(id), eachSecond, 100);
-			if (HasWorkTask(facts.buildPower, facts.kind)) {
+			if (showsWork) {
 				friendlyCache.builderIndices.emplace_back(friendlyCache.units.size(), defId);
 			}
 			friendlyCache.units.push_back(unit);
@@ -4712,19 +4718,66 @@ private:
 		extractors.insert(extractors.end(), enemyCache.extractors.begin(), enemyCache.extractors.end());
 	}
 
-	/* What a builder of the team works on, as the export's work lines name it
-	 * (WORK_TASKS), from its first command: -1 for a unit without a work task
-	 * (HasWorkTask) or that has never worked, `none` for one that worked before. */
+	/* What a builder of the team that HasWorkTask works on, as the export's
+	 * work lines name it (WORK_TASKS), from its first command once the target is
+	 * in its range: -1 for one that has never worked, `none` for one that worked
+	 * before. */
 	int TaskOf(int unitId, const UnitFacts& facts)
 	{
-		if (!HasWorkTask(facts.buildPower, facts.kind)) {
-			return -1;
-		}
+		return workedBuilders.TaskOf(unitId, WorkNow(unitId, facts), taskIds);
+	}
+
+	Work WorkNow(int unitId, const UnitFacts& facts) const
+	{
 		const SSkirmishAICallback* engine = Engine();
-		const int command = engine->Unit_getCurrentCommands(Id(), unitId) > 0
-			? engine->Unit_CurrentCommand_getId(Id(), unitId, 0)
-			: 0;
-		return workedBuilders.TaskOf(unitId, WorkOf(command), taskIds);
+		if (engine->Unit_getCurrentCommands(Id(), unitId) <= 0) {
+			return Work::NONE;
+		}
+		FrontCommand command;
+		command.id = engine->Unit_CurrentCommand_getId(Id(), unitId, 0);
+		command.parameterCount = engine->Unit_CurrentCommand_getParams(
+			Id(), unitId, 0, command.parameters.data(), static_cast<int>(command.parameters.size()));
+		const std::optional<WorkPlace> place = PlaceOf(TargetOf(
+			command, GameIds{.units = engine->Unit_getMax(Id()), .unitDefinitions = circuit->GetDefCount()}));
+		float position[3];
+		engine->Unit_getPos(Id(), unitId, position);
+		// an approximation: over the ground and to the radius of the target's model,
+		// plus the slack. The engine measures so too unless the builder's type asks for
+		// three dimensions (buildRange3D, off by default) or the target's type names a
+		// radius of its own for building (buildeeBuildRadius).
+		const BuildReach builder{
+			.x = position[0], .z = position[2], .range = WorkReach(facts.buildDistance, 0.f, BUILD_RANGE_SLACK)};
+		return WorkUnderWay(command.id, place, builder);
+	}
+
+	/* Where a target is now, none for one that is gone. */
+	std::optional<WorkPlace> PlaceOf(const WorkTarget& target) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		switch (target.kind) {
+			case WorkTarget::Kind::NONE:
+				return std::nullopt;
+			case WorkTarget::Kind::SITE:
+				return WorkPlace{target.x, target.z, engine->UnitDef_getRadius(Id(), target.id)};
+			case WorkTarget::Kind::UNIT: {
+				WorkPlace place;
+				if (!LiveUnitTarget(target.id, circuit->GetLastFrame(), place.x, place.z, place.radius)) {
+					return std::nullopt;
+				}
+				return place;
+			}
+			case WorkTarget::Kind::FEATURE: {
+				if (engine->Feature_getDef(Id(), target.id) < 0) {
+					return std::nullopt;
+				}
+				float position[3];
+				engine->Feature_getPosition(Id(), target.id, position);
+				return WorkPlace{position[0], position[2], FeatureRadius(target.id)};
+			}
+			case WorkTarget::Kind::GROUND:
+				return WorkPlace{target.x, target.z, target.radius};
+		}
+		return std::nullopt;
 	}
 
 	/* The features the team sees, with the metal and energy left in them. */
