@@ -48,7 +48,9 @@ The header holds:
   without attention leaves these out. The library refuses a policy with
   attention but without `attention_nearest` (or with one as large as all 544
   entity slots): every entity attending would take many times the 5 ms a
-  decision may take.
+  decision may take. `numeric_clip` is the most standard deviations a number
+  of the vector may read as. The `encode` graph applies it, so the library
+  does nothing for it. A policy without the limit leaves it out.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the 561

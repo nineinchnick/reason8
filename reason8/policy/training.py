@@ -70,9 +70,12 @@ NORMALISATION_ROWS = 65536
 CONSTANT_SPREAD = 1e-3
 #: The least spread they are divided by, for the reason `numeric_normalisation` gives.
 SCALE_FLOOR = 0.20
+#: The most standard deviations the network is shown. The floor bounds the first of a rare
+#: building, but ten of them still read as 12; replays have too few such rows to learn from.
+NUMERIC_CLIP = 6.0
 #: The settings of how the vector's numbers are scaled, each with what a training used
 #: whose config does not record it.
-NORMALISATION: dict[str, Any] = {"scale_floor": 0.0}
+NORMALISATION: dict[str, Any] = {"scale_floor": 0.0, "numeric_clip": None}
 
 
 @dataclass
@@ -96,8 +99,10 @@ class Config:
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     #: The least spread a number of the vector is divided by (`numeric_normalisation`).
-    #: A fine-tuned policy keeps the normalisation of `init_from`, and its floor here.
+    #: A fine-tuned policy keeps the normalisation of `init_from`: its floor and clip
+    #: replace these two.
     scale_floor: float = SCALE_FLOOR
+    numeric_clip: float | None = NUMERIC_CLIP  # `network.Shape.numeric_clip`
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
@@ -128,6 +133,8 @@ class Config:
             del document["attention_spots"]
         if self.scale_floor == 0.0:
             del document["scale_floor"]
+        if self.numeric_clip is None:
+            del document["numeric_clip"]
         if self.init_from is None:
             del document["init_from"]
         if self.kl_weight == 0.0:
@@ -568,6 +575,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_nearest=config.attention_nearest,
         attention_spots=config.attention_spots,
         scaled_pointers=config.scaled_pointers,
+        numeric_clip=config.numeric_clip,
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
@@ -691,6 +699,8 @@ def check_config(config: Config, explicit: Collection[str] = ()) -> None:
 def _check_normalisation(config: Config) -> None:
     if not 0.0 <= config.scale_floor < math.inf:
         raise ValueError(f"scale_floor must be finite and not negative, got {config.scale_floor}")
+    if config.numeric_clip is not None and not 0.0 < config.numeric_clip < math.inf:
+        raise ValueError(f"numeric_clip must be finite and positive, got {config.numeric_clip}")
 
 
 def _keeping_normalisation(

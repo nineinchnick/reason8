@@ -94,6 +94,9 @@ class Shape:
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     scaled_pointers: bool = False
+    #: The most standard deviations a number of the vector may read as; None: no limit, as
+    #: for every policy trained before there was one.
+    numeric_clip: float | None = None
 
     def to_json(self) -> dict:
         document = asdict(self)
@@ -104,6 +107,8 @@ class Shape:
             del document["attention_nearest"]
         if self.attention_spots == 0:
             del document["attention_spots"]
+        if self.numeric_clip is None:
+            del document["numeric_clip"]
         return document
 
     def widened(self, width: float) -> Shape:
@@ -321,6 +326,9 @@ class Policy(nn.Module):
     def encode(self, batch: Mapping[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:
         """The torso of each sample, and the encoded entities."""
         numeric = (batch["numeric"].float() - self.numeric_mean) / self.numeric_scale
+        if self.shape.numeric_clip is not None:
+            # here and not in the samples, so that the exported file limits them in a game too
+            numeric = numeric.clamp(-self.shape.numeric_clip, self.shape.numeric_clip)
         parts = [self.vector(numeric)]
         categorical = batch["categorical"].long()
         for column, embedding in enumerate(self.categorical):

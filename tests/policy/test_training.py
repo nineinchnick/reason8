@@ -203,7 +203,7 @@ def test_a_policy_trained_from_scratch_gets_the_scale_floor(directory, tmp_path)
 
 
 #: Trainings from before the scaling had settings: their configs record none of these.
-LEGACY = {"scale_floor": 0.0}
+LEGACY = {"scale_floor": 0.0, "numeric_clip": None}
 QUICK = {"epochs": 1, "batch": 16, "warmup_steps": 1, "use_entities": False}
 
 
@@ -247,7 +247,15 @@ def test_a_stopped_training_refuses_another_scaling_when_asked_for(directory, tm
     assert training.train(directory, out, same, explicit=list(LEGACY)).is_file()
 
 
-@pytest.mark.parametrize("setting", [{"scale_floor": -1.0}, {"scale_floor": float("nan")}])
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"scale_floor": -1.0},
+        {"scale_floor": float("nan")},
+        {"numeric_clip": -6.0},
+        {"numeric_clip": float("inf")},
+    ],
+)
 def test_a_damaged_checkpoint_cannot_bring_in_an_unusable_scaling(directory, tmp_path, setting):
     out = tmp_path / "models"
     (name,) = setting
@@ -267,6 +275,70 @@ def test_a_damaged_checkpoint_cannot_bring_in_an_unusable_scaling(directory, tmp
     tuned = training.Config(**QUICK, name="tuned", init_from=str(parent))
     with pytest.raises(ValueError, match=rf"{parent.name}: {name} must be"):
         training.train(directory, out, tuned)
+
+
+def spiked(batch, model, sigma):
+    """`batch` with every number of the vector `sigma` standard deviations off its mean,
+    upwards and downwards by turns."""
+    signs = torch.tensor([1.0, -1.0]).repeat(model.shape.numeric)[: model.shape.numeric]
+    numeric = model.numeric_mean + signs * sigma * model.numeric_scale
+    return batch | {"numeric": numeric.expand(batch["numeric"].shape).clone()}
+
+
+def test_the_clip_only_changes_numbers_beyond_it(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    clipped = training.make_model(manifest, training.Config()).eval()
+    free = training.make_model(manifest, training.Config(numeric_clip=None)).eval()
+    free.load_state_dict(clipped.state_dict())
+    for model in (clipped, free):
+        model.set_normalisation(torch.tensor([0.5, 2.0]), torch.tensor([0.25, 4.0]))
+    names = training.array_names(True, True)
+    parts = training.parts_of(directory, "train")
+    batch = next(training.batches(parts, names, 8, np.random.default_rng(0), 1))
+    batch = training.with_strategy_kept(batch, 1.0, 1.0)
+
+    def torso(model, sigma):
+        with torch.no_grad():
+            return model.encode(spiked(batch, model, sigma))[0]
+
+    assert torch.equal(torso(clipped, 5.5), torso(free, 5.5))
+    assert torch.equal(torso(clipped, 50.0), torso(clipped, 6.0))
+    assert torch.equal(torso(clipped, 50.0), torso(free, 6.0))
+    assert not torch.allclose(torso(free, 50.0), torso(free, 6.0))
+
+
+def test_files_without_a_clip_stay_as_they_were():
+    shape = network.Shape(answers=5, unit_types=3, roles=2, numeric=2, categories=(3,))
+    assert "numeric_clip" not in shape.to_json()
+    assert network.Shape.from_json(shape.to_json()).numeric_clip is None
+    unlimited = training.Config(scale_floor=0.0, numeric_clip=None).to_json()
+    assert not {"scale_floor", "numeric_clip"} & set(unlimited)
+    clipped = network.Shape(**{**vars(shape), "numeric_clip": 6.0})
+    assert network.Shape.from_json(json.loads(json.dumps(clipped.to_json()))) == clipped
+
+
+def test_a_fine_tuned_policy_keeps_the_clip_it_starts_from(directory, tmp_path):
+    settings = {"epochs": 1, "batch": 32, "warmup_steps": 1, "use_entities": False}
+
+    def trained(name, **changes):
+        config = training.Config(name=name, **settings, **changes)
+        path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+        model, document = training.load(path, torch.device("cpu"))
+        assert model.shape.numeric_clip == document["config"].get("numeric_clip")
+        return path, model.shape.numeric_clip
+
+    new, clip = trained("new")
+    assert clip == 6.0
+    old, clip = trained("old", scale_floor=0.0, numeric_clip=None)
+    assert clip is None
+    assert trained("new_tuned", init_from=str(new), kl_weight=0.05)[1] == 6.0
+    assert trained("old_tuned", init_from=str(old), kl_weight=0.05)[1] is None
+
+
+@pytest.mark.parametrize("clip", [0.0, -6.0, float("inf"), float("nan")])
+def test_a_clip_must_be_a_usable_number(directory, tmp_path, clip):
+    with pytest.raises(ValueError, match="numeric_clip"):
+        training.train(directory, tmp_path, training.Config(numeric_clip=clip))
 
 
 @pytest.mark.parametrize("floor", [-0.1, float("inf"), float("nan")])

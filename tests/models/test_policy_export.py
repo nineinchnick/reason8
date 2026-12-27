@@ -1,10 +1,12 @@
 import json
+from dataclasses import replace
 
 import numpy as np
 import onnx
 import pytest
+import torch
 
-from reason8.policy import export
+from reason8.policy import export, network
 
 
 def test_vectors_hold_for_their_file():
@@ -40,6 +42,58 @@ def test_file_evaluates_to_the_same_logits(tmp_path, attention, skill_quantiles)
                 )
 
 
+def test_the_file_limits_extreme_numbers_as_the_network_does(tmp_path):
+    model, inputs = with_clip(6.0)
+    path = tmp_path / "clipped.r8onnx"
+    export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
+    assert export.read_header(path)["shape"]["numeric_clip"] == 6.0
+    assert "Clip" in _encoder_operators(path)
+    policy = export.OnnxPolicy.load(path)
+    batch = {
+        name: array[:1]
+        for name, array in export.synthetic_batch(inputs, 1, seed=4).items()
+        if name in export.SAMPLE_ARRAYS
+    }
+
+    def encoded(sigma):
+        spiked = batch | {"numeric": _numbers_off_the_mean(model, sigma)}
+        with torch.no_grad():
+            expected, _ = model.encode({name: torch.tensor(a) for name, a in spiked.items()})
+        found = policy.encode(spiked)
+        np.testing.assert_allclose(found["torso"], expected.numpy(), rtol=0, atol=1e-5)
+        return found
+
+    # six deviations come out a rounding error below the clip, seven above it
+    limit, beyond, spike = encoded(6.0), encoded(7.0), encoded(50.0)
+    for name in limit:
+        np.testing.assert_array_equal(spike[name], beyond[name], err_msg=name)
+        np.testing.assert_allclose(spike[name], limit[name], rtol=0, atol=1e-5, err_msg=name)
+    assert not np.allclose(encoded(3.0)["torso"], limit["torso"])
+
+
+def test_a_policy_without_a_clip_exports_as_before(tmp_path):
+    model, inputs = with_clip(None)
+    path = tmp_path / "unlimited.r8onnx"
+    export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
+    committed = export.VECTORS.with_suffix(export.SUFFIX)
+    assert export.read_header(path)["shape"] == export.read_header(committed)["shape"]
+    assert _encoder_operators(path) == _encoder_operators(committed)
+
+
+def with_clip(clip):
+    """The small random network with `clip`; the weights are the same for every clip."""
+    model, inputs = export.synthetic_model()
+    clipped = network.Policy(replace(model.shape, numeric_clip=clip))
+    clipped.load_state_dict(model.state_dict())
+    return clipped.eval(), inputs
+
+
+def _numbers_off_the_mean(model, sigma):
+    signs = np.resize([1.0, -1.0], model.shape.numeric)
+    numbers = model.numeric_mean.numpy() + signs * sigma * model.numeric_scale.numpy()
+    return numbers[np.newaxis].astype(np.float32)
+
+
 def test_header_names_the_inputs(tmp_path):
     model, inputs = export.synthetic_model()
     path = tmp_path / "policy.r8onnx"
@@ -62,11 +116,18 @@ def test_header_names_the_inputs(tmp_path):
 
 
 def _encoder_inputs(data):
+    return [(value.name, value.type.tensor_type) for value in _encoder(data).graph.input]
+
+
+def _encoder_operators(path):
+    return [node.op_type for node in _encoder(path.read_bytes()).graph.node]
+
+
+def _encoder(data):
     header_end = 12 + int.from_bytes(data[8:12], "little")
     encoder = json.loads(data[12:header_end])["models"]["encode"]
     start = header_end + encoder["offset"]
-    model = onnx.load_from_string(data[start : start + encoder["size"]])
-    return [(value.name, value.type.tensor_type) for value in model.graph.input]
+    return onnx.load_from_string(data[start : start + encoder["size"]])
 
 
 def test_header_names_the_state_format_of_the_entities(tmp_path, monkeypatch):
