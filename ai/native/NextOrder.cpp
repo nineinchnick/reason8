@@ -24,6 +24,7 @@
 #include "TeamSight.h"
 #include "Timing.h"
 #include "WayOutOrder.h"
+#include "WorkTask.h"
 
 #include "CircuitAI.h"
 #include "map/InfluenceMap.h"
@@ -186,14 +187,6 @@ const char* const SEARCH_REFUSED_REASON = "the site search budget of this decisi
 /* Why an assist cannot be given when the only targets were factories that
  * are not the bottleneck (FactoryHelp.h). */
 const char* const NO_FACTORY_NEEDS_HELP = "no factory needs help and nothing is under construction";
-/* The engine's command ids a builder's work is read from (the state export's
- * work lines read the engine's worker task). */
-constexpr int CMD_GUARD_ID = 25;
-constexpr int CMD_REPAIR_ID = 40;
-constexpr int CMD_RECLAIM_ID = 90;
-constexpr int CMD_RESTORE_ID = 110;
-constexpr int CMD_RESURRECT_ID = 125;
-constexpr int CMD_CAPTURE_ID = 130;
 /* The time decisions take is logged every this many decisions of a team:
  * the whole decision, from the idle builder to the orders given, batch and
  * places included, and the time all decisions of one frame take. */
@@ -1326,7 +1319,7 @@ public:
 			return;
 		}
 		// its work so far was for others, or of a gone unit whose id it has
-		worked.erase(unitId);
+		workedBuilders.Forget(unitId);
 		rezbotWaits.erase(unitId);
 		stuckBuilders.Forget(unitId);
 		lastStarted.erase(unitId);
@@ -1431,7 +1424,7 @@ public:
 		dyingUnits.Forget(unitId);
 		enemyExtractors.Forget(unitId);
 		seen.Forget(unitId);
-		worked.erase(unitId);
+		workedBuilders.Forget(unitId);
 		rezbotWaits.erase(unitId);
 		stuckBuilders.Forget(unitId);
 		lastStarted.erase(unitId);
@@ -4709,35 +4702,10 @@ private:
 			return -1;
 		}
 		const SSkirmishAICallback* engine = Engine();
-		bool working = false;
-		int index = taskIds.none;
-		if (engine->Unit_getCurrentCommands(Id(), unitId) > 0) {
-			const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, 0);
-			if (command < 0 || command == CMD_GUARD_ID) {
-				working = true;
-				index = taskIds.build;  // building, or helping what it guards build
-			} else if (command == CMD_REPAIR_ID) {
-				working = true;
-				index = taskIds.repair;
-			} else if (command == CMD_RECLAIM_ID) {
-				working = true;
-				index = taskIds.reclaim;
-			} else if (command == CMD_RESURRECT_ID) {
-				working = true;
-				index = taskIds.resurrect;
-			} else if (command == CMD_CAPTURE_ID) {
-				working = true;
-				index = taskIds.capture;
-			} else if (command == CMD_RESTORE_ID) {
-				working = true;
-				index = taskIds.restore;
-			}
-		}
-		if (working) {
-			worked.insert(unitId);
-			return index;
-		}
-		return worked.contains(unitId) ? taskIds.none : -1;
+		const int command = engine->Unit_getCurrentCommands(Id(), unitId) > 0
+			? engine->Unit_CurrentCommand_getId(Id(), unitId, 0)
+			: 0;
+		return workedBuilders.TaskOf(unitId, WorkOf(command), taskIds);
 	}
 
 	/* The features the team sees, with the metal and energy left in them. */
@@ -5077,15 +5045,6 @@ private:
 	std::shared_ptr<const PolicyNetwork> policyNetwork;
 	PolicyModel* policyModel = nullptr;  // owned by `model`
 	std::set<std::string> extractorNames;
-	struct TaskIds {
-		int none = -1;
-		int build = -1;
-		int repair = -1;
-		int reclaim = -1;
-		int resurrect = -1;
-		int capture = -1;
-		int restore = -1;
-	};
 	struct FriendlyCache {
 		int frame = NO_CACHED_FRAME;
 		int stateFrame = NO_CACHED_FRAME;
@@ -5102,7 +5061,7 @@ private:
 		std::vector<LiveUnit> units;
 		std::vector<Extractor> extractors;
 	};
-	TaskIds taskIds;  // pre-resolved WORK_TASKS indices
+	WorkTaskIds taskIds;  // pre-resolved WORK_TASKS indices
 	mutable int metalResourceId = -1;
 	mutable int energyResourceId = -1;
 	mutable std::vector<int> unitIdsBuffer;
@@ -5119,7 +5078,7 @@ private:
 	SeenPlaces seen;  // where the state export would have seen each unit
 	DyingUnits dyingUnits;  // destroyed units the engine may still list while their death script runs
 	EnemyExtractors enemyExtractors;  // spotted enemy extractors, remembered out of sight
-	std::unordered_set<int> worked;  // builders that have had work
+	WorkedBuilders workedBuilders;
 	std::unordered_map<int, FeatureFacts> featureFacts;
 	std::unordered_map<int, FeatureContents> featureContents;  // by feature definition
 	BatchTaken batchTaken;  // what the orders of the batch being decided took

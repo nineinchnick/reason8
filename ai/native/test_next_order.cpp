@@ -1,6 +1,6 @@
-/* Tests of Choice.h, LiveEntities.h, OrderBook.h, ModelInputs.h and, of
- * NextOrder.h, the D-gun shots, the reaction delay's count and the stuck
- * builders, without the engine.
+/* Tests of Choice.h, LiveEntities.h, OrderBook.h, ModelInputs.h, WorkTask.h
+ * and, of NextOrder.h, the D-gun shots, the reaction delay's count and the
+ * stuck builders, without the engine.
  * ai/native/test.sh compiles and runs it (with jsoncpp's include path) before building
  * the library.
  *
@@ -11,6 +11,7 @@
 #include "ModelInputs.h"
 #include "NextOrder.h"
 #include "OrderBook.h"
+#include "WorkTask.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1617,6 +1618,36 @@ void AWalledInBuilderDoesNotHelpBuildBehindTheWall()
 	EXPECT(!reason8::HelpsBuild(stuckOnIt, STUCK_AT, distant, 48.f, ANYWHERE));
 }
 
+/* The order of reason8.headless.tables.WORK_TASKS. */
+const reason8::WorkTaskIds WORK_TASK_IDS{
+	.none = 0, .build = 1, .repair = 2, .reclaim = 3, .resurrect = 4, .capture = 5, .restore = 6};
+
+void ABuildersTaskIsTheWorkOfItsFrontCommand()
+{
+	using reason8::Work;
+	EXPECT(reason8::WorkOf(-12) == Work::BUILD);
+	EXPECT(reason8::WorkOf(reason8::CMD_REPAIR_ID) == Work::REPAIR);
+	EXPECT(reason8::WorkOf(reason8::CMD_RECLAIM_ID) == Work::RECLAIM);
+	EXPECT(reason8::WorkOf(reason8::CMD_RESURRECT_ID) == Work::RESURRECT);
+	EXPECT(reason8::WorkOf(reason8::CMD_CAPTURE_ID) == Work::CAPTURE);
+	EXPECT(reason8::WorkOf(reason8::CMD_RESTORE_ID) == Work::RESTORE);
+	const int fight = reason8::EngineCommandId(reason8::Command::FIGHT, 0);
+	EXPECT(reason8::WorkOf(fight) == Work::NONE);
+	EXPECT(reason8::WorkOf(0) == Work::NONE);
+}
+
+void ABuilderHasNoTaskUntilItWorks()
+{
+	using reason8::Work;
+	reason8::WorkedBuilders workedBuilders;
+	EXPECT(workedBuilders.TaskOf(7, Work::NONE, WORK_TASK_IDS) == -1);
+	EXPECT(workedBuilders.TaskOf(7, Work::RECLAIM, WORK_TASK_IDS) == 3);
+	EXPECT(workedBuilders.TaskOf(7, Work::NONE, WORK_TASK_IDS) == 0);
+	EXPECT(workedBuilders.TaskOf(8, Work::NONE, WORK_TASK_IDS) == -1);
+	workedBuilders.Forget(7);  // the engine gave its id to a new unit
+	EXPECT(workedBuilders.TaskOf(7, Work::NONE, WORK_TASK_IDS) == -1);
+}
+
 }  // namespace
 
 int main()
@@ -1680,6 +1711,8 @@ int main()
 	ThePathsOfAFrameAreSharedByAllBuilders();
 	ASearchCutShortGoesOnOnlyWhereAndWhileItHolds();
 	AWayOutInALaterFrameEndsTheSearch();
+	ABuildersTaskIsTheWorkOfItsFrontCommand();
+	ABuilderHasNoTaskUntilItWorks();
 	ASearchKeepsTheWaysItBeganWith();
 	AWayOutMayEndOnceItIsFarEnough();
 	WaysThatCannotLeadOutAreTriedLast();

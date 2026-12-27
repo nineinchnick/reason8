@@ -403,8 +403,9 @@ The next order
 
   - `Model.h` (`AnswerModel`: a probability per answer), `Policy.h` (reads and
     evaluates the policy) and `Choice.h` (the mask and the choice);
-  - `NextOrder.cpp` and `ModelInputs.h` (the decision table's inputs) and
-    `LiveEntities.h` (the entities);
+  - `NextOrder.cpp` and `ModelInputs.h` (the decision table's inputs),
+    `LiveEntities.h` (the entities) and `WorkTask.h` (what each builder works
+    on);
   - `PlacesAndTargets.h` (`PlacesAndTargets`: one place or target among the
     candidates), `OwnOrders.h` (places and targets taken, stuck builders,
     orders placed again), `WayOutOrder.h` (which way out to try first for a
