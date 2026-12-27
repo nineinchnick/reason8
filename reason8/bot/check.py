@@ -80,6 +80,12 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   inputs. `general_push_by_team` tells how each team pushed. `general_push_agreement` tells,
   of the pushes at the 30 s ticks where two or more teammates pushed, how many were at the
   same start, next to all the decisions made at those ticks.
+  A general that does not push is held to the folder's files by their hashes too.
+  Its learned retreat is checked in every game (`reason8.bot.general_retreat`): the cut in
+  force follows from the AI options, a team that rates hit units writes its totals, and with
+  log_inputs on every unit it rated is logged with a risk. With --general the cut is compared
+  with the manifest's too, and the trees are evaluated again on every logged row: a risk off
+  by more than 0.0001 is an error.
 
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
@@ -564,7 +570,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the army general's folder the AI played (its reason8/army_general folder). With "
         "--state: the unit kinds the library read and the channels its network reads "
         "(default: the kinds from the game's unit files, every channel compared). For a "
-        "general that decides pushes: its answers to the logged inputs are computed again",
+        "general that decides pushes: its answers to the logged inputs are computed again. "
+        "For a learned retreat: the risks of the logged units, and the cut of its manifest",
     )
     parser.add_argument(
         "--policy",
@@ -669,6 +676,15 @@ def run(args: argparse.Namespace) -> int:
                 by_team, {ai["teamId"]: ai["allyTeamId"] for ai in Replay(document).ais}
             )
             log["errors"].extend(general_push.errors(pushed))
+        elif args.general:
+            log["errors"].extend(general_push.identity_errors(by_team, args.general))
+
+        from reason8.bot import general_retreat
+
+        retreated = general_retreat.compare_game(by_team, args.general)
+        if retreated:
+            log["general_retreat_by_team"] = retreated
+            log["errors"].extend(general_retreat.errors(retreated))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (

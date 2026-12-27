@@ -712,6 +712,18 @@ def _add_line(found: EventFile, text: str) -> None:
     found.events.append(event)
 
 
+def unread(found: EventFile | GameEvents) -> list[str]:
+    """What of the lines of an event file, or of a game's files, this reader did not take."""
+    problems = []
+    if found.bad_lines:
+        problems.append(f"{found.bad_lines} lines are damaged or cut off")
+    if found.newer_lines:
+        problems.append(f"{found.newer_lines} lines are of a newer schema than this check knows")
+    if found.unknown_kinds:
+        problems.append(f"this check does not know the kinds {dict(found.unknown_kinds)}")
+    return problems
+
+
 def write_file(path: Path, events: Iterable[Event]) -> None:
     """Records as an event file, as the library writes it: for tests and fixtures."""
     with path.open("w", encoding="utf-8", newline="\n") as file:
@@ -947,5 +959,5 @@ def same_value(actual: object, wanted: str | float) -> bool:
         return True
     try:
         return math.isclose(float(actual), float(wanted), abs_tol=1e-6)
-    except TypeError, ValueError:
+    except OverflowError, TypeError, ValueError:
         return False

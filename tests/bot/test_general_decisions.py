@@ -11,6 +11,7 @@ import pytest
 
 from reason8.army import general
 from reason8.bot import check, events, general_decisions, general_inputs
+from tools import export_army_general as export
 
 BUNDLE = Path(__file__).resolve().parents[1] / "models" / "army_general"
 TEAM = 3
@@ -172,7 +173,17 @@ def checked(monkeypatch, tmp_path, capsys):
 
 
 def test_the_inputs_of_whole_records_are_compared_with_the_state(checked):
-    code, log, compared = checked(lines(), BUNDLE)
+    digests = {
+        f"{name}_sha256": export.file_sha256(BUNDLE / file)
+        for name, file in (("general", "general.onnx"), ("manifest", "manifest.json"))
+    }
+    none = dict.fromkeys(events.KINDS["control_totals"], 0)
+    played = [
+        events.make("army_control", -1, TEAM, mode="general"),
+        events.make("general_models", -1, TEAM, **digests),
+        events.make("control_totals", 9000, TEAM, **none),
+    ]
+    code, log, compared = checked([*played, *lines()], BUNDLE)
     assert (code, log["errors"], compared) == (0, [], True)
 
 
