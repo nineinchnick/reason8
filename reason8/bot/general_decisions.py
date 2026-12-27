@@ -4,14 +4,13 @@ can be cut short or damaged, and `reason8 bot check` has to say what is wrong wi
 from __future__ import annotations
 
 import reprlib
-import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
 from reason8.army import general
-from reason8.bot.events import Event
+from reason8.bot.events import Event, is_number, is_whole
 from reason8.bot.general_inputs import decode
 
 #: The lists of enemies on a ``general_inputs`` line: how many whole numbers a unit has, and
@@ -118,17 +117,5 @@ def finite_array(values: Any, shape: tuple[int, ...]) -> np.ndarray | None:
     return array if np.isfinite(array).all() else None
 
 
-def is_number(value: Any) -> bool:
-    return (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and abs(value) <= sys.float_info.max
-    )
-
-
 def is_frame(value: Any) -> bool:
     return is_whole(value) and 0 <= value <= LARGEST
-
-
-def is_whole(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)

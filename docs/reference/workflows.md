@@ -1125,8 +1125,10 @@ governor kept the action budget and the model decided orders for every team.
 `--state STATE`
 : Compute the inputs of every logged decision again from the state and say
   which differ ([`in-game.md`](in-game.md#the-models-inputs)). The units and
-  features given to the policy and the army model are compared too. A
-  difference in one of the policy's twelve map inputs fails the check, unless
+  features given to the policy and the army model are compared too. The check
+  fails when the policy's differ
+  [more than in a sound game](in-game.md#limits-on-the-builders-inputs). A
+  difference in one of its twelve map inputs fails, unless
   [a unit just destroyed or captured explains it](in-game.md#checking-map-inputs).
 
 `--max-decision-ms 50`
@@ -1134,6 +1136,7 @@ governor kept the action budget and the model decided orders for every team.
 
 `--policy FILE.r8onnx`
 : Compute again whether each batch should have ended, from the logged inputs.
+  Another answer than the library's fails the check.
 
 `--policy-table DIR`, `--inputs FILE`
 : For a policy trained on an earlier policy table or another definition of the
