@@ -47,16 +47,21 @@ pings when the general does not hold the army, or when the AI option
     host's own.
 - **Thresholds and selection:** A kind qualifies only when its highest on-map
   cell probability reaches its manifest threshold (always at least 50%;
-  calibrated defaults `0.50` for `need_help`, `0.60` for `enemy_weak`, and
-  `0.80` for `enemy_coming` so frequent approach predictions do not starve
+  calibrated defaults `0.50` for `need_help`, `0.65` for `enemy_weak`, and
+  `0.90` for `enemy_coming` so frequent approach predictions do not starve
   help calls). When several kinds qualify at one moment, the one with the
   largest margin above its threshold wins.
 - **Burst rate limiter and 20-minute cap:** Each bot is capped at 12 pings in
   any rolling 20-minute window (~3x players' rate), paced by an exact integer
   frame-credit burst bucket of capacity 3 refilling 1 every 100 s. Each ally
   team shares a burst bucket of capacity 6 refilling 1 every 15 s (4 per
-  minute) across bots in the same process. The earlier 2:00 guard and
-  no-repeat guard are dropped.
+  minute) across bots in the same process. The earlier 2:00 guard is dropped.
+- **Say it once:** Bots of one ally team in the same process do not send the
+  same kind of ping at the same map cell again within 60 s, the time a ping
+  speaks for. A bot also sends nothing at a decision that only teammates'
+  pings prompted: it has no news of its own then, and bots would answer one
+  another's markers. Both hold back the marker only. The decision about the
+  army stands.
 - **Never visible to the enemy:** A bot pings only when its host plays on its
   ally team or spectates, as the start script says.
 - **Map pings, not chat:** A marker points at the cell centre on the map,
@@ -69,9 +74,11 @@ pings when the general does not hold the army, or when the AI option
   with all three heads' peak probabilities, canonical cells, chosen kind, and
   limiter outcome, alongside `pings_state`, `ping`, and `ping_held_back`
   ([`event-file.md`](../reference/event-file.md)).
-- Thresholds and limiter parameters live in `manifest.json`, allowing
-  re-calibration without recompiling the native library
-  ([`army-general-file.md`](../reference/army-general-file.md)).
+- The thresholds, the 20-minute cap and the burst buckets live in
+  `manifest.json`, allowing re-calibration without recompiling the native
+  library ([`army-general-file.md`](../reference/army-general-file.md)). The
+  60 s in which a team does not repeat a ping is compiled in (`SAID_FRAMES` in
+  `ai/native/GeneralPings.h`).
 - Pings are not actions of the command budget
   ([ADR 0004](0004-play-under-human-like-limits.md)).
 - Invalid optional ping outputs at runtime disable pings with a notice without

@@ -1,7 +1,8 @@
 /* Learned team pings for the army general: evaluating per-cell ping logits,
  * choosing the strongest candidate above its threshold, and enforcing the
- * per-bot 20-minute cap and bot/team burst token buckets. Nothing here needs
- * the engine: GeneralController.cpp wires it to live play and
+ * per-bot 20-minute cap and bot/team burst token buckets. A bot does not say
+ * again what its team just said, nor ping because a teammate did. Nothing here
+ * needs the engine: GeneralController.cpp wires it to live play and
  * test_army_general.cpp tests every boundary. GPL-2.0-or-later. */
 
 #ifndef REASON8_GENERAL_PINGS_H
@@ -14,7 +15,9 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <span>
+#include <utility>
 
 namespace reason8::general::learned_pings {
 
@@ -34,6 +37,9 @@ inline constexpr std::array<const char*, KINDS> LABELS = {
 constexpr int CAP_WINDOW_FRAMES = 20 * 60 * SECOND;
 constexpr int MAX_CAP = 1000;
 constexpr int MAX_REFILL_FRAMES = CAP_WINDOW_FRAMES;
+/* What a ping says holds for this long: each kind predicts the next minute
+ * (`ping_frames` in reason8/army/general_data.py). */
+constexpr int SAID_FRAMES = 60 * SECOND;
 
 /* Calibrated defaults matching manifest.json (`tools/export_army_general.py`). */
 struct Config {
@@ -64,8 +70,10 @@ enum class Limit {
 	allowed,
 	off,
 	below_threshold,
+	answers_ping,
 	bot_cap,
 	bot_bucket,
+	repeats_ping,
 	team_bucket,
 };
 
@@ -78,14 +86,27 @@ constexpr const char* LimitName(Limit limit)
 			return "off";
 		case Limit::below_threshold:
 			return "below_threshold";
+		case Limit::answers_ping:
+			return "answers_ping";
 		case Limit::bot_cap:
 			return "bot_cap";
 		case Limit::bot_bucket:
 			return "bot_bucket";
+		case Limit::repeats_ping:
+			return "repeats_ping";
 		case Limit::team_bucket:
 			return "team_bucket";
 	}
 	return "unknown";
+}
+
+/* Whether teammates' pings alone made the moment, of the moment's `kinds` (bits of
+ * MOMENT_KIND_NAMES, none at a tick). The player decides about its army then, but
+ * tells the team nothing: it has no news but what a teammate just told it. */
+inline bool AnswersPing(unsigned kinds)
+{
+	const unsigned pings = 1u << MomentKindOf(PING) | 1u << MomentKindOf(HELP);
+	return kinds != 0 && (kinds & ~pings) == 0;
 }
 
 struct Evaluation {
@@ -219,10 +240,13 @@ private:
 	std::deque<int> sentFrames;
 };
 
-/* Shared ally-team exact integer frame-credit burst bucket across bots in one process. */
+/* Shared across the bots of an ally team in one process: an exact integer
+ * frame-credit burst bucket, and what the team said in the last SAID_FRAMES. */
 class TeamLimiter {
 public:
-	bool TryConsume(int frame, const Config& config)
+	/* `mapCell` numbers the cell on the map, not on a player's own grid, which is
+	 * turned to its start. A ping held back spends no credit. */
+	Limit TryConsume(int frame, Kind kind, int mapCell, const Config& config)
 	{
 		const std::int64_t cost = static_cast<std::int64_t>(config.teamRefillFrames);
 		const std::int64_t capacity = static_cast<std::int64_t>(config.teamBucketCap) * cost;
@@ -230,23 +254,30 @@ public:
 			initialized = true;
 			credit = capacity;
 			lastFrame = 0;
+			saidAt.clear();
 		}
 		if (frame > lastFrame) {
 			const std::int64_t elapsed = static_cast<std::int64_t>(frame) - static_cast<std::int64_t>(lastFrame);
 			credit = std::min(capacity, credit + elapsed);
 			lastFrame = frame;
 		}
+		const auto said = saidAt.find({kind, mapCell});
+		if (said != saidAt.end() && frame - said->second < SAID_FRAMES) {
+			return Limit::repeats_ping;
+		}
 		if (credit < cost) {
-			return false;
+			return Limit::team_bucket;
 		}
 		credit -= cost;
-		return true;
+		saidAt[{kind, mapCell}] = frame;
+		return Limit::allowed;
 	}
 
 private:
 	bool initialized = false;
 	std::int64_t credit = 0;
 	int lastFrame = 0;
+	std::map<std::pair<Kind, int>, int> saidAt;  // the last frame of each ping, by kind and cell
 };
 
 }  // namespace reason8::general::learned_pings

@@ -1848,7 +1848,11 @@ Limits
   regaining one every 100 s. Bots of the same ally team in one process also
   share a burst of 6, regaining one every 15 s. These are the defaults: the
   limits and thresholds are read from `manifest.json`. There is no 2:00 start
-  delay, and nothing stops a ping at the same place again.
+  delay.
+: Those bots also send the same kind of ping at the same map cell only once in
+  60 s. No bot pings at a decision that only teammates' pings prompted. A
+  marker held back this way uses up none of the limits above, and the army
+  moves as decided.
 
 Who sees them
 : The engine sends an AI's marker as its host's, the player who runs it. It
