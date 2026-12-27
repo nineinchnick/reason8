@@ -45,6 +45,7 @@ from reason8.policy import gate, outcomes, samples
 from reason8.workflow import readers
 from reason8.workflow.checks import GB, Check, files_present, mounts
 lazy from reason8.data import storage
+lazy from reason8.policy import command, training
 
 FORMAT = "reason8.policy-retrain/1"
 MANIFEST = "retrain.json"
@@ -449,8 +450,8 @@ def _disks(plan: Plan) -> list[Check]:
 
 
 def _refused_command(plan: Plan, step: Step) -> Check | None:
-    """What is wrong with the step's command line: an option `reason8` does not know, or one
-    that trains another model than the later steps read."""
+    """What is wrong with the step's command line: an option `reason8` does not know, one
+    that trains another model than the later steps read, or one the training would refuse."""
     from reason8 import cli
 
     said = io.StringIO()
@@ -466,6 +467,10 @@ def _refused_command(plan: Plan, step: Step) -> Check | None:
                 f"{step.name} command",
                 "--train-options may not change --samples, --out, --name or --init-from",
             )
+        try:
+            training.check_config(*command.training_config(args))
+        except ValueError as error:
+            return Check(f"{step.name} command", str(error))
     return None
 
 

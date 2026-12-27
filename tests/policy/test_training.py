@@ -116,6 +116,165 @@ def test_every_loss_is_finite(directory):
         assert torch.isfinite(loss.mean) and loss.count > 0 and loss.weight > 0
 
 
+def numeric_parts(directory, columns):
+    """Training parts holding only `columns`, one array of rows by numbers for each part."""
+    parts = []
+    for index, numeric in enumerate(columns):
+        part = directory / f"part-{index:06d}"
+        part.mkdir(parents=True)
+        np.save(part / "numeric.npy", np.asarray(numeric, np.float16))
+        parts.append(part)
+    return parts
+
+
+def test_a_rare_building_is_not_scaled_below_the_floor(tmp_path):
+    numeric = np.zeros((10_000, 3))
+    numeric[0, 0] = np.log1p(1)  # one row of a building nobody else owns
+    numeric[:, 1] = np.tile([-2.0, 2.0], 5_000)
+    numeric[:, 2] = 3.0
+    parts = numeric_parts(tmp_path, [numeric])
+
+    _, unfloored = training.numeric_normalisation(parts, scale_floor=0.0)
+    assert np.log1p(1) / unfloored[0] > 50
+    mean, scale = training.numeric_normalisation(parts)
+    np.testing.assert_allclose(scale, [0.20, 2.0, 1.0], rtol=1e-6)
+    np.testing.assert_allclose(mean, [np.log1p(1) / 10_000, 0.0, 3.0], rtol=1e-3, atol=1e-7)
+    assert mean.dtype == scale.dtype == np.float32
+
+
+def test_the_normalisation_covers_parts_from_first_to_last(tmp_path):
+    parts = numeric_parts(tmp_path, [np.full((4, 1), index) for index in range(31)])
+    # every second part of 31, against the mean of 1.5 the first four would give
+    mean, scale = training.numeric_normalisation(parts)
+    assert mean[0] == 15.0
+    assert scale[0] == pytest.approx(np.std(np.arange(0, 31, 2)))
+    assert training.numeric_normalisation(parts, count=2)[0][0] == 15.0
+
+
+def test_the_normalisation_uses_every_row_when_parts_are_few(tmp_path, monkeypatch):
+    monkeypatch.setattr(training, "NORMALISATION_ROWS", 7)
+    generator = np.random.default_rng(0)
+    rows = [generator.normal(5, 3, (count, 4)).astype(np.float16) for count in (20, 3, 14)]
+    parts = numeric_parts(tmp_path, rows)
+    mean, scale = training.numeric_normalisation(parts)
+    whole = np.concatenate(rows).astype(np.float64)
+    np.testing.assert_allclose(mean, whole.mean(axis=0), rtol=1e-6)
+    np.testing.assert_allclose(scale, whole.std(axis=0), rtol=1e-6)
+
+
+def test_a_floor_above_one_holds_for_numbers_that_never_vary(tmp_path):
+    numeric = np.tile([[3.0, -4.0], [3.0, 4.0]], (10, 1))
+    parts = numeric_parts(tmp_path, [numeric])
+    assert training.numeric_normalisation(parts, scale_floor=2.5)[1].tolist() == [2.5, 4.0]
+    assert training.numeric_normalisation(parts, scale_floor=1.0)[1].tolist() == [1.0, 4.0]
+
+
+@pytest.mark.parametrize(
+    ("rows", "count"), [([], 16), ([2], 0), ([0, 0], 16)], ids=["no parts", "none chosen", "empty"]
+)
+def test_a_normalisation_without_rows_is_refused(tmp_path, rows, count):
+    parts = numeric_parts(tmp_path, [np.zeros((length, 2)) for length in rows])
+    with pytest.raises(ValueError, match="no rows to measure"):
+        training.numeric_normalisation(parts, count=count)
+
+
+def test_a_policy_trained_from_scratch_gets_the_scale_floor(directory, tmp_path):
+    for part in training.parts_of(directory, "train"):
+        numeric = np.load(part / "numeric.npy")
+        numeric[:, 1] = 0
+        numeric[0, 1] = 0.1
+        np.save(part / "numeric.npy", numeric)
+    settings = {"epochs": 1, "batch": 32, "warmup_steps": 1, "use_entities": False}
+
+    def trained(name, **changes):
+        config = training.Config(name=name, **settings, **changes)
+        path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+        return path, torch.load(path, weights_only=False)
+
+    _, floored = trained("floored")
+    assert floored["config"]["scale_floor"] == 0.20
+    assert floored["state"]["numeric_scale"].min().item() == pytest.approx(0.20)
+    unfloored_path, unfloored = trained("unfloored", scale_floor=0.0)
+    assert "scale_floor" not in unfloored["config"]
+    assert unfloored["state"]["numeric_scale"].min() < 0.05
+    _, tuned = trained("tuned", init_from=str(unfloored_path))
+    assert "scale_floor" not in tuned["config"]
+    assert torch.equal(tuned["state"]["numeric_scale"], unfloored["state"]["numeric_scale"])
+
+
+#: Trainings from before the scaling had settings: their configs record none of these.
+LEGACY = {"scale_floor": 0.0}
+QUICK = {"epochs": 1, "batch": 16, "warmup_steps": 1, "use_entities": False}
+
+
+class Stopped(Exception):
+    pass
+
+
+def stop_training(directory, out, config):
+    """A training of `config` that stops after its first checkpoint, which it returns."""
+
+    def stop_at_the_second_evaluation(message):
+        if message.startswith("step ") and (out / f"{config.name}.checkpoint.pt").is_file():
+            raise Stopped
+
+    with pytest.raises(Stopped):
+        training.train(directory, out, config, log=stop_at_the_second_evaluation)
+    return out / f"{config.name}.checkpoint.pt"
+
+
+def test_a_stopped_training_goes_on_with_the_scaling_it_began_with(directory, tmp_path):
+    out = tmp_path / "models"
+    checkpoint = stop_training(directory, out, training.Config(**QUICK, **LEGACY))
+    began = torch.load(checkpoint, weights_only=False)
+    assert not set(training.NORMALISATION) & set(began["config"])
+
+    said = []
+    path = training.train(directory, out, training.Config(**QUICK), log=said.append)
+    assert any("resumed from" in line for line in said)
+    finished = torch.load(path, weights_only=False)
+    assert finished["config"] == began["config"]
+    assert torch.equal(finished["state"]["numeric_scale"], began["model"]["numeric_scale"])
+
+
+@pytest.mark.parametrize("name", list(LEGACY))
+def test_a_stopped_training_refuses_another_scaling_when_asked_for(directory, tmp_path, name):
+    out = tmp_path / "models"
+    stop_training(directory, out, training.Config(**QUICK, **LEGACY))
+    with pytest.raises(RuntimeError, match="another config"):
+        training.train(directory, out, training.Config(**QUICK), explicit=[name])
+    same = training.Config(**QUICK, **LEGACY)
+    assert training.train(directory, out, same, explicit=list(LEGACY)).is_file()
+
+
+@pytest.mark.parametrize("setting", [{"scale_floor": -1.0}, {"scale_floor": float("nan")}])
+def test_a_damaged_checkpoint_cannot_bring_in_an_unusable_scaling(directory, tmp_path, setting):
+    out = tmp_path / "models"
+    (name,) = setting
+    config = training.Config(**QUICK)
+    checkpoint = stop_training(directory, out, config)
+    saved = torch.load(checkpoint, weights_only=False)
+    saved["config"] |= setting
+    torch.save(saved, checkpoint)
+    with pytest.raises(ValueError, match=rf"checkpoint\.pt: {name} must be"):
+        training.train(directory, out, config)
+
+    checkpoint.unlink()
+    parent = training.train(directory, out, config, log=lambda _: None)
+    document = torch.load(parent, weights_only=False)
+    document["config"] |= setting
+    torch.save(document, parent)
+    tuned = training.Config(**QUICK, name="tuned", init_from=str(parent))
+    with pytest.raises(ValueError, match=rf"{parent.name}: {name} must be"):
+        training.train(directory, out, tuned)
+
+
+@pytest.mark.parametrize("floor", [-0.1, float("inf"), float("nan")])
+def test_a_scale_floor_must_be_a_usable_number(directory, tmp_path, floor):
+    with pytest.raises(ValueError, match="scale_floor"):
+        training.train(directory, tmp_path, training.Config(scale_floor=floor))
+
+
 @pytest.mark.parametrize("entities", [True, False])
 def test_train_and_score(directory, tmp_path, entities):
     config = training.Config(name="tiny", epochs=2, batch=16, warmup_steps=2, use_entities=entities)

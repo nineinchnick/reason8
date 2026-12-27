@@ -986,6 +986,13 @@ uv run reason8 policy export data/models/my_policy.pt
 uv run reason8 policy vectors --model data/models/my_policy.pt
 ```
 
+The network reads each number about the team as its distance from the training
+mean, in units of the number's usual spread. Counts of rare buildings hardly
+vary, so the first one a player owns late in a game could read as 20 to 50
+times the usual spread. Training from scratch therefore divides by at least
+0.20 (`--scale-floor`). A policy fine-tuned with `--init-from` keeps the
+scaling of the policy it starts from.
+
 The bot plays `neural_policy_v4_attention_stage2_outcomes533_v4_t2only`. It
 was fine-tuned from `neural_policy_v4_attention_seed1` with more weight on
 good outcomes and important orders, and with a penalty (the *KL anchor*) that

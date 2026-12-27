@@ -45,6 +45,7 @@ from reason8.context.policy import dataset_dir as policy_dir
 from reason8.context.table import dataset_dir
 from reason8.models.ngram import models_dir
 from reason8.policy import gate, pipeline, samples
+lazy from reason8.policy import training
 
 NAME = "neural_policy_v2"
 INPUTS_HELP = (
@@ -130,6 +131,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         help="of the entities that attend, at least this many metal spots, the nearest",
+    )
+    trainer.add_argument(
+        "--scale-floor",
+        type=float,
+        default=None,
+        help="the least spread a number of the vector is divided by, so that a rare building "
+        "does not read as tens of standard deviations (default: 0.2; 0: no floor)",
     )
     trainer.add_argument(
         "--patience",
@@ -284,39 +292,14 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "gate":
         return gate.run_command(args)
     if args.action == "train":
-        from reason8.policy import training
-
-        config = training.Config(name=args.name)
-        for option, field in (
-            ("epochs", "epochs"),
-            ("batch", "batch"),
-            ("learning_rate", "learning_rate"),
-            ("training_games", "training_games"),
-            ("width", "width"),
-            ("entity_size", "entity"),
-            ("attention_layers", "attention_layers"),
-            ("attention_heads", "attention_heads"),
-            ("attention_nearest", "attention_nearest"),
-            ("attention_spots", "attention_spots"),
-            ("patience", "patience"),
-            ("loss_weighting", "loss_weighting"),
-            ("kl_weight", "kl_weight"),
-            ("seed", "seed"),
-        ):
-            value = getattr(args, option)
-            if value is not None:
-                setattr(config, field, value)
-        if args.init_from is not None:
-            config.init_from = str(args.init_from)
-        if args.objectives_dir is not None:
-            config.objectives_dir = str(args.objectives_dir)
-        config.outcome_weights = args.outcome_weights
-        config.action_weights = args.action_weights
-        config.use_entities = not args.no_entities
-        config.use_strategy = not args.no_strategy
-        config.compile = args.compile
-        config.scaled_pointers = args.scaled_pointers
-        path = training.train(args.samples, args.out, config, overwrite=args.overwrite)
+        config, explicit = training_config(args)
+        try:
+            training.check_config(config, explicit)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        path = training.train(
+            args.samples, args.out, config, overwrite=args.overwrite, explicit=explicit
+        )
         print(path)
         return 0
     if args.action in ("rollout", "draws"):
@@ -375,3 +358,41 @@ def run(args: argparse.Namespace) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text + "\n")
     return 0
+
+
+def training_config(args: argparse.Namespace) -> tuple[training.Config, list[str]]:
+    """The config `policy train` was asked for, and which settings of how the numbers are
+    scaled the command line names: the others give way to those of a stopped training."""
+    config = training.Config(name=args.name)
+    for option, field in (
+        ("epochs", "epochs"),
+        ("batch", "batch"),
+        ("learning_rate", "learning_rate"),
+        ("training_games", "training_games"),
+        ("width", "width"),
+        ("entity_size", "entity"),
+        ("attention_layers", "attention_layers"),
+        ("attention_heads", "attention_heads"),
+        ("attention_nearest", "attention_nearest"),
+        ("attention_spots", "attention_spots"),
+        ("scale_floor", "scale_floor"),
+        ("patience", "patience"),
+        ("loss_weighting", "loss_weighting"),
+        ("kl_weight", "kl_weight"),
+        ("seed", "seed"),
+    ):
+        value = getattr(args, option)
+        if value is not None:
+            setattr(config, field, value)
+    if args.init_from is not None:
+        config.init_from = str(args.init_from)
+    if args.objectives_dir is not None:
+        config.objectives_dir = str(args.objectives_dir)
+    config.outcome_weights = args.outcome_weights
+    config.action_weights = args.action_weights
+    config.use_entities = not args.no_entities
+    config.use_strategy = not args.no_strategy
+    config.compile = args.compile
+    config.scaled_pointers = args.scaled_pointers
+    explicit = [name for name in training.NORMALISATION if getattr(args, name) is not None]
+    return config, explicit

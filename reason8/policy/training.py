@@ -26,7 +26,7 @@ import queue
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -62,6 +62,17 @@ UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR, samples.REC
 FEATURE_TARGETS = (samples.RESURRECT, samples.RECLAIM_FEATURE)
 HEADS = ("what", "stop", "facing", "target", "spot", "anchor", "cell")
 LOSS_WEIGHTINGS = ("uniform", "frequency", "sqrt")
+#: Training parts the mean and spread of the vector's numbers are measured on.
+NORMALISATION_PARTS = 16
+#: Rows of a part read at once for them: a whole part as float32 can take gigabytes.
+NORMALISATION_ROWS = 65536
+#: A number that spreads less than this over the training rows never varied.
+CONSTANT_SPREAD = 1e-3
+#: The least spread they are divided by, for the reason `numeric_normalisation` gives.
+SCALE_FLOOR = 0.20
+#: The settings of how the vector's numbers are scaled, each with what a training used
+#: whose config does not record it.
+NORMALISATION: dict[str, Any] = {"scale_floor": 0.0}
 
 
 @dataclass
@@ -84,6 +95,9 @@ class Config:
     attention_heads: int = 4
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
+    #: The least spread a number of the vector is divided by (`numeric_normalisation`).
+    #: A fine-tuned policy keeps the normalisation of `init_from`, and its floor here.
+    scale_floor: float = SCALE_FLOOR
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
@@ -112,6 +126,8 @@ class Config:
             del document["attention_nearest"]
         if self.attention_spots == 0:
             del document["attention_spots"]
+        if self.scale_floor == 0.0:
+            del document["scale_floor"]
         if self.init_from is None:
             del document["init_from"]
         if self.kl_weight == 0.0:
@@ -504,14 +520,37 @@ def combine_losses(
     return total
 
 
-def numeric_normalisation(parts: Sequence[Path], count: int = 4) -> tuple[np.ndarray, np.ndarray]:
-    """The mean and spread of the vector's numbers over the first `count` training parts."""
-    numeric = np.concatenate(
-        [np.load(part / "numeric.npy").astype(np.float32) for part in parts[:count]]
-    )
-    mean = numeric.mean(axis=0)
-    scale = numeric.std(axis=0)
-    return mean, np.where(scale > 1e-3, scale, 1.0)
+def numeric_normalisation(
+    parts: Sequence[Path], count: int = NORMALISATION_PARTS, scale_floor: float = SCALE_FLOOR
+) -> tuple[np.ndarray, np.ndarray]:
+    """The mean and spread of the vector's numbers over `count` of the training parts,
+    evenly spaced from the first to the last (all of them when there are fewer).
+
+    No spread is below `scale_floor`. The count of a building few players own is zero in
+    nearly every row, so its spread can be a few thousandths. Divided by that, the first such
+    building of a late game reads as tens of standard deviations, far from anything the
+    network was trained on. With a floor of 0.20 the same building (log1p(1) = 0.69) reads
+    as 3.5. A number that never varies is only centred (a spread of 1, or the floor when
+    that is higher).
+    """
+    chosen = np.linspace(0, len(parts) - 1, min(count, len(parts))).round().astype(int)
+    rows = 0
+    total: np.ndarray | float = 0.0
+    total_of_squares: np.ndarray | float = 0.0
+    for index in chosen:
+        numeric = np.load(parts[index] / "numeric.npy", mmap_mode="r")
+        for first in range(0, len(numeric), NORMALISATION_ROWS):
+            block = numeric[first : first + NORMALISATION_ROWS].astype(np.float64)
+            rows += len(block)
+            total = total + block.sum(axis=0)
+            total_of_squares = total_of_squares + np.square(block).sum(axis=0)
+    if rows == 0:
+        raise ValueError(f"no rows to measure the numbers on in {len(chosen)} training parts")
+    mean = np.asarray(total / rows)
+    variance = np.asarray(total_of_squares / rows) - np.square(mean)
+    spread = np.sqrt(variance.clip(min=0.0))
+    scale = np.maximum(np.where(spread > CONSTANT_SPREAD, spread, 1.0), scale_floor)
+    return mean.astype(np.float32), scale.astype(np.float32)
 
 
 def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
@@ -586,9 +625,7 @@ def evaluate_losses(
 
 def load_initial_weights(path: Path, model: network.Policy) -> dict[str, torch.Tensor]:
     """Load and validate weights from an existing policy checkpoint into ``model``."""
-    document = torch.load(path, map_location="cpu", weights_only=False)
-    if "shape" not in document or "state" not in document:
-        raise ValueError(f"{path} is not a policy checkpoint (missing 'shape' or 'state')")
+    document = _read_policy(path)
     init_shape = network.Shape.from_json(document["shape"])
     if init_shape != model.shape:
         diffs = [
@@ -600,6 +637,13 @@ def load_initial_weights(path: Path, model: network.Policy) -> dict[str, torch.T
         raise ValueError(f"{path} shape does not match target model ({'; '.join(diffs)})")
     model.load_state_dict(document["state"])
     return document["state"]
+
+
+def _read_policy(path: Path) -> dict[str, Any]:
+    document = torch.load(path, map_location="cpu", weights_only=False)
+    if "shape" not in document or "state" not in document:
+        raise ValueError(f"{path} is not a policy checkpoint (missing 'shape' or 'state')")
+    return document
 
 
 def append_run_ledger(out: Path, entry: Mapping[str, Any]) -> Path:
@@ -616,13 +660,21 @@ def train(
     config: Config,
     log=lambda message: print(message, file=sys.stderr, flush=True),
     overwrite: bool = False,
+    explicit: Collection[str] = (),
 ) -> Path:
-    """Train a policy on the samples in `directory`; write it to ``out/<name>.pt``."""
+    """Train a policy on the samples in `directory`; write it to ``out/<name>.pt``.
+
+    A training that goes on from its checkpoint keeps the `NORMALISATION` settings recorded
+    there, except those `explicit` names: they are asked for, and refused when they differ.
+    """
+    check_config(config, explicit)
     with sample_lock.reading(directory):
-        return _train(directory, out, config, log, overwrite=overwrite)
+        return _train(directory, out, config, log, overwrite=overwrite, explicit=explicit)
 
 
-def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) -> Path:
+def check_config(config: Config, explicit: Collection[str] = ()) -> None:
+    """Raise `ValueError` for settings no training can follow, without reading any file, so
+    that a run of many steps can refuse them before its first."""
     if config.loss_weighting not in LOSS_WEIGHTINGS:
         raise ValueError(
             f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
@@ -631,10 +683,58 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
         raise ValueError(f"kl_weight must be non-negative, got {config.kl_weight}")
     if config.kl_weight > 0.0 and config.init_from is None:
         raise ValueError("kl_weight > 0 requires init_from")
+    if config.init_from is not None and explicit:
+        raise ValueError(f"{', '.join(explicit)}: a fine-tuned policy keeps that of init_from")
+    _check_normalisation(config)
+
+
+def _check_normalisation(config: Config) -> None:
+    if not 0.0 <= config.scale_floor < math.inf:
+        raise ValueError(f"scale_floor must be finite and not negative, got {config.scale_floor}")
+
+
+def _keeping_normalisation(
+    config: Config, trained_with: Mapping[str, Any], source: Path, explicit: Collection[str] = ()
+) -> Config:
+    """`config` with the scaling of the config `trained_with` found in `source`, whose
+    weights only fit the numbers as they were scaled then; `explicit` settings stay."""
+    kept = {
+        name: trained_with.get(name, unrecorded)
+        for name, unrecorded in NORMALISATION.items()
+        if name not in explicit
+    }
+    config = dataclasses.replace(config, **kept)
+    try:
+        _check_normalisation(config)
+    except ValueError as error:
+        raise ValueError(f"{source}: {error}") from error
+    return config
+
+
+def _train(
+    directory: Path,
+    out: Path,
+    config: Config,
+    log,
+    *,
+    overwrite: bool,
+    explicit: Collection[str],
+) -> Path:
     path = out / f"{config.name}.pt"
     checkpoint = out / f"{config.name}.checkpoint.pt"
     if path.exists() and not checkpoint.is_file() and not overwrite:
         raise FileExistsError(f"{path} already exists; pass --overwrite to replace it")
+    saved: dict[str, Any] | None = None
+    if checkpoint.is_file():
+        saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if config.init_from is not None:
+        parent = Path(config.init_from)
+        trained_with = _read_policy(parent).get("config", {})
+        config = _keeping_normalisation(config, trained_with, parent)
+    elif saved is not None:
+        config = _keeping_normalisation(config, saved["config"], checkpoint, explicit)
+    if saved is not None and saved["config"] != config.to_json():
+        raise RuntimeError(f"{checkpoint} was trained with another config: remove it first")
     started = time.monotonic()
     torch.manual_seed(config.seed)
     generator = np.random.default_rng(config.seed)
@@ -676,7 +776,7 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
                 parameter.requires_grad_(False)
             log(f"{config.name}: KL anchor enabled (weight {config.kl_weight})")
     else:
-        mean, scale = numeric_normalisation(train_parts)
+        mean, scale = numeric_normalisation(train_parts, scale_floor=config.scale_floor)
         model.set_normalisation(torch.from_numpy(mean), torch.from_numpy(scale))
     model.to(device)
     weighter: outcomes.SampleWeighter | None = None
@@ -723,10 +823,7 @@ def _train(directory: Path, out: Path, config: Config, log, *, overwrite: bool) 
     step = 0
     earlier_minutes = 0.0
     out.mkdir(parents=True, exist_ok=True)
-    if checkpoint.is_file():
-        saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-        if saved["config"] != config.to_json():
-            raise RuntimeError(f"{checkpoint} was trained with another config: remove it first")
+    if saved is not None:
         model.load_state_dict(saved["model"])
         optimiser.load_state_dict(saved["optimiser"])
         scheduler.load_state_dict(saved["scheduler"])

@@ -1,12 +1,15 @@
 """Tests for the retraining run, with a runner that writes what each step would leave."""
 
+import dataclasses
 import json
 import os
 import shlex
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
+import torch
 
 from reason8 import cli
 from reason8.bot import provenance
@@ -15,8 +18,10 @@ from reason8.context import policy as policy_table
 from reason8.context import table as decision_table
 from reason8.context.rebuild_cache import MARKER, staged
 from reason8.data import storage
+from reason8.policy import command as policy_command
 from reason8.policy import gate, pipeline, samples
 from reason8.workflow import builder_products, checks
+from tests.policy.test_training import LEGACY, inputs, stop_training, synthetic_part
 
 BUILT_AT = "2026-12-20T00:00:00+00:00"
 STEPS = ["samples", "train", "export", "vectors", "gate"]
@@ -439,6 +444,23 @@ def test_training_options_the_run_cannot_follow_are_refused(data, options):
     assert "train command" in failed
 
 
+@pytest.mark.parametrize(
+    ("stage", "option", "problem"),
+    [
+        (1, "--scale-floor=-1", "scale_floor must be"),
+        (1, "--scale-floor=inf", "scale_floor must be"),
+        (2, "--scale-floor=0.2", "a fine-tuned policy keeps that of init_from"),
+    ],
+)
+def test_a_scaling_the_training_would_refuse_stops_the_run(data, stage, option, problem):
+    options = [f"--init-from={touch(data / 'first.pt')}"] if stage == 2 else []
+    (failed,) = refused(
+        data, *options, "--rebuild-samples", f"--train-options={option}", dry_run=True
+    )
+    assert "train command" in failed
+    assert problem in failed
+
+
 def test_a_reference_that_cannot_read_the_samples_stops_the_run(data, monkeypatch):
     def cannot(paths, directory):
         raise ValueError("cannot tell the inputs")
@@ -470,6 +492,42 @@ def test_a_resumed_run_skips_what_is_done(data):
     assert retrain(data, steps=Steps(vectors=1))[:2] == (1, ["train", "export", "vectors"])
     assert retrain(data, resume=True)[:2] == (0, ["vectors", "gate"])
     assert retrain(data, resume=True)[:2] == (0, [])
+
+
+def test_a_training_stopped_before_the_scaling_had_settings_goes_on(data):
+    options = ["--train-options=--epochs 1 --batch 16 --no-entities"]
+    write_training_samples(samples.cache_dir())
+
+    class Stopping(Steps):
+        def __call__(self, command):
+            args = cli.make_parser().parse_args(command)
+            config, _ = policy_command.training_config(args)
+            stop_training(args.samples, args.out, dataclasses.replace(config, **LEGACY))
+            self.commands.append(tuple(command))
+            return 1
+
+    class Training(Steps):
+        def __call__(self, command):
+            if command[1] == "train":
+                self.commands.append(tuple(command))
+                return cli.main(list(command))
+            return super().__call__(command)
+
+    assert retrain(data, *options, steps=Stopping())[:2] == (1, ["train"])
+    assert retrain(data, *options, steps=Training(), resume=True)[:2] == (0, STEPS[1:])
+    trained = torch.load(data / "run" / "candidate.pt", weights_only=False)
+    assert not set(LEGACY) & set(trained["config"])
+    assert len(trained["training"]["history"]) == 2
+
+
+def write_training_samples(directory):
+    """Samples small enough to train on, in place of the empty ones."""
+    generator = np.random.default_rng(0)
+    for split in ("train", "validation"):
+        for name, array in synthetic_part(64, 100, generator).items():
+            np.save(directory / split / f"part-{split}-000000" / f"{name}.npy", array)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    write_json(directory / "manifest.json", manifest | {"inputs": inputs().to_json()})
 
 
 def test_a_failed_gate_is_judged_again_with_other_limits(data):
