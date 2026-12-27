@@ -136,10 +136,10 @@ every check of `reason8 bot check` that reads the records says
 `not checked: this game has no event file` and none fails for it: a check
 fails only on evidence. The same goes for `--engine-log` on a game that has
 its event file: those checks say they read only summaries. The command does
-fail when `--state`, `--policy`, `--general` or `--max-decision-ms` asked for
-a comparison, because none was made. `reason8 bot check` says which
-(`log.source`), and `--engine-log` reads the engine log even when there is a
-file, to compare the two.
+fail when `--state`, `--policy`, `--general`, `--governor` or
+`--max-decision-ms` asked for a comparison, because none was made.
+`reason8 bot check` says which (`log.source`), and `--engine-log` reads the
+engine log even when there is a file, to compare the two.
 
 ## What it costs
 

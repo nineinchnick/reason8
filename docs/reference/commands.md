@@ -312,7 +312,8 @@ answers threats, and the army general places the whole army.
 `bot check REPLAY --infolog FILE`
 : Check from a replay and its logs that the model decided the orders and the
   bot kept its limits. `--state` compares the model's inputs with the recorded
-  state. `--max-decision-ms 50` fails on slow decisions
+  state. `--max-decision-ms 50` fails on slow decisions, and
+  `--governor defer` on a game played without the action budget
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 ## Evaluation

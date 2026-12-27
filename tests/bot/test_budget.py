@@ -319,6 +319,23 @@ def test_an_unknown_governor_mode_is_a_problem(total):
     assert checked["problems"] == ["unknown governor mode 'bogus'"]
 
 
+@pytest.mark.parametrize("revision", [True, 2.0, "2", [2]])
+def test_a_budget_revision_that_is_no_whole_number_is_a_problem(revision):
+    checked = budget.governor_events(game_events(14, revision))[3]
+    assert checked["problems"] == [
+        f"a budget revision {revision!r}, no whole number",
+        f"unknown budget revision {revision}: not checked",
+    ]
+
+
+@pytest.mark.parametrize("band", ["10-20", ["30-40"]])
+def test_a_band_the_revision_did_not_have_is_a_problem(band):
+    records = game_events(14, budget.LEGACY_REVISION)
+    records[0] = make("governor_mode", 0, 3, mode="defer", band=band, revision=1)
+    checked = budget.governor_events(records)[3]
+    assert checked["problems"] == [f"unknown band {band!r} of budget revision 1: not checked"]
+
+
 def test_action_frames_without_a_tally_are_a_problem():
     records = two_minutes((14, 14), [spread(1, 14), spread(2, 14)])
     records.append(make("governor_minute", 5400, 3, minute=3, action_frames=[]))
@@ -370,3 +387,38 @@ def test_governor_log_engine_mismatch():
 def test_governor_log_without_an_end():
     lines = ["Reason8 governor: team 0: mode defer, band 30-40"]
     assert "no total line" in budget.governor_log(lines)[0]["problems"][0]
+
+
+def governor_of(actions: int, **fields) -> dict:
+    found = {"mode": "defer", "revision": budget.REVISION, "total": {"actions": actions}}
+    return found | fields
+
+
+@pytest.mark.parametrize(
+    ("sent", "seen", "fails"),
+    [
+        pytest.param(1000, 1092, False, id="the most seen in saved games"),
+        pytest.param(1000, 1151, True, id="over 15% more"),
+        pytest.param(1000, 849, True, id="over 15% fewer"),
+        pytest.param(30, 50, False, id="20 apart in a short game"),
+        pytest.param(30, 51, True, id="21 apart in a short game"),
+        pytest.param(100, 0, True, id="nothing arrived"),
+    ],
+)
+def test_the_replay_has_to_hold_about_the_actions_the_governor_sent(sent, seen, fails):
+    problems = budget.replay_problems({3: governor_of(sent)}, {3: seen})
+    expected = f"governor of team 3: {sent} actions sent, the replay has {seen}"
+    assert problems == [expected] * fails
+
+
+@pytest.mark.parametrize(
+    "governor",
+    [
+        {"mode": "off", "revision": budget.REVISION},
+        {"mode": "defer", "revision": budget.REVISION},
+        governor_of(100, revision=budget.LEGACY_REVISION),
+    ],
+    ids=["switched off", "no total", "counted by an earlier rule"],
+)
+def test_a_governor_without_a_like_count_is_not_compared_with_the_replay(governor):
+    assert budget.replay_problems({3: governor}, {3: 900}) == []

@@ -20,6 +20,7 @@ from tools import export_army_general as export
 BUNDLE = Path(__file__).resolve().parents[1] / "models" / "army_general_push"
 PLAIN_BUNDLE = BUNDLE.with_name("army_general")
 TEAM, ALLY, ENEMY = 3, 4, 9
+REPLAYED = {"team": TEAM, "matches": True, "replay_budget": {"actions": 0}}
 CUT = 0.8
 NONE = general_push.NO_TARGET
 #: The fixture's moments, by what the player does when told no last target.
@@ -515,7 +516,7 @@ def checked(monkeypatch, tmp_path, capsys):
     )
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)
-    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [{"matches": True}])
+    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [REPLAYED])
     monkeypatch.setattr(check, "check_loading", lambda *_: {"errors": []})
     parser = argparse.ArgumentParser()
     check.add_arguments(parser)

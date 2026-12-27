@@ -15,6 +15,7 @@ from tools import export_army_general as export
 
 BUNDLE = Path(__file__).resolve().parents[1] / "models" / "army_general"
 TEAM = 3
+REPLAYED = {"team": TEAM, "matches": True, "replay_budget": {"actions": 0}}
 GRID = base64.b64encode(
     np.zeros((len(general.CHANNELS), general.CELLS), np.float16).tobytes()
 ).decode()
@@ -147,7 +148,7 @@ def checked(monkeypatch, tmp_path, capsys):
     )
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)
-    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [{"matches": True}])
+    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [REPLAYED])
     monkeypatch.setattr(check, "check_loading", lambda *_: {"errors": []})
     monkeypatch.setattr(check.policy_inputs, "compare_game", lambda *_, **__: {})
     monkeypatch.setattr(check, "read_records", lambda *_, **__: [])
