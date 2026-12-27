@@ -1622,6 +1622,15 @@ void AWalledInBuilderDoesNotHelpBuildBehindTheWall()
 const reason8::WorkTaskIds WORK_TASK_IDS{
 	.none = 0, .build = 1, .repair = 2, .reclaim = 3, .resurrect = 4, .capture = 5, .restore = 6};
 
+void FactoriesHaveNoWorkTask()
+{
+	for (const char* const kind : {reason8::COMMANDER, reason8::CONSTRUCTION, reason8::TOWER, reason8::OTHER_BUILDER}) {
+		EXPECT(reason8::HasWorkTask(100.f, kind));
+	}
+	EXPECT(!reason8::HasWorkTask(100.f, reason8::FACTORY));
+	EXPECT(!reason8::HasWorkTask(0.f, reason8::OTHER_BUILDER));
+}
+
 void ABuildersTaskIsTheWorkOfItsFrontCommand()
 {
 	using reason8::Work;
@@ -1711,6 +1720,7 @@ int main()
 	ThePathsOfAFrameAreSharedByAllBuilders();
 	ASearchCutShortGoesOnOnlyWhereAndWhileItHolds();
 	AWayOutInALaterFrameEndsTheSearch();
+	FactoriesHaveNoWorkTask();
 	ABuildersTaskIsTheWorkOfItsFrontCommand();
 	ABuilderHasNoTaskUntilItWorks();
 	ASearchKeepsTheWaysItBeganWith();

@@ -1121,8 +1121,8 @@ Units
   side, place, health, build progress, how long ago its place was seen, and
   whether it is finished, in sight and of a type that moves. A builder of the
   team also has what it works on, from its first command. That is -1 for one
-  that never had work, and for allies and enemies, whose commands the library
-  does not see.
+  that never had work, for factories, which have no work lines in the samples,
+  and for allies and enemies, whose commands the library does not see.
 : An unfinished unit gets its place and progress from the last snapshot, at
   most 150 frames old.
 
