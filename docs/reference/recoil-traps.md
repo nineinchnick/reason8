@@ -22,6 +22,10 @@ Sight and death
 : A destroyed unit stays listed through its death. In sight, no health means
   dead, except for a shot-down aircraft, which is neutral while it falls
   (`ShownDestroyed` in `EnemyUnits.h`).
+: `EVENT_ENEMY_DESTROYED` comes only to a team that has the unit in sight or
+  on radar as it is destroyed. A unit can leave both earlier in that very
+  frame: the team is told it left and never that it died. In the state export,
+  a leaving in the frame of a destruction was written before it.
 
 Ground
 : `Map_getElevationAt`, the height maps and the slope map show the ground as

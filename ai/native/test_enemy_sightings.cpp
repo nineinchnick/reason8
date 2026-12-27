@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -68,6 +69,50 @@ void TestDestroyedStaysOutOfSight()
 	EXPECT(sight.Entered(COMMANDER, 400 + DYING_FRAMES + 1, 3000.f, 3000.f, 3, true));
 	EXPECT(sight.Stretches()[COMMANDER].size() == 2);
 	EXPECT(sight.Commanders().contains(COMMANDER));
+}
+
+/* The engine looks at who sees a unit once a frame, before most weapons hit, and
+ * tells a destruction only to a team that has the unit in sight or on radar then
+ * (CEngineOutHandler::UnitDestroyed). A commander that leaves both in the frame
+ * it is destroyed in is told as leaving sight and no more, so to the team it
+ * lives where it was last seen, as one that got away does. The training's queries
+ * read the same from the export (08_knowledge.sql's commander_ends). */
+void TestACommanderDestroyedUntoldIsRemembered()
+{
+	EnemySightings sight;
+	EXPECT(sight.Entered(COMMANDER, 40114, 5119.f, 8814.f, 3, true));
+	sight.Placed(COMMANDER, {.frame = 40530, .x = 5059.f, .z = 8659.f});
+	sight.Left(COMMANDER, 40546);  // EnemySight; no EnemyDestroyed follows
+	const EnemySightings::Commander& commander = sight.Commanders().at(COMMANDER);
+	EXPECT(!commander.inSight && commander.lastSeen == 40546);
+	EXPECT(commander.x == 5059.f && commander.z == 8659.f);
+}
+
+/* A destruction the engine told ends a commander the team had in sight up to
+ * the frame before at least: also one that came into sight again in that very
+ * frame, and one that left sight in it or the frame before and was on radar. One
+ * long on radar only is a blip that is gone: where the commander is, the team
+ * knows from its last sight of it. */
+void TestACommanderDestroyedToldIsForgottenWhenSeenJustBefore()
+{
+	constexpr int DESTROYED = 54436;
+	const auto rememberedAfter = [](std::optional<int> left, std::optional<int> enteredAgain) {
+		EnemySightings sight;
+		EXPECT(sight.Entered(COMMANDER, 53000, 4671.f, 6529.f, 3, true));
+		if (left) {
+			sight.Left(COMMANDER, *left);
+		}
+		if (enteredAgain) {
+			EXPECT(sight.Entered(COMMANDER, *enteredAgain, 4711.f, 6446.f, 3, true));
+		}
+		sight.Gone(COMMANDER, DESTROYED, Departure::destroyed);
+		return sight.Commanders().contains(COMMANDER);
+	};
+	EXPECT(!rememberedAfter(std::nullopt, std::nullopt));
+	EXPECT(!rememberedAfter(DESTROYED - 150, DESTROYED));
+	EXPECT(!rememberedAfter(DESTROYED, std::nullopt));
+	EXPECT(!rememberedAfter(DESTROYED - 1, std::nullopt));
+	EXPECT(rememberedAfter(DESTROYED - 2, std::nullopt));
 }
 
 /* An army unit self-destructs in sight and keeps positive health during its
@@ -503,6 +548,8 @@ void TestAContactWithADestroyedUnitMovesNoRememberedPlace()
 int main()
 {
 	TestDestroyedStaysOutOfSight();
+	TestACommanderDestroyedUntoldIsRemembered();
+	TestACommanderDestroyedToldIsForgottenWhenSeenJustBefore();
 	TestADestroyedUnitPostsNoSighting();
 	TestACapturedUnitLeavesTheEnemy();
 	TestACapturedCommanderIsForgotten();
