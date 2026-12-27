@@ -1,0 +1,106 @@
+"""The learned retreat's trees (``retreat_trees.json`` of an army general's folder), evaluated
+as the library does: the training and the checks of a game compare with these numbers."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+
+TREES_FORMAT = "reason8.army-trees/1"
+OBJECTIVE = "binary:logistic"
+NODE_FIELDS = ("feature", "threshold", "left", "right", "default_left", "leaf")
+LARGEST_SINGLE = float(np.finfo(np.float32).max)
+#: What the trees read, in the order of `ai/native/RetreatInputs.h`'s INPUT_NAMES.
+INPUTS = (
+    "health_pct",
+    "health_pct_5s_before",
+    "damage_1s_share",
+    "damage_5s_share",
+    "metal",
+    "max_health",
+    "speed",
+    "range",
+    "minute",
+    "frames_into_episode",
+    "side_army_metal",
+    "own_army_metal",
+    "side_army_units",
+    "seen_enemy_army_metal",
+    "seen_enemy_army_units",
+    "enemy_defence_metal",
+    "home_distance",
+    "front",
+    "seen_balance",
+    "class_index",
+)
+
+
+def tree_margins(document: dict, rows: np.ndarray) -> np.ndarray:
+    """The trees' sums as `ai/native/ArmyTrees.h` computes them, in single precision.
+    ValueError for trees the library would refuse."""
+    check_document(document)
+    rows = np.asarray(rows, dtype=np.float32)
+    margin = np.full(len(rows), np.float32(document["base_margin"]), dtype=np.float32)
+    everyone = np.arange(len(rows))
+    for tree in document["trees"]:
+        feature = np.array(tree["feature"])
+        threshold = np.array(tree["threshold"], dtype=np.float32)
+        left, right = np.array(tree["left"]), np.array(tree["right"])
+        default_left = np.array(tree["default_left"])
+        leaf = np.array(tree["leaf"], dtype=np.float32)
+        node = np.zeros(len(rows), dtype=np.int64)
+        while (split := feature[node] >= 0).any():
+            at = everyone[split]
+            value = rows[at, feature[node[at]]]
+            lower = np.where(np.isnan(value), default_left[node[at]], value < threshold[node[at]])
+            node[at] = np.where(lower, left[node[at]], right[node[at]])
+        margin = margin + leaf[node]
+    return margin
+
+
+def check_document(document: Any) -> None:
+    """ValueError unless the library would read `document` (``ReadFields`` in
+    `ai/native/ArmyTrees.h`), for the inputs of the retreat."""
+    if not isinstance(document, Mapping) or document.get("format") != TREES_FORMAT:
+        raise ValueError(f"the trees are not a {TREES_FORMAT} file")
+    if document.get("objective") != OBJECTIVE:
+        raise ValueError(f"the trees' objective is {document.get('objective')!r}")
+    if document.get("inputs") != list(INPUTS):
+        raise ValueError("the trees read other inputs than the library builds")
+    if not _is_single(document.get("base_margin")):
+        raise ValueError(f"the trees' base margin is {document.get('base_margin')!r}")
+    trees = document.get("trees")
+    if not isinstance(trees, list) or not trees:
+        raise ValueError("there are no trees")
+    for number, tree in enumerate(trees):
+        if problem := _tree_problem(tree):
+            raise ValueError(f"tree {number}: {problem}")
+
+
+def _tree_problem(tree: Any) -> str | None:
+    if not isinstance(tree, Mapping) or not all(
+        isinstance(tree.get(name), list) for name in NODE_FIELDS
+    ):
+        return f"not a list for each of {', '.join(NODE_FIELDS)}"
+    count = len(tree["feature"])
+    if not count or any(len(tree[name]) != count for name in NODE_FIELDS):
+        return "its lists are empty or of different lengths"
+    nodes = zip(*(tree[name] for name in NODE_FIELDS), strict=True)
+    for index, (feature, threshold, left, right, default_left, leaf) in enumerate(nodes):
+        whole = all(type(value) is int for value in (feature, left, right))
+        if not whole or type(default_left) is not bool:
+            return f"node {index} does not say where it leads"
+        if not _is_single(threshold) or not _is_single(leaf):
+            return f"node {index} has a threshold or a leaf that is no finite number"
+        if feature >= len(INPUTS):
+            return f"node {index} splits on the input {feature} of {len(INPUTS)}"
+        # children come after their parent, so that every walk ends at a leaf
+        if feature >= 0 and not all(index < child < count for child in (left, right)):
+            return f"node {index} leads to the nodes {left} and {right} of {count}"
+    return None
+
+
+def _is_single(value: Any) -> bool:
+    return type(value) in (int, float) and abs(value) <= LARGEST_SINGLE  # NaN is not

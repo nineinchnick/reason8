@@ -34,37 +34,13 @@ import polars as pl
 import xgboost
 from sklearn.metrics import log_loss, roc_auc_score
 
+from reason8.army.retreat_trees import INPUTS, TREES_FORMAT, tree_margins
 from tools import learned_retreat_data
 
 CLASSES = ("raider", "assault", "artillery", "antiair", "support", "naval")
 RISK_SECONDS = 20
 
-
 SQL = Path(__file__).parent / "sql" / "learned_retreat"
-TREES_FORMAT = "reason8.army-trees/1"
-#: What the trees read, in the order of `ai/native/RetreatInputs.h`'s INPUT_NAMES.
-INPUTS = (
-    "health_pct",
-    "health_pct_5s_before",
-    "damage_1s_share",
-    "damage_5s_share",
-    "metal",
-    "max_health",
-    "speed",
-    "range",
-    "minute",
-    "frames_into_episode",
-    "side_army_metal",
-    "own_army_metal",
-    "side_army_units",
-    "seen_enemy_army_metal",
-    "seen_enemy_army_units",
-    "enemy_defence_metal",
-    "home_distance",
-    "front",
-    "seen_balance",
-    "class_index",
-)
 #: Unit classes counted around a hit unit (02_seconds.sql's `is_army`) and defences.
 COUNTED_CLASSES = ("raider", "assault", "artillery", "antiair", "support", "air", "naval")
 DEPTHS = (3, 6)
@@ -360,27 +336,6 @@ def base_margin(saved: dict) -> np.float32:
         np.full((1, len(INPUTS)), np.nan, dtype=np.float32), predict_type="margin"
     )
     return np.float32(margin)
-
-
-def tree_margins(document: dict, rows: np.ndarray) -> np.ndarray:
-    """The trees' sums as `ai/native/ArmyTrees.h` computes them, in single precision."""
-    rows = np.asarray(rows, dtype=np.float32)
-    margin = np.full(len(rows), np.float32(document["base_margin"]), dtype=np.float32)
-    everyone = np.arange(len(rows))
-    for tree in document["trees"]:
-        feature = np.array(tree["feature"])
-        threshold = np.array(tree["threshold"], dtype=np.float32)
-        left, right = np.array(tree["left"]), np.array(tree["right"])
-        default_left = np.array(tree["default_left"])
-        leaf = np.array(tree["leaf"], dtype=np.float32)
-        node = np.zeros(len(rows), dtype=np.int64)
-        while (split := feature[node] >= 0).any():
-            at = everyone[split]
-            value = rows[at, feature[node[at]]]
-            lower = np.where(np.isnan(value), default_left[node[at]], value < threshold[node[at]])
-            node[at] = np.where(lower, left[node[at]], right[node[at]])
-        margin = margin + leaf[node]
-    return margin
 
 
 def single(value) -> float:

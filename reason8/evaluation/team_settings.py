@@ -3,12 +3,11 @@ as the team's own log tells it."""
 
 from __future__ import annotations
 
-import math
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping, Sequence
 
-from reason8.bot import budget, events
+from reason8.bot import budget, events, general_retreat
 
 #: The AI options a team's ``start`` record carries (``ai/native/Governor.cpp``).
 REPORTED_OPTIONS = (
@@ -158,7 +157,7 @@ def _check_once(lines: Sequence[dict]) -> None:
 
 def _check_options(options: Mapping, expected: Mapping[str, str]) -> None:
     for key, wanted in expected.items():
-        if not _same(options.get(key), wanted):
+        if not events.same_value(options.get(key), wanted):
             raise ValueError(f"started with {key}={options.get(key)!r}, not {wanted!r}")
     for key, known in KNOWN_VALUES.items():
         if (value := _played(options, key)) not in known:
@@ -200,7 +199,7 @@ def _policy_settings(lines: Sequence[dict], options: Mapping) -> dict:
         raise ValueError(f"{len(models)} policy model records, not one")
     cap = models[0].get("batch_cap")
     asked_cap = options.get("batch_cap") or str(BATCH_CAP)
-    if type(cap) is not int or not 1 <= cap <= BATCH_CAP or not _same(cap, asked_cap):
+    if type(cap) is not int or not 1 <= cap <= BATCH_CAP or not events.same_value(cap, asked_cap):
         raise ValueError(f"batches of at most {cap!r} with batch_cap={asked_cap!r}")
     skill, source = models[0].get("skill"), models[0].get("skill_source")
     # a JSON true would compare as the skill 1
@@ -208,7 +207,9 @@ def _policy_settings(lines: Sequence[dict], options: Mapping) -> dict:
         raise ValueError(f"skill {skill!r} is not a number")
     asked_skill = options.get("skill") or ""
     from_option = source == "the AI option skill"
-    if from_option != bool(asked_skill) or (asked_skill and not _same(skill, asked_skill)):
+    if from_option != bool(asked_skill) or (
+        asked_skill and not events.same_value(skill, asked_skill)
+    ):
         raise ValueError(f"skill {skill!r} from {source!r} with skill={asked_skill!r}")
     return {"batch_cap": cap, "skill": skill, "skill_source": source}
 
@@ -285,33 +286,22 @@ def _check_clock(record: Mapping, options: Mapping, manifest: Mapping) -> bool:
 def _retreat_settings(record: Mapping, options: Mapping, manifest_cut: float | None) -> dict:
     retreat = _played(options, "general_retreat")
     asked = options.get("general_retreat_cut") or ""
-    cut, source = record.get("retreat_cut"), record.get("retreat_cut_source")
-    if retreat == "off":
-        effective = source == "off" and type(cut) in (int, float) and cut == 0
-    elif asked:
-        effective = source == "option" and _is_cut(cut) and _same(cut, asked)
-    elif not _is_cut(manifest_cut):
+    if retreat != "off" and not asked and not general_retreat.is_cut(manifest_cut):
         raise ValueError(
             f"the benchmark plan records no retreat cut of the manifest ({manifest_cut!r}), "
             "so the cut played cannot be checked"
         )
-    else:
-        effective = source == "manifest" and _is_cut(cut) and _same(cut, manifest_cut)
-    if not effective:
-        raise ValueError(
-            f"retreat cut {cut!r} from {source!r}, with general_retreat={retreat}, "
-            f"general_retreat_cut={asked!r} and the manifest's {manifest_cut!r}"
-        )
+    cut, source = record.get("retreat_cut"), record.get("retreat_cut_source")
+    problem = general_retreat.cut_problem(
+        cut, source, retreat=retreat, asked=asked, manifest_cut=manifest_cut
+    )
+    if problem:
+        raise ValueError(problem)
     return {
         "general_retreat": retreat,
         "general_retreat_cut": cut,
         "general_retreat_cut_source": source,
     }
-
-
-def _is_cut(value: object) -> bool:
-    """Whether the library takes `value` as a retreat cut (``ai/native/RetreatOrders.h``)."""
-    return type(value) in (int, float) and math.isfinite(value) and 0 < value <= 1
 
 
 def _records(lines: Sequence[dict], kind: str) -> list[dict]:
@@ -328,13 +318,3 @@ def _notices(lines: Sequence[dict]) -> list[str]:
 
 def _played(options: Mapping, key: str) -> str | None:
     return options.get(key) or EMPTY_MEANS.get(key)
-
-
-def _same(actual: object, wanted: str | float) -> bool:
-    """Whether a logged value is the asked one: the library writes a number with decimals."""
-    if actual == wanted:
-        return True
-    try:
-        return math.isclose(float(actual), float(wanted), abs_tol=1e-6)
-    except TypeError, ValueError:
-        return False
