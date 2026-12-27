@@ -702,8 +702,8 @@ class TeamView:
     (0..1, NaN when not known), ``build`` (0..1, as of the last snapshot), ``finished``,
     ``in_sight`` (an enemy in sight, not
     radar only; true for the team's own), ``place_age`` (frames since its place was
-    seen), ``task`` (index in `WORK_TASKS` of what a builder worked on, -1 for units
-    without work lines).
+    seen), ``task`` (index in `WORK_TASKS` of what a builder of the team's own
+    worked on, -1 for units without work lines and for allies and enemies).
     ``features``: ``feature_id``, ``x``, ``z``, ``metal``, ``energy`` (left, as far as the
     reclaim lines tell), ``wreck_of`` (type index, -1 for features that are not wrecks).
     ``spots``: ``spot``, ``x``, ``z``, ``metal``, ``state`` (`SPOT_STATES`: whose
@@ -1081,6 +1081,7 @@ class GameEntities:
         types[(side == ENEMY) & ~sight] = self.unknown_type
         work = self._last(self.work_key, ids, frame)
         work[_pick(self.work_frame, work, -1) < self.from_frame[index]] = -1
+        work[side != OWN] = -1  # the game does not tell a player what others work on
         task = _pick(self.work_task, work, -1).astype(np.int8)
         units = {
             "unit_id": ids,

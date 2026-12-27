@@ -1,9 +1,11 @@
 -- The units of a team's view (`TeamView.units`): each with its side, where it is, its
 -- health and build progress, and what it works on. An enemy on radar only has the radar
--- blip's type. The task is that of the last work line of the unit's life up to the moment,
--- or -1 for a unit without work lines in its life, which most units are: only those with
--- any are looked up. The team's and its allies' structures being built have the
--- last build progress of their life in ``builds`` (`GameEntities`): the places keep none.
+-- blip's type. The task of one of the team's own units is that of the last work line of its
+-- life up to the moment, or -1 for a unit without work lines in its life, which most units
+-- are: only those with any are looked up. Allies and enemies always have -1, as the game
+-- does not tell a player what they work on. The team's and its allies' structures being
+-- built have the last build progress of their life in ``builds`` (`GameEntities`): the
+-- places keep none.
 create or replace temp table view_units as
 with workers as materialized (
     select distinct match_id, unit_id
@@ -17,7 +19,11 @@ tasks as (
         unit.viewer_team,
         unit.unit_id,
         work_tasks.task_index
-    from (select * from unit_states semi join workers using (match_id, unit_id)) as unit
+    from (
+        select * from unit_states
+        semi join workers using (match_id, unit_id)
+        where side = 'own'
+    ) as unit
     asof join work
         on work.match_id = unit.match_id
         and work.unit_id = unit.unit_id

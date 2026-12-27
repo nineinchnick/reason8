@@ -851,8 +851,10 @@ units
   sight or radar: `unit_id`, `type` (`<radar>` for an enemy on radar only),
   `side` (0 own, 1 ally, 2 enemy), `x`, `z`, `health` (0 to 1; NaN when
   unknown), `build` (0 to 1), `finished`, `in_sight`, `place_age` (frames) and
-  `task` (what a builder works on, an index of `WORK_TASKS`; -1 for units
-  without work lines).
+  `task` (what a builder of the team's own works on, an index of `WORK_TASKS`;
+  -1 for units without work lines and for allies and enemies, whose work the
+  game does not show). `policy prepare` refuses to add to samples that still
+  hold others' work.
 
 features
 : `feature_id`, `x`, `z`, `metal` and `energy` left (after the stretches of

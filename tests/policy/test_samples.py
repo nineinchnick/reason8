@@ -694,14 +694,24 @@ def test_same_view_different_builders_and_income_sources():
     assert got["ally_combat_metal"] == 48
 
 
-def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
-    part = tmp_path / "train" / "part-train-000000"
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [
+        (samples.ENEMY_DISGUISES, "predates enemy disguises in map inputs"),
+        (samples.OWN_TASKS_ONLY, "predates hiding what allies and enemies work on"),
+    ],
+)
+def test_prepare_refuses_to_mix_chunks_of_older_rules_with_new_samples(tmp_path, missing, message):
     arrays = {samples.LAST_ARRAY: np.arange(2)}
-    samples.write_part(part, arrays)
-    with pytest.raises(ValueError, match="fresh output directory"):
-        samples.check_map_inputs(tmp_path)
-    samples.write_part(part, arrays, {samples.ENEMY_DISGUISES: "1\n"})
-    samples.check_map_inputs(tmp_path)
+    rules = dict.fromkeys(samples.CHUNK_RULES, "1\n")
+    older = {rule: text for rule, text in rules.items() if rule != missing}
+    samples.write_part(tmp_path / "train" / "part-train-000000", arrays, rules)
+    part = tmp_path / "validation" / "part-validation-000000"
+    samples.write_part(part, arrays, older)
+    with pytest.raises(ValueError, match=f"{part.name} {message}.*fresh output directory"):
+        samples.prepare(tmp_path / "table", tmp_path / "policy", None, tmp_path, workers=1)
+    samples.write_part(part, arrays, rules)
+    samples.check_chunk_rules(tmp_path)
 
 
 @pytest.mark.parametrize("part", ["part-train-000000.parquet", "train/part-train-000000"])
