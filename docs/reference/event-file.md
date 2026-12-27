@@ -425,8 +425,10 @@ Team pings ([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)):
   corresponding canonical grid cells in `0..143`, or `-1`), `ping` (chosen
   kind name or empty string), `cell` (chosen canonical cell or `-1`), `p`
   (chosen probability), `limit` (`allowed`, `off`, `below_threshold`,
-  `bot_cap`, `bot_bucket`, or `team_bucket`), `label` (emitted marker label or
-  empty string), and world coordinates `x`, `z` (cell centre when chosen).
+  `answers_ping` when only teammates' pings prompted the decision, `bot_cap`,
+  `bot_bucket`, `repeats_ping` when the team sent the same ping in the last 60
+  s, or `team_bucket`), `label` (emitted marker label or empty string), and
+  world coordinates `x`, `z` (cell centre when chosen).
 
 `ping`
 : A marker put on the map: `ping` (`need_help`, `enemy_weak`, `enemy_coming`;

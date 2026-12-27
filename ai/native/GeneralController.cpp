@@ -154,14 +154,15 @@ std::string Base64(std::span<const std::uint8_t> bytes)
 	return text;
 }
 
-/* Process-wide ally-team burst token buckets for learned team pings. */
+/* Process-wide ally-team limits for learned team pings. */
 std::mutex pingTeamsMutex;
 std::map<int, learned_pings::TeamLimiter> pingTeams;
 
-bool TryTeamPing(int allyTeam, int frame, const learned_pings::Config& config)
+learned_pings::Limit TryTeamPing(
+	int allyTeam, int frame, learned_pings::Kind kind, int mapCell, const learned_pings::Config& config)
 {
 	const std::lock_guard<std::mutex> lock(pingTeamsMutex);
-	return pingTeams[allyTeam].TryConsume(frame, config);
+	return pingTeams[allyTeam].TryConsume(frame, kind, mapCell, config);
 }
 
 void EraseTeamPing(int allyTeam)
@@ -851,7 +852,7 @@ private:
 		return enabled;
 	}
 
-	void EvaluatePings(int frame, int stateFrame, std::span<const std::uint8_t> onMap,
+	void EvaluatePings(int frame, int stateFrame, unsigned kinds, std::span<const std::uint8_t> onMap,
 		std::span<const float> pingLogits)
 	{
 		const learned_pings::Evaluation eval = learned_pings::Evaluate(pingLogits, onMap, pingConfig);
@@ -869,14 +870,7 @@ private:
 		if (!pingsOn) {
 			limit = learned_pings::Limit::off;
 		} else if (eval.chosenKind >= 0 && validPoint) {
-			limit = botPingLimiter.Check(frame, pingConfig);
-			if (limit == learned_pings::Limit::allowed) {
-				if (TryTeamPing(allyTeam, frame, pingConfig)) {
-					botPingLimiter.Consume(frame, pingConfig);
-				} else {
-					limit = learned_pings::Limit::team_bucket;
-				}
-			}
+			limit = PingLimit(frame, kinds, static_cast<learned_pings::Kind>(eval.chosenKind), point);
 		}
 		const char* kindName = eval.chosenKind >= 0
 			? learned_pings::KIND_NAMES[static_cast<std::size_t>(eval.chosenKind)]
@@ -918,6 +912,23 @@ private:
 			.Str("label", label)
 			.Num("x", x)
 			.Num("z", z);
+	}
+
+	/* Whether the player may say `kind` at `point` now; one it may say is counted as said. */
+	learned_pings::Limit PingLimit(int frame, unsigned kinds, learned_pings::Kind kind, const news::Point& point)
+	{
+		if (learned_pings::AnswersPing(kinds)) {
+			return learned_pings::Limit::answers_ping;
+		}
+		if (const auto limit = botPingLimiter.Check(frame, pingConfig); limit != learned_pings::Limit::allowed) {
+			return limit;
+		}
+		const int mapCell = layout.Row(point.z) * SIDE + layout.Column(point.x);
+		const learned_pings::Limit limit = TryTeamPing(allyTeam, frame, kind, mapCell, pingConfig);
+		if (limit == learned_pings::Limit::allowed) {
+			botPingLimiter.Consume(frame, pingConfig);
+		}
+		return limit;
 	}
 
 	void SendPingMarker(news::Point point)
@@ -1668,7 +1679,7 @@ private:
 		}
 		if (hasPings) {
 			if (answer.pingsValid) {
-				EvaluatePings(frame, stateFrame, onMap, answer.pingLogits);
+				EvaluatePings(frame, stateFrame, kinds, onMap, answer.pingLogits);
 			} else {
 				hasPings = false;
 				pingsOn = false;

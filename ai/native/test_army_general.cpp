@@ -2308,15 +2308,83 @@ void TestGeneralPings()
 
 	// TeamLimiter: shared burst of 6, 7th blocked, refills after 15 s, resets on new game.
 	TeamLimiter team;
-	for (int index = 0; index < 6; ++index) {
-		EXPECT(team.TryConsume(300, config));
+	for (int cell = 0; cell < 6; ++cell) {
+		EXPECT(team.TryConsume(300, Kind::need_help, cell, config) == Limit::allowed);
 	}
-	EXPECT(!team.TryConsume(300, config));
-	EXPECT(!team.TryConsume(300 + 14 * SECOND, config));
-	EXPECT(team.TryConsume(300 + 15 * SECOND, config));
-	EXPECT(!team.TryConsume(300 + 15 * SECOND, config));
-	// New game at frame 0 resets tokens to full burst.
-	EXPECT(team.TryConsume(0, config));
+	EXPECT(team.TryConsume(300, Kind::need_help, 6, config) == Limit::team_bucket);
+	EXPECT(team.TryConsume(300 + 14 * SECOND, Kind::need_help, 6, config) == Limit::team_bucket);
+	EXPECT(team.TryConsume(300 + 15 * SECOND, Kind::need_help, 6, config) == Limit::allowed);
+	EXPECT(team.TryConsume(300 + 15 * SECOND, Kind::need_help, 7, config) == Limit::team_bucket);
+	// New game at frame 0 resets tokens to full burst, and what the team said.
+	for (int cell = 0; cell < 6; ++cell) {
+		EXPECT(team.TryConsume(0, Kind::need_help, cell, config) == Limit::allowed);
+	}
+}
+
+/* A ping speaks for the next minute, so the team says the same of the same place once
+ * in that time, whichever of its bots would say it. */
+void TestTheTeamDoesNotRepeatAPing()
+{
+	using namespace learned_pings;
+	const Config config;
+	constexpr int SAID = 27000;
+	const auto after = [&config](int frames, Kind kind, int mapCell) {
+		TeamLimiter team;
+		EXPECT(team.TryConsume(SAID, Kind::enemy_weak, 88, config) == Limit::allowed);
+		return team.TryConsume(SAID + frames, kind, mapCell, config);
+	};
+	EXPECT(after(0, Kind::enemy_weak, 88) == Limit::repeats_ping);
+	EXPECT(after(SAID_FRAMES - 1, Kind::enemy_weak, 88) == Limit::repeats_ping);
+	EXPECT(after(SAID_FRAMES, Kind::enemy_weak, 88) == Limit::allowed);
+	EXPECT(after(0, Kind::enemy_weak, 89) == Limit::allowed);
+	EXPECT(after(0, Kind::need_help, 88) == Limit::allowed);
+
+	// a repeat held back neither starts the minute again nor spends the team's credit
+	TeamLimiter team;
+	EXPECT(team.TryConsume(SAID, Kind::enemy_weak, 88, config) == Limit::allowed);
+	for (int second = 0; second < 59; ++second) {
+		EXPECT(team.TryConsume(SAID + second * SECOND, Kind::enemy_weak, 88, config) == Limit::repeats_ping);
+	}
+	for (int cell = 0; cell < config.teamBucketCap; ++cell) {
+		EXPECT(team.TryConsume(SAID + SAID_FRAMES, Kind::enemy_weak, 88 + cell, config) == Limit::allowed);
+	}
+}
+
+/* Teammates whose grids are turned to starts in opposite corners name one place by
+ * one cell of the map. */
+void TestTeammatesNameAPlaceByOneMapCell()
+{
+	const Layout first = Layout::Of(10240.f, 12288.f, 500.f, 500.f);
+	const Layout second = Layout::Of(10240.f, 12288.f, 9000.f, 11000.f);
+	float firstX = 0.f, firstZ = 0.f;
+	first.Centre(first.CellOf(4608.f, 7680.f), firstX, firstZ);
+	float secondX = 0.f, secondZ = 0.f;
+	second.Centre(second.CellOf(4608.f, 7680.f), secondX, secondZ);
+	EXPECT(first.CellOf(4608.f, 7680.f) != second.CellOf(4608.f, 7680.f));
+	EXPECT(firstX == secondX && firstZ == secondZ);
+	EXPECT(first.Row(firstZ) * SIDE + first.Column(firstX) == second.Row(secondZ) * SIDE + second.Column(secondX));
+}
+
+/* Only a moment that teammates' pings alone made answers them: a tick and one with
+ * news of the player's own do not. */
+void TestAMomentThatAnswersAPing()
+{
+	using learned_pings::AnswersPing;
+	const auto bits = [](std::initializer_list<int> events) {
+		unsigned kinds = 0;
+		for (const int event : events) {
+			kinds |= 1u << MomentKindOf(event);
+		}
+		return kinds;
+	};
+	EXPECT(AnswersPing(bits({PING})));
+	EXPECT(AnswersPing(bits({HELP})));
+	EXPECT(AnswersPing(bits({PING, HELP})));
+	EXPECT(!AnswersPing(0));
+	for (const int news : {THREAT, BIG, LOSS, SIGHTING, ARRIVAL}) {
+		EXPECT(!AnswersPing(bits({news})));
+		EXPECT(!AnswersPing(bits({PING, HELP, news})));
+	}
 }
 
 int main(int argc, char** argv)
@@ -2361,6 +2429,9 @@ int main(int argc, char** argv)
 	TestGuards();
 	TestMoveThreat();
 	TestGeneralPings();
+	TestTheTeamDoesNotRepeatAPing();
+	TestTeammatesNameAPlaceByOneMapCell();
+	TestAMomentThatAnswersAPing();
 	TestPushMemory();
 	for (int index = 1; index < argc; ++index) {
 		TestFolder(argv[index]);
