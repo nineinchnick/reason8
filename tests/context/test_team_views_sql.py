@@ -9,6 +9,7 @@ from reason8.context import army_views_sql, team_views_sql, views_sql
 from reason8.context.entities import (
     BUILD_SCHEMA,
     FEATURE_SCHEMA,
+    OWN,
     PLACE_SCHEMA,
     RECLAIM_SCHEMA,
     TAKEN_ALLY,
@@ -16,6 +17,7 @@ from reason8.context.entities import (
     TAKEN_OWN,
     UNIT_SCHEMA,
     WORK_SCHEMA,
+    WORK_TASKS,
     GameEntities,
 )
 from tests.context.test_army_views_sql import TEAMS, moments, other_timelines, sight, unit
@@ -326,6 +328,34 @@ def test_recycled_unit_id_does_not_leak_work_task_or_spot_sighting():
         # Team 2 owns the extractor, so spot 5 is TAKEN_OWN for team 2.
         own_spots_330 = source.at(330, 2).spots
         assert int(own_spots_330["state"][own_spots_330["spot"] == 5][0]) == TAKEN_OWN
+
+
+def test_a_view_has_the_tasks_of_the_teams_own_units_only():
+    """The game does not tell a player what allies and enemies work on, in sight or not."""
+    game = GameEntities(timelines(), TEAMS, SPOTS, VOCABULARY, EXTRACTORS)
+    connection = loaded(timelines())
+    team_views_sql.run_queries(connection)
+
+    def tasks(source, frame: int, team: int) -> dict[int, str | None]:
+        units = source.at(frame, team).units
+        return {
+            unit_id: None if task < 0 else WORK_TASKS[task]
+            for unit_id, task in zip(units["unit_id"].tolist(), units["task"].tolist(), strict=True)
+        }
+
+    for source in (game, team_views_sql.GameViews(connection, 1)):
+        # team 0 has 1, its ally 2, and the enemy's 7 in sight at 95, on radar only at 150
+        assert tasks(source, 95, 0)[1] == "build"
+        assert tasks(source, 95, 0)[2] is None
+        assert tasks(source, 95, 0)[7] is None
+        assert tasks(source, 150, 0)[7] is None
+        # the owners know the same work
+        assert tasks(source, 95, 1)[2] == "reclaim"
+        assert tasks(source, 95, 1)[1] is None
+        assert tasks(source, 95, 2)[7] == "restore"
+        for frame, team in team_moments():
+            units = source.at(frame, team).units
+            assert (units["task"][units["side"] != OWN] == -1).all(), (frame, team)
 
 
 def test_type_moves_of_scans_all_splits(tmp_path):

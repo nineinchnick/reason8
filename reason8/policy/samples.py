@@ -1356,7 +1356,7 @@ def part_samples(
         arrays |= base_vector
         arrays |= base_meta
         arrays |= strategy_arrays(steps, strategies, inputs.roles)
-    write_part(out, arrays, {ENEMY_DISGUISES: "1\n"})
+    write_part(out, arrays, dict.fromkeys(CHUNK_RULES, "1\n"))
     return {
         "part": out.name,
         "samples": total_count,
@@ -1409,19 +1409,28 @@ def complete(directory: Path) -> bool:
     return not directory.name.endswith(WRITING) and (directory / f"{LAST_ARRAY}.npy").is_file()
 
 
-# Stored with each chunk, including interrupted builds without a manifest.
 ENEMY_DISGUISES = "enemy_disguises"
+OWN_TASKS_ONLY = "own_tasks_only"
+# The rules a chunk was made by, each a file stored with it, so that interrupted builds without
+# a manifest have them too, and what a chunk without the file predates.
+CHUNK_RULES = {
+    ENEMY_DISGUISES: "enemy disguises in map inputs",
+    OWN_TASKS_ONLY: "hiding what allies and enemies work on",
+}
 
 
-def check_map_inputs(out: Path) -> None:
-    """Never mix older omniscient enemy counts into a resumed build."""
+def check_chunk_rules(out: Path) -> None:
+    """Never mix chunks that tell more than a player knows into a resumed build."""
     for split in ("train", "validation", "test"):
-        for directory in (out / split).glob("*"):
-            if complete(directory) and not (directory / ENEMY_DISGUISES).is_file():
-                raise ValueError(
-                    f"{directory} predates enemy disguises in map inputs. "
-                    "Prepare samples in a fresh output directory."
-                )
+        for directory in sorted((out / split).glob("*")):
+            if not complete(directory):
+                continue
+            for rule, described in CHUNK_RULES.items():
+                if not (directory / rule).is_file():
+                    raise ValueError(
+                        f"{directory} predates {described}. "
+                        "Prepare samples in a fresh output directory."
+                    )
 
 
 def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.0) -> None:
@@ -1476,7 +1485,7 @@ def prepare(
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
     its `steps_dir`. The saved steps must match the record written after the last file.
     A verified rebuild can keep complete chunks with their original masks."""
-    check_map_inputs(out)
+    check_chunk_rules(out)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
     inputs = make_inputs(definition, policy_dir)
@@ -1578,7 +1587,7 @@ def prepare(
             "late_share": late_share,
             "friendly_build_progress": True,
             "v5_numeric": list(V5_NUMERIC),
-            "enemy_disguises": True,
+            **dict.fromkeys(CHUNK_RULES, True),
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
