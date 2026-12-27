@@ -2034,11 +2034,12 @@ the `log`. Per team it reports:
 
 `live_state_by_team`, `model_inputs_by_team`, `policy_inputs_by_team`
 : With `--state`: the live state, the model's inputs and its entities compared
-  with the state export. A game without logged inputs says so in `notes`.
+  with the state export. A game without logged inputs says so in `notes`. The
+  check fails [beyond these limits](#limits-on-the-builders-inputs).
 
 `policy_stops_by_team`
 : With `--policy FILE`: whether each logged batch should have ended, computed
-  again in PyTorch.
+  again from the file. A chance more than 0.001 off fails.
 
 `general_retreat_by_team`
 : The retreat cut each team's general played and the hit units it rated. The
@@ -2058,6 +2059,44 @@ different `--short-name`s. The engine logs the scripts and lines of both under
 the name of the first one loaded. The lines carry their team, so they stay
 apart, but checking the second AI by its name (`--ai NAME`) finds no scripts
 loaded.
+
+#### Limits on the builders' inputs
+
+One library plays every team, so each share is over all Reason8 teams of the
+game. The healthy column is one game of the current library, 6 games for the
+factories and 98 for the resources. The faulty column is an earlier library
+whose inputs differed from training. It has the value nearest to the limit: of
+96 games for health and age, 11 for the work, one for the steps.
+
+| compared with the state export                      | fails                | healthy | faulty |
+| --------------------------------------------------- | -------------------- | ------: | -----: |
+| units on either side that are in both               | below 95%            |   99.3% |      - |
+| type and side of a unit                             | below 99.9%          |    100% |      - |
+| flags of a unit (finished, in sight, moves)         | below 99.5%          |    100% |      - |
+| health of a unit                                    | below 98.5%          |   99.8% |  98.1% |
+| age of a unit's place                               | below 98.5%          |   99.6% |  97.8% |
+| work of the team's own finished builders            | below 85%            |   97.3% |  51.3% |
+| the previous step and the count of steps            | over 1% differ       |      0% |  31.9% |
+| metal and energy: stock, storage, income, expense   | over 5% differ       |    1.0% |      - |
+| unfinished structures, busy and idle factories (v5) | below 99%            |   99.7% |      - |
+| a unit type with 20 units or more                   | over half is missing |    none |      - |
+
+- **The work of other units is not judged.** The library sees no commands of
+  allies and enemies. Resurrection bots are left out too, because the library
+  misses much of their help.
+- **Walls and turrets that close may be missing.** They are neutral in BAR,
+  and the lists of units the library reads leave neutral ones out.
+- **If the type of most units differs,** `--policy-table` names another table
+  than the one the policy was trained on.
+- **Missing or damaged records fail.** A team that logs its inputs has them
+  for every 4th of its decisions, its units for every 32nd, and the chance to
+  stop for every later order of a batch among those. A decision without a
+  later order has no batch and lacks nothing. A game that logged no inputs
+  fails with `--policy`, which then compares nothing. `--state` fails without
+  the definition of the inputs (`--inputs`).
+- **Fewer than 200 units or builders are not judged.**
+- **The factories' queues come from the replay,** which has every order the
+  engine took, whoever gave it, and the switches of repeat.
 
 ### On Windows, from WSL
 

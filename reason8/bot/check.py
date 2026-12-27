@@ -94,7 +94,10 @@ Pings: per team and in all, the map pings the bot gave its team about big fights
 
 Inputs: the comparisons with --state, --model and --policy need the full inputs the
   library logs only with the AI option log_inputs on, as evaluation games and
-  `reason8 bot game` set it; a log without them says so in `notes` and compares nothing.
+  `reason8 bot game` set it; a log without them says so in `notes` and compares nothing,
+  which fails with --policy. So does a record that a team which logs them lacks. A damaged
+  record of a decision or of its order is an error in every check, and is not counted
+  (`reason8.bot.builder_records`).
   The entities the library gave the policy and the army model are compared with the
   export's as the state format each model was trained on places them, which the model's
   record names (`reason8.bot.events.state_format`); --policy-table names the policy
@@ -122,8 +125,10 @@ Budget in the replay (always): each team's commands in the replay, counted as
   orders are free.
 
 Prints one JSON object. The exit code is non-zero when the model decided no
-order for a team, no team was played by the AI, the log shows the AI did
-not load cleanly, or --state found a mismatch in the policy's map inputs.
+order for a team, no team was played by the AI, or ``log.errors`` names a problem: the AI
+did not load cleanly, a record or answer is wrong, or --state or --policy found the builders'
+inputs or stops further from the export or the policy's file than a sound game's
+(`reason8.bot.policy_inputs.errors`, `stop_errors`, `reason8.bot.model_inputs.errors`).
 """
 
 from __future__ import annotations
@@ -139,6 +144,7 @@ from reason8.analysis.apm import ActionCounter
 from reason8.bot import (
     army_answers,
     budget,
+    builder_records,
     events,
     live_state,
     model_inputs,
@@ -446,6 +452,9 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     control_teams: set[int] = set()
     timings = {"general_times": {}, "general_retreats": {}}
     for event in game.events:
+        if damage := builder_records.damage(event):
+            errors.append(damage)
+            continue
         if event.team < 0:
             continue
         army_model = event.kind == "model" and event.role == "army"
@@ -548,7 +557,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--state",
         type=Path,
         help="state file of the replay (reason8 headless run --snapshots --out). Fail if the "
-        "policy’s logged map inputs disagree with the replay",
+        "policy’s logged inputs or units disagree with the replay beyond a sound game’s",
     )
     parser.add_argument("--parser", type=Path, help="sdfz-demo-parser binary")
     parser.add_argument(
@@ -686,10 +695,15 @@ def run(args: argparse.Namespace) -> int:
             log["general_retreat_by_team"] = retreated
             log["errors"].extend(general_retreat.errors(retreated))
     definition_path = args.inputs or inputs_and_answers.default_path()
+    builders = by_team if args.state or args.policy else {}
+    log["errors"].extend(builder_records.missing(builders))
+    if builder_records.malformed(builders):  # `check_events` has reported them
+        builders = {}
     if args.state and not reason and not definition_path.is_file():
-        log["model_inputs_by_team"] = (
-            f"not checked: no definition of the inputs at {definition_path}"
-        )
+        undefined = f"no definition of the inputs at {definition_path}"
+        log["model_inputs_by_team"] = f"not checked: {undefined}"
+        if any(event.kind == "inputs" for lines in builders.values() for event in lines):
+            log["errors"].append(f"--state: {undefined}")
     elif args.state and not reason:
         definition = inputs_and_answers.load(definition_path)
         records = list(read_records(args.state, snapshots=True))
@@ -704,25 +718,30 @@ def run(args: argparse.Namespace) -> int:
                 map_name=map_name,
                 map_list=map_list,
             )
-            for team, team_events in by_team.items()
+            for team, team_events in builders.items()
             if any(event.kind == "inputs" for event in team_events)
         }
+        log["errors"].extend(model_inputs.errors(log["model_inputs_by_team"]))
     if args.policy and not reason:
         log["policy_stops_by_team"] = {
             team: policy_inputs.compare_stops(team_events, args.policy)
-            for team, team_events in by_team.items()
+            for team, team_events in builders.items()
             if any(event.kind == "batch_follows" for event in team_events)
         }
+        log["errors"].extend(policy_inputs.stop_errors(log["policy_stops_by_team"]))
     if (args.state or args.policy) and not reason and log["inputs_off_teams"]:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
+        if args.policy:
+            log["errors"].append(f"--policy: teams {log['inputs_off_teams']} logged no inputs")
     if args.state and not reason:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(
-            by_team,
+            builders,
             args.state,
-            Replay(document).meta.get("map"),
+            Replay(document),
             policy_dir=args.policy_table,
             policy_file=args.policy,
         )
+        log["errors"].extend(policy_inputs.errors(log["policy_inputs_by_team"]))
         for team, report in log["policy_inputs_by_team"].items():
             differences = report.get("global_awareness_scalars", {}).get("first_mismatch", {})
             if differences:

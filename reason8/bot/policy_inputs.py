@@ -27,7 +27,8 @@ from __future__ import annotations
 import bisect
 import itertools
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,11 +36,12 @@ import numpy as np
 import polars as pl
 
 from reason8.bot import engine_log, events
-from reason8.bot.events import Event
+from reason8.bot.events import Event, is_number
 from reason8.context import builders, entities, factory_state, global_awareness
 from reason8.headless import tables
 from reason8.paths import data_dir
 from reason8.policy import samples
+from reason8.replays.replay import CTRL_MULTIPLIER, SHIFT_MULTIPLIER, BuildOrder, Replay
 
 UNIT_FIELDS = ("type", "side", "task", "dx", "dz", "health", "build", "age", "flags")
 FEATURE_FIELDS = ("dx", "dz", "metal", "energy", "wreck")
@@ -60,6 +62,38 @@ PLACE_TOLERANCE = 2
 AMOUNT_TOLERANCE = 0.01
 #: A metal spot of BARb's within this of one of the map metadata's is that spot.
 SPOT_MATCH = 48
+#: The least share of the units in the slots of both sides, over a game's teams, whose field
+#: is the same. Moments of reading differ a little in a sound game too: one of a corrected
+#: library agrees on 99.8% of the healths and 99.6% of the ages. The best of 96 games of the
+#: library before, which placed structures under construction unlike the samples, agree on
+#: 98.1% and 97.8%.
+UNIT_FIELD_FLOORS = {"type": 0.999, "side": 0.999, "flags": 0.995, "health": 0.985, "age": 0.985}
+#: The same for what the team's own finished builders work on, without the units that have no
+#: build list (`builders.OTHER_BUILDER`, resurrection bots), whose help the library often
+#: misses. The corrected library agrees on 97%, the one before, which took the way to a site
+#: for work, on at most 51% in 11 games. Over all units the share is no measure: allies and
+#: enemies have no work the library sees.
+OWN_BUILDER_TASK_FLOOR = 0.85
+#: The least share of the units either side has that both have.
+UNITS_IN_BOTH_FLOOR = 0.95
+#: The least share of a policy's decisions with the same unfinished structures and factories.
+V5_FLOOR = 0.99
+#: The library and the policy's file agree on a stop's chance within this.
+STOP_TOLERANCE = 1e-3
+#: Shares of fewer units than this are not judged.
+FEWEST_UNITS = 200
+#: A type of which the export has this many units is missing when the library has less than
+#: half of them.
+FEWEST_OF_A_TYPE = 20
+#: Walls and turrets that close are neutral in BAR, and the library's lists of units leave
+#: neutral ones out. Accepted: without them a policy answers 0.2% of decisions otherwise.
+NEUTRAL_STRUCTURES = frozenset(
+    {
+        *("armdrag", "armfdrag", "armfort", "armclaw", "armlwall"),
+        *("cordrag", "corfdrag", "corfort", "cormaw", "cormwall"),
+        *("legdrag", "legfdrag", "legfort", "legforti", "legdtr", "legrwall"),
+    }
+)
 
 
 def entities_of(event: Event) -> dict[str, Any]:
@@ -152,11 +186,16 @@ def compare(
     game: entities.GameEntities,
     team: int,
     type_moves: np.ndarray,
+    builder_types: Collection[int] = (),
 ) -> dict[str, Any]:
     """Where the entities of a team's logged decisions (`lines`, its records or its log
     lines) differ from those of `game` at each decision's state frame, around the same
-    place."""
+    place. ``own_builder_tasks`` are the team's own finished units of `builder_types`: the
+    library sees no other unit's work."""
     decisions = 0
+    own_builder_tasks = own_builder_tasks_equal = 0
+    expected_types: Counter[int] = Counter()
+    missing_types: Counter[int] = Counter()
     totals: dict[str, Any] = {
         "units_logged": 0,
         "units_expected": 0,
@@ -197,11 +236,22 @@ def compare(
         }
         totals["units_logged"] += len(logged["units"])
         totals["units_expected"] += len(expected_units)
+        expected_types.update(fields["type"] for fields in expected_units.values())
+        missing_types.update(
+            fields["type"] for unit, fields in expected_units.items() if unit not in logged["units"]
+        )
         for unit, fields in logged["units"].items():
             expected = expected_units.get(unit)
             if expected is None:
                 continue
             totals["units_in_both"] += 1
+            if (
+                expected["side"] == entities.OWN
+                and expected["flags"] & samples.UNIT_FINISHED
+                and expected["type"] in builder_types
+            ):
+                own_builder_tasks += 1
+                own_builder_tasks_equal += fields["task"] == expected["task"]
             for name in UNIT_FIELDS:
                 tolerance = PLACE_TOLERANCE if name in ("dx", "dz") else 0
                 if abs(fields[name] - expected[name]) <= tolerance:
@@ -261,6 +311,11 @@ def compare(
         "unit_fields_equal_share": {
             name: _share(value, both) for name, value in totals["unit_fields_equal"].items()
         },
+        "unit_fields_equal": totals["unit_fields_equal"],
+        "own_builder_tasks": own_builder_tasks,
+        "own_builder_tasks_equal": own_builder_tasks_equal,
+        "types_expected": _by_name(game, expected_types),
+        "types_missing": _by_name(game, missing_types),
         "features_in_both_share": _share(features_both, totals["features_logged"]),
         "feature_fields_equal_share": {
             name: _share(value, features_both)
@@ -269,6 +324,73 @@ def compare(
         "spot_states_equal_share": _share(totals["spot_states_equal"], totals["spots_matched"]),
         "spot_metal_equal_share": _share(totals["spot_metal_equal"], totals["spots_matched"]),
     }
+
+
+def errors(reports: Mapping[int, Mapping[str, Any]]) -> list[str]:
+    """What a game's check fails on, from its `compare_game`. One library plays every team, so
+    the shares are over all of them."""
+    found = []
+    both = sum(report["units_in_both"] for report in reports.values())
+    for side in ("units_logged", "units_expected"):
+        units = sum(report[side] for report in reports.values())
+        if units >= FEWEST_UNITS and both / units < UNITS_IN_BOTH_FLOOR:
+            found.append(
+                f"policy units: {both / units:.1%} of the {units} {side.removeprefix('units_')} "
+                f"are in both the log and the export, not {UNITS_IN_BOTH_FLOOR:.0%}"
+            )
+    for name, floor in UNIT_FIELD_FLOORS.items():
+        equal = sum(report["unit_fields_equal"][name] for report in reports.values())
+        if both >= FEWEST_UNITS and equal / both < floor:
+            hint = " (is --policy-table the one of the policy played?)" if name == "type" else ""
+            found.append(
+                f"policy units: {name} agrees with the export for {equal / both:.1%} of {both}, "
+                f"not {floor:.1%}{hint}"
+            )
+    tasks = sum(report["own_builder_tasks"] for report in reports.values())
+    equal = sum(report["own_builder_tasks_equal"] for report in reports.values())
+    if tasks >= FEWEST_UNITS and equal / tasks < OWN_BUILDER_TASK_FLOOR:
+        found.append(
+            f"policy units: the work of own builders agrees with the export for "
+            f"{equal / tasks:.1%} of {tasks}, not {OWN_BUILDER_TASK_FLOOR:.0%}"
+        )
+    return found + _missing_types(reports) + _v5_errors(reports)
+
+
+def _missing_types(reports: Mapping[int, Mapping[str, Any]]) -> list[str]:
+    missing: Counter[str] = Counter()
+    expected: Counter[str] = Counter()
+    for report in reports.values():
+        missing.update(report["types_missing"])
+        expected.update(report["types_expected"])
+    return [
+        f"policy units: {absent} of {expected[name]} {name} are missing from the log"
+        for name, absent in missing.most_common()
+        if name not in NEUTRAL_STRUCTURES
+        and expected[name] >= FEWEST_OF_A_TYPE
+        and 2 * absent > expected[name]
+    ]
+
+
+def _v5_errors(reports: Mapping[int, Mapping[str, Any]]) -> list[str]:
+    scalars = [report["v5_scalars"] for report in reports.values() if "v5_scalars" in report]
+    found = []
+    for name in factory_state.V5_NUMERIC:
+        checked = sum(report["checked"][name] for report in scalars)
+        equal = sum(report["equal"][name] for report in scalars)
+        if checked and equal / checked < V5_FLOOR:
+            found.append(
+                f"policy input {name} agrees with the export in {equal / checked:.1%} of "
+                f"{checked} decisions, not {V5_FLOOR:.0%}"
+            )
+    return found
+
+
+def _by_name(game: entities.GameEntities, counts: Counter[int]) -> dict[str, int]:
+    return {_type_name(game, kind): count for kind, count in counts.most_common()}
+
+
+def _type_name(game: entities.GameEntities, kind: int) -> str:
+    return next((name for name, index in game.index.items() if index == kind), entities.RADAR_BLIP)
 
 
 def compare_v5_scalars(
@@ -283,7 +405,7 @@ def compare_v5_scalars(
 ) -> dict[str, Any]:
     """Compare the five v5 numeric scalars logged in ``inputs`` lines against the state
     export at each decision's state frame (`frame - 1`), using the exact same formulas as
-    `reason8.policy.samples`."""
+    `reason8.policy.samples`. The library leaves out a number that is zero."""
     res_frames: list[int] = []
     res_incomes: list[float] = []
     if resources is not None and resources.height > 0 and "metal_income" in resources.columns:
@@ -302,9 +424,6 @@ def compare_v5_scalars(
         if event.kind != "inputs":
             continue
         logged = events.numbers(event.inputs)
-        present = [name for name in factory_state.V5_NUMERIC if name in logged]
-        if not present:
-            continue
         decisions += 1
         state_frame = max(event.frame - 1, 0)
         view = game.at(state_frame, team)
@@ -313,7 +432,7 @@ def compare_v5_scalars(
             metal_income = res_incomes[pos] if pos >= 0 else 0.0
         else:
             raw_income = logged.get("metal_income", 0.0)
-            metal_income = float(raw_income) if isinstance(raw_income, (int, float)) else 0.0
+            metal_income = float(raw_income) if is_number(raw_income) else 0.0
         rem, heavy, seconds = factory_state.unfinished_structure_scalars(
             view.units, type_moves, type_metal_costs, metal_income
         )
@@ -326,12 +445,9 @@ def compare_v5_scalars(
             busy, idle = factory_timeline.counts_at(team, state_frame, exclude_unit_id=event.unit)
             expected["busy_factories"] = float(busy)
             expected["idle_factories"] = float(idle)
-        for name in present:
-            if name not in expected:
-                continue
-            logged_val = logged.get(name)
-            actual = float(logged_val) if isinstance(logged_val, (int, float)) else 0.0
-            target = expected[name]
+        for name, target in expected.items():
+            logged_val = logged.get(name, 0.0)
+            actual = float(logged_val) if is_number(logged_val) else math.inf
             diff = abs(actual - target)
             checked[name] += 1
             if diff > max_diff[name]:
@@ -403,7 +519,7 @@ def compare_global_awareness_scalars(
         mismatches = {}
         for name, actual, target in zip(names, logged, values.tolist(), strict=True):
             checked[name] += 1
-            if isinstance(actual, (int, float)):
+            if is_number(actual):
                 diff = abs(actual - target)
                 max_diff[name] = max(max_diff[name], diff)
                 if diff <= V5_SCALAR_TOLERANCE:
@@ -414,7 +530,7 @@ def compare_global_awareness_scalars(
             )
         if not mismatches:
             continue
-        if all(isinstance(actual, (int, float)) for actual in logged):
+        if all(is_number(actual) for actual in logged):
             difference = np.array(logged, float) - values
             disputed = _disputed_units(game, team, state_frame, captured, scalars)
             if reasons := _explanation(difference, disputed):
@@ -518,24 +634,40 @@ def _explanation(
     return None
 
 
-def _logged_factory_orders(records: Sequence[Event], factory_units: set[str]) -> pl.DataFrame:
-    rows = []
-    for event in records:
-        if event.kind not in ("carried_out", "barb_ordered"):
-            continue
-        if event.unit_def and event.unit_def not in factory_units:
-            continue
-        if event.answer and event.answer != factory_state.STAY_IDLE:
-            rows.append((event.frame, event.unit, event.answer, 1))
-    if not rows:
-        return pl.DataFrame(
-            schema={"frame": pl.Int32, "builder_id": pl.Int32, "unit": pl.String, "count": pl.Int32}
-        )
-    return pl.DataFrame(
-        rows,
-        schema={"frame": pl.Int32, "builder_id": pl.Int32, "unit": pl.String, "count": pl.Int32},
-        orient="row",
+def _replayed_factory_orders(replay: Replay) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """The units added to and taken from every factory's queue and the switches of its
+    repeat, as `factory_state.play_back_factories` reads them. The replay has every order the
+    engine took, whoever gave it: the library's own records miss BARb's counts and what an
+    earlier owner queued. The bot sends a place with its factory orders, which the replay
+    reader takes for orders of structures; the playback leaves out those of other builders."""
+    orders = [
+        (order.frame, factory, order.unit, _units_added(order))
+        for order in replay.build_orders()
+        if order.unit
+        for factory in order.builders or ()
+    ]
+    switches = [
+        (command["frame"], factory, command["params"][0] != 0)
+        for command in replay.commands("REPEAT")
+        if command.get("params")
+        for factory in command.get("units") or ()
+    ]
+    schema = {"frame": pl.Int32, "builder_id": pl.Int32, "unit": pl.String, "count": pl.Int32}
+    repeats = {"frame": pl.Int32, "factory": pl.Int32, "on": pl.Boolean}
+    return (
+        pl.DataFrame(orders, schema=schema, orient="row"),
+        pl.DataFrame(switches, schema=repeats, orient="row"),
     )
+
+
+def _units_added(order: BuildOrder) -> int:
+    """The reader counts the units of a factory order alone, by its shift and ctrl, and
+    those a right click takes away below zero."""
+    if order.kind == "factory":
+        return order.count
+    count = SHIFT_MULTIPLIER if "shift" in order.opts else 1
+    count *= CTRL_MULTIPLIER if "ctrl" in order.opts else 1
+    return -count if "right" in order.opts else count
 
 
 def uses_map_awareness(records: Sequence[Event], policy_file: Path | None = None) -> bool:
@@ -543,23 +675,27 @@ def uses_map_awareness(records: Sequence[Event], policy_file: Path | None = None
     for event in records:
         if event.kind == "model" and event.role == "policy" and event.map_awareness is not None:
             return bool(event.map_awareness)
+    return _reads(global_awareness.GLOBAL_AWARENESS_NUMERIC, records, policy_file)
+
+
+def _reads(names: Collection[str], records: Sequence[Event], policy_file: Path | None) -> bool:
+    """Whether a team's policy reads any of the inputs `names`, by its logged inputs or its
+    file. The library leaves out an input that is zero, so the log alone cannot say no."""
     if any(
-        event.kind == "inputs"
-        and any(name in event.inputs for name in global_awareness.GLOBAL_AWARENESS_NUMERIC)
-        for event in records
+        event.kind == "inputs" and any(name in event.inputs for name in names) for event in records
     ):
         return True
     if policy_file is None:
         return False
     from reason8.policy import export
 
-    return "ally_air" in export.read_header(policy_file)["inputs"]["numeric"]
+    return not set(names).isdisjoint(export.read_header(policy_file)["inputs"]["numeric"])
 
 
 def compare_game(
     lines_by_team: Mapping[int, Sequence[Event | str]],
     state: Path,
-    map_name: str | None,
+    replay: Replay,
     policy_dir: Path | None = None,
     content_dir: Path | None = None,
     policy_file: Path | None = None,
@@ -568,13 +704,14 @@ def compare_game(
     metal spots (`policy_dir`, by default the current policy table,
     `reason8.context.policy.NAME`, which the policy the bot plays is trained on), against
     the entities of the state format each team's policy reads (``state_format`` in the
-    result)."""
+    result). The factories' queues are those the orders in the `replay` make."""
     from reason8.context.policy import NAME, dataset_dir
 
     directory = policy_dir or dataset_dir(NAME)
     types = pl.read_parquet(directory / "unit_types.parquet").sort("type")
     vocabulary = types["unit_def"].to_list()
     extractors = types.filter("extractor")["unit_def"].to_list()
+    map_name = replay.meta.get("map")
     spots = pl.read_parquet(directory / "metal_spots.parquet").filter(pl.col("map") == map_name)
     type_moves = samples.type_moves_of(directory, vocabulary)
     by_team = {
@@ -604,58 +741,53 @@ def compare_game(
         for state_format in sorted(set(formats.values()))
         if raw_game is not None
     }
-    has_v5 = any(
-        any(
-            event.kind == "inputs"
-            and any(name in event.inputs for name in factory_state.V5_NUMERIC)
-            for event in found
-        )
-        for found in by_team.values()
-    )
+    v5_teams = {
+        team
+        for team, found in by_team.items()
+        if any(event.kind == "inputs" for event in found)
+        and _reads(factory_state.V5_NUMERIC, found, policy_file)
+    }
+    builder_kinds = pl.read_parquet(directory / "builder_types.parquet")
+    others = builder_kinds.filter(pl.col("builder_kind") == builders.OTHER_BUILDER)["unit_def"]
+    judged = set(builder_kinds["unit_def"]) - set(others)
+    builder_types = {code for code, name in enumerate(vocabulary) if name in judged}
     costs: np.ndarray | None = None
     can_fly: np.ndarray | None = None
     armed: np.ndarray | None = None
     enemy_types_by_id = None
-    factory_defs: set[str] = set()
-    ally_teams: dict[int, int] = {}
-    until_frame = 0
-    if (has_v5 or awareness_teams) and raw_game is not None:
+    timeline: factory_state.FactoryTimeline | None = None
+    if (v5_teams or awareness_teams) and raw_game is not None:
         game_ver = str(raw_game["game"]["game"][0])
         bar_dir = content_dir or (data_dir() / "bar")
         costs = factory_state.unit_metal_costs(bar_dir, game_ver, vocabulary)
         if awareness_teams:
             enemy_types_by_id = global_awareness.visible_enemy_types(bar_dir, game_ver, vocabulary)
             can_fly, armed = global_awareness.unit_awareness_traits(bar_dir, game_ver, vocabulary)
-        if has_v5:
-            bt = pl.read_parquet(directory / "builder_types.parquet")
-            factory_defs = set(
-                bt.filter(pl.col("builder_kind") == builders.FACTORY)["unit_def"].unique().to_list()
-            ) | set(
-                bt.filter(pl.col("builder_kind") == builders.FACTORY)["builder_unit"]
-                .unique()
-                .to_list()
-            )
+        if v5_teams:
+            factories = builder_kinds.filter(pl.col("builder_kind") == builders.FACTORY)
+            factory_defs = set(factories["unit_def"]) | set(factories["builder_unit"])
             ally_teams = {
                 int(row["team"]): int(row["ally_team"])
                 for row in raw_game["game"]["teams"][0]
                 if not row.get("gaia")
             }
-            until_frame = int(raw_game["game"]["last_frame"][0] or 0)
+            orders, repeats = _replayed_factory_orders(replay)
+            timeline = factory_state.play_back_factories(
+                raw_game["events"],
+                orders,
+                factory_defs,
+                ally_teams,
+                int(raw_game["game"]["last_frame"][0] or 0),
+                repeats,
+            )
 
     results: dict[int, dict[str, Any]] = {}
     for team, found in by_team.items():
         entry: dict[str, Any] = {
             "state_format": formats[team],
-            **compare(found, games[formats[team]], team, type_moves),
+            **compare(found, games[formats[team]], team, type_moves, builder_types),
         }
-        if has_v5 and costs is not None and raw_game is not None:
-            timeline = factory_state.play_back_factories(
-                raw_game["events"],
-                _logged_factory_orders(found, factory_defs),
-                factory_defs,
-                ally_teams,
-                until_frame,
-            )
+        if team in v5_teams and costs is not None and raw_game is not None:
             v5_result = compare_v5_scalars(
                 found,
                 games[formats[team]],
@@ -771,6 +903,17 @@ def compare_stops(lines: Iterable[Event | str], policy_file: Path) -> dict[str, 
     return {
         "orders": int(found.size),
         "by_order": dict(sorted(by_order.items())),
-        "largest_difference": round(float(found.max()), 5) if found.size else None,
+        "largest_difference": float(found.max()) if found.size else None,
         "within_0.001": round(float((found <= 1e-3).mean()), 4) if found.size else None,
     }
+
+
+def stop_errors(reports: Mapping[int, Mapping[str, Any]]) -> list[str]:
+    """What a game's check fails on, from its teams' `compare_stops`."""
+    return [
+        f"policy stops of team {team}: a chance is {report['largest_difference']:.5f} from the "
+        f"policy file's, over {STOP_TOLERANCE}"
+        for team, report in reports.items()
+        # a chance that is no number is not within the tolerance either
+        if report["orders"] and not report["largest_difference"] <= STOP_TOLERANCE
+    ]

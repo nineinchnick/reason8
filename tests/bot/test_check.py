@@ -2,12 +2,13 @@
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from reason8.bot import check, engine_log, events
+from reason8.bot import check, engine_log, events, live_state, policy_inputs
 from reason8.replays.replay import BuildOrder
 
 
@@ -394,3 +395,196 @@ def test_a_comparison_asked_for_and_not_made_fails(
 def test_summaries_alone_pass_when_no_comparison_is_asked_for(run_check):
     code, log = run_check(summaries("no_event_file"))
     assert (code, log["errors"]) == (0, [])
+
+
+def builders(*, log_inputs: str = "on", **inputs) -> events.GameEvents:
+    """A game of one decision, whose inputs are logged unless `log_inputs` is off."""
+    decision = {"unit": 7, "builder_kind": "commander", "outcome": "nothing_possible"}
+    lines = [
+        events.make("start", -1, 0, options={"log_inputs": log_inputs}),
+        events.make("governor_mode", -1, 0, mode="off"),
+        events.make("model", -1, 0, role="policy"),
+        events.make("notice", -1, 0, code=f"inputs_{log_inputs}"),
+        events.make("decision", 25, 0, again=False, **decision),
+    ]
+    if log_inputs == "on":
+        builder = {"unit": 7, "unit_def": "armcom", "builder_kind": "commander"}
+        lines.append(events.make("inputs", 25, 0, **builder, inputs=inputs))
+        nothing = {"centre": [0, 0], "units": [], "features": [], "spots": []}
+        lines.append(events.make("entities", 25, 0, unit=7, **nothing))
+    return events.GameEvents("events", [], lines)
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    """--state of a game whose units and inputs would compare as equal."""
+    monkeypatch.setattr(policy_inputs, "compare_game", lambda *_, **__: {})
+    monkeypatch.setattr(live_state, "compare", lambda *_: {})
+    path = tmp_path / "state.jsonl"
+    path.write_text("")
+    return ["--state", str(path)]
+
+
+def test_inputs_without_their_definition_fail(run_check, state, tmp_path):
+    undefined = ["--inputs", str(tmp_path / "missing.json")]
+    code, log = run_check(builders(), *state, *undefined)
+    assert code == 1
+    assert ["no definition of the inputs" in error for error in log["errors"]] == [True]
+    assert log["model_inputs_by_team"].startswith("not checked: no definition")
+    code, log = run_check(builders(log_inputs="off"), *state, *undefined)
+    assert (code, log["errors"]) == (0, [])
+
+
+def test_a_policy_to_compare_with_a_game_that_logged_no_inputs_fails(run_check):
+    code, log = run_check(builders(log_inputs="off"), "--policy", "policy.r8onnx")
+    assert (code, log["errors"]) == (1, ["--policy: teams [0] logged no inputs"])
+
+
+def test_a_policy_whose_decisions_had_no_batch_passes(run_check):
+    code, log = run_check(builders(metal=5.0), "--policy", "policy.r8onnx")
+    assert (code, log["errors"], log["policy_stops_by_team"]) == (0, [], {})
+
+
+@pytest.mark.parametrize("options", [[], ["--policy", "policy.r8onnx"]])
+@pytest.mark.parametrize("unit", [[7], {"id": 7}, None, True])
+@pytest.mark.parametrize("kind", ["decision", "inputs"])
+def test_a_damaged_unit_fails_without_stopping_the_check(run_check, kind, unit, options):
+    game = builders(metal=5.0)
+    game.events = [
+        replace(event, unit=unit) if event.kind == kind else event for event in game.events
+    ]
+    code, log = run_check(game, *options)
+    assert (code, log["errors"]) == (
+        1,
+        [f"builders of team 0: {kind} at frame 25: the unit is {unit!r}"],
+    )
+
+
+#: A sound value for every field that the counts or the comparisons rely on, with what a
+#: damaged record may not have in its place. Null is judged by kind (`NEEDED`).
+SOUND = {
+    "unit": 7,
+    "unit_def": "armck",
+    "builder_kind": "builder",
+    "answer": "armmex",
+    "outcome": "model_chose",
+    "reason": "left out",
+    "end": "done",
+    "command": "build",
+    "code": "left_out",
+    "why": "not_given",
+    "again": False,
+    "queued": False,
+    "position": 2,
+    "chosen_frame": 30,
+    "place": {"by": "policy_cell", "rank": 1},
+    "inputs": {"metal": 1.0},
+}
+JUNK = {
+    **dict.fromkeys(SOUND, [True, 7.5, [7], {"id": 7}]),
+    **dict.fromkeys(["again", "queued"], [1, "false", [7], {"id": 7}]),
+    "place": [True, 7.5, "text", [7]],
+    "inputs": [True, 7.5, "text", [7]],
+}
+NEEDED = {
+    "decision": ["unit", "builder_kind", "outcome", "answer", "again"],
+    "inputs": ["unit", "unit_def", "builder_kind", "inputs"],
+    "batch_choice": ["unit", "position"],
+    "batch_ended": ["unit", "position"],
+    "order": ["unit", "builder_kind", "answer"],
+    "order_wait": ["unit"],
+    "placed_again": ["unit"],
+    "carried_out": ["unit", "answer", "queued"],
+    "fell_back": ["unit", "builder_kind", "answer"],
+    "not_carried_out": ["unit", "answer", "reason"],
+    "order_ended": ["unit", "answer", "end"],
+}
+
+
+def order_record(kind: str, **changes) -> events.Event:
+    known = {name: value for name, value in SOUND.items() if name in events.KINDS[kind]}
+    return events.make(kind, 30, 0, **known | changes)
+
+
+def counted(*records: events.Event) -> tuple[list[str], dict]:
+    """What is wrong with a team's `records`, and the counts of its orders."""
+    found = check.check_events(events.GameEvents("events", [], list(records)))
+    errors = [error for error in found["errors"] if error.startswith("builders")]
+    return errors, found["next_order_by_team"].get(0)
+
+
+@pytest.mark.parametrize("kind", NEEDED)
+def test_a_damaged_field_of_an_order_is_reported_and_left_out(kind):
+    sound = order_record("decision")
+    assert counted(sound, order_record(kind))[0] == []
+    _, alone = counted(sound)
+    # the place of an order placed again is not read
+    unread = {"place"} if kind == "placed_again" else set()
+    for name in SOUND.keys() & set(events.KINDS[kind]) - unread:
+        wrong = JUNK[name] + [None] * (name in NEEDED[kind])
+        for value in wrong:
+            errors, counts = counted(sound, order_record(kind, **{name: value}))
+            assert len(errors) == 1, (name, value)
+            assert errors[0].startswith(f"builders of team 0: {kind} at frame 30: ")
+            assert counts == alone, (name, value)
+        if None not in wrong:
+            assert counted(sound, order_record(kind, **{name: None}))[0] == [], name
+
+
+@pytest.mark.parametrize("by", ["policy", "policy_cell"])
+@pytest.mark.parametrize("rank", [None, True, 0, -1, 1.5, "1", [1], {"id": 1}])
+def test_a_place_the_policy_ranked_needs_its_rank(by, rank):
+    sound = order_record("order", place={"by": by, "rank": 3})
+    errors, counts = counted(sound, order_record("order", place={"by": by, "rank": rank}))
+    assert errors == [f"builders of team 0: order at frame 30: the place's rank is {rank!r}"]
+    assert counts == counted(sound)[1]
+    if by == "policy_cell":
+        assert counts["policy"]["places"]["median_cell_rank"] == 3
+
+
+@pytest.mark.parametrize(
+    ("place", "problem"),
+    [
+        ({"by": "nearest_unseen"}, None),
+        ({"by": "nearest_unseen", "rank": "1"}, "rank is '1'"),
+        ({"by": ["policy_cell"]}, "by is ['policy_cell']"),
+        ({"what": {"id": 7}}, "what is {'id': 7}"),
+        ({"pick": True}, "pick is True"),
+    ],
+)
+def test_a_place_without_a_rank_is_named_by_texts(place, problem):
+    errors, _ = counted(order_record("order", place=place))
+    assert [problem in error for error in errors] == ([True] if problem else [])
+
+
+@pytest.mark.parametrize("position", [0, -2])
+def test_an_order_has_a_position_from_1(position):
+    (error,) = counted(order_record("order", position=position))[0]
+    assert error.endswith(f"the position in the batch is {position}")
+
+
+def test_queued_orders_as_many_with_an_answer_as_without_are_counted_apart():
+    orders = [order_record("order", answer=answer) for answer in (None, "armmex", None, "armsolar")]
+    errors, counts = counted(*orders)
+    assert errors == ["builders of team 0: order at frame 30: the answer is None"] * 2
+    assert counts["policy"]["queued_chosen"] == {"armmex": 1, "armsolar": 1}
+
+
+@pytest.mark.parametrize("kind", ["inputs", "carried_out"])
+def test_a_record_without_a_name_fails_the_comparison_with_the_state(run_check, state, kind):
+    """The order history and the builder's type are read from it (`model_inputs`)."""
+    name = "unit_def" if kind == "inputs" else "answer"
+    game = builders(metal=5.0)
+    others = [event for event in game.events if event.kind != kind]
+    game.events = [*others, order_record(kind, **{name: None})]
+    code, log = run_check(game, *state)
+    assert code == 1
+    assert f"builders of team 0: {kind} at frame 30: the {name} is None" in log["errors"]
+
+
+def test_damaged_inputs_fail_without_stopping_the_check(run_check):
+    code, log = run_check(builders(metal=True), "--policy", "policy.r8onnx")
+    assert (code, log["errors"]) == (
+        1,
+        ["builders of team 0: inputs at frame 25: the input metal is True"],
+    )

@@ -455,6 +455,31 @@ def compare(
     }
 
 
+#: The inputs of the order history a check fails on, and the largest share of a game's
+#: decisions in which one may differ. Both sides count the same orders: 0 in a sound game.
+HISTORY = ("step_idx", "previous_1")
+HISTORY_LIMIT = 0.01
+#: The same for the team's resources. The most in 98 games was 1.03%, of the energy income.
+ECONOMY_LIMIT = 0.05
+
+
+def errors(reports: Mapping[int, Mapping[str, Any]]) -> list[str]:
+    """What a game's check fails on, from its teams' `compare`. One library plays every team,
+    so the shares are over all of them. The other inputs are only reported: finished
+    aircraft differ in up to 13% of a healthy game's decisions."""
+    decisions = sum(report["decisions_logged"] for report in reports.values())
+    differing: Counter[str] = Counter()
+    for report in reports.values():
+        differing.update(report["inputs_differing"])
+    return [
+        f"model input {name} differs in {differing[name]} of {decisions} decisions, "
+        f"over {limit:.0%}"
+        for names, limit in ((HISTORY, HISTORY_LIMIT), (ECONOMY, ECONOMY_LIMIT))
+        for name in names
+        if differing[name] > limit * decisions
+    ]
+
+
 def _names(definition: InputsAndAnswers) -> list[str]:
     return definition.names
 
