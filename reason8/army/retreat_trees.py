@@ -37,6 +37,11 @@ INPUTS = (
 )
 
 
+def risks(document: dict, rows: np.ndarray) -> np.ndarray:
+    """The chance of dying the trees give each row. An unknown input is NaN."""
+    return 1 / (1 + np.exp(-tree_margins(document, rows).astype(np.float64)))
+
+
 def tree_margins(document: dict, rows: np.ndarray) -> np.ndarray:
     """The trees' sums as `ai/native/ArmyTrees.h` computes them, in single precision.
     ValueError for trees the library would refuse."""

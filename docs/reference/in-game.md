@@ -1509,6 +1509,10 @@ decision with logged inputs. It fails when:
 - a team played another general or cut than its teammates or FOLDER;
 - a decision is missing, or lacks its inputs although the game logs them.
 
+A general without pushes has no such answers to compare. The check still fails
+when a team played other files than FOLDER's, by the hashes in its log, or did
+not give the general command of its army.
+
 It also reports each team's pushes and, in `general_push_agreement`, how they
 went together. `at_the_same_start` is a share of `pushes_where_two_pushed`:
 the pushes at the 30-second ticks where two or more teammates pushed. It says
@@ -2044,6 +2048,15 @@ the `log`. Per team it reports:
 `policy_stops_by_team`
 : With `--policy FILE`: whether each logged batch should have ended, computed
   again in PyTorch.
+
+`general_retreat_by_team`
+: The retreat cut each team's general played and the hit units it rated. The
+  check fails when the cut is missing or does not follow from the AI options,
+  when the totals at the end are missing, impossible or count other units than
+  were logged, or when a logged risk is no number. With `--general FOLDER` it
+  also compares the cut with the manifest's and evaluates the folder's trees
+  on every logged row. A risk off by more than 0.0001 fails. The library and
+  the file agree within 0.0000002 in saved games.
 
 `log_size_by_team`
 : Each team's lines in the engine log, their bytes and the bytes per game

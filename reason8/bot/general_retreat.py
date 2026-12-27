@@ -1,9 +1,208 @@
 """The learned retreat of the army general, checked from the event file: a unit that is hit
-goes back when its risk of dying is at or above the cut."""
+goes back when its risk of dying is at or above the cut.
+
+The cut in force has to follow from the AI options and, with the general's folder, from its
+manifest. A team that rated hit units has to say at the end how many, and with log_inputs on
+to have logged each of them. With the folder, its trees are evaluated again on every logged
+row, and the risk has to be the library's.
+"""
 
 from __future__ import annotations
 
-from reason8.bot.events import same_value
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from reason8.army.retreat_trees import INPUTS, risks
+from reason8.bot.events import Event, same_value
+from reason8.bot.general_decisions import is_frame, is_number, is_whole
+
+#: The library and the trees' file agree on a risk within this. They are the same sums in
+#: single precision, so games differ by 1e-7.
+TOLERANCE = 1e-4
+#: The library compares the whole single-precision numbers and logs them rounded.
+ROUNDING = 1e-6
+NO_RETREAT = "it has no learned retreat, the general played has one"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Folder:
+    """The retreat of the general's folder a game is checked against."""
+
+    problem: str | None = None  # why it cannot be used
+    cut: float | None = None
+    trees: Mapping[str, Any] | None = None
+
+
+def compare_game(
+    lines_by_team: Mapping[int, Sequence[Event]], bundle: Path | None = None
+) -> dict[int, dict[str, Any]]:
+    """`compare_team` for every team whose general knows the learned retreat."""
+    folder = _load(bundle) if bundle else None
+    return {
+        team: compare_team(lines, folder)
+        for team, lines in lines_by_team.items()
+        if _knows_the_retreat(lines, folder)
+    }
+
+
+def errors(reports: Mapping[int, dict[str, Any]]) -> list[str]:
+    """What a game's check fails on, from its `compare_game`."""
+    return [
+        f"general_retreat of team {team}: {len(problems)} problems, the first: {problems[0]}"
+        for team, report in reports.items()
+        if (problems := report["problems"])
+    ]
+
+
+def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[str, Any]:
+    models = [line for line in lines if line.kind == "general_models"]
+    rated = [line for line in lines if line.kind == "general_retreat_inputs"]
+    totals = [line for line in lines if line.kind == "general_retreats"]
+    report = {
+        "cut": None,
+        "cut_source": None,
+        "rated": len(rated),
+        "at_or_above_the_cut": None,
+        "evaluated": 0,
+        "worst_risk": None,
+        "problems": [],
+    }
+    problems = report["problems"]
+    if len(models) != 1:
+        problems.append(f"{len(models)} general_models records, not one: which cut was played?")
+        return report
+    played = models[0]
+    report["cut"], report["cut_source"] = played.retreat_cut, played.retreat_cut_source
+    if problem := _cut_in_force(lines, played, folder):
+        problems.append(problem)
+    if played.retreat_cut_source == "off":
+        if rated or totals:
+            problems.append("units were rated for a retreat that is off")
+        return report
+    if folder is not None and folder.problem is not None:
+        problems.append(f"the general's folder cannot be used: {folder.problem}")
+    if unusable := [problem for line in rated if (problem := _row_problem(line))]:
+        problems.append(f"{len(unusable)} rated units cannot be read, the first: {unusable[0]}")
+    elif len({(line.unit, line.moment) for line in rated}) < len(rated):
+        problems.append("a unit was rated twice at one frame")
+    elif is_cut(played.retreat_cut):
+        report["at_or_above_the_cut"] = sum(
+            line.risk >= played.retreat_cut - ROUNDING for line in rated
+        )
+    problems.extend(_total_problems(totals, played, report))
+    if rated and not unusable and folder is not None and folder.trees is not None:
+        problems.extend(_compare_risks(rated, folder.trees, report))
+    return report
+
+
+def _knows_the_retreat(lines: Sequence[Event], folder: Folder | None) -> bool:
+    """Whether anything tells that the team's general knows the learned retreat, so that a
+    cut missing from its log is an error. One from before knows no such option, rates no
+    unit and has no trees in its folder."""
+    models = [line for line in lines if line.kind == "general_models"]
+    rated = any(line.kind in ("general_retreat_inputs", "general_retreats") for line in lines)
+    options = [line.options for line in lines if line.kind == "start"]
+    asked = any(isinstance(known, Mapping) and "general_retreat" in known for known in options)
+    has_trees = folder is not None and folder.problem != NO_RETREAT
+    return rated or (bool(models) and (asked or has_trees)) or any(map(_names_a_cut, models))
+
+
+def _names_a_cut(played: Event) -> bool:
+    return played.retreat_cut is not None or played.retreat_cut_source is not None
+
+
+def _load(bundle: Path) -> Folder:
+    try:
+        entry = json.loads((bundle / "manifest.json").read_text(encoding="utf-8")).get("retreat")
+        if entry is None:
+            return Folder(problem=NO_RETREAT)
+        if entry["inputs"] != list(INPUTS):
+            return Folder(problem="its trees read other inputs than the library builds")
+        if not is_cut(entry["cut"]):
+            return Folder(problem=f"its manifest gives the cut {entry['cut']!r}")
+        content = (bundle / entry["trees"]["file"]).read_bytes()
+        if hashlib.sha256(content).hexdigest() != entry["trees"]["sha256"]:
+            return Folder(problem="its trees are not the ones its manifest names")
+        trees = json.loads(content)
+        risks(trees, np.zeros((1, len(INPUTS))))
+    except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as error:
+        return Folder(problem=f"{type(error).__name__}: {error}")
+    return Folder(cut=entry["cut"], trees=trees)
+
+
+def _cut_in_force(lines: Sequence[Event], played: Event, folder: Folder | None) -> str | None:
+    cut, source = played.retreat_cut, played.retreat_cut_source
+    started = next((line for line in lines if line.kind == "start"), None)
+    if started is not None and isinstance(started.options, Mapping):
+        retreat = started.options.get("general_retreat") or "learned"
+        asked = str(started.options.get("general_retreat_cut") or "")
+    else:  # a log from before teams wrote their options: the cut follows from its source
+        retreat = "off" if source == "off" else "learned"
+        asked = str(cut) if source == "option" else ""
+    manifest_cut = folder.cut if folder is not None and folder.cut is not None else cut
+    return cut_problem(cut, source, retreat=retreat, asked=asked, manifest_cut=manifest_cut)
+
+
+def _row_problem(line: Event) -> str | None:
+    """A missing input is one the library knew nothing of. A missing risk is not a number,
+    which no cut sends back."""
+    if not is_frame(line.moment) or not is_whole(line.unit):
+        return f"unit {line.unit!r} at {line.moment!r}"
+    where = f"unit {line.unit} at frame {line.moment}"
+    if not is_number(line.risk) or not 0 <= line.risk <= 1:
+        return f"{where} has the risk {line.risk!r}"
+    if not isinstance(line.inputs, list) or len(line.inputs) != len(INPUTS):
+        return f"{where} has not {len(INPUTS)} inputs"
+    if not all(value is None or is_number(value) for value in line.inputs):
+        return f"{where} has an input that is no number"
+    return None
+
+
+def _total_problems(totals: Sequence[Event], played: Event, report: Mapping[str, Any]) -> list[str]:
+    if len(totals) != 1:
+        return [f"{len(totals)} general_retreats records, not one: did the AI end cleanly?"]
+    total = totals[0]
+    problems = []
+    if not is_cut(total.cut) or not same_value(total.cut, played.retreat_cut):
+        problems.append(f"ended with the cut {total.cut!r}, began with {played.retreat_cut!r}")
+    counts = (total.started, total.rated)
+    if not all(is_whole(count) for count in counts) or not 0 <= total.started <= total.rated:
+        problems.append(f"the totals are {total.rated!r} rated and {total.started!r} sent back")
+        return problems
+    if not isinstance(played.log_inputs, bool):
+        problems.append(f"log_inputs is {played.log_inputs!r}: the rated units may be missing")
+    if played.log_inputs is False and not report["rated"]:
+        return problems
+    if total.rated != report["rated"]:
+        problems.append(f"{report['rated']} rated units logged, the library counted {total.rated}")
+    due = report["at_or_above_the_cut"]
+    if due is not None and total.started > due:
+        problems.append(f"{total.started} units sent back, {due} were at or above the cut")
+    return problems
+
+
+def _compare_risks(
+    rated: Sequence[Event], trees: Mapping[str, Any], report: dict[str, Any]
+) -> list[str]:
+    rows = np.array([line.inputs for line in rated], dtype=np.float32)  # None becomes NaN
+    evaluated = risks(trees, rows)
+    apart = np.abs(evaluated - np.array([line.risk for line in rated], dtype=np.float64))
+    report["evaluated"] = len(rated)
+    report["worst_risk"] = float(apart.max())
+    wrong = np.flatnonzero(~(apart <= TOLERANCE))
+    if not len(wrong):
+        return []
+    first = rated[wrong[0]]
+    return [
+        f"{len(wrong)} risks are not the trees', the first of unit {first.unit} at frame "
+        f"{first.moment}: {first.risk}, the trees' file gives {evaluated[wrong[0]]:.6f}"
+    ]
 
 
 def cut_problem(

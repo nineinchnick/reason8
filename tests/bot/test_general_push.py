@@ -406,6 +406,60 @@ def checked(monkeypatch, tmp_path, capsys):
     return run
 
 
+PLAIN_IDENTITY = {
+    "general_sha256": export.file_sha256(PLAIN_BUNDLE / "general.onnx"),
+    "manifest_sha256": export.file_sha256(PLAIN_BUNDLE / "manifest.json"),
+}
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({}, None),
+        ({"general_sha256": OTHER_SHA256}, "played the general_sha256 '0000"),
+        ({"manifest_sha256": OTHER_SHA256}, "played the manifest_sha256 '0000"),
+        ({"manifest_sha256": None}, "played the manifest_sha256 None"),
+    ],
+)
+def test_a_plain_general_has_to_be_the_folders_too(checked, fields, problem):
+    (totals,) = (line for line in game() if line.kind == "control_totals")
+    played = models(push_cut=None, **PLAIN_IDENTITY | fields)
+    code, log = checked([commanded(), played, totals], PLAIN_BUNDLE)
+    assert "general_push_by_team" not in log
+    found = [error for error in log["errors"] if error.startswith(f"general of team {TEAM}")]
+    assert (code, [problem in error for error in found]) == ((1, [True]) if problem else (0, []))
+
+
+@pytest.mark.parametrize(
+    "controllers", [[], ["player"], ["barb"], ["general", "player"], ["general", "general"]]
+)
+def test_a_plain_general_has_to_command_the_army(checked, controllers):
+    (totals,) = (line for line in game() if line.kind == "control_totals")
+    played = models(push_cut=None, **PLAIN_IDENTITY)
+    code, log = checked([*map(commanded, controllers), played, totals], PLAIN_BUNDLE)
+    assert (code, log["errors"]) == (
+        1,
+        [
+            f"general of team {TEAM}: the army_control records are {controllers}, "
+            "not one of the general's"
+        ],
+    )
+
+
+def test_a_plain_folder_needs_one_general_that_played(checked):
+    for lines in ([commanded()], [commanded("barb")], [commanded(), *[models(push_cut=None)] * 2]):
+        code, log = checked(lines, PLAIN_BUNDLE)
+        assert code == 1
+        assert any("general_models records, not one" in error for error in log["errors"])
+
+
+@pytest.mark.parametrize("manifest", ["{}", '{"general": {"file": "missing.onnx"}}'])
+def test_a_plain_folder_without_its_network_is_reported(tmp_path, manifest):
+    (tmp_path / "manifest.json").write_text(manifest)
+    (error,) = pushed.identity_errors({TEAM: [models()]}, tmp_path)
+    assert "the general's folder cannot be used" in error
+
+
 def test_the_check_of_a_game_compares_its_pushes(checked):
     code, log = checked(game(), BUNDLE)
     assert (code, log["errors"]) == (0, [])

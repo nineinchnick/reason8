@@ -148,10 +148,16 @@ of the evaluation's `games` directory.
 
 ```sh
 uv run python -m tools.learned_retreat_data bot EXTRACT --results RESULTS
-uv run python -m tools.learned_retreat_parity EXTRACT --trees MODEL/retreat_trees.json
+uv run python -m tools.learned_retreat_parity EXTRACT --trees MODEL/retreat_trees.json \
+    --cut 0.50
 ```
 
-On two saved games, the evaluators agreed within 0.00000015 on identical
-inputs. Rebuilding inputs changed 6 of 2,545 matched whole-second decisions at
-0.80. The largest risk difference was 0.121. *The replay combines each
-second's damage, so it cannot check every live half-second decision.*
+Give `--cut` the cut the games were played with. The default is 0.50, which
+evaluation games play. The tool refuses a game whose log is missing, names
+another cut or was not read whole. On two saved games, the evaluators agreed
+within 0.00000015 on identical inputs. Rebuilding inputs changed 6 of 2,545
+matched whole-second decisions at 0.80. The largest risk difference was 0.121.
+*The replay combines each second's damage, so it cannot rebuild the inputs of
+the library's half-second checks.* The tool evaluates the trees on those
+logged rows and reports them apart, as `bot check --general` does for every
+logged row.

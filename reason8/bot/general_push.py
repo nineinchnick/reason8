@@ -91,6 +91,32 @@ def errors(reports: Mapping[int, dict[str, Any]]) -> list[str]:
     return found
 
 
+def identity_errors(lines_by_team: Mapping[int, Sequence[Event]], bundle: Path) -> list[str]:
+    """The teams that played another general than the one in `bundle`. `compare_team` finds
+    them for a general that pushes. This is for a plain one, which has no such report."""
+    try:
+        digests = _digests(bundle)
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        return [f"the general's folder cannot be used: {type(error).__name__}: {error}"]
+    commanded = {team: lines for team, lines in lines_by_team.items() if _had_general(lines)}
+    problems = []
+    for team, lines in (commanded or lines_by_team).items():
+        if controller := _controller_problem(lines):
+            problems.append(f"general of team {team}: {controller}")
+        models = [line for line in lines if line.kind == "general_models"]
+        if len(models) != 1:
+            problems.append(
+                f"general of team {team}: {len(models)} general_models records, not one"
+            )
+            continue
+        problems += [
+            f"general of team {team}: played the {name} {played!r}, the folder's is {digest!r}"
+            for name, digest in digests.items()
+            if (played := getattr(models[0], name)) != digest
+        ]
+    return problems
+
+
 def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[str, Any]:
     decisions = [line for line in lines if line.kind == "general_decision"]
     report = {
@@ -110,9 +136,8 @@ def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[s
         "problems": [],
     }
     problems = report["problems"]
-    modes = [line.mode for line in lines if line.kind == "army_control"]
-    if modes != ["general"]:
-        problems.append(f"the army_control records are {modes}, not one of the general's")
+    if controller := _controller_problem(lines):
+        problems.append(controller)
     models = [line for line in lines if line.kind == "general_models"]
     if len(models) != 1:
         problems.append(f"{len(models)} general_models records, not one")
@@ -195,17 +220,25 @@ def _load(bundle: Path) -> Folder:
         cut = general_push.check_bundle(bundle)
         if cut is None:
             return Folder()
-        manifest = (bundle / "manifest.json").read_bytes()
-        path = bundle / json.loads(manifest)["general"]["file"]
-        network = general_push.load_network(path)
+        manifest = json.loads((bundle / "manifest.json").read_bytes())
+        network = general_push.load_network(bundle / manifest["general"]["file"])
     except ValueError as error:
         return Folder(problem=str(error))
     return Folder(
         cut=cut,
         network=network,
-        general_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-        manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+        **_digests(bundle),
     )
+
+
+def _digests(bundle: Path) -> dict[str, str]:
+    """The hashes a team that plays the general in `bundle` logs of it."""
+    manifest = (bundle / "manifest.json").read_bytes()
+    network = (bundle / json.loads(manifest)["general"]["file"]).read_bytes()
+    return {
+        "general_sha256": hashlib.sha256(network).hexdigest(),
+        "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+    }
 
 
 def _had_general(lines: Sequence[Event]) -> bool:
@@ -213,6 +246,13 @@ def _had_general(lines: Sequence[Event]) -> bool:
         line.kind in GENERAL_RECORDS or (line.kind == "army_control" and line.mode == "general")
         for line in lines
     )
+
+
+def _controller_problem(lines: Sequence[Event]) -> str | None:
+    modes = [line.mode for line in lines if line.kind == "army_control"]
+    if modes != ["general"]:
+        return f"the army_control records are {modes}, not one of the general's"
+    return None
 
 
 def _pushes(line: Event) -> bool:
