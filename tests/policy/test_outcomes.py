@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 import torch
 
+from reason8 import cli
 from reason8.policy import command, outcomes, samples, training
 from tests.policy.test_training import synthetic_part
 
@@ -683,3 +684,11 @@ def test_command_parses_finetune_flags():
     assert args.outcome_weights is True
     assert args.action_weights is True
     assert args.objectives_dir == Path("/tmp/objectives")
+
+
+def test_command_refuses_other_scaling_for_a_fine_tuning():
+    args = cli.make_parser().parse_args(
+        ["policy", "train", "--init-from=/tmp/base.pt", "--scale-floor=0.2"]
+    )
+    with pytest.raises(SystemExit, match="scale_floor: a fine-tuned policy keeps that of"):
+        command.run(args)
