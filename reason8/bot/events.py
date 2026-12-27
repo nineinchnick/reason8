@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import gzip
 import json
+import math
 import re
 import zlib
 from collections import Counter
@@ -940,3 +941,13 @@ def numbers(values: Mapping[str, Any]) -> dict[str, Any]:
         else value
         for name, value in values.items()
     }
+
+
+def same_value(actual: object, wanted: str | float) -> bool:
+    """Whether a logged value is the asked one: the library writes a number with decimals."""
+    if actual == wanted:
+        return True
+    try:
+        return math.isclose(float(actual), float(wanted), abs_tol=1e-6)
+    except TypeError, ValueError:
+        return False

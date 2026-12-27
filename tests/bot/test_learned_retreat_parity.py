@@ -1,6 +1,7 @@
 import polars as pl
 import pytest
 
+from reason8.army.retreat_trees import OBJECTIVE, TREES_FORMAT
 from tools import learned_retreat_parity as parity
 
 
@@ -24,6 +25,9 @@ def test_nan_risk_is_not_hidden_by_parity_summary():
     import math
 
     document = {
+        "format": TREES_FORMAT,
+        "objective": OBJECTIVE,
+        "inputs": list(parity.INPUTS),
         "base_margin": 0.0,
         "trees": [
             {

@@ -28,8 +28,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from reason8.army.retreat_trees import INPUTS, tree_margins
 from reason8.bot import events
-from tools.learned_retreat_train import DEFAULT_CUT, INPUTS, moments, tree_margins
+from tools.learned_retreat_train import DEFAULT_CUT, moments
 
 #: Differences smaller than this, relative to values above one, count as the same.
 TOLERANCE = 1e-4
