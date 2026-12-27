@@ -62,23 +62,26 @@ where moments.match_id = remembered.match_id
     and remembered.class >= 0
     and not contacts.sighted;
 
-create or replace temp table knowledge_lives as
+-- The lives with their kinds of buildings, tech levels and reach: `knowledge_lives` as the
+-- unit's own side knows it, `shown_knowledge_lives` as an enemy does.
+create or replace temp macro knowledge_of(lives_table, kinds_table) as table
 select
-    general.*,
+    counted.*,
     kind.building,
     coalesce(kind.tech, 1) as tech,
     coalesce(kind.range, 0)::float as range,
-    coalesce(kind.map_weapon, false) as map_weapon,
-    -- what an enemy takes for a commander: the engine gives an enemy a decoy commander as
-    -- the commander it copies, seen or on radar, and only its own team knows better
-    general.class = 'commander' or unit_types.unit_def in ('armdecom', 'cordecom', 'legdecom')
-        as enemy_reads_commander
-from general_lives as general
-join lives as life on life.unit_id = general.unit_id and life.from_frame = general.from_frame
+    coalesce(kind.map_weapon, false) as map_weapon
+from query_table(lives_table) as counted
+join lives as life on life.unit_id = counted.unit_id and life.from_frame = counted.from_frame
 join unit_types using (type)
-left join kinds as kind on kind.unit_def = unit_types.unit_def;
+left join query_table(kinds_table) as kind on kind.unit_def = unit_types.unit_def;
 
--- The kind of building and the metal of every type a view can show.
+create or replace temp table knowledge_lives as from knowledge_of('general_lives', 'kinds');
+create or replace temp table shown_knowledge_lives as
+from knowledge_of('shown_lives', 'shown_kinds');
+
+-- The kind of building and the metal of every type of a remembered enemy, as the engine
+-- showed it.
 create or replace temp table type_kinds as
 select
     unit_types.type,
@@ -90,7 +93,7 @@ select
     coalesce(kind.class in (select unnest(getvariable('army_classes'))) or kind.class = 'scout', false)
         as mobile_army
 from unit_types
-join kinds as kind on kind.unit_def = unit_types.unit_def;
+join shown_kinds as kind on kind.unit_def = unit_types.unit_def;
 
 -- Buildings of the player's team, finished, where they were built.
 create or replace temp table friendly_buildings as
@@ -123,7 +126,7 @@ select
     life.created_x as x,
     life.created_z as z
 from enemies_in_view as sighted
-join knowledge_lives as life
+join shown_knowledge_lives as life
     on life.unit_id = sighted.unit_id and life.from_frame = sighted.from_frame
 where sighted.in_sight and not life.moves and life.building is not null
 union all
@@ -271,7 +274,7 @@ placed as (
             placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
         ) as cell
     from past
-    join general_lives as life
+    join shown_lives as life
         on life.unit_id = past.unit_id and life.from_frame = past.from_frame
         and (life.is_army or life.is_scout)
     asof left join enemy_positions as position
@@ -284,7 +287,7 @@ select team, frame, cell.cx, cell.cz, 'enemy_army_before' as name, sum(metal) as
 from placed
 group by all;
 
--- Enemy commanders where the team last had them in sight, weighed 1 when in sight and
+-- Enemy commanders, and decoys shown as them, where the team last had them in sight, weighed 1 when in sight and
 -- less the longer ago: 1 / (1 + minutes). A commander is forgotten once the team saw it
 -- end: had it in sight when its life ended.
 create or replace temp table commander_cells as
@@ -303,9 +306,9 @@ with sightings as (
     join enemy_sightings as sighting
         on sighting.viewer_ally_team = moment.ally_team and sighting.in_sight
         and sighting.seen_from <= moment.frame
-    join knowledge_lives as life
+    join shown_lives as life
         on life.unit_id = sighting.unit_id and life.from_frame = sighting.from_frame
-        and life.enemy_reads_commander
+        and life.class = 'commander'
     group by all
 ),
 known as (
@@ -386,7 +389,7 @@ select
     coalesce(sighted.health_pct, 100) / 100,
     sighted.cell
 from enemy_placed as sighted
-join knowledge_lives as life
+join shown_knowledge_lives as life
     on life.unit_id = sighted.unit_id and life.from_frame = sighted.from_frame
     and (life.is_army or life.is_scout)
 where sighted.in_sight;
@@ -500,9 +503,9 @@ commanders as (
     join enemy_sightings as sighting
         on sighting.viewer_ally_team = samples.ally_team and sighting.in_sight
         and sighting.seen_from <= samples.frame and sighting.seen_until > samples.frame
-    join knowledge_lives as life
+    join shown_lives as life
         on life.unit_id = sighting.unit_id and life.from_frame = sighting.from_frame
-        and life.enemy_reads_commander
+        and life.class = 'commander'
 ),
 commanders_placed as (
     select
@@ -609,7 +612,7 @@ seen_army as (
     from moments as moment
     left join enemies_in_view as sighted
         on sighted.viewer_team = moment.team and sighted.frame = moment.frame and sighted.in_sight
-    left join general_lives as life
+    left join shown_lives as life
         on life.unit_id = sighted.unit_id and life.from_frame = sighted.from_frame
         and (life.is_army or life.is_scout)
     group by all

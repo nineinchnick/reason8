@@ -49,7 +49,7 @@ KINDS = pl.DataFrame(
         "map_weapon": pl.Boolean,
     },
     orient="row",
-)
+).with_columns(shown_as=pl.lit(None, pl.String))
 
 
 def _write(path: Path, rows: list[tuple], schema: dict) -> str:

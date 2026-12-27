@@ -253,7 +253,8 @@ def small_game(
 
 
 def kinds_of(rows: list[tuple]) -> pl.DataFrame:
-    """The unit kinds of a game, from name, class, metal and kind of building."""
+    """The unit kinds of a game, from name, class, metal and kind of building. None is shown to
+    an enemy as another."""
     return pl.DataFrame(
         [
             {
@@ -265,10 +266,11 @@ def kinds_of(rows: list[tuple]) -> pl.DataFrame:
                 "tech": 1,
                 "range": 300.0,
                 "map_weapon": False,
+                "shown_as": None,
             }
             for name, unit_class, metal, building in rows
         ],
-        schema_overrides={"building": pl.String, "tech": pl.Int8},
+        schema_overrides={"building": pl.String, "tech": pl.Int8, "shown_as": pl.String},
     )
 
 
@@ -438,6 +440,25 @@ def test_a_building_can_count_in_the_cells_its_middle_can_fall_in(
         base = x // 1024
         assert edges.filter(pl.col("cell") == base)["leaving"].to_list() == [470.0]
         assert edges.filter(pl.col("cell") != base)["entering"].to_list() == [470.0]
+
+
+def test_only_disguises_in_the_game_need_a_kind(tmp_path, flat_ground):
+    span = 60 * general.SECOND
+    game = counted_game(span, [(1, 3, "tank", 200, 200), (40, 4, "tower", 1500, 200)], {})
+    decisions = {3: [decision(span, True, [])]}
+
+    def shown(**types):
+        return COUNTED_KINDS.with_columns(
+            shown_as=pl.col("unit_def").replace_strict(types, default=None)
+        )
+
+    game.kinds = shown(lab="scavdrag")
+    unused = general_inputs.GameTables.run(game, tmp_path, decisions, [], {3})
+    assert len(unused["inputs"]) == 1
+
+    game.kinds = shown(lab="scavdrag", tower="cordrag")
+    with pytest.raises(ValueError, match=r"No unit kinds for \['cordrag'\]"):
+        general_inputs.GameTables.run(game, tmp_path, decisions, [], {3})
 
 
 HALFWAY = 30 * general.SECOND

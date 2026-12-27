@@ -141,6 +141,10 @@ uv run python -m tools.learned_retreat_data players DATA/players-all \
 uv run python -m tools.learned_retreat_train DATA --general GENERAL --out MODEL
 ```
 
+The first extract after the unit classes change reads the unit files of every
+game version for what enemies are shown as, which takes over a minute. It
+keeps the result in `answering/unit_disguises.parquet`.
+
 Install `MODEL` with `bot build --army-general MODEL`. For a comparison with
 training inputs, play with `army_control=general` and `log_inputs=on`. Use
 `bot check --state` for placement. For retreat, point `RESULTS` at the parent

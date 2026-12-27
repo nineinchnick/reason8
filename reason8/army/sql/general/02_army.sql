@@ -1,13 +1,22 @@
 -- Every unit life with what the general counts it as: its class and metal from the
 -- unit classes, the cell it was created in, and whether it is the player's army
--- (army classes without scouts), a scout, an extractor or a builder.
+-- (army classes without scouts), a scout, an extractor or a builder. `general_lives` has
+-- each unit as its own side knows it, `shown_lives` as an enemy does.
 create or replace temp macro cell_of(x, z) as
     struct_pack(
         cx := least(greatest(floor(x / getvariable('cell'))::integer, 0), getvariable('columns') - 1),
         cz := least(greatest(floor(z / getvariable('cell'))::integer, 0), getvariable('rows') - 1)
     );
 
-create or replace temp table general_lives as
+-- What each type is to an enemy. The engine shows an enemy some types as another
+-- (`shown_as`), in sight and on radar: a pop-up tower as a piece of wall, a decoy commander
+-- as the commander.
+create or replace temp table shown_kinds as
+select kind.unit_def, shown.* exclude (unit_def, shown_as)
+from kinds as kind
+join kinds as shown on shown.unit_def = coalesce(kind.shown_as, kind.unit_def);
+
+create or replace temp macro lives_counted_by(kinds_table) as table
 select
     life.unit_id,
     life.from_frame,
@@ -27,7 +36,10 @@ select
     coalesce(kind.class = 'scout', false) as is_scout
 from lives as life
 join unit_types using (type)
-left join kinds as kind on kind.unit_def = unit_types.unit_def;
+left join query_table(kinds_table) as kind on kind.unit_def = unit_types.unit_def;
+
+create or replace temp table general_lives as from lives_counted_by('kinds');
+create or replace temp table shown_lives as from lives_counted_by('shown_kinds');
 
 -- Each team's start: where its first commander was created.
 create or replace temp table starts as

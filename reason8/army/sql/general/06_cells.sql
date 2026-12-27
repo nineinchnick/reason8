@@ -41,8 +41,8 @@ unpivot (
     group by all
 ) on columns(* exclude (team, frame, cx, cz)) into name name value value;
 
--- The enemy in the team's sight or on its radar. On radar only a blip is known, at its
--- place off by radar's error (`radar_error.sql`).
+-- The enemy in the team's sight or on its radar, as the engine shows it (`shown_lives`).
+-- On radar only a blip is known, at its place off by radar's error (`radar_error.sql`).
 create or replace temp table enemy_placed as
 select
     enemy.viewer_team as team,
@@ -65,7 +65,7 @@ select
     ) as cell
 from enemies_in_view as enemy
 join teams as viewer on viewer.team = enemy.viewer_team
-join general_lives as life
+join shown_lives as life
     on life.unit_id = enemy.unit_id and life.from_frame = enemy.from_frame
 asof left join enemy_positions as position
     on position.unit_id = enemy.unit_id and position.from_frame = enemy.from_frame

@@ -408,7 +408,8 @@ def compare_game(
 
 def bundle_kinds(bundle: Path) -> pl.DataFrame:
     """The unit kinds the general's bundle gives the library (``unit_classes.json``), as
-    `training.general_kinds` makes them."""
+    `training.general_kinds` makes them but for what the engine shows an enemy
+    (`training.with_disguises`), which the library learns from the engine."""
     classes = json.loads((bundle / "unit_classes.json").read_text(encoding="utf-8"))
     return pl.DataFrame(
         [
@@ -602,14 +603,13 @@ class GameTables:
             },
         )
         army = data / "datasets" / "army_v5"
+        played = [str(rows["game"][0])]
         self.kinds = (
-            kinds
-            if kinds is not None
-            else training.general_kinds(
-                pl.read_parquet(army / "unit_classes.parquet"),
-                data / "bar",
-                [str(rows["game"][0])],
+            training.general_kinds(
+                pl.read_parquet(army / "unit_classes.parquet"), data / "bar", played
             )
+            if kinds is None
+            else training.with_disguises(kinds, data / "bar", played)
         )
         self.start_spots = training.start_spots(
             map_name, self.teams, MATCH, map_list=maps.map_list_path(data / maps.DIRECTORY)
@@ -746,6 +746,7 @@ class GameTables:
                 for name in self.kinds["class"]
             ]
             set_numbering(connection, vocabulary, type_class)
+            training.check_disguises(self.kinds, self.timelines["units"]["unit_def"])
             views_sql.table_of(connection, "kinds", self.kinds)
             views_sql.table_of(connection, "middle_reach", self.middle_reaches)
             views_sql.table_of(connection, "pings", pings_frame(pings))

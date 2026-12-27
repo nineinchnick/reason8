@@ -68,38 +68,28 @@ FACT_LIMIT = 0.03
 FEWEST_MOMENTS = 200
 #: The limits, from the lowest to the highest lean, of what is known to lean further.
 #:
-#: The engine shows an enemy some buildings as another type (``decoyfor`` of its unit files):
-#: a pop-up tower as a piece of wall, an armed extractor as a plain one. The library reads
-#: what the engine shows, the training's queries the true type, so the library counts less:
-#: up to 55% less of the seen towers by 15:00, 29% less of any in a full game. It never
-#: counted more. These can go once the queries read what the engine shows. A decoy fusion
-#: reactor leans the other way and is not allowed for: no saved game had one.
-#: The library also reads wrecks before the export has written what was reclaimed of them.
+#: The library forgets a building it does not see on ground in sight, as a player would, also
+#: one that stands there cloaked, such as the pop-up anti-air tower ``armferret`` or the
+#: extractor ``armamex``. The training's queries remember it while the export says it stands.
+#: So the library remembers less, never more: up to 28% less anti-air and 26% less metal in
+#: extractors. The library also reads wrecks before the export has written what was reclaimed
+#: of them.
 CHANNEL_LIMITS = {
     **dict.fromkeys(
         (
-            "enemy_structures",
-            "enemy_seen_buildings_extractors",
-            "enemy_seen_buildings_towers",
-            "enemy_seen_buildings_antiair",
             "enemy_remembered_buildings_extractors",
-            "enemy_remembered_buildings_towers",
             "enemy_remembered_buildings_antiair",
-            "enemy_tower_reach",
-            "enemy_local_tower_reach",
             "enemy_antiair_reach",
         ),
-        (-0.60, CHANNEL_LIMIT),
+        (-0.50, CHANNEL_LIMIT),
     ),
     "wreck_metal": (-0.05, 0.05),
 }
-#: The same for the facts, with the most each leaned in those games. The first five compare
+#: The same for the facts, with the most each leaned in those games. The first three compare
 #: the own buildings with the enemy's and rise as the enemy's count for less. The age and the
 #: number of remembered contacts vary with the radar's error, which each side draws anew.
 FACT_LIMITS = {
-    "own army and buildings against the enemy's": (-FACT_LIMIT, 0.10),  # 0.042
-    "own buildings against the enemy's": (-FACT_LIMIT, 0.20),  # 0.091
-    "own towers against the enemy's": (-FACT_LIMIT, 0.40),  # 0.272
+    "own buildings against the enemy's": (-FACT_LIMIT, 0.05),  # 0.022
     "own extractors against the enemy's": (-FACT_LIMIT, 0.20),  # 0.101
     "own anti-air against the enemy's": (-FACT_LIMIT, 0.20),  # 0.104
     "age of the remembered enemy": (-0.08, 0.08),  # 0.057

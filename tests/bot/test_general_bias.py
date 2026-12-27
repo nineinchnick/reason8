@@ -12,7 +12,9 @@ from reason8.bot import general_bias, general_inputs
 
 BUNDLE = Path(__file__).resolve().parents[1] / "models" / "army_general_push"
 ARMY, TOWERS, WRECKS = "enemy_army", "enemy_remembered_buildings_towers", "wreck_metal"
+ANTIAIR = "enemy_remembered_buildings_antiair"
 OWN_ARMY, OWN_TOWERS = "own army", "own towers against the enemy's"
+OWN_ANTIAIR = "own anti-air against the enemy's"
 SPREAD = 4.0
 
 
@@ -44,9 +46,10 @@ def test_every_limit_names_a_channel_or_a_fact_that_is_judged():
         pytest.param(ARMY, 1025.01, True, id="a little more than 2.5% more army"),
         pytest.param(ARMY, 1030, True, id="3% more army"),
         pytest.param(ARMY, 970, True, id="3% less army"),
-        pytest.param(TOWERS, 500, False, id="half the towers shown as walls"),
-        pytest.param(TOWERS, 1030, True, id="more towers than there are"),
-        pytest.param(TOWERS, 300, True, id="hardly any towers"),
+        pytest.param(TOWERS, 970, True, id="towers shown as walls count as towers"),
+        pytest.param(ANTIAIR, 700, False, id="cloaked anti-air forgotten"),
+        pytest.param(ANTIAIR, 1030, True, id="more anti-air than there is"),
+        pytest.param(ANTIAIR, 450, True, id="hardly half the anti-air"),
         pytest.param(WRECKS, 1040, False, id="wrecks reclaimed since the export wrote them"),
         pytest.param(WRECKS, 940, True, id="6% fewer wrecks"),
         pytest.param(ARMY, float("nan"), True, id="no number"),
@@ -73,9 +76,10 @@ def test_a_channel_the_queries_leave_empty_is_left_to_the_other_checks():
         (OWN_ARMY, 0.03001, True),
         (OWN_ARMY, 0.031, True),
         (OWN_ARMY, -0.031, True),
-        (OWN_TOWERS, 0.30, False),
-        (OWN_TOWERS, 0.45, True),
-        (OWN_TOWERS, -0.031, True),
+        (OWN_TOWERS, 0.031, True),
+        (OWN_ANTIAIR, 0.19, False),
+        (OWN_ANTIAIR, 0.21, True),
+        (OWN_ANTIAIR, -0.031, True),
         (OWN_ARMY, float("nan"), True),
     ],
 )

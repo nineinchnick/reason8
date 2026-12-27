@@ -36,7 +36,7 @@ seen as (
     join sight_lines as sighting
         on sighting.ally_team = opened.ally_team and sighting.in_sight
         and sighting.from_frame <= opened.step_frame and opened.step_frame < sighting.until_frame
-    join general_lives as life
+    join shown_lives as life
         on life.unit_id = sighting.unit_id and life.is_army
         and life.from_frame <= opened.step_frame and opened.step_frame < life.until_frame
         and life.ally_team <> opened.ally_team and life.ally_team >= 0
@@ -85,7 +85,7 @@ with seen as (
             placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
         ) as cell
     from sight_lines as sighting
-    join general_lives as life
+    join shown_lives as life
         on life.unit_id = sighting.unit_id
         and life.available_frame < sighting.until_frame
         and life.until_frame > sighting.from_frame
