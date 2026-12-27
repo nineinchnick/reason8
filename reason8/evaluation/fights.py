@@ -24,17 +24,19 @@ longer than a minute. For each threat to a team, from the game's state tables
     the value (metal plus a sixtieth of energy) of the team's finished units the enemy
     destroyed, and how many structures and extractors, from the threat's first event to
     `AFTER_SECONDS` after its last, within `AROUND` map units of any of its events;
-``killed_value``
-    the value of the enemy's units the team's side destroyed in the same span and place;
+``ally_lost_value``, ``killed_value``
+    the value of the units of the team's whole side the enemy destroyed in the same span and
+    place, and of the enemy's units that side destroyed;
 ``enemy_value``, ``enemy_died_value``, ``enemy_left_value``
     the enemy army in the team's sight within `AROUND` of the threat's last event at that
     event, and of it what was destroyed, or had left that circle, `AFTER_SECONDS` later;
 ``army_before``, ``army_after``
     the value of the team's own fighters within `AROUND` of the threat's first event at
     that event and `ARRIVE_SECONDS` later: how much army came;
-``damage_taken``, ``damage_dealt``
-    from state format 8, the damage the enemy did to the team's units, and the team's
-    side to the enemy's, in the same span and place (null in games of format 7);
+``damage_taken``, ``ally_damage_taken``, ``damage_dealt``
+    from state format 8, the damage the enemy did to the team's units and to its whole
+    side's, and that side to the enemy's, in the same span and place (null in games of
+    format 7);
 ``answered``, ``first_send_s``
     with the army model, whether it sent units to the threat and how long after the
     threat's first event (the library's threat of the same team and kind beginning within
@@ -44,6 +46,9 @@ longer than a minute. For each threat to a team, from the game's state tables
 the fight measures over all their threats (`FIGHT_MEASURES`), and the economy measures
 (`ECONOMY_MEASURES`), the shares against the opponent's teams of the same game on a log
 scale. Games are the unit: a game's threats share its course and are not independent.
+``exchange`` compares the two sides' losses at the threats (``killed_value`` and
+``ally_lost_value``), while ``lost_per_threat`` and the extractors and structures lost are
+the threatened team's own.
 
 **Comparing two runs**, every measure's difference (the second run's minus the first's; for
 shares their ratio) gets a 95% interval (Welch's, the games of each run independent), and
@@ -101,9 +106,9 @@ class Measure:
 
 FIGHT_MEASURES = (
     Measure("threats_per_team", "threats per team"),
-    Measure("lost_per_threat", "value lost per threat"),
-    Measure("killed_per_threat", "enemy value killed per threat"),
-    Measure("exchange", "share of the value destroyed at threats that was the enemy's"),
+    Measure("lost_per_threat", "value the team lost per threat"),
+    Measure("killed_per_threat", "enemy value its side killed per threat"),
+    Measure("exchange", "share of the value both sides lost at threats that was the enemy's"),
     Measure("extractors_lost_per_threat", "extractors lost per threat"),
     Measure("structures_lost_per_threat", "structures lost per threat"),
     Measure("enemy_gone", "share of the enemy army at a threat gone 30 s later"),
@@ -374,7 +379,7 @@ def game_measures(threats: pl.DataFrame, teams: pl.DataFrame) -> pl.DataFrame:
         pl.col("killed_value").mean().alias("killed_per_threat"),
         (
             pl.col("killed_value").sum()
-            / (pl.col("killed_value").sum() + pl.col("lost_value").sum())
+            / (pl.col("killed_value").sum() + pl.col("ally_lost_value").sum())
         ).alias("exchange"),
         pl.col("extractors_lost").mean().alias("extractors_lost_per_threat"),
         pl.col("structures_lost").mean().alias("structures_lost_per_threat"),

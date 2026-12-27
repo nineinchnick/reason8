@@ -105,6 +105,7 @@ def _threats(run: str, values: dict[tuple[int, str], list[float]]) -> pl.DataFra
                     "team": index % 2,
                     "evaluated": index % 2 == 0,
                     "lost_value": value,
+                    "ally_lost_value": 3 * value,
                     "killed_value": 2 * value,
                     "extractors_lost": 1,
                     "structures_lost": 2,
@@ -154,7 +155,7 @@ def test_game_measures_take_the_evaluated_teams_of_each_game():
     first = games.filter(pl.col("side") == "a").row(0, named=True)
     assert first["lost_per_threat"] == 20.0
     assert first["killed_per_threat"] == 40.0
-    assert first["exchange"] == pytest.approx(2 / 3)
+    assert first["exchange"] == pytest.approx(2 / 5)
     assert first["enemy_gone"] == 0.5
     assert first["enemy_died"] == 0.2
     assert first["army_came_per_threat"] == 10.0
@@ -166,6 +167,60 @@ def test_game_measures_take_the_evaluated_teams_of_each_game():
     assert first["fighters_10"] == pytest.approx(math.log(3))
     assert first["enemy_side"] == 0.25
     assert games.filter(pl.col("side") == "b")["threats_per_team"][0] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("first_kills", "second_kills", "first_share"), [(1, 1, 0.5), (3, 1, 0.75), (0, 2, 0.0)]
+)
+def test_the_exchanges_of_the_two_sides_of_a_fight_add_up_to_one(
+    first_kills, second_kills, first_share
+):
+    """Eight teams a side at one place, each with a threat there and each destroying some
+    enemy units worth 100, spread over the enemy's teams."""
+    from reason8.analysis import army as analysis
+    from reason8.analysis import threat_outcomes
+    from reason8.context.entities import TIMELINES
+    from reason8.headless.tables import TABLE_SCHEMAS
+
+    ally_of = {team: team // 8 for team in range(16)}
+    game = analysis.Game(
+        {name: pl.DataFrame(schema=schema) for name, schema in TIMELINES.items()},
+        ally_of,
+        {},
+        [],
+        [],
+        pl.DataFrame(
+            schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+        ),
+        state={name: pl.DataFrame(schema=TABLE_SCHEMAS[name]) for name in ("events", "visibility")},
+    )
+    place = {"x": 0.0, "z": 0.0}
+    events = pl.DataFrame(
+        [{"team": team, "kind": "front", "run": 0, "frame": 300, **place} for team in ally_of]
+    )
+    deaths = pl.DataFrame(
+        [
+            {"frame": 330, "team": (killer + 8) % 16, "kind": "raider", "static": False}
+            | {"lost_value": 100.0, "killer": killer, **place}
+            for killer, side in ally_of.items()
+            for _ in range((first_kills, second_kills)[side])
+        ]
+    )
+    threats = threat_outcomes.threat_rows(game, events, deaths, 3000).with_columns(
+        pl.lit(None, pl.Boolean).alias("answered"), pl.lit(None, pl.Float64).alias("first_send_s")
+    )
+
+    def exchange(ally: int) -> float:
+        """The exchange with the teams of `ally` as the evaluated ones."""
+        own = pl.col("team").is_in([team for team, side in ally_of.items() if side == ally])
+        rows = threats.with_columns(
+            own.alias("evaluated"), run=pl.lit("r"), seed=pl.lit(1), side=pl.lit("a")
+        )
+        teams = _teams("r", [1]).filter(pl.col("side") == "a")
+        return fights.game_measures(rows, teams)["exchange"].item()
+
+    assert exchange(0) == pytest.approx(first_share)
+    assert exchange(0) + exchange(1) == pytest.approx(1.0)
 
 
 def _games(values: list[float]) -> pl.DataFrame:
@@ -206,6 +261,37 @@ def test_compare_says_whether_runs_differ():
     )
     lines = fights.compare(first, first, ("one", "again"))
     assert lines[-2] == "The runs do not differ in any measure."
+
+
+def test_a_game_without_kills_or_losses_is_left_out_of_the_exchange():
+    quiet = (2, "a")
+    lost = {(1, "a"): [10.0], (1, "b"): [30.0], quiet: [0.0]}
+    # game 1-b kills three times as much for what it loses as game 1-a
+    threats = _threats("r", lost).with_columns(
+        pl.col("killed_value") * pl.when(pl.col("side") == "b").then(3).otherwise(1)
+    )
+    is_quiet = (pl.col("seed") == quiet[0]) & (pl.col("side") == quiet[1])
+    games = fights.game_measures(threats, _teams("r", [1, 2])).filter(
+        is_quiet | (pl.col("seed") == 1)
+    )
+    fought = games.filter(~is_quiet)
+
+    assert math.isnan(games.filter(is_quiet)["exchange"].item())
+    assert fights.interval(games, "exchange")[0] == pytest.approx((2 / 5 + 2 / 3) / 2)
+    assert fights.interval(games, "exchange") == fights.interval(fought, "exchange")
+    assert fights.difference(fought, games, "exchange") == fights.difference(
+        fought, fought, "exchange"
+    )
+    assert fights.spread([games], "exchange") == fights.spread([fought], "exchange")
+
+
+def test_runs_without_kills_or_losses_have_no_exchange_to_compare():
+    games = fights.game_measures(
+        _threats("r", {(1, "a"): [0.0], (1, "b"): [0.0]}), _teams("r", [1])
+    )
+    text = next(measure.text for measure in fights.MEASURES if measure.name == "exchange")
+    row = next(line for line in fights.compare(games, games, ("r", "again")) if text in line)
+    assert [cell.strip() for cell in row.strip("|").split("|")] == [text, "", "", "", "", ""]
 
 
 def test_game_measures_keep_the_same_seed_on_different_maps_separate():
