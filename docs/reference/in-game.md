@@ -1498,18 +1498,23 @@ decision with logged inputs. It fails when:
 - the chance, the target or a share differs from the library's;
 - a decision was told another last target than the last tick's;
 - a team played another general or cut than its teammates or FOLDER;
-- a decision is missing, or lacks its inputs although the game logs them.
+- a decision is missing, or lacks its inputs although the game logs them;
+- the best place or chance for a kind of team ping differs, or the kind the
+  player chose does not follow from them and FOLDER's thresholds;
+- a decision has no `general_ping_eval` or more than one, or one belongs to no
+  decision. The library writes them with `team_pings=off` too.
 
 A general without pushes has no such answers to compare. The check still fails
 when a team played other files than FOLDER's, by the hashes in its log, or did
 not give the general command of its army.
 
-It also reports each team's pushes and, in `general_push_agreement`, how they
-went together. `at_the_same_start` is a share of `pushes_where_two_pushed`:
-the pushes at the 30-second ticks where two or more teammates pushed. It says
-nothing of teammates who held at those ticks or of decisions between ticks.
-`decisions_where_two_pushed` counts every teammate who decided at those ticks,
-holding or not.
+The check does not repeat the ping limits, which decide whether a chosen ping
+is sent. It also reports each team's pushes and, in `general_push_agreement`,
+how they went together. `at_the_same_start` is a share of
+`pushes_where_two_pushed`: the pushes at the 30-second ticks where two or more
+teammates pushed. It says nothing of teammates who held at those ticks or of
+decisions between ticks. `decisions_where_two_pushed` counts every teammate
+who decided at those ticks, holding or not.
 
 #### Trying other plans
 

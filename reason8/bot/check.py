@@ -74,12 +74,12 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   different seeds are errors.
   A general that also decides the player's pushes (``push`` in its manifest) has to be told
   the start of the last tick's push at every decision. With --general and log_inputs on, its
-  file is run again on every decision's inputs, and another chance, target or share than the
-  library's is an error (`reason8.bot.general_push`). So are teams that played other files or
-  another cut than their teammates or the folder, and a decision that is missing or lacks its
-  inputs. `general_push_by_team` tells how each team pushed. `general_push_agreement` tells,
-  of the pushes at the 30 s ticks where two or more teammates pushed, how many were at the
-  same start, next to all the decisions made at those ticks.
+  file is run again on every decision's inputs, and another chance, target, share or choice
+  of a team ping than the library's is an error (`reason8.bot.general_push`). So are teams
+  that played other files or another cut than their teammates or the folder, and a decision
+  that is missing or lacks its inputs. `general_push_by_team` tells how each team pushed.
+  `general_push_agreement` tells, of the pushes at the 30 s ticks where two or more teammates
+  pushed, how many were at the same start, next to all the decisions made at those ticks.
   A general that does not push is held to the folder's files by their hashes too.
   Its learned retreat is checked in every game (`reason8.bot.general_retreat`): the cut in
   force follows from the AI options, a team that rates hit units writes its totals, and with

@@ -107,6 +107,8 @@ def classes_problem(decision: Event) -> str | None:
 def finite_array(values: Any, shape: tuple[int, ...]) -> np.ndarray | None:
     """`values` as an array, None unless they are finite numbers of `shape`: the library
     writes a number that is not finite as null."""
+    if _has_bool(values):  # which NumPy would take for a number among others
+        return None
     try:
         array = np.asarray(values)
     except ValueError:  # lists of different lengths
@@ -115,6 +117,13 @@ def finite_array(values: Any, shape: tuple[int, ...]) -> np.ndarray | None:
         return None
     array = array.astype(np.float64)
     return array if np.isfinite(array).all() else None
+
+
+def _has_bool(values: Any) -> bool:
+    if not isinstance(values, list):
+        return isinstance(values, bool)
+    kinds = set(map(type, values))
+    return bool in kinds or (list in kinds and any(map(_has_bool, values)))
 
 
 def is_frame(value: Any) -> bool:
