@@ -1,6 +1,7 @@
 """The event file of our library and its reader (`reason8.bot.events`), with the engine log
 as the fallback (`reason8.bot.engine_log`)."""
 
+import gzip
 import json
 import re
 import shutil
@@ -120,6 +121,49 @@ def test_load_prefers_the_event_file_and_falls_back_to_the_engine_log(tmp_path):
     assert {event.kind for event in fallback.events} >= {"decision", "order", "governor_total"}
     forced = events.load(INFOLOG, ("Reason8",), engine_log=True)
     assert forced.source == "engine log"
+
+
+@pytest.fixture
+def archived(tmp_path):
+    """The fixture's run folder with its event file gzipped, as an archived game keeps it."""
+    run = shutil.copytree(FIXTURE, tmp_path / "run")
+    plain = run / EVENT_FILE.relative_to(FIXTURE)
+    gzipped = plain.with_name(plain.name + ".gz")
+    gzipped.write_bytes(gzip.compress(plain.read_bytes()))
+    plain.unlink()
+    return run, gzipped
+
+
+def test_a_gzipped_event_file_reads_like_the_file(archived):
+    run, gzipped = archived
+    game = events.load(run / "infolog.txt", ("Reason8",))
+    plain = events.load(INFOLOG, ("Reason8",))
+    assert (game.source, game.paths) == ("events", [gzipped])
+    assert game.events == plain.events
+    assert (game.bad_lines, game.newer_lines) == (plain.bad_lines, plain.newer_lines)
+    assert events.process_of(gzipped) == "4242"
+
+
+def test_an_event_file_next_to_its_gzipped_copy_is_read_once(archived):
+    run, gzipped = archived
+    plain = gzipped.with_suffix("")
+    shutil.copy(EVENT_FILE, plain)
+    assert events.event_files(run) == [plain]
+
+
+@pytest.mark.parametrize("damage", ["cut", "scrambled", "not gzip"])
+def test_a_damaged_archive_counts_as_a_bad_line(archived, damage):
+    _, gzipped = archived
+    content = gzipped.read_bytes()
+    half = len(content) // 2
+    gzipped.write_bytes(
+        {
+            "cut": content[:half],
+            "scrambled": content[:half] + bytes(64) + content[half + 64 :],
+            "not gzip": b"no archive",
+        }[damage]
+    )
+    assert events.read_file(gzipped).bad_lines >= 1
 
 
 def test_load_keeps_the_teams_asked_for():

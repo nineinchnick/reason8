@@ -85,10 +85,9 @@ def read_lines(paths: Iterable[Path], kinds: Sequence[str]) -> list[dict[str, An
     markers = [f'"kind":"{kind}"' for kind in kinds]
     found = []
     for path in paths:
-        with path.open(encoding="utf-8") as lines:
-            for text in lines:
-                if any(marker in text for marker in markers):
-                    found.append(json.loads(text))
+        for text in events.read_text_lines(path):
+            if any(marker in text for marker in markers):
+                found.append(json.loads(text))
     return found
 
 

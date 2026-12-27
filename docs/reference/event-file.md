@@ -118,8 +118,9 @@ The kinds and their fields are listed once in the library, in
 
 `reason8.bot.events` reads a file into one record per line, of a class per
 kind whose attributes are the kind's fields (`None` when the line left one
-out). `events.load(infolog)` gives a game's records: from the event files next
-to the engine log when there are any (the files of the process that started
+out). It reads an archived game's gzipped file (`.jsonl.gz`) the same way.
+`events.load(infolog)` gives a game's records: from the event files next to
+the engine log when there are any (the files of the process that started
 nearest the replay's start when a folder holds several games), else from the
 engine log of a library that wrote no file, whose text lines
 `reason8.bot.engine_log` turns into the same records. Old runs, games of other
@@ -128,9 +129,11 @@ now, so for a game with `event_file=off` (its log says there is no event file)
 every check of `reason8 bot check` that reads the records says
 `not checked: this game has no event file` and none fails for it: a check
 fails only on evidence. The same goes for `--engine-log` on a game that has
-its event file: those checks say they read only summaries. `reason8 bot check`
-says which (`log.source`), and `--engine-log` reads the engine log even when
-there is a file, to compare the two.
+its event file: those checks say they read only summaries. The command does
+fail when `--state`, `--policy`, `--general` or `--max-decision-ms` asked for
+a comparison, because none was made. `reason8 bot check` says which
+(`log.source`), and `--engine-log` reads the engine log even when there is a
+file, to compare the two.
 
 ## What it costs
 

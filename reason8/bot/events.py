@@ -5,7 +5,8 @@ The library writes one JSON object per line to ``reason8/events/<UTC start>_<pid
 in the engine's writable data directory (a headless run's folder), one file per game for
 all the AIs of the library in the process (``ai/native/Events.h``; the schema is
 ``docs/reference/event-file.md``). Every line has the header ``v``, ``frame``, ``team``,
-``ai`` and ``kind``, then the fields of its kind (`KINDS`).
+``ai`` and ``kind``, then the fields of its kind (`KINDS`). An archived game's file can be
+gzipped (``.jsonl.gz``).
 
 `read_file` reads a file into records of the class of their kind (`RECORDS`): a field that
 the line leaves out is None. A kind or a field this reader does not know is ignored, and a
@@ -19,8 +20,10 @@ make the same records from the text lines of libraries that wrote no file.
 from __future__ import annotations
 
 import dataclasses
+import gzip
 import json
 import re
+import zlib
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -36,6 +39,8 @@ SNAPSHOT_STATE_FORMAT = 7
 #: Where the library writes its files, under the engine's writable data directory.
 DIRECTORY = Path("reason8") / "events"
 SUFFIX = ".jsonl"
+#: The ending of an event file that was gzipped to archive its game.
+GZIP_SUFFIX = f"{SUFFIX}.gz"
 #: The library's own list (``REASON8_EVENT_KINDS``), which a test checks this one against.
 NATIVE_HEADER = Path(__file__).resolve().parents[2] / "ai" / "native" / "Events.h"
 
@@ -672,27 +677,40 @@ class EventFile:
 
 
 def read_file(path: Path) -> EventFile:
-    """Every record of an event file, in the order written."""
+    """Every record of an event file, plain or gzipped, in the order written."""
     found = EventFile(path)
-    with path.open(encoding="utf-8", errors="replace") as lines:
-        for text in lines:
-            if not text.strip():
-                continue
-            try:
-                record = parse_record(text)
-            except NewerSchema:
-                found.newer_lines += 1
-                continue
-            except ValueError:
-                found.bad_lines += 1
-                continue
-            event = _event(record)
-            if event is None:
-                found.unknown_kinds[record["kind"]] += 1
-                continue
-            found.capped = found.capped or event.kind == "capped"
-            found.events.append(event)
+    try:
+        for text in read_text_lines(path):
+            _add_line(found, text)
+    except EOFError, gzip.BadGzipFile, zlib.error:
+        found.bad_lines += 1  # an archive cut short or damaged: the rest is lost
     return found
+
+
+def read_text_lines(path: Path) -> Iterator[str]:
+    """The lines of an event file as written, plain or gzipped."""
+    opened = gzip.open if path.name.endswith(GZIP_SUFFIX) else open
+    with opened(path, "rt", encoding="utf-8", errors="replace") as lines:
+        yield from lines
+
+
+def _add_line(found: EventFile, text: str) -> None:
+    if not text.strip():
+        return
+    try:
+        record = parse_record(text)
+    except NewerSchema:
+        found.newer_lines += 1
+        return
+    except ValueError:
+        found.bad_lines += 1
+        return
+    event = _event(record)
+    if event is None:
+        found.unknown_kinds[record["kind"]] += 1
+        return
+    found.capped = found.capped or event.kind == "capped"
+    found.events.append(event)
 
 
 def write_file(path: Path, events: Iterable[Event]) -> None:
@@ -723,11 +741,16 @@ def started(path: Path) -> datetime | None:
 
 
 def event_files(write_dir: Path) -> list[Path]:
-    """The event files in an engine's writable data directory, oldest first."""
+    """The event files in an engine's writable data directory, oldest first. Of a file and
+    its gzipped copy only the file counts, so that no game is read twice."""
     directory = write_dir / DIRECTORY
     if not directory.is_dir():
         return []
-    return sorted(directory.glob(f"*{SUFFIX}"))
+    plain = set(directory.glob(f"*{SUFFIX}"))
+    gzipped = {
+        path for path in directory.glob(f"*{GZIP_SUFFIX}") if path.with_suffix("") not in plain
+    }
+    return sorted(plain | gzipped)
 
 
 def process_of(path: Path) -> str:
