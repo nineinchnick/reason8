@@ -67,7 +67,10 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   many of the dead buildings the queries forgot is an error too
   (`general_inputs.memory_errors`). Non-finite inputs, a team
   without a matching grid and differences on other channels the queries leave empty
-  always fail.
+  always fail. `general_inputs_lean` tells how far the inputs in metal and the facts the
+  network makes of its inputs lean one way over the game: more than 2.5% of a channel's
+  total or 0.03 of a fact's spread is an error, but for those known to lean further
+  (`reason8.bot.general_bias`).
   With general_explore=blocks, every draw and, with log_inputs on, every shifted plan
   is made again from the game's seed (`reason8.bot.general_explore`). One that differs
   by more than 0.0001, a decision without its inputs with log_inputs on, and teams with
@@ -666,7 +669,7 @@ def run(args: argparse.Namespace) -> int:
         log["errors"].extend(unusable)
         log["general_inputs_by_team"] = f"not checked: {unusable[0]}"
     elif args.state and not reason and general_logged:
-        from reason8.bot import general_inputs
+        from reason8.bot import general_bias, general_inputs
 
         log["general_inputs_by_team"] = general_inputs.compare_game(
             by_team, args.state, Replay(document).meta.get("map"), bundle=args.general
@@ -678,6 +681,14 @@ def run(args: argparse.Namespace) -> int:
         log["notes"].extend(general_inputs.kind_notes(inputs))
         log["errors"].extend(general_inputs.memory_errors(log["general_inputs_by_team"]))
         log["notes"].extend(general_inputs.memory_notes(log["general_inputs_by_team"]))
+        log["errors"].extend(general_inputs.class_errors(log["general_inputs_by_team"]))
+        log["notes"].extend(general_inputs.library_memory_notes(log["general_inputs_by_team"]))
+        lean = general_bias.over_game(
+            [report.pop("signed") for report in log["general_inputs_by_team"].values()]
+        )
+        log["general_inputs_lean"] = lean
+        log["errors"].extend(general_bias.errors(lean))
+        log["notes"].extend(general_bias.notes(lean, with_network=args.general is not None))
     if not reason:
         from reason8.bot import general_explore
 

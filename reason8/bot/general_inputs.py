@@ -35,7 +35,11 @@ joins them with the queries' enemies at the same moments (``enemy_placed`` and
 ``view_remembered``) and counts how each side holds a unit: in sight, on radar,
 remembered or not at all. A remembered unit last seen on radar only also stands where
 each side's radar error puts it, so it can fall in another cell without either side
-being wrong.
+being wrong. The lists hold no type of a unit, so the two sides are compared by whether it
+moves, whether its type is known and whether it is army (`class_errors`).
+
+Whether the inputs lean one way over the game is judged in `reason8.bot.general_bias`, from
+each team's `signed_sums`.
 
 In three cases the library knows what the export cannot tell, or tells otherwise, and
 the queries take the library's side, so that the rest is compared in full:
@@ -46,6 +50,8 @@ the queries take the library's side, so that the rest is compared in full:
   it (same file): `memory_errors` fails a library that keeps too many;
 - a unit killed by a shot whose shooter died first is lost to the enemy
   (`name_unseen_shooters`).
+
+`library_memory_notes` says how much the first two changed the queries' totals.
 
 The library also logs each threat of the team's news it reads (``general_threat``): the
 size it measured then and the enemy units that made it, the threat's size when it opens
@@ -74,6 +80,7 @@ from reason8.analysis.unit_classes import ARMY, SCOUT
 from reason8.army import general
 from reason8.army import general_data as training
 from reason8.army.own_games import chains
+from reason8.bot import general_bias
 from reason8.bot.events import Event
 from reason8.context import army as context_army
 from reason8.context import entities, views_sql
@@ -266,6 +273,15 @@ LIT_KINDS = frozenset({"big threats"})
 #: that never forgot would give 100%.
 FORGET_LIMIT = 0.60
 FORGET_BUILDINGS = 3
+#: The questions of `compare_units` on an enemy both sides hold, and the share of a game's
+#: such enemies they may answer differently. In 24 saved full games they did for none, but
+#: for the type of up to 135 of about 400,000 (0.03%).
+CLASS_QUESTIONS = {
+    "moves_differ": "whether it moves",
+    "typed_differ": "whether its type is known",
+    "army_differ": "whether it is army",
+}
+CLASSES_LIMIT = 0.001
 #: The channels `reason8.army.general.pack` writes as logarithms of metal and of counts.
 LOG_SCALES = {
     **dict.fromkeys(general.LOG_METAL_CHANNELS, 100),
@@ -292,6 +308,20 @@ EDGE_CELLS = Path(__file__).parent / "sql" / "general_edge_cells.sql"
 LIBRARY_MEMORY = Path(__file__).parent / "sql" / "general_library_memory.sql"
 #: The query of `training.KNOWLEDGE_FILES` that counts what the team knew.
 KNOWLEDGE_CELLS = "08_knowledge.sql"
+#: Per team and quantity, the total over the moments and cells as the training's queries have
+#: it alone and with the library's memory (`LIBRARY_MEMORY`).
+MEMORY_TOTALS = """
+with totals as (
+    select team, name, sum(value) as queries, 0 as with_library
+    from without_library_memory group by all
+    union all
+    select team, name, 0, sum(value) from knowledge_cells group by all
+)
+select team, name, sum(queries) as queries, sum(with_library) as with_library
+from totals
+group by all
+order by team, name
+"""
 
 
 def compare_game(
@@ -336,6 +366,7 @@ def compare_game(
     data = data or data_dir()
     game = GameTables(state, data, map_name, bundle_kinds(bundle) if bundle else None)
     read = bundle_channels(bundle) if bundle else list(general.CHANNELS)
+    facts = general_bias.load_facts(bundle) if bundle else None
     with TemporaryDirectory() as temporary:
         built = game.run(
             Path(temporary), decisions, pings, unclamped, structures=remembered_structures(logged)
@@ -355,8 +386,18 @@ def compare_game(
                 channels=read,
                 edges=built["edges"],
             ),
+            "signed": signed_sums(
+                logged[team], built["inputs"], built["frames"], team, channels=read, facts=facts
+            ),
             "units": compare_units(logged[team], built["units"], built["frames"], team, cells),
             "forgotten": forgotten_structures(built["forgotten"], team),
+            "library_memory": {
+                name: {"queries": queries, "with_library": with_library}
+                for name, queries, with_library in built["memory"]
+                .filter(pl.col("team") == team)
+                .select("name", "queries", "with_library")
+                .iter_rows()
+            },
             "unseen_shooters": None
             if game.unseen_shooters is None
             else game.unseen_shooters.get(team, 0),
@@ -408,6 +449,7 @@ def bundle_problem(bundle: Path) -> str | None:
     try:
         channels = bundle_channels(bundle)
         bundle_kinds(bundle)
+        general_bias.load_facts(bundle)
     except (
         AttributeError,
         KeyError,
@@ -639,9 +681,10 @@ class GameTables:
     ) -> dict[str, Any]:
         """The queries' moments (``queried``), the inputs at the library's moments
         (``inputs``, by team and frame of ``frames``), what of them the library can
-        count in another cell (``edges``, `EDGE_SCHEMA`) and the dead buildings the
+        count in another cell (``edges``, `EDGE_SCHEMA`), the dead buildings the
         queries forgot (``forgotten``), with whether the library, which remembers
-        `structures` (`remembered_structures`), kept them."""
+        `structures` (`remembered_structures`), kept them, and what giving the queries
+        its memory gave (``memory``, `MEMORY_TOTALS`)."""
         files = {
             **{
                 f"{name}_file": self.timelines[name]
@@ -736,12 +779,17 @@ class GameTables:
             )
             for file in training.KNOWLEDGE_FILES:
                 if file == KNOWLEDGE_CELLS:
+                    training.run_files(connection, [file])
+                    connection.execute(
+                        "create temp table without_library_memory as from knowledge_cells"
+                    )
                     training.run_files(connection, [LIBRARY_MEMORY])
                 training.run_files(connection, [file])
             training.run_files(connection, [EDGE_CELLS])
             forgotten = read(
                 connection, "select team, frame, unit_id, kept from forgotten_structures"
             )
+            memory = read(connection, MEMORY_TOTALS)
             units = {
                 "enemies": read(
                     connection,
@@ -772,6 +820,7 @@ class GameTables:
                     "units": units,
                     "edges": pl.DataFrame(schema=EDGE_SCHEMA),
                     "forgotten": forgotten,
+                    "memory": memory,
                 }
             directory = temporary / "game"
             directory.mkdir()
@@ -803,6 +852,7 @@ class GameTables:
             "units": units,
             "edges": packed_edges(edge_cells, packed.moments, columns, rows),
             "forgotten": forgotten,
+            "memory": memory,
         }
 
 
@@ -1048,6 +1098,7 @@ def compare_units(
         },
         "duplicates": duplicates,
         "classes": {
+            "units": matched.height,
             "moves_differ": matched.filter(pl.col("moves") != pl.col("moves_queries")).height,
             "typed_differ": known.filter(pl.col("typed") != pl.col("typed_queries")).height,
             "army_differ": typed.filter(pl.col("army") != pl.col("army_queries")).height,
@@ -1286,6 +1337,46 @@ def compare_inputs(
     }
 
 
+def signed_sums(
+    logged: Sequence[Event],
+    inputs: np.ndarray,
+    frames: pl.DataFrame,
+    team: int,
+    *,
+    channels: Sequence[str] = general.CHANNELS,
+    facts: Any = None,
+) -> dict[str, Any]:
+    """The team's side of `general_bias.over_game`: over the moments both have, the library's
+    and the queries' totals of each of `general_bias.CHANNELS` the network reads, in metal,
+    and how far apart its facts are, with `facts` from `general_bias.load_facts`."""
+    row_of = {
+        int(frame): row
+        for row, (row_team, frame) in enumerate(frames.iter_rows())
+        if row_team == team
+    }
+    shape = (-1, len(general.CHANNELS), general.CELLS)
+    found = [event for event in logged if int(event.moment) in row_of]
+    if not found:
+        return {"moments": 0, "channels": {}, "facts": None}
+    mine = np.stack([decode(event.grid) for event in found]).reshape(shape)
+    theirs = inputs[[row_of[int(event.moment)] for event in found]].reshape(shape)
+    valid = np.isfinite(mine) & np.isfinite(theirs)
+    mine, theirs = np.where(valid, mine, 0), np.where(valid, theirs, 0)
+    totals = [
+        in_units(grids.swapaxes(0, 1).reshape(len(general.CHANNELS), -1)).sum(axis=1)
+        for grids in (mine, theirs)
+    ]
+    return {
+        "moments": len(found),
+        "channels": {
+            name: [float(total[general.CHANNELS.index(name)]) for total in totals]
+            for name in general_bias.CHANNELS
+            if name in channels
+        },
+        "facts": general_bias.facts_apart(facts, mine, theirs) if facts is not None else None,
+    }
+
+
 def edge_bounds(
     theirs_units: np.ndarray, edges: pl.DataFrame | None
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1374,6 +1465,39 @@ def memory_notes(reports: Mapping[int, dict]) -> list[str]:
         if None in shot
         else f"general inputs, units shot by an enemy that died first: {sum(shot)} counted as lost",
     ]
+
+
+def class_errors(reports: Mapping[int, dict]) -> list[str]:
+    """Whether the two sides class an enemy they both hold differently (`compare_units`) for
+    more than `CLASSES_LIMIT` of a game's enemies over its moments. The library logs no type,
+    so this is all of it that can be compared unit by unit."""
+    classes = [report["units"]["classes"] for report in reports.values() if report["units"]]
+    held = sum(found["units"] for found in classes)
+    return [
+        f"general inputs, enemies: the two sides disagree on {described} of {count} of the "
+        f"{held} they both hold, more than {CLASSES_LIMIT:.1%}"
+        for name, described in CLASS_QUESTIONS.items()
+        for count in [sum(found[name] for found in classes)]
+        if held and count / held > CLASSES_LIMIT
+    ]
+
+
+def library_memory_notes(reports: Mapping[int, dict]) -> list[str]:
+    """How much giving the queries the library's memory (`LIBRARY_MEMORY`) changed what they
+    count over the game, which the comparison no longer shows. The totals are over all teams,
+    those it changed nothing for too."""
+    totals: dict[str, list[float]] = {}
+    for report in reports.values():
+        for name, found in report["library_memory"].items():
+            total = totals.setdefault(name, [0.0, 0.0])
+            total[0] += found["queries"]
+            total[1] += found["with_library"]
+    changed = [
+        f"{name} {with_library / queries - 1:+.1%}" if queries else f"{name} from nothing"
+        for name, (queries, with_library) in sorted(totals.items())
+        if not math.isclose(queries, with_library, rel_tol=1e-6)
+    ]
+    return [f"general inputs, taken from the library's memory: {', '.join(changed or ['nothing'])}"]
 
 
 def _kept_buildings(reports: Mapping[int, dict]) -> tuple[int, list[tuple[int, float]]]:

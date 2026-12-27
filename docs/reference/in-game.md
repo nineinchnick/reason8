@@ -1613,6 +1613,49 @@ the channel's total kept, is no error. The notes count it as
 position, and the check fails when those reach more than 5% of the game's
 team-moments. A total that changes is judged by the channel's own limit.
 
+**Inputs that lean one way.** The limits above say how much single cells may
+differ, not in which direction. An enemy whose towers always count for a
+little less passes them, yet the general sees a weaker enemy at every
+decision. So the check also sums the inputs over the game with their signs. It
+needs 200 team-moments, and a game of 10 minutes has about 290. It fails when:
+
+- the library's total of a channel in metal is more than 2.5% above or below
+  the queries';
+- a fact leans by more than 0.03 on average. The facts are the 28 sums and
+  ratios of the two sides that the network makes of its inputs. One is as much
+  as the fact varies in the training. The check computes them with the
+  network's own file. A network without them is judged by its channels alone.
+
+Some inputs are known to lean further and have wider limits:
+
+| what                                               | allowed        | most seen |
+| -------------------------------------------------- | -------------- | --------- |
+| enemy structures, towers, extractors, anti-air     | -60% to +2.5%  | -55%      |
+| reach of enemy towers and anti-air                 | -60% to +2.5%  | -44%      |
+| metal in wrecks                                    | -5% to +5%     | +3.7%     |
+| own towers against the enemy's                     | -0.03 to +0.40 | +0.27     |
+| own buildings, extractors, anti-air against theirs | -0.03 to +0.20 | +0.10     |
+| own army and buildings against the enemy's         | -0.03 to +0.10 | +0.04     |
+| age and number of remembered contacts              | -0.08 to +0.08 | +0.06     |
+
+The first two rows and the facts on buildings have one cause. The engine shows
+an enemy some buildings as another type: a pop-up tower as a piece of wall, an
+armed extractor as a plain one. The library reads what the engine shows and
+the queries the true type, so the library counts less, never more. These wide
+limits can go once the queries read what the engine shows. Until then the
+check cannot see a library that misses up to 60% of the enemy's towers. A
+decoy fusion reactor leans the other way and would fail the check. No saved
+game had one.
+
+The limits come from 18 saved full games, whole and cut at 10, 15 and 20
+minutes. Six other games kept within them.
+
+The check also compares how both sides class each enemy they hold: whether it
+moves, whether its type is known and whether it is army. It fails when they
+disagree on more than 0.1% of a game's enemies. The most seen was 0.03%. The
+library does not log an enemy's type, so a wrong type shows only in the
+channels it changes.
+
 A threat that only one side opens differs whole for as long as it lasts. So
 the threat channels are judged over the whole game too: the player's own fail
 when they differ in more than 20% of the game's team-moments, its allies' in
@@ -1638,7 +1681,9 @@ gives the queries what the library knows and compares the rest in full:
   table it leaves the unit out, says so in its notes and can fail a team that
   lost nothing else.
 
-The notes count the last two. The training still reads the export's side.
+The notes count the last two. They also say how much the library's memory of
+buildings changed each channel of the queries, since the comparison no longer
+shows it. The training still reads the export's side.
 
 The big threats (`event_big`, 2,000 metal and more) reach every teammate, and
 the library sizes one as it opens while the queries use what came later. They

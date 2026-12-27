@@ -507,6 +507,15 @@ def test_a_dead_building_counts_for_the_queries_only_while_the_library_remembers
         "buildings": 1,
         "kept": {100: 1.0} if metal else {},
     }
+    added = {
+        name: (before, after)
+        for _, name, before, after in built["memory"].iter_rows()
+        if before != after
+    }
+    if metal:
+        assert added["enemy_remembered_buildings_towers"] == (0, metal)
+    else:
+        assert added == {}
 
 
 @pytest.mark.parametrize(
@@ -608,6 +617,64 @@ def destroyed_unit(
         "weapon_def": weapon,
         "reclaimed": reclaimed,
     }
+
+
+def test_the_notes_say_what_the_librarys_memory_changed():
+    towers, reach = "enemy_remembered_buildings_towers", "enemy_tower_reach"
+    reports = {
+        3: {"library_memory": {towers: {"queries": 100.0, "with_library": 130.0}}},
+        4: {
+            "library_memory": {
+                towers: {"queries": 100.0, "with_library": 90.0},
+                reach: {"queries": 0.0, "with_library": 5.0},
+            }
+        },
+        5: {"library_memory": {towers: {"queries": 200.0, "with_library": 200.0}}},
+    }
+    assert general_inputs.library_memory_notes(reports) == [
+        f"general inputs, taken from the library's memory: {towers} +5.0%, {reach} from nothing"
+    ]
+    assert general_inputs.library_memory_notes({5: reports[5]}) == [
+        "general inputs, taken from the library's memory: nothing"
+    ]
+
+
+def class_report(**differ: int) -> dict:
+    none = dict.fromkeys(general_inputs.CLASS_QUESTIONS, 0)
+    return {"units": {"classes": {"units": 1000, **none, **differ}}}
+
+
+@pytest.mark.parametrize("question", general_inputs.CLASS_QUESTIONS)
+def test_enemies_classed_differently_fail_beyond_a_thousandth_of_the_game(question):
+    whole = {3: class_report(**{question: 2}), 4: class_report(), 5: {"units": None}}
+    assert general_inputs.class_errors(whole) == []
+    whole[4] = class_report(**{question: 1})
+    (error,) = general_inputs.class_errors(whole)
+    assert f"{general_inputs.CLASS_QUESTIONS[question]} of 3 of the 2000" in error
+
+
+def test_the_signed_sums_are_of_the_teams_own_moments_and_in_metal():
+    size = len(general.CHANNELS) * general.CELLS
+    army, scouts = (general.CHANNELS.index(name) for name in ("enemy_army", "own_scouts"))
+    theirs = np.zeros((3, size), np.float32)
+    theirs[:, army * general.CELLS + 5] = np.log1p(400 / 100)
+    theirs[0] = 1.0  # another team's
+    mine = theirs[1].copy()
+    mine[army * general.CELLS + 5] = np.log1p(300 / 100)
+    mine[scouts * general.CELLS] = np.nan
+    frames = pl.DataFrame({"team": [4, 3, 3], "frame": [900, 900, 1800]})
+    logged = [logged_grid(900, mine), logged_grid(1800, mine), logged_grid(2700, mine)]
+    read = [name for name in general.CHANNELS if name != "own_army"]
+
+    found = general_inputs.signed_sums(logged, theirs, frames, 3, channels=read)
+
+    assert found["moments"] == 2
+    assert found["channels"]["enemy_army"] == pytest.approx([600, 800], rel=1e-3)
+    assert found["channels"]["own_scouts"] == [0, 0]
+    assert "own_army" not in found["channels"]
+    assert found["facts"] is None
+    nothing = general_inputs.signed_sums(logged, theirs, frames, 5)
+    assert nothing == {"moments": 0, "channels": {}, "facts": None}
 
 
 def test_only_a_shot_without_a_shooter_is_given_to_the_enemy():
@@ -1039,7 +1106,12 @@ def test_units_are_compared_by_how_each_side_holds_them():
     assert units["age_gap"]["units"] == 2
     assert units["age_gap"]["equal"] == 1
     assert units["duplicates"] == {"library": {}, "queries": {}, "excluded": 0}
-    assert units["classes"] == {"moves_differ": 0, "typed_differ": 0, "army_differ": 0}
+    assert units["classes"] == {
+        "units": 4,
+        "moves_differ": 0,
+        "typed_differ": 0,
+        "army_differ": 0,
+    }
 
 
 def test_a_unit_listed_twice_is_counted_apart_and_held_by_neither_side():
@@ -1083,7 +1155,12 @@ def test_a_unit_listed_twice_is_counted_apart_and_held_by_neither_side():
     }
     assert units["states"] == {}
     assert units["places"]["in sight"] == {"units": 0, "same_cell": 0}
-    assert units["classes"] == {"moves_differ": 0, "typed_differ": 0, "army_differ": 0}
+    assert units["classes"] == {
+        "units": 0,
+        "moves_differ": 0,
+        "typed_differ": 0,
+        "army_differ": 0,
+    }
 
 
 def test_an_empty_view_is_a_moment_and_a_moment_one_side_lacks_is_counted_apart():
@@ -1133,7 +1210,12 @@ def test_classes_the_two_sides_disagree_on_are_counted():
 
     units = general_inputs.compare_units(logged, queried, frames, 3, (4, 4))
 
-    assert units["classes"] == {"moves_differ": 1, "typed_differ": 1, "army_differ": 1}
+    assert units["classes"] == {
+        "units": 4,
+        "moves_differ": 1,
+        "typed_differ": 1,
+        "army_differ": 1,
+    }
     assert units["states_structures"] == {
         "queries not held, library remembered": 1,
         "queries remembered, library remembered": 1,
