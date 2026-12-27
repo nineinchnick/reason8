@@ -3,11 +3,11 @@
  *
  * An order the model chose is carried out once its task has lasted
  * CARRIED_OUT_FRAMES, or once the builder is idle again after a task that
- * did not end at once (a short build it finished): only then does it enter
- * the model's order history. An order that cannot be given, or whose task
- * ends at once, was not carried out: it never enters the history, and the
- * same answer is held back for that builder for COOL_DOWN_FRAMES, so that
- * the model does not choose it again and again while nothing changed. */
+ * did not end at once (a short build it finished). An order that cannot be
+ * given, or whose task ends at once, was not carried out: the same answer is
+ * held back for that builder for COOL_DOWN_FRAMES, so that the model does not
+ * choose it again and again while nothing changed. The order history does not
+ * depend on it: it has every order from when it was given (OrderHistory). */
 
 #ifndef REASON8_ORDER_BOOK_H
 #define REASON8_ORDER_BOOK_H
@@ -99,8 +99,8 @@ public:
 
 	/* The builder's order `answer` could not be carried out at `frame`: it is
 	 * held back for the builder for `holdFrames` (not held back when 0), and
-	 * dropped if it is still pending. Returns whether it was pending (never
-	 * entered the history). */
+	 * dropped if it is still pending. Returns whether it was pending (not
+	 * carried out). */
 	bool Failed(int unitId, const std::string& answer, int frame, int holdFrames = COOL_DOWN_FRAMES)
 	{
 		if (holdFrames > 0) {

@@ -218,7 +218,7 @@ void EndedAtOnceIsShortAndEmpty()
 	EXPECT(!EndedAtOnce("assist", true, CARRIED_OUT_FRAMES * 60));
 }
 
-void OrdersEnterTheHistoryOnceCarriedOut()
+void AnOrderIsCarriedOutOnceItsTaskLasts()
 {
 	reason8::OrderBook book;
 	using reason8::CARRIED_OUT_FRAMES;
@@ -237,12 +237,31 @@ void OrdersEnterTheHistoryOnceCarriedOut()
 	EXPECT(!book.TakePending(3).has_value());
 }
 
+void TheHistoryHasAnOrderThatWasNotCarriedOut()
+{
+	reason8::OrderBook book;
+	reason8::OrderHistory history;
+	const std::set<std::string> types = {"mex", "win", "other"};
+	book.Chosen(1, "armwin", 100);
+	history.Record(1, "armwin", 100);  // as it is given, not a second later
+
+	reason8::Inputs sameFrame;  // of another builder that decides next
+	history.Fill(sameFrame, 2, types);
+	EXPECT(*sameFrame.Name("previous_1") == "armwin" && *sameFrame.Number("ordered_win") == 1.);
+	EXPECT(*sameFrame.Name("builder_previous") == reason8::START_ANSWER);
+
+	EXPECT(book.Failed(1, "armwin", 105));  // its task ended at once
+	reason8::Inputs afterwards;
+	history.Fill(afterwards, 1, types);
+	EXPECT(*afterwards.Name("builder_previous") == "armwin" && *afterwards.Number("decision_index") == 1.);
+}
+
 void AnOrderNotCarriedOutIsHeldBack()
 {
 	reason8::OrderBook book;
 	using reason8::COOL_DOWN_FRAMES;
 	book.Chosen(1, "assist", 100);
-	EXPECT(book.Failed(1, "assist", 105));  // was pending: never entered the history
+	EXPECT(book.Failed(1, "assist", 105));  // was pending: not carried out
 	EXPECT(book.Due(1000).empty());
 	EXPECT(book.HeldBack(1, "assist", 105));
 	EXPECT(book.HeldBack(1, "assist", 105 + COOL_DOWN_FRAMES - 1));
@@ -1673,7 +1692,8 @@ int main()
 	TypesAndFactions();
 	RoundedAsTheExportWrites();
 	EndedAtOnceIsShortAndEmpty();
-	OrdersEnterTheHistoryOnceCarriedOut();
+	AnOrderIsCarriedOutOnceItsTaskLasts();
+	TheHistoryHasAnOrderThatWasNotCarriedOut();
 	AnOrderNotCarriedOutIsHeldBack();
 	HeldBackAnswersAreNotChosen();
 	AnOrderNotGivenIsHeldBackUntilTheNextDecision();

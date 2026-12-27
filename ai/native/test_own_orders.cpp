@@ -529,7 +529,18 @@ void TheFirstStructureOfABatchSetsThePriority()
 	EXPECT(reason8::PriorityOrder(reclaim, {reclaim}) == -1);
 }
 
-void OnlyQueuedOrdersThatWereSentEnterTheHistory()
+void WaitsAndTurretFightsAreNoOrdersOfTheHistory()
+{
+	using reason8::Command;
+	for (const Command command : {Command::BUILD, Command::HELP_BUILD, Command::REPAIR, Command::RECLAIM,
+			Command::RECLAIM_UNIT, Command::RESURRECT, Command::GUARD}) {
+		EXPECT(reason8::EntersHistory(command));
+	}
+	EXPECT(!reason8::EntersHistory(Command::FIGHT));
+	EXPECT(!reason8::EntersHistory(Command::WAIT));
+}
+
+void OnlyQueuedOrdersThatWereSentAreCarriedOut()
 {
 	reason8::QueuedAnswers queued;
 	queued.Set(3, 100, {"armwin", "armwin", "armmakr"});
@@ -1192,7 +1203,8 @@ int main()
 	ARefusedPlaceIsLeftOutForAWhile();
 	AGuardIsTheLastOrderOfItsBatch();
 	TheFirstStructureOfABatchSetsThePriority();
-	OnlyQueuedOrdersThatWereSentEnterTheHistory();
+	WaitsAndTurretFightsAreNoOrdersOfTheHistory();
+	OnlyQueuedOrdersThatWereSentAreCarriedOut();
 	APlannedSiteIsMarkedOnceAndFreedWithItsOrder();
 	StartingConstructionHandsOffOnlyThatFootprint();
 	PlacingAgainByTheNearestEndsWithIt();

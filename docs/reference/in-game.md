@@ -823,10 +823,8 @@ Batches
   order. It is stuck when the order the builder is on is stuck, even when the
   builder stands near the place of a later one.
 
-  All orders of a batch that were sent enter the order history when the first
-  is carried out. An order left out because its target went does not, nor does
-  a batch dropped because its first build started nothing and nothing else was
-  queued.
+  Every order of a batch enters the order history as it is sent. An order left
+  out because its target went does not.
 
 Following it
 
@@ -886,11 +884,11 @@ Interrupted construction
 Carried out
 
 : An order is carried out once it has lasted a second, or once the builder is
-  idle again after a build it finished sooner; only then does it enter the
-  model's order history. One that ended within a second (nothing started, or a
-  job done with nothing to do) was not: its answer is held back for the
-  builder for 30 s, so that the model does not choose it again while nothing
-  changed, and the model decides again for the builder.
+  idle again after a build it finished sooner. One that ended within a second
+  (nothing started, or a job done with nothing to do) was not: its answer is
+  held back for the builder for 30 s, so that the model does not choose it
+  again while nothing changed, and the model decides again for the builder.
+  The order history has the order either way.
 
 Drawn again
 
@@ -934,13 +932,13 @@ flowchart TD
     again -->|"none left"| fallback["the most likely<br/>that can be given"]
     fallback --> order
     fallback -->|"none"| wait["waits 5 s"]
-    place --> order["the bot's commands"]
+    place --> order["the bot's commands,<br/>in the order history"]
     order -->|"nothing started"| placed["placed again,<br/>up to 3 times"]
     placed --> order
     order -->|"ends within 1 s"| held["held back 30 s"]
-    order -->|"lasts 1 s"| history["carried out:<br/>in the order history"]
+    order -->|"lasts 1 s"| carried["carried out"]
     held --> idle
-    history -->|"idle, stuck, timed out"| idle
+    carried -->|"idle, stuck, timed out"| idle
 ```
 
 #### Construction turrets and the rest
@@ -1056,7 +1054,7 @@ flowchart LR
     engine["the engine:<br/>units, economy, map"]
     events["idle events,<br/>every frame"]
     script["next_order.as:<br/>start position and role,<br/>BARb's orders"]
-    history["the bot's orders:<br/>the model's carried out,<br/>and BARb's"]
+    history["the bot's orders:<br/>the model's and BARb's"]
     inputs["the decision table's inputs"]
     policy["the policy<br/>(Policy.h)"]
     choice["mask and choice<br/>(Choice.h)"]
@@ -1070,9 +1068,10 @@ flowchart LR
 The order history
 : Counted from the bot's orders, the model's and BARb's, as the table counts a
   player's: a run of orders of one answer at most 6 frames apart is one step.
-  A model order counts once it is carried out, at that frame. BARb's order is
-  the unit its task builds or the job it does, unless BARb only reevaluates
-  the task the builder is on.
+  A model order counts from when it is given, whatever becomes of it, as a
+  player's does in a replay: the next builder decided for in the same frame
+  sees it. BARb's order is the unit its task builds or the job it does, unless
+  BARb only reevaluates the task the builder is on.
 : Each decision is one order, the approximation the reference gives for
   `decision_index` and the job counts. The start position comes from the
   script, which finds it from the usual metal spots. Its role comes from the

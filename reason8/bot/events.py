@@ -148,7 +148,8 @@ KINDS: dict[str, tuple[str, ...]] = {
     "order_wait": ("unit", "unit_def", "builder_kind", "frames"),
     "tower_on_fight": ("unit", "unit_def", "builder_kind"),
     "rezbot_woken": ("unit", "unit_def", "builder_kind"),
-    "queued_left_out": ("unit", "answer"),
+    "queued_left_out": ("unit", "answer", "position"),
+    "batch_not_sent": ("unit", "answer"),
     "carried_out": ("unit", "unit_def", "builder_kind", "answer", "chosen_frame", "queued"),
     "order_ended": ("unit", "unit_def", "builder_kind", "answer", "end", "lasted"),
     "placed_again": (
@@ -510,6 +511,7 @@ NEXT_ORDER_KINDS = frozenset(
         "rezbot_woken",
         "opening_over",
         "queued_left_out",
+        "batch_not_sent",
         "carried_out",
         "order_ended",
         "placed_again",
