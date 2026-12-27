@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -98,6 +99,35 @@ public:
 		const auto found = stretches.find(enemyId);
 		return found != stretches.end() && !found->second.empty()
 			&& found->second.back().until == std::numeric_limits<int>::max();
+	}
+
+	/* The frame the enemy's open stretch of sight began: what the team read of
+	 * the unit before then is not known now (enemy_positions in
+	 * reason8/army/sql/general/02_army.sql). None while it is out of sight, and
+	 * for one that never came into it because it was built there. */
+	std::optional<int> InSightSince(int enemyId) const
+	{
+		if (!InSight(enemyId)) {
+			return std::nullopt;
+		}
+		return stretches.at(enemyId).back().from;
+	}
+
+	/* Where the general's view has the enemy in sight at `stateFrame`: at its
+	 * last position line since it came into sight, before the first where it
+	 * came into it (enemy_positions). One that was built in sight came into it
+	 * nowhere: all its lines count, and before the first it has no place here. */
+	std::optional<control::Sample> PlaceInSight(int enemyId, int stateFrame, const control::PositionLog& positions) const
+	{
+		const int since = InSightSince(enemyId).value_or(0);
+		if (const control::Sample* line = positions.Between(enemyId, since, stateFrame + 1); line != nullptr) {
+			return *line;
+		}
+		if (!InSight(enemyId)) {
+			return std::nullopt;
+		}
+		const Stretch& entered = stretches.at(enemyId).back();
+		return control::Sample{.frame = entered.from, .x = entered.x, .z = entered.z};
 	}
 
 	/* The enemy left the team's sight: a sighting may count it again when it

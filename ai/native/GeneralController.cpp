@@ -275,7 +275,7 @@ public:
 				float position[3] = {0.f, 0.f, 0.f};
 				engine->Unit_getPos(Id(), unitId, position);
 				known[unitId] = {circuit->GetTeamId(), ExportPlace(position[0]), ExportPlace(position[2]), frame};
-				positions.Forget(unitId);
+				ForgetLines(unitId);
 				finishedAt.erase(unitId);  // of the unit that had this id before
 				if (change == UnitChange::RECEIVED) {
 					// the engine tells no enemy leaving sight for a unit that changes hands
@@ -295,7 +295,7 @@ public:
 			case UnitChange::DESTROYED:
 			case UnitChange::GIVEN_AWAY:
 				sight.Disowned(unitId);
-				positions.Forget(unitId);
+				ForgetLines(unitId);
 				known.erase(unitId);
 				finishedAt.erase(unitId);
 				idleSince.erase(unitId);
@@ -354,11 +354,13 @@ public:
 		}
 	}
 
-	/* An enemy's position lines and their health are its own only while it stays in sight. */
-	void ForgetLines(int enemyId)
+	/* A unit's position lines and their health are its own only while the team
+	 * has it, and an enemy's only while it stays in sight: a later unit can get
+	 * its id. */
+	void ForgetLines(int unitId)
 	{
-		positions.Forget(enemyId);
-		lineHealth.erase(enemyId);
+		positions.Forget(unitId);
+		lineHealth.erase(unitId);
 	}
 
 	/* Enemy damage to a unit the learned retreat rates, as the state export
@@ -1028,7 +1030,7 @@ private:
 				continue;
 			}
 			if (found != known.end()) {
-				positions.Forget(unitId);
+				ForgetLines(unitId);
 			}
 			float position[3];
 			engine->Unit_getPos(Id(), unitId, position);
@@ -1038,7 +1040,7 @@ private:
 			const auto found = known.find(unitId);
 			if (found != known.end() && found->second.team != Team()) {
 				known.erase(found);
-				positions.Forget(unitId);
+				ForgetLines(unitId);
 			}
 		}
 	}
@@ -1331,8 +1333,8 @@ private:
 		}
 	}
 
-	/* A unit's health as the queries read it: from its last position line of the
-	 * life that began at `fromFrame`, else full. */
+	/* A unit's health as the queries read it: from its last position line since
+	 * `fromFrame`, when its life or an enemy's stretch of sight began, else full. */
 	float HealthAt(int unitId, int fromFrame) const
 	{
 		const auto found = lineHealth.find(unitId);
@@ -1573,10 +1575,10 @@ private:
 			enemy.inSight = InSight(engine, Id(), enemyId);
 			if (enemy.inSight && defId >= 0) {
 				const Kind& kind = KindOf(defId);
-				const control::Sample* line = positions.Before(enemyId, stateFrame + 1);
-				if (kind.moves && line != nullptr) {
-					enemy.x = line->x;
-					enemy.z = line->z;
+				const std::optional<control::Sample> place = sight.PlaceInSight(enemyId, stateFrame, positions);
+				if (kind.moves && place.has_value()) {
+					enemy.x = place->x;
+					enemy.z = place->z;
 				}
 				enemy.owner = engine->Unit_getTeam(Id(), enemyId);
 				enemy.metal = kind.metal;
@@ -1587,7 +1589,8 @@ private:
 				enemy.tech = kind.tech;
 				enemy.range = kind.range;
 				enemy.mapWeapon = kind.mapWeapon;
-				enemy.health = enemy.mobileArmy ? HealthAt(enemyId, 0) : 1.f;
+				// the engine tells no coming into sight for one built in it: all its lines count
+				enemy.health = enemy.mobileArmy ? HealthAt(enemyId, sight.InSightSince(enemyId).value_or(0)) : 1.f;
 			}
 			view.enemies.push_back(enemy);
 		}
