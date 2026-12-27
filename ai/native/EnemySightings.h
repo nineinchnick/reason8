@@ -196,8 +196,10 @@ public:
 	 * enemy army of a moment ago still has it. The engine tells no leaving
 	 * sight for a unit that dies in it, nor for one that changes hands. Its
 	 * place and its sighting go. A commander the team saw die is not
-	 * remembered (08_knowledge.sql's commander_cells); one that becomes the
-	 * team's or an ally's is no enemy commander at all. */
+	 * remembered (08_knowledge.sql's commander_ends); one that becomes the
+	 * team's or an ally's is no enemy commander at all. The engine tells no
+	 * destruction of a unit that left the team's sight and radar earlier in the
+	 * same frame: such a commander is remembered, as one that got away. */
 	void Gone(int unitId, int frame, Departure why)
 	{
 		Left(unitId, frame);
