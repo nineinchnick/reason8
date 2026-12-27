@@ -313,14 +313,22 @@ def test_check_events_fails_a_game_whose_army_controller_stopped():
         frame=0,
         team=3,
         ai=2,
-        code="general_no_spots",
-        text="no metal spots",
+        code="inputs_on",
+        text="the inputs of decisions are logged",
     )
     game = events.GameEvents(source="events", paths=[], events=[failed, starts])
 
     assert check.check_events(game)["errors"] == [
         "army of team 2: the general failed; the controller gives no more orders"
     ]
+
+
+@pytest.mark.parametrize(
+    "code", ["general_no_ground", "general_no_spots", "general_no_front", "general_pings_failed"]
+)
+def test_a_general_without_a_part_of_the_map_or_its_pings_fails(code):
+    game = events.GameEvents("events", [], [events.make("notice", 0, 3, code=code, text="lost")])
+    assert check.check_events(game)["errors"] == ["army of team 3: lost"]
 
 
 def test_general_and_retreat_timings_respect_the_decision_limit():

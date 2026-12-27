@@ -141,6 +141,13 @@ def test_a_log_that_was_not_read_whole_is_refused(extract, line, problem):
     assert path.name in str(refused.value)
 
 
+def test_a_log_that_does_not_say_whose_it_is_is_refused(extract):
+    folder, path = extract
+    path.write_text("")
+    with pytest.raises(SystemExit, match="1 files do not name the AI that wrote them"):
+        parity.library_rows(folder)
+
+
 def test_the_cut_has_to_be_the_one_played(extract):
     folder, path = extract
     events.write_file(path, [*logged(cut=0.8), *logged(team=2, cut=0.3)])

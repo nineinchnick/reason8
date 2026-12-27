@@ -351,7 +351,7 @@ def read_events(
         named = None if first_file is None else first_file.get("short_name")
         if named != "Reason8":
             raise ValueError(
-                f"{path}: names {named!r} as its AI, so `bot check` would leave the file out"
+                f"{path}: names {named!r} as its AI, so `bot check` would not read it as ours"
             )
     for role, seen in {**found, "builder": set(builders)}.items():
         # Under another army control the general stays unloaded and logs nothing.
