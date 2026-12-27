@@ -450,3 +450,38 @@ def test_remembered_radar_blips_stay_stationary_across_frames():
             positions.append((float(rem["x"][idx_11]), float(rem["z"][idx_11])))
         assert positions[0] == positions[1] == positions[2]
         assert positions[0] != (310.0, 900.0)
+
+
+def test_radar_does_not_move_a_remembered_structure_the_team_had_in_sight():
+    """A structure once in sight is remembered where it stands, also when radar alone showed
+    it last. Radar's error moves a structure never in sight, and a raider seen before."""
+    tables = timelines()
+    structure, raider, unseen = 14, 7, 13
+    standing = unit(structure, "corsolar", 2, 800, 200, False)
+    contacts = [sight(structure, 0, "los", 20, 60), sight(structure, 0, "radar", 100, 160)]
+    tables["units"] = pl.concat(
+        [tables["units"], pl.DataFrame([standing], schema=TIMELINES["units"])]
+    )
+    tables["sight"] = pl.concat(
+        [tables["sight"], pl.DataFrame(contacts, schema=TIMELINES["sight"])]
+    )
+    before_radar, after_radar, later = 80, 200, 3900
+    check_moments = [(frame, 0) for frame in (before_radar, after_radar, later)]
+    game = ArmyGame(GameEntities(tables, TEAMS, SPOTS, VOCABULARY, []), steps(), hurt(), TYPE_CLASS)
+    connection = views_sql.connect()
+    army_views_sql.load_frames(
+        connection, tables, TEAMS, steps(), hurt(), check_moments, VOCABULARY, TYPE_CLASS
+    )
+    army_views_sql.run_queries(connection)
+
+    for source in (game, army_views_sql.GameViews(connection, 1)):
+
+        def place(frame: int, unit_id: int, source=source) -> tuple[float, float]:
+            remembered = source.at(frame, 0).remembered
+            (at,) = np.nonzero(remembered["unit_id"] == unit_id)[0]
+            return float(remembered["x"][at]), float(remembered["z"][at])
+
+        for frame in (before_radar, after_radar, later):
+            assert place(frame, structure) == (800, 200)
+        assert place(after_radar, raider) != (500, 900)
+        assert place(later, unseen) != (400, 700)

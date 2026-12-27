@@ -180,6 +180,18 @@ def test_cleaned_and_uncleaned_samples_never_share_a_directory(tmp_path):
     assert samples.targets_of(tmp_path) == clean
 
 
+def test_prepare_refuses_chunks_with_structures_off_their_place(tmp_path):
+    out = tmp_path / "samples"
+    texts = {"complete": "1\n", samples.REMEMBERED_IN_PLACE: "1\n"}
+    samples.write_part(out / "train" / "part-0000", {}, texts)
+    samples.write_part(out / "validation" / "part-0000", {}, {"complete": "1\n"})
+    with pytest.raises(ValueError, match="validation/part-0000 predates.*fresh output directory"):
+        samples.prepare(tmp_path / "army", tmp_path / "decisions", out)
+    assert not (out / samples.TARGETS_FILE).exists()
+    samples.write_part(out / "validation" / "part-0000", {}, texts)
+    samples.check_remembered_places(out)
+
+
 def test_the_gestures_seen_and_dropped_are_summed_over_the_chunks(tmp_path):
     for split, part, counts in (("train", 0, "10 2"), ("train", 1, "5 0"), ("test", 0, "7 3")):
         directory = tmp_path / split / f"part-{part:04d}"

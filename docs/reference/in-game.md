@@ -1659,12 +1659,9 @@ when they differ in more than 20% of the game's team-moments, its allies' in
 more than 65%. The notes count the moments each accepted kind of difference
 differs in.
 
-In three cases the library knows what the export cannot tell. The check then
+In two cases the library knows what the export cannot tell. The check then
 gives the queries what the library knows and compares the rest in full:
 
-- **A building last seen on radar.** Once the team has seen a building, the
-  engine shows it where it stands. The training's queries add radar's error to
-  its place, up to about 70 map units.
 - **A dead building.** The queries forget it when the middle of its map square
   is in sight, the library when all the ground it stood on is. It counts for
   both until the library forgets it. The check fails when the library still
@@ -1678,9 +1675,9 @@ gives the queries what the library knows and compares the rest in full:
   table it leaves the unit out, says so in its notes and can fail a team that
   lost nothing else.
 
-The notes count the last two. They also say how much the library's memory of
-buildings changed each channel of the queries, since the comparison no longer
-shows it. The training still reads the export's side.
+The notes count both. They also say how much the library's memory of buildings
+changed each channel of the queries, since the comparison no longer shows it.
+The training still reads the export's side.
 
 The big threats (`event_big`, 2,000 metal and more) reach every teammate, and
 the library sizes one as it opens while the queries use what came later. They

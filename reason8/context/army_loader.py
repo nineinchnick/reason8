@@ -115,8 +115,8 @@ class ArmyView:
     place it saw them (mobile units for `REMEMBER_MOBILE`, structures until the team sees
     the place of one destroyed since, by the coverage grid of state format 8): ``unit_id``,
     ``type`` and ``class`` (unknown, as on radar, unless once in sight), ``x``, ``z`` (with
-    radar's error if last seen on radar only), ``age`` (frames since last seen), ``moves``
-    (true unless once in sight).
+    radar's error if last seen on radar only, but for a structure once in sight), ``age``
+    (frames since last seen), ``moves`` (true unless once in sight).
     """
 
     army: dict[str, np.ndarray]
@@ -339,10 +339,12 @@ class ArmyGame:
             mx, mz = x[moves], z[moves]
             mx[valid], mz[valid] = found["x"][valid], found["z"][valid]
             x[moves], z[moves] = mx, mz
-        # last seen on radar only: where radar showed it; never in sight: not known to move
+        # last seen on radar only: where radar showed it, but for a structure once in sight,
+        # which the engine keeps showing where it stood; never in sight: not known to move
+        place_known = last_in_sight | (in_sight & ~moves)
         error_x, error_z = radar_error(unit_ids, until)
-        x = np.where(last_in_sight, x, x + error_x)
-        z = np.where(last_in_sight, z, z + error_z)
+        x = np.where(place_known, x, x + error_x)
+        z = np.where(place_known, z, z + error_z)
         return {
             "unit_id": unit_ids.astype(np.int32),
             "type": types,

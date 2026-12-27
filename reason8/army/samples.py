@@ -187,6 +187,9 @@ TARGETS = ("clean", "all")
 TARGETS_FILE = "targets"
 #: The file of a chunk with how many gestures it saw and how many of them it dropped.
 GESTURES_FILE = "gestures"
+#: The file of a chunk whose remembered structures stand where the team saw them. A chunk
+#: without it has those that radar showed last off their place by radar's error.
+REMEMBERED_IN_PLACE = "remembered_in_place"
 #: A send's units ordered beyond this distance of the threat within this time passed by.
 PASSES_WITHIN = 20 * SECOND
 PASSED_BEYOND = 800.0
@@ -879,7 +882,12 @@ def chunk_samples(
     shutil.rmtree(temporary, ignore_errors=True)
     arrays = writer.arrays(MOMENT_TYPES)
     arrays |= vector_arrays(vectors, inputs)
-    write_part(out, arrays, {GESTURES_FILE: f"{seen} {dropped}\n", "complete": f"{written}\n"})
+    texts = {
+        GESTURES_FILE: f"{seen} {dropped}\n",
+        REMEMBERED_IN_PLACE: "1\n",
+        "complete": f"{written}\n",
+    }
+    write_part(out, arrays, texts)
     return {
         "part": out.name,
         "samples": written,
@@ -887,6 +895,17 @@ def chunk_samples(
         "dropped": dropped,
         "seconds": time.monotonic() - started,
     }
+
+
+def check_remembered_places(directory: Path) -> None:
+    """Never mix chunks with remembered structures off their place into a resumed build."""
+    for split in SPLITS:
+        for part in parts_of(directory, split):
+            if not (part / REMEMBERED_IN_PLACE).is_file():
+                raise ValueError(
+                    f"{part} predates remembering structures where they stand. "
+                    "Prepare samples in a fresh output directory."
+                )
 
 
 def gesture_counts(directory: Path) -> dict[str, int]:
@@ -953,6 +972,7 @@ def prepare(
     held = targets_of(out)
     if held is not None and held != targets:
         raise SystemExit(f"{out} holds samples of the targets {held!r}, not {targets!r}")
+    check_remembered_places(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / TARGETS_FILE).write_text(f"{targets}\n")
     inputs_path = out / "inputs.json"
