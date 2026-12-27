@@ -151,10 +151,42 @@ void TestLiveEntities()
 	EXPECT(structure.x == 64.f && structure.health == 52 && structure.ageFrames == 0);
 	reason8::PlaceAsSeen(structure, 299, seen.Find(10), false, 37);
 	EXPECT(structure.health == policy::HEALTH_UNKNOWN);
-	// one being built keeps the snapshot's place and progress
+	// one being built has the snapshot's progress, but stands where it is with
+	// its health unknown: the samples have places and health of units that move
 	seen.Snapshot(9, 150, 30.f, 40.f, 20, 45);
-	reason8::PlaceAsSeen(frame, 299, seen.Find(9), true, 99);
-	EXPECT(frame.x == 30.f && frame.build == 45 && frame.health == 20 && frame.ageFrames == 149);
+	for (const bool eachSecond : {false, true}) {
+		frame.x = 32.f;
+		frame.health = 50;
+		reason8::PlaceAsSeen(frame, 299, seen.Find(9), eachSecond, 99);
+		EXPECT(frame.x == 32.f && frame.build == 45);
+		EXPECT(frame.health == policy::HEALTH_UNKNOWN && frame.ageFrames == 0);
+	}
+	// an enemy's has no progress in the samples, though a snapshot saw it
+	LiveUnit enemyFrame = frame;
+	enemyFrame.side = policy::ENEMY;
+	enemyFrame.build = 70;
+	reason8::PlaceAsSeen(enemyFrame, 299, seen.Find(9), true, 99);
+	EXPECT(enemyFrame.x == 32.f && enemyFrame.build == 0 && enemyFrame.health == policy::HEALTH_UNKNOWN);
+	// a line with its place alone, before its first snapshot, has no progress
+	seen.Line(11, 280, 30.f, 40.f);
+	reason8::PlaceAsSeen(frame, 299, seen.Find(11), true, 99);
+	EXPECT(frame.x == 32.f && frame.build == 0);
+	EXPECT(frame.health == policy::HEALTH_UNKNOWN && frame.ageFrames == 0);
+	// once finished, the same snapshot leaves it at full health
+	frame.finished = true;
+	reason8::PlaceAsSeen(frame, 299, seen.Find(9), true, 100);
+	EXPECT(frame.x == 32.f && frame.health == 100 && frame.ageFrames == 0);
+	// a unit that moves has all of it from the snapshot while it is built
+	LiveUnit assembled;
+	assembled.moves = true;
+	assembled.finished = false;
+	reason8::PlaceAsSeen(assembled, 299, seen.Find(9), true);
+	EXPECT(assembled.x == 30.f && assembled.z == 40.f && assembled.build == 45);
+	EXPECT(assembled.health == 20 && assembled.ageFrames == 149);
+	assembled.side = policy::ENEMY;  // an enemy's too
+	assembled.build = 70;
+	reason8::PlaceAsSeen(assembled, 299, seen.Find(9), true);
+	EXPECT(assembled.build == 45 && assembled.health == 20);
 	seen.Retain(std::set<int>{});
 	EXPECT(seen.Size() == 0);
 
