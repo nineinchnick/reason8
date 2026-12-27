@@ -170,7 +170,7 @@ def _budget_settings(lines: Sequence[dict], options: Mapping) -> dict:
         raise ValueError(f"{len(records)} governor_mode records, not one")
     wanted = (options["command_budget"], budget.DEFAULT_BAND, budget.REVISION)
     governed = tuple(records[0].get(key) for key in ("mode", "band", "revision"))
-    if governed != wanted:
+    if governed != wanted or not events.is_whole(records[0]["revision"]):
         raise ValueError(f"governed by (mode, band, budget revision) {governed}, not {wanted}")
     return {"budget_band": budget.DEFAULT_BAND, "budget_revision": budget.REVISION}
 

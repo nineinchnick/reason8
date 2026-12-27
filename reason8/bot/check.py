@@ -39,7 +39,10 @@ Log size: `log_size_by_team` counts, per team, the AI's lines about it and their
 
 Waits: `reaction_waits_by_team` in the log part counts, per team,
   the reaction delays its idle factories and builders waited out (ADR 0004):
-  how many, the seconds in all and the longest. Units standing idle show here.
+  how many, the seconds in all and the longest. Units standing idle show here. A team
+  that never waited in 50 decisions, unless it played with reaction_delays off, and one
+  that waited with them off are errors. So are a wait of no frames, a start record that does
+  not say what was asked for, and an army model that says otherwise of its own delays.
 
 Army: with an army model (ADR 0006), per team and in all, the threats seen by kind,
   the model's decisions and the answers given by kind, units sent, the time from a
@@ -118,14 +121,16 @@ Log: whether the AI loaded, which version and scripts, and script
   the engine it ran in, that every command the AI gave was sent, replaced by a
   newer order to the same unit, withdrawn on unit loss, expired, or still held
   at the end (none dropped), and that the actions it sent kept every window
-  of the budget of ADR 0004.
+  of the budget of ADR 0004. A governor that was off passes, unless --governor
+  names the mode the game was meant to be played in.
 
 Budget in the replay (always): each team's commands in the replay, counted as
   actions the way a player's are, and the most in each window of the budget.
-  A cross-check of the governor's own count, not part of the verdict: a
-  headless game's replay records a command 12 to 30 frames after the AI
-  gave it, and no replay tells that a unit was still being built, whose
-  orders are free.
+  Its windows are no part of the verdict: a headless game's replay records a
+  command 12 to 30 frames after the AI gave it, and no replay tells that a
+  unit was still being built, whose orders are free. The number of actions
+  is: one more than 15% (and more than 20) from the governor's own count is an
+  error (`budget.replay_problems`).
 
 Prints one JSON object. The exit code is non-zero when the model decided no
 order for a team, no team was played by the AI, or ``log.errors`` names a problem: the AI
@@ -461,6 +466,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     army_teams: dict[int, dict] = {}
     ping_teams: dict[int, dict] = {}
     waits: dict[int, dict] = {}
+    no_waits: Counter[int] = Counter()
     control: dict[int, dict] = {}
     control_teams: set[int] = set()
     timings = {"general_times": {}, "general_retreats": {}}
@@ -482,7 +488,10 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
         if event.kind == "state":
             state_lines.setdefault(event.team, []).append(live_state.from_event(event))
         if event.kind == "reaction_wait":
-            count_wait(waits, event)
+            if events.is_whole(event.frames) and event.frames > 0:
+                count_wait(waits, event)
+            else:
+                no_waits[event.team] += 1
         if event.kind == "control_totals":
             control[event.team] = {name: getattr(event, name) for name in CONTROL_TOTALS}
         if event.kind == "army_control" and event.mode in ("player", "general"):
@@ -517,6 +526,12 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     next_order_by_team = {
         team: next_order.summary(counts) for team, counts in sorted(model_teams.items())
     }
+    decided = {team: found["idle_builders"] for team, found in next_order_by_team.items()}
+    errors += [
+        f"team {team}: {count} reaction waits are no whole number of frames above 0"
+        for team, count in sorted(no_waits.items())
+    ]
+    errors += wait_problems(game, decided, waits)
     if max_decision_ms is not None:
         for team, found in next_order_by_team.items():
             slow = found["slow_decisions"]
@@ -548,6 +563,62 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
             }
         ),
     }
+
+
+#: The builders' decisions of a team after which it must have waited out a reaction delay. In
+#: 272 saved team-games the first wait came after 22 at most, and all had 16 waits or more.
+DECISIONS_WITH_A_WAIT = 50
+
+
+def wait_problems(
+    game: events.GameEvents, decided: Mapping[int, int], waits: Mapping[int, Mapping]
+) -> list[str]:
+    """The teams whose waits do not show the reaction delays they were started with: only
+    the option in the start record says what was asked for, only the waits that it was
+    played. `decided` are the builders' decisions by team. The engine log has no options, so
+    a game read from it is not judged."""
+    if game.source != "events":
+        return []
+    options = {event.team: event.options for event in game.events if event.kind == "start"}
+    problems = [
+        f"team {team}: no start record says whether its reaction delays were on"
+        for team, decisions in sorted(decided.items())
+        if team not in options and decisions >= DECISIONS_WITH_A_WAIT
+    ]
+    for team, asked in sorted(options.items()):
+        # as the library reads the option (ai/native/LiveState.cpp): on unless it says off
+        delays = asked.get("reaction_delays", "on") if isinstance(asked, Mapping) else None
+        if not isinstance(delays, str):
+            problems.append(f"team {team}: its start record has no readable reaction_delays")
+            continue
+        waited = waits.get(team, {}).get("waits", 0)
+        decisions = decided.get(team, 0)
+        if delays != "off" and not waited and decisions >= DECISIONS_WITH_A_WAIT:
+            problems.append(
+                f"team {team}: no unit waited out a reaction delay in {decisions} "
+                "decisions, with the delays on"
+            )
+        if delays == "off" and waited:
+            problems.append(
+                f"team {team}: {waited} units waited out a reaction delay, with the delays off"
+            )
+        problems += army_wait_problems(team, game.of_team(team), delayed=delays != "off")
+    return problems
+
+
+def army_wait_problems(team: int, records: Iterable[Event], *, delayed: bool) -> list[str]:
+    """Whether the army model says it answers threats at once (`no_reaction_delays`) when it
+    should not, or does not say so when it should. Only a team that loaded one says it."""
+    records = list(records)
+    at_once = any(
+        event.kind == "notice" and event.code == "no_reaction_delays" for event in records
+    )
+    if delayed and at_once:
+        return [f"team {team}: its army answers without reaction delays, with the delays on"]
+    has_army_model = any(event.kind == "model" and event.role == "army" for event in records)
+    if not delayed and has_army_model and not at_once:
+        return [f"team {team}: its army answers with reaction delays, with the delays off"]
+    return []
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -608,6 +679,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="fail when a builder slow_decision (logged at >= 50 ms), army placement "
         "or retreat check exceeds this many milliseconds",
     )
+    parser.add_argument(
+        "--governor",
+        choices=budget.GOVERNOR_MODES,
+        help="the mode of the command governor every team has to have played (the AI option "
+        "command_budget): without it a game played with no budget passes",
+    )
 
 
 def unread_comparisons(args: argparse.Namespace, reason: str) -> list[str]:
@@ -617,6 +694,7 @@ def unread_comparisons(args: argparse.Namespace, reason: str) -> list[str]:
         "--state": args.state,
         "--policy": args.policy,
         "--general": args.general,
+        "--governor": args.governor,
         "--max-decision-ms": args.max_decision_ms,
     }
     return [f"{option}: {reason}" for option, value in asked.items() if value is not None]
@@ -657,6 +735,11 @@ def run(args: argparse.Namespace) -> int:
         }
         log |= {name: reason for name, wanted in requested.items() if wanted}
         log["errors"] += unread_comparisons(args, reason)
+    else:
+        actions = {team["team"]: team["replay_budget"]["actions"] for team in teams}
+        log["errors"] += budget.replay_problems(log["governor_by_team"], actions)
+        if args.governor:
+            log["errors"] += budget.mode_problems(log["governor_by_team"], played, args.governor)
     if args.state and any(event.kind == "army_inputs" for event in game.events):
         from reason8.bot import army_inputs
 

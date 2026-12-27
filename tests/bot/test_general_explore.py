@@ -15,6 +15,7 @@ from reason8.bot import general_explore as explored
 
 SEED = 11
 TEAM = 3
+REPLAYED = {"team": TEAM, "matches": True, "replay_budget": {"actions": 0}}
 #: The first explored and the first control block of the team's game.
 EXPLORED, CONTROL = (
     next(
@@ -218,7 +219,7 @@ def checked(monkeypatch, tmp_path, capsys):
     replay = SimpleNamespace(ais=[{"teamId": TEAM, "shortName": "Reason8"}], meta={})
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)
-    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [{"matches": True}])
+    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [REPLAYED])
     monkeypatch.setattr(check, "check_loading", lambda *_: {"errors": []})
     parser = argparse.ArgumentParser()
     check.add_arguments(parser)

@@ -2078,18 +2078,32 @@ the `log`. Per team it reports:
   command the AI gave is accounted for (none dropped), whether the minutes add
   up, and whether the logged actions kept every window of the budget. A game
   of an earlier budget is checked against the caps it was played under.
+: A team that played with the budget off passes. With `--governor defer` the
+  check fails unless every team played with it. A team that logs a second mode
+  or a revision that is no whole number fails either way.
 
 `reaction_waits_by_team`
 : How often each team's idle factories and builders waited out a reaction
   delay, for how long in all and at most. A bot whose units stand idle shows
   here.
+: The check fails a team that never waited in 50 decisions or more, unless its
+  game was started with `reaction_delays=off`. In 272 saved team-games the
+  first wait came after 22 decisions at most. It also fails a team that waited
+  with the delays off, a wait that is no whole number of frames above 0, and
+  an event file whose start record does not say what was asked for. With the
+  army model, the notice `no_reaction_delays` has to agree with the option.
 
 `replay_budget`
 : The team's commands in the replay counted as actions, and the most in each
   window. It counts orders to units still being built, which the replay cannot
-  tell. This is a
+  tell. The windows are a
   [cross-check](../research/command-governor.md#the-replay-as-a-check) and not
   part of the verdict.
+: The number of actions is. Commands that go around the governor show nowhere
+  else. The check fails when the replay's number is more than 15%, and more
+  than 20 actions, from the governor's own. In 784 saved team-games it was
+  3.6% lower to 9.2% higher. Games of an earlier budget are not compared,
+  since that one counted other commands.
 
 `live_state_by_team`, `model_inputs_by_team`, `policy_inputs_by_team`
 : With `--state`: the live state, the model's inputs and its entities compared

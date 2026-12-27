@@ -177,9 +177,11 @@ actions for three teams whose governors sent 330, 315 and 83.
 
 So `reason8 bot check` judges the budget by the governor's log, which records
 the frame each command left the AI, and reports the replay's count next to it.
-In the two games played in real time the replay records the commands of an
-action in the frame the governor sent them (one game) or 4 to 5 frames later
-(the other), and the counts agree within 1.2%
+It fails only when the two totals are further apart than these late frames
+explain ([`in-game.md`](../reference/in-game.md#what-bot-check-reads)). In the
+two games played in real time the replay records the commands of an action in
+the frame the governor sent them (one game) or 4 to 5 frames later (the
+other), and the counts agree within 1.2%
 ([What one action holds](#how-it-is-counted)).
 
 ## The live state

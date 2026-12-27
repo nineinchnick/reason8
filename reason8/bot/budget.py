@@ -9,6 +9,9 @@ minutes) and in any 5 minutes. `ai/native/Budget.h` keeps the same table for the
 the one Reason8 and BARbLimited play. A saved game is checked against the caps it was played
 under, which the governor's log names by their revision (`BANDS_BY_REVISION`).
 
+`replay_problems` compares the governor's count with the replay's, within what the replay's
+later frames explain, and `mode_problems` its mode with the one a run was meant to play.
+
 `windows_kept` checks a list of action frames against a band; `governor_log` reads what the
 command governor of our BARb library logged in a game (``Reason8 governor: team N: ...``).
 """
@@ -17,11 +20,11 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from reason8.bot import engine_log
-from reason8.bot.events import GOVERNOR_COUNTERS, Event
+from reason8.bot.events import GOVERNOR_COUNTERS, Event, is_whole
 
 FRAMES_PER_SECOND = 30
 FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
@@ -34,6 +37,12 @@ GOVERNOR_MODES = ("off", "count", "defer")
 #: `ai/native/Budget.h`). Logs that name no revision are of the first.
 LEGACY_REVISION = 1
 REVISION = 2
+#: How far the actions counted from the replay may be from the governor's own count: the
+#: larger of a share of them and a number. The replay records a command 12 to 30 frames after
+#: the governor sent it, so an action can split in two or two can join. In 784 saved
+#: team-games the replay had 3.6% fewer to 9.2% more, at most 52 actions apart.
+REPLAY_SHARE = 0.15
+REPLAY_ACTIONS = 20
 
 
 @dataclass(frozen=True)
@@ -133,6 +142,8 @@ def read_event(teams: dict[int, dict], event: Event) -> None:
         team["mode"], team["band"] = event.mode, event.band
         if event.revision is not None:
             team["revision"] = event.revision
+        if not is_whole(team["revision"]):  # a JSON true or 2.0 would find the caps of 1 or 2
+            team["unreadable"].append(f"a budget revision {event.revision!r}, no whole number")
     elif event.kind == "governor_minute":
         read_minute(team, event)
     elif event.kind == "governor_total":
@@ -173,6 +184,7 @@ def check_team(team: dict) -> dict:
     """
     result: dict = {
         "mode": team["mode"],
+        "revision": team["revision"],
         "engine_built_for": team["engine_built_for"],
         "engine_running": team["engine_running"],
     }
@@ -208,16 +220,44 @@ def check_team(team: dict) -> dict:
         problems.append(f"{len(action_frames)} action frames logged for {total['actions']} actions")
     problems += minute_problems(team["minutes"], team["frame_lists"])
     if team["mode"] == "defer":
-        revision = team["revision"]
-        if revision in BANDS_BY_REVISION:
-            kept = windows_kept(action_frames, team["band"] or DEFAULT_BAND, revision)
+        revision, band = team["revision"], team["band"] or DEFAULT_BAND
+        if not is_whole(revision) or revision not in BANDS_BY_REVISION:
+            problems.append(f"unknown budget revision {revision}: not checked")
+        elif band not in list(BANDS_BY_REVISION[revision]):
+            problems.append(f"unknown band {band!r} of budget revision {revision}: not checked")
+        else:
+            kept = windows_kept(action_frames, band, revision)
             result["windows"] = kept
             if not kept["ok"]:
                 problems.append("over the budget")
-        else:
-            problems.append(f"unknown budget revision {revision}: not checked")
     result.update({"problems": problems, "ok": not problems})
     return result
+
+
+def mode_problems(governor: Mapping[int, dict], teams: Iterable[int], expected: str) -> list[str]:
+    """The teams of `teams` whose governor did not play the mode `expected`."""
+    modes = {team: governor.get(team, {}).get("mode") for team in sorted(teams)}
+    return [
+        f"governor of team {team}: played the mode {mode!r}, not {expected!r}"
+        for team, mode in modes.items()
+        if mode != expected
+    ]
+
+
+def replay_problems(governor: Mapping[int, dict], replayed: Mapping[int, int]) -> list[str]:
+    """The teams whose actions counted from the replay (`replayed`) are far from those the
+    governor says it sent. Commands that go around the governor, or that it counts and the
+    engine never gets, show nowhere else. A governor of an earlier revision counted other
+    commands as actions, and one switched off counts none."""
+    problems = []
+    for team, found in governor.items():
+        if found["mode"] == "off" or found["revision"] != REVISION or "total" not in found:
+            continue
+        sent = found["total"]["actions"]
+        seen = replayed.get(team, 0)
+        if abs(seen - sent) > max(REPLAY_ACTIONS, REPLAY_SHARE * sent):
+            problems.append(f"governor of team {team}: {sent} actions sent, the replay has {seen}")
+    return problems
 
 
 def minute_problems(minutes: list[dict], frame_lists: list[tuple[int, list[int]]]) -> list[str]:

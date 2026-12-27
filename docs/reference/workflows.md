@@ -1116,7 +1116,7 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
 uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --infolog data/runs/team-isthmus/infolog.txt \
     --state data/runs/team-isthmus.state.jsonl \
-    --max-decision-ms 50
+    --max-decision-ms 50 --governor defer
 ```
 
 `bot check` exits with 0 only when the AI loaded without errors, its command
@@ -1133,6 +1133,10 @@ governor kept the action budget and the model decided orders for every team.
 
 `--max-decision-ms 50`
 : Fail when a decision takes longer than 50 ms, the limit for a stall.
+
+`--governor defer`
+: Fail unless every team played with the action budget. Without it, a game
+  with `command_budget=off` passes.
 
 `--policy FILE.r8onnx`
 : Compute again whether each batch should have ended, from the logged inputs.

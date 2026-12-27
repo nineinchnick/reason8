@@ -615,7 +615,9 @@ def once_key(kind: str, fields: Mapping) -> tuple | None:
     """What a team writes one record of kind `kind` for, or None when it may write many.
     A reader that keeps the last record would let a second one hide the first."""
     match kind:
-        case "governor_total" | "control_totals" | "general_times" | "general_retreats":
+        case "start" | "governor_mode" | "governor_total":
+            return (kind,)
+        case "control_totals" | "general_times" | "general_retreats":
             return (kind,)
         case "decision_times" if fields.get("final"):
             return (kind,)

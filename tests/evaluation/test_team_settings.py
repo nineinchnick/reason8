@@ -188,6 +188,7 @@ def test_teams_that_all_started_otherwise_are_refused(requested, started, proble
         (changed("governor_mode", mode="off"), r"governed by .*'off'"),
         (changed("governor_mode", band="40 and up"), "40 and up"),
         (changed("governor_mode", revision=1), "30-40', 1"),
+        (changed("governor_mode", revision=2.0), "30-40', 2.0"),
         (without("army_control"), r"army_control records of \[\]"),
         (changed("army_control", mode="player"), r"army_control records of \['player'\]"),
         (without("general_models"), "the general is loaded for army_control=general alone"),

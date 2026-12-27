@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from reason8.bot import check, engine_log, events, live_state, policy_inputs
+from reason8.bot import budget, check, engine_log, events, live_state, policy_inputs
 from reason8.replays.replay import BuildOrder
 
 
@@ -354,13 +354,22 @@ def test_general_times_from_engine_log():
     assert (summary.team, summary.decisions, summary.gestures, summary.max_ms) == (2, 12, 6, 1.2)
 
 
+#: What the replay of `run_check`'s game holds of each team's actions.
+REPLAYED_ACTIONS = {0: 100, 1: 100}
+
+
 @pytest.fixture
 def run_check(monkeypatch, capsys):
     """`check.run` on a game's records, its replay and engine log in order."""
-    replay = SimpleNamespace(ais=[], meta={}, events=[])
+    ais = [{"teamId": team, "shortName": "Reason8"} for team in REPLAYED_ACTIONS]
+    replay = SimpleNamespace(ais=ais, meta={}, events=[])
+    teams = [
+        {"team": team, "matches": True, "replay_budget": {"actions": actions}}
+        for team, actions in REPLAYED_ACTIONS.items()
+    ]
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)
-    monkeypatch.setattr(check, "check_replay", lambda *_, **__: [{"matches": True}])
+    monkeypatch.setattr(check, "check_replay", lambda *_, **__: teams)
     monkeypatch.setattr(check, "check_loading", lambda *_: {"errors": []})
     parser = argparse.ArgumentParser()
     check.add_arguments(parser)
@@ -389,6 +398,7 @@ def summaries(code: str) -> events.GameEvents:
         ("--state", "file", "policy_inputs_by_team"),
         ("--policy", "file", "policy_stops_by_team"),
         ("--general", "folder", None),
+        ("--governor", "defer", None),
         ("--max-decision-ms", "0", None),
     ],
 )
@@ -596,3 +606,155 @@ def test_damaged_inputs_fail_without_stopping_the_check(run_check):
         1,
         ["builders of team 0: inputs at frame 25: the input metal is True"],
     )
+
+
+def governed(team: int, actions: int = 100, mode: str = "defer") -> list[events.Event]:
+    """The governor's records of one team that sent `actions` in its first minutes."""
+    frames = [90 * index for index in range(actions)]
+    minutes = [
+        [frame for frame in frames if frame // 1800 == index]
+        for index in range(frames[-1] // 1800 + 1)
+    ]
+    nothing = dict.fromkeys(events.GOVERNOR_COUNTERS, 0)
+
+    def counted(count: int) -> dict[str, int]:
+        return nothing | {"seen": count, "sent_at_once": count, "actions": count}
+
+    return [
+        events.make("governor_mode", 0, team, mode=mode, revision=budget.REVISION),
+        *(
+            events.make(
+                "governor_minute",
+                1800 * (index + 1),
+                team,
+                minute=index + 1,
+                action_frames=found,
+                **counted(len(found)),
+            )
+            for index, found in enumerate(minutes)
+        ),
+        events.make("governor_total", frames[-1], team, **counted(actions)),
+    ]
+
+
+def played(*records: list[events.Event]) -> events.GameEvents:
+    return events.GameEvents("events", [], [record for found in records for record in found])
+
+
+def test_a_game_that_kept_its_budget_passes(run_check):
+    code, log = run_check(played(governed(0), governed(1)), "--governor", "defer")
+    assert (code, log["errors"]) == (0, [])
+
+
+def test_commands_that_went_around_the_governor_fail(run_check):
+    code, log = run_check(played(governed(0), governed(1, 70)))
+    assert (code, log["errors"]) == (
+        1,
+        ["governor of team 1: 70 actions sent, the replay has 100"],
+    )
+
+
+def test_a_game_without_the_budget_fails_only_when_one_was_expected(run_check):
+    off = [events.make("governor_mode", 0, 1, mode="off", revision=budget.REVISION)]
+    game = played(governed(0), off)
+    assert run_check(game)[0] == 0
+    code, log = run_check(game, "--governor", "defer")
+    assert (code, log["errors"]) == (1, ["governor of team 1: played the mode 'off', not 'defer'"])
+
+
+def test_a_team_without_a_governor_fails_when_one_was_expected(run_check):
+    code, log = run_check(played(governed(0)), "--governor", "defer")
+    assert (code, log["errors"]) == (1, ["governor of team 1: played the mode None, not 'defer'"])
+
+
+def test_a_second_governor_mode_cannot_hide_the_first(run_check):
+    off = events.make("governor_mode", 0, 0, mode="off", revision=budget.REVISION)
+    game = played([off, *governed(0)], governed(1))
+    code, log = run_check(game, "--governor", "defer")
+    assert (code, log["errors"]) == (1, ["team 0: 2 governor_mode records, not one"])
+
+
+def waiting(options, waits: int = 0, *others: events.Event) -> events.GameEvents:
+    """A game of team 3, started with `options`, whose units waited `waits` times."""
+    return played(
+        [events.make("start", -1, 3, options=options)],
+        [events.make("reaction_wait", 90, 3, unit=1, frames=60)] * waits,
+        list(others),
+    )
+
+
+NO_DELAYS = events.make("notice", -1, 3, code="no_reaction_delays")
+ARMY_MODEL = events.make("model", -1, 3, role="army")
+
+
+@pytest.mark.parametrize(
+    ("options", "decisions", "waits", "problem"),
+    [
+        pytest.param({}, 50, 0, "no unit waited out", id="on by default"),
+        pytest.param({"reaction_delays": "on"}, 50, 0, "no unit waited out", id="on"),
+        pytest.param({"reaction_delays": "OFF"}, 50, 0, "no unit waited out", id="not the word"),
+        pytest.param({"reaction_delays": "off"}, 50, 0, None, id="off"),
+        pytest.param({"reaction_delays": "off"}, 50, 3, "3 units waited out", id="off, yet waits"),
+        pytest.param({}, 50, 1, None, id="waited"),
+        pytest.param({}, 49, 0, None, id="too few decisions to tell"),
+        pytest.param({}, None, 0, None, id="a team that decided nothing"),
+        pytest.param(None, 0, 0, "no readable reaction_delays", id="no options"),
+        pytest.param(["on"], 0, 0, "no readable reaction_delays", id="options of another kind"),
+        pytest.param({"reaction_delays": False}, 0, 0, "no readable", id="no text"),
+    ],
+)
+def test_the_waits_have_to_show_the_delays_a_team_was_started_with(
+    options, decisions, waits, problem
+):
+    found = check.wait_problems(
+        waiting(options),
+        {} if decisions is None else {3: decisions},
+        {3: {"waits": waits}} if waits else {},
+    )
+    assert [problem in error for error in found] == ([True] if problem else [])
+
+
+@pytest.mark.parametrize(
+    ("delays", "records", "problem"),
+    [
+        ("on", [ARMY_MODEL], None),
+        ("on", [NO_DELAYS, ARMY_MODEL], "answers without reaction delays, with the delays on"),
+        ("off", [NO_DELAYS, ARMY_MODEL], None),
+        ("off", [ARMY_MODEL], "answers with reaction delays, with the delays off"),
+        ("off", [], None),
+    ],
+)
+def test_the_army_model_has_to_say_the_delays_it_was_started_with(delays, records, problem):
+    found = check.wait_problems(waiting({"reaction_delays": delays}, 0, *records), {}, {})
+    assert [problem in error for error in found] == ([True] if problem else [])
+
+
+def test_a_team_that_decided_needs_a_start_record():
+    assert check.wait_problems(played(), {3: 49}, {}) == []
+    assert check.wait_problems(played(), {3: 50}, {}) == [
+        "team 3: no start record says whether its reaction delays were on"
+    ]
+    from_the_log = events.GameEvents("engine log", [], [])
+    assert check.wait_problems(from_the_log, {3: 50}, {}) == []
+
+
+@pytest.mark.parametrize("frames", [None, 0, -30, True, 60.0, "60"])
+def test_a_wait_of_no_frames_is_an_error_and_no_wait(frames):
+    game = waiting({}, 1, events.make("reaction_wait", 120, 3, unit=2, frames=frames))
+    found = check.check_events(game)
+    assert found["reaction_waits_by_team"][3]["waits"] == 1
+    assert "team 3: 1 reaction waits are no whole number of frames above 0" in found["errors"]
+
+
+def test_a_game_whose_units_never_waited_fails():
+    answer = {"builder_kind": "builder", "outcome": "nothing_possible", "again": False}
+    decisions = [
+        events.make("decision", 30 * index, 3, unit=index, **answer)
+        for index in range(check.DECISIONS_WITH_A_WAIT)
+    ]
+    asked = {"reaction_delays": "on"}
+    without_wait = check.check_events(waiting(asked, 0, *decisions))["errors"]
+    waited = check.check_events(waiting(asked, 1, *decisions))["errors"]
+    assert [error for error in without_wait if error not in waited] == [
+        "team 3: no unit waited out a reaction delay in 50 decisions, with the delays on"
+    ]
