@@ -80,6 +80,39 @@ void TestFeatureEligibility()
 	EXPECT(features.at(2).id == 9 && features.at(2).metal == 0.125f);
 }
 
+/* A builder on the move is decided for where it is now, but its inputs are
+ * centred on where the samples would have seen it. */
+void TestEntitiesAreCentredOnTheBuilderAsSeen()
+{
+	namespace policy = reason8::policy;
+	reason8::SeenPlaces seen;
+	seen.Snapshot(5, 150, 1000.f, 2000.f, 100, 100);
+	seen.Position(5, 270, 1100.f, 2050.f, 100);
+	LiveUnit builder;
+	builder.id = 5;
+	builder.moves = true;
+	builder.x = 1130.f;
+	builder.z = 2060.f;
+	const std::pair<float, float> live{builder.x, builder.z};
+	reason8::PlaceAsSeen(builder, 299, seen.Find(5), true);
+	LiveUnit structure;  // nearer to where the builder is now than it was
+	structure.id = 6;
+	structure.x = 1140.f;
+	structure.z = 2050.f;
+	const std::vector<LiveUnit> units = {structure, builder};
+
+	const auto [centreX, centreZ] = reason8::PlaceAmong(units, 5, live);
+	PolicyInputs inputs;
+	EntitySlots slots;
+	reason8::FillEntities(inputs, slots, centreX, centreZ, units, {}, {});
+	EXPECT(slots.centreX == 1100.f && slots.centreZ == 2050.f);
+	EXPECT(slots.unitIds[0] == 5 && inputs.unitsDx[0] == 0 && inputs.unitsDz[0] == 0);
+	EXPECT(slots.unitIds[1] == 6 && inputs.unitsDx[1] == 40 && inputs.unitsDz[1] == 0);
+	EXPECT(slots.unitPlaces[2] == 1140.f && slots.unitPlaces[3] == 2050.f);  // on the map, for the anchors
+
+	EXPECT(reason8::PlaceAmong(units, 7, live) == live);  // a builder the view does not have
+}
+
 /* The encoding of the live entities, against values worked out by hand from
  * reason8.policy.samples and reason8.context.entities. */
 void TestLiveEntities()
@@ -468,6 +501,7 @@ int main(int argc, char** argv)
 	}
 	TestFeatureEligibility();
 	TestLiveEntities();
+	TestEntitiesAreCentredOnTheBuilderAsSeen();
 	for (int index = 1; index < argc; ++index) {
 		if (!CheckVectors(argv[index])) {
 			return 2;

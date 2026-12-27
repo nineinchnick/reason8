@@ -4549,7 +4549,8 @@ private:
 		ReadEnemies(units, extractors, stateFrame, PolicyEachSecond(), true);
 		std::vector<LiveSpot> spots = ReadSpots();
 		MarkSpots(spots, extractors);
-		FillEntities(inputs, slots, builder.x, builder.z, units, ReadFeatures(), spots);
+		const auto [centreX, centreZ] = PlaceAmong(units, builder.unitId, {builder.x, builder.z});
+		FillEntities(inputs, slots, centreX, centreZ, units, ReadFeatures(), spots);
 	}
 
 	/* Whether the policy was trained on the entities of state format 8, and

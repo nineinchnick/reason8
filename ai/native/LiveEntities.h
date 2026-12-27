@@ -30,6 +30,7 @@
 #include <numeric>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace reason8 {
@@ -256,6 +257,17 @@ std::vector<int> Nearest(const std::vector<Entity>& entities, float x, float z, 
 	}
 	std::ranges::sort(order, nearer);
 	return order;
+}
+
+/* Where `builderId` is among `units`, as (x, z), or `elsewhere` when it is not
+ * among them. A builder on the move is seen where its last position line has
+ * it, up to a second behind the game, and the samples measure every offset
+ * from there: the builder itself is then at (0, 0). */
+inline std::pair<float, float> PlaceAmong(const std::vector<LiveUnit>& units, int builderId,
+	std::pair<float, float> elsewhere)
+{
+	const auto builder = std::ranges::find(units, builderId, &LiveUnit::id);
+	return builder == units.end() ? elsewhere : std::pair{builder->x, builder->z};
 }
 
 /* The entities of a decision into `inputs` and `slots`, around the builder at
