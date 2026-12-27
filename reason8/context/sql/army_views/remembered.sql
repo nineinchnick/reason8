@@ -241,8 +241,9 @@ lateral (
 );
 
 -- The remembered enemies of every moment. The team knows the type of a unit it once had
--- in sight, and that it stands still; a unit last seen on radar only is remembered where
--- radar showed it.
+-- in sight, and that it stands still. A unit last seen on radar only is remembered where
+-- radar showed it, but a structure once in sight stays where it stood then: the engine keeps
+-- showing a player its place, without radar's error.
 create or replace temp table view_remembered as
 with remembered as (
     select
@@ -252,6 +253,7 @@ with remembered as (
         unit.* exclude (match_id),
         coalesce(unit.first_sighted_frame <= moments.frame, false) as once_in_sight,
         coalesce(unit.last_seen_in_sight_from <= moments.frame, false) as last_seen_in_sight,
+        last_seen_in_sight or (once_in_sight and not unit.moves) as place_known,
         radar_error(unit.unit_id, unit.last_seen_frame) as error
     from moments
     join remembered_stretches as unit
@@ -268,8 +270,8 @@ select
     unit_id,
     if(once_in_sight, type, getvariable('radar_type')) as type,
     if(once_in_sight, class_index, -1)::smallint as class,
-    if(last_seen_in_sight, x, x + error.x) as x,
-    if(last_seen_in_sight, z, z + error.z) as z,
+    if(place_known, x, x + error.x) as x,
+    if(place_known, z, z + error.z) as z,
     (frame - last_seen_frame)::integer as age,
     moves or not once_in_sight as moves
 from remembered;

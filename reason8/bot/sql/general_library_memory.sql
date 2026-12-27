@@ -1,23 +1,7 @@
--- The buildings the team remembers as the library has them, where the training's queries
--- have them otherwise and neither side is wrong: run after `remembered.sql` of the army
--- views and before `08_knowledge.sql` of `reason8/army/sql/general`, which reads
--- `view_remembered`. Buildings only: a unit that moves stays as the queries have it.
-
--- A building the team once saw stays where it stands, also when radar alone showed it last,
--- as the engine shows a player its ghost. The queries add radar's error to its place.
-update view_remembered as remembered
-set x = life.created_x, z = life.created_z
-from moments, unseen_enemies as life
-where moments.match_id = remembered.match_id
-    and moments.frame = remembered.frame
-    and moments.team = remembered.team
-    and life.match_id = remembered.match_id
-    and life.ally_team = moments.ally_team
-    and life.unit_id = remembered.unit_id
-    and life.last_seen_frame = remembered.frame - remembered.age
-    and life.unseen_from <= remembered.frame
-    and life.unseen_until > remembered.frame
-    and not remembered.moves;
+-- The dead buildings the library still remembers, which the training's queries have
+-- forgotten, where neither side is wrong: run after `remembered.sql` of the army views and
+-- before `08_knowledge.sql` of `reason8/army/sql/general`, which reads `view_remembered`.
+-- Buildings only: a unit that moves stays as the queries have it.
 
 -- The dead buildings the queries have forgotten, at each moment since, with whether the
 -- library still remembers them (`live_structures`: team, frame, unit_id). The queries

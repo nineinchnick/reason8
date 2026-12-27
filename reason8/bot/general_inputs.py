@@ -35,23 +35,23 @@ joins them with the queries' enemies at the same moments (``enemy_placed`` and
 ``view_remembered``) and counts how each side holds a unit: in sight, on radar,
 remembered or not at all. A remembered unit last seen on radar only also stands where
 each side's radar error puts it, so it can fall in another cell without either side
-being wrong. The lists hold no type of a unit, so the two sides are compared by whether it
+being wrong. A building the team once had in sight does not: both sides remember it where
+it stands. The lists hold no type of a unit, so the two sides are compared by whether it
 moves, whether its type is known and whether it is army (`class_errors`).
 
 Whether the inputs lean one way over the game is judged in `reason8.bot.general_bias`, from
 each team's `signed_sums`.
 
-In three cases the library knows what the export cannot tell, or tells otherwise, and
+In two cases the library knows what the export cannot tell, or tells otherwise, and
 the queries take the library's side, so that the rest is compared in full:
 
-- a building once seen and last on radar stands where it was built, not where radar's
-  error puts it (``sql/general_library_memory.sql``);
 - a dead building the queries have forgotten counts for them while the library remembers
-  it (same file): `memory_errors` fails a library that keeps too many;
+  it (``sql/general_library_memory.sql``): `memory_errors` fails a library that keeps too
+  many;
 - a unit killed by a shot whose shooter died first is lost to the enemy
   (`name_unseen_shooters`).
 
-`library_memory_notes` says how much the first two changed the queries' totals.
+`library_memory_notes` says how much the first changed the queries' totals.
 
 The library also logs each threat of the team's news it reads (``general_threat``): the
 size it measured then and the enemy units that made it, the threat's size when it opens
