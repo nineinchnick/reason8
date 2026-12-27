@@ -35,9 +35,10 @@ pings when the general does not hold the army, or when the AI option
     at least 1,000 metal in this cell and its 8 neighbours and at least twice
     what the enemy loses there.
   - `enemy_weak` (**"Bot: Enemy weak here"**): the enemy lost at least 1,000
-    metal of army in this cell and its 8 neighbours in the last 60 s, and over
-    the next 60 s its army there stays worth at most half of the allied army
-    there.
+    metal of army in this cell and its 8 neighbours in the last 60 s, over the
+    next 60 s its army there stays worth at most half of the allied army
+    there, and it has a finished structure there to attack. An attack that
+    broke on an allied base is no opening.
   - `enemy_coming` (**"Bot: Enemy coming"**): enemy army units standing in
     this cell and its 8 neighbours now (not already within 1,000 map units of
     allied economy), worth at least 1,000 metal together, come within 1,000

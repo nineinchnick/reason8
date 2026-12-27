@@ -85,15 +85,29 @@ select frame, is_snapshot, ally_team, cx, cz, sum(metal) as metal
 from ping_cells('side_army')
 group by all;
 
+-- Each cell where a side has a finished structure at a moment.
+create or replace temp table side_structures as
+select distinct moment.frame, life.ally_team, cell_of(life.created_x, life.created_z).cx as cx,
+    cell_of(life.created_x, life.created_z).cz as cz
+from (select distinct frame from ping_moments) as moment
+join general_lives as life
+    on not life.moves and life.ally_team >= 0
+    and life.available_frame <= moment.frame and life.until_frame > moment.frame;
+
 -- The enemy just lost army here, and what it has here stays worth at most
 -- `weak_share` of the allied army here at the moment, every 5 s snapshot inside
--- the next minute, and the exact +60 s deadline.
+-- the next minute, and the exact +60 s deadline. It also has a structure here to
+-- attack: without one, an attack that broke on an allied base would count too.
 create or replace temp table weak_cells as
 with candidates as (
-    select ally_team, frame, cx, cz,
-        least(frame + getvariable('ping_frames'), getvariable('end_frame'))::integer as deadline
-    from losses_here
-    where enemy_army_before >= getvariable('ping_metal')
+    select loss.ally_team, loss.frame, loss.cx, loss.cz,
+        least(loss.frame + getvariable('ping_frames'), getvariable('end_frame'))::integer
+            as deadline
+    from losses_here as loss
+    semi join ping_cells('side_structures') as structure
+        on structure.frame = loss.frame and structure.ally_team <> loss.ally_team
+        and structure.cx = loss.cx and structure.cz = loss.cz
+    where loss.enemy_army_before >= getvariable('ping_metal')
 ),
 standing as (
     select candidate.ally_team, candidate.frame, candidate.cx, candidate.cz, army.frame as at_frame,
