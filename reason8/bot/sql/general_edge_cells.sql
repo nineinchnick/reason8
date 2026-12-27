@@ -61,7 +61,7 @@ enemy_quantities as (
         'enemy_seen_buildings_' || life.building as name,
         life.metal as value
     from enemies_in_view as sighted
-    join knowledge_lives as life
+    join shown_knowledge_lives as life
         on life.unit_id = sighted.unit_id and life.from_frame = sighted.from_frame
     join lives on lives.unit_id = life.unit_id and lives.from_frame = life.from_frame
     join unit_types using (type)

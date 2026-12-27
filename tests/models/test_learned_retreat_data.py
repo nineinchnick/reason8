@@ -5,6 +5,7 @@ import duckdb
 import polars as pl
 import pytest
 
+from reason8.army import general_data
 from tools import learned_retreat_data as data
 
 
@@ -90,6 +91,7 @@ def test_reused_ids_and_transfers_start_new_histories_in_each_result_folder(tmp_
             "metal": [30, 40, 50],
             "speed": [1, 0, 1],
             "range": [10, 10, 10],
+            "shown_as": pl.Series([None] * 3, dtype=pl.String),
         }
     )
     rows = data.run_batch(games, teams, kinds, args).sort("game", "frame")
@@ -121,11 +123,45 @@ def test_transfer_into_observing_alliance_closes_visibility(tmp_path):
             "metal": [30, 40, 50],
             "speed": [1, 0, 1],
             "range": [10, 10, 10],
+            "shown_as": pl.Series([None] * 3, dtype=pl.String),
         }
     )
     rows = data.run_batch(games, teams, kinds, args).sort("frame")
     assert rows["frame"].to_list() == [30, 90, 180]
     assert rows["enemy_defence_metal"].to_list() == [40, 0, 0]
+
+
+def test_an_enemy_tower_shown_as_a_wall_is_no_defence(tmp_path):
+    folder = tmp_path / "games" / "map" / "001-a"
+    folder.mkdir(parents=True)
+    with duckdb.connect() as connection:
+        pl.DataFrame(
+            {"map": ["Map"], "seed": [1], "game": ["a"], "team": [1], "ai": ["Reason8"]}
+        ).write_parquet(folder.parents[1] / "teams.parquet")
+        write_game(connection, folder, 10)
+    args = Namespace(results=str(tmp_path), threads=1, memory="512MB", spill=tmp_path / "spill")
+    games, teams = data.bot_games(args)
+    kinds = pl.DataFrame(
+        {
+            "unit_def": ["tank", "tower", "com", "wall"],
+            "class": ["assault", "defence", "commander", "structure"],
+            "health": [100, 100, 100, 100],
+            "metal": [30, 40, 50, 8],
+            "speed": [1, 0, 1, 0],
+            "range": [10, 10, 10, 0],
+            "shown_as": [None, "wall", None, None],
+        }
+    )
+    rows = data.run_batch(games, teams, kinds, args).sort("frame")
+    assert rows["frame"].to_list() == [30, 90, 180]
+    assert rows["enemy_defence_metal"].to_list() == [0, 0, 0]
+
+    without_wall = kinds.filter(pl.col("unit_def") != "wall")
+    with pytest.raises(ValueError, match=r"No unit kinds for \['wall'\]"):
+        data.run_batch(games, teams, without_wall, args)
+    unused = pl.DataFrame({"unit_def": "scavenger tower", "shown_as": "scavenger wall"})
+    with_unused = pl.concat([kinds, unused], how="diagonal")
+    assert data.run_batch(games, teams, with_unused, args).sort("frame").equals(rows)
 
 
 def test_missing_attacker_position_does_not_invert_away_10s(tmp_path):
@@ -146,6 +182,7 @@ def test_missing_attacker_position_does_not_invert_away_10s(tmp_path):
             "metal": [30, 40, 50],
             "speed": [1, 0, 1],
             "range": [10, 10, 10],
+            "shown_as": pl.Series([None] * 3, dtype=pl.String),
         }
     )
     rows = data.run_batch(games, teams, kinds, args).filter(pl.col("frame") == 180).to_dicts()
@@ -261,6 +298,7 @@ def test_player_games_use_the_selected_policy_and_state(tmp_path, monkeypatch):
             "map": "Map",
             "split": ["train", "train", "train", "validation", "train"],
             "replay": [replay, replay, replay, replay, "other"],
+            "game": "a game",
         }
     ).write_parquet(policy / "games.parquet")
     clean = tmp_path / "clean.parquet"
@@ -288,7 +326,17 @@ def test_player_games_use_the_selected_policy_and_state(tmp_path, monkeypatch):
             }
         )
 
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    answering = tmp_path / "data" / data.army.OUT
+    answering.mkdir(parents=True)
+    pl.DataFrame({"unit_def": ["tank"]}).write_parquet(
+        answering / "unit_classes.parquet", metadata={"reason8.classes": "signature"}
+    )
+    searched = []
     monkeypatch.setattr(data.army, "army_classes", classes)
+    monkeypatch.setattr(
+        general_data, "game_unit_defs", lambda content, game: searched.append(game) or {}
+    )
     out = tmp_path / "extract"
     data.main(
         [
@@ -310,3 +358,4 @@ def test_player_games_use_the_selected_policy_and_state(tmp_path, monkeypatch):
     games = pl.read_parquet(out / "games.parquet")
     assert games.select("match_id", "prefix").rows() == [(1, str(folder / f"{replay}."))]
     assert data.training_kinds(out, policy=policy)["unit_def"].to_list() == ["tank"]
+    assert searched == ["a game"]

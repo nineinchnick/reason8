@@ -47,6 +47,7 @@ from reason8.army.general_data import (
     STEP_FRAMES,
     cached_general_kinds,
     cached_structure_shapes,
+    check_disguises,
     load_knowledge,
     load_sight_entries,
     run_files,
@@ -457,6 +458,8 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
             connection.execute(f"set variable {name} = ?", [value])
         load_sight_entries(connection, sources.state_file(game["replay"], "visibility"))
         run_files(connection, FILES)
+        played = connection.sql("select distinct unit_def from lives join unit_types using (type)")
+        check_disguises(sources.kinds, played.pl()["unit_def"])
         load_knowledge(
             connection,
             variables,

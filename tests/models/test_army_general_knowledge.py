@@ -70,6 +70,7 @@ def build(
     patrol_ordered=False,
     given_unordered=False,
     decoys=False,
+    popups=False,
     command_lag=0,
     factory_lag=10,
 ):
@@ -94,7 +95,8 @@ def build(
     20, given to it 20 frames after it was finished. The commands reach the queues
     `command_lag` frames before their changes (after them when negative). With `decoys`,
     teams 0 and 1 each have a decoy commander, and the viewer sees team 1's at (2600, 1500)
-    from 840 to 870."""
+    from 840 to 870. With `popups`, the viewer has a pop-up tower at (1500, 1500) and sees
+    one of team 1 at (2600, 1500) from 100 to 1000; an enemy is shown a piece of wall."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -120,6 +122,11 @@ def build(
             (MATCH, 40, "cordecom", 0, 1500, 1500, 0, 0, NEVER, True),
             (MATCH, 41, "cordecom", 1, 2600, 1500, 0, 0, NEVER, True),
         ]
+    if popups:
+        units += [
+            (MATCH, 50, "popup", 0, 1500, 1500, 0, 0, NEVER, False),
+            (MATCH, 51, "popup", 1, 2600, 1500, 0, 0, NEVER, False),
+        ]
     if contacts:
         units.append((MATCH, 24, "tank", 1, 2560, 512, 0, 0, NEVER, True))
     if towers:
@@ -137,6 +144,8 @@ def build(
     ]
     if decoys:
         sight += [(MATCH, 40, 0, "los", 840, 870), (MATCH, 41, 0, "los", 840, 870)]
+    if popups:
+        sight.append((MATCH, 51, 0, "los", 100, 1000))
     if contacts:
         sight += [
             (MATCH, 24, 0, "los", 100, 200),
@@ -384,14 +393,18 @@ def build(
     }
     kinds = pl.DataFrame(
         {
-            "unit_def": ["tank", "com", "mex", "tower", "silo", "cordecom"],
-            "class": ["assault", "commander", "structure", "defence", "defence", "builder"],
-            "metal": [100.0, 1000.0, 50.0, 300.0, 8000.0, 750.0],
-            "extractor": [False, False, True, False, False, False],
-            "building": [None, None, "extractors", "towers", "towers", None],
-            "tech": [1, 1, 1, 1, 2, 1],
-            "range": [300.0, 300.0, 0.0, 600.0, 72000.0, 300.0],
-            "map_weapon": [False, False, False, False, True, False],
+            "unit_def": ["tank", "com", "mex", "tower", "silo", "cordecom", "wall", "popup"],
+            "class": [
+                *("assault", "commander", "structure", "defence", "defence", "builder"),
+                *("structure", "defence"),
+            ],
+            "metal": [100.0, 1000.0, 50.0, 300.0, 8000.0, 750.0, 8.0, 340.0],
+            "extractor": [False, False, True, False, False, False, False, False],
+            "building": [None, None, "extractors", "towers", "towers", None, None, "towers"],
+            "tech": [1, 1, 1, 1, 2, 1, 1, 1],
+            "range": [300.0, 300.0, 0.0, 600.0, 72000.0, 300.0, 0.0, 400.0],
+            "map_weapon": [False, False, False, False, True, False, False, False],
+            "shown_as": [None, None, None, None, None, "com", None, "wall"],
         },
         schema_overrides={"tech": pl.Int8},
     )
@@ -497,6 +510,28 @@ def test_an_enemy_decoy_commander_is_remembered_as_a_commander(tmp_path, monkeyp
     weight = pytest.approx(1 / (1 + 30 / 1800))
     # the enemy's commander (2, 2) and decoy (2, 1); the viewer's own decoy is no commander
     assert cells_named(tables, "enemy_commanders", 900) == [(2, 1, weight), (2, 2, weight)]
+
+
+@pytest.mark.parametrize("frame", [900, 1800], ids=["in sight", "remembered"])
+def test_an_enemy_pop_up_tower_is_a_piece_of_wall(tmp_path, monkeypatch, frame):
+    tables = build(tmp_path, monkeypatch, popups=True)
+    for name in (
+        "enemy_seen_buildings_towers",
+        "enemy_remembered_buildings_towers",
+        "enemy_tower_reach",
+        "enemy_local_tower_reach",
+    ):
+        assert cells_named(tables, name, frame) == [], name
+    # the player knows its own for what it is
+    assert cells_named(tables, "own_buildings_towers", frame) == [(1, 1, 340.0)]
+
+
+def test_an_enemy_pop_up_tower_in_sight_is_worth_a_piece_of_wall(tmp_path, monkeypatch):
+    tables = build(tmp_path, monkeypatch, popups=True)
+    structures = tables["cells"].filter(
+        (pl.col("name") == "enemy_structures") & (pl.col("team") == 0) & (pl.col("frame") == 900)
+    )
+    assert structures.select("cx", "cz", "value").rows() == [(2, 1, 8.0)]
 
 
 def test_sight_is_the_coverage_of_the_last_sample(game):

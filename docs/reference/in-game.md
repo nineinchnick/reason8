@@ -1628,24 +1628,21 @@ needs 200 team-moments, and a game of 10 minutes has about 290. It fails when:
 
 Some inputs are known to lean further and have wider limits:
 
-| what                                               | allowed        | most seen |
-| -------------------------------------------------- | -------------- | --------- |
-| enemy structures, towers, extractors, anti-air     | -60% to +2.5%  | -55%      |
-| reach of enemy towers and anti-air                 | -60% to +2.5%  | -44%      |
-| metal in wrecks                                    | -5% to +5%     | +3.7%     |
-| own towers against the enemy's                     | -0.03 to +0.40 | +0.27     |
-| own buildings, extractors, anti-air against theirs | -0.03 to +0.20 | +0.10     |
-| own army and buildings against the enemy's         | -0.03 to +0.10 | +0.04     |
-| age and number of remembered contacts              | -0.08 to +0.08 | +0.06     |
+| what                                            | allowed        | most seen |
+| ----------------------------------------------- | -------------- | --------- |
+| remembered enemy extractors and anti-air        | -50% to +2.5%  | -28%      |
+| reach of enemy anti-air                         | -50% to +2.5%  | -26%      |
+| metal in wrecks                                 | -5% to +5%     | +3.7%     |
+| own extractors and anti-air against the enemy's | -0.03 to +0.20 | +0.10     |
+| own buildings against the enemy's               | -0.03 to +0.05 | +0.02     |
+| age and number of remembered contacts           | -0.08 to +0.08 | +0.06     |
 
-The first two rows and the facts on buildings have one cause. The engine shows
-an enemy some buildings as another type: a pop-up tower as a piece of wall, an
-armed extractor as a plain one. The library reads what the engine shows and
-the queries the true type, so the library counts less, never more. These wide
-limits can go once the queries read what the engine shows. Until then the
-check cannot see a library that misses up to 60% of the enemy's towers. A
-decoy fusion reactor leans the other way and would fail the check. No saved
-game had one.
+The first two rows and the facts on buildings have one cause: buildings that
+can cloak, such as the pop-up anti-air tower `armferret` and the extractor
+`armamex`. The library forgets a building it does not see on ground in sight,
+as a player would. The queries remember it as long as the export says it
+stands. So the library counts less, never more, and the check cannot see a
+library that misses up to half of the remembered anti-air.
 
 The limits come from 18 saved full games, whole and cut at 10, 15 and 20
 minutes. Six other games kept within them.
@@ -1700,8 +1697,10 @@ change it in 2.5% of moments, and two seeds of one network in 27.7%.
 
 #### What the general counts
 
-An enemy decoy commander counts as a commander, as the engine shows it to an
-opponent.
+The engine shows an enemy some types as another: a pop-up tower as a piece of
+wall, an armed extractor as a plain one, a decoy commander or fusion reactor
+as a real one. An enemy's unit counts as what the engine shows, in the game
+and in the training. The own side sees the true type.
 
 A unit destroyed without a named attacker, such as a shot-down aircraft that
 crashes, counts as lost when an enemy hurt it in the 30 seconds before, as in

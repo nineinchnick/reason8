@@ -15,6 +15,7 @@ from reason8.army.general_data import (
 )
 from reason8.bot import provenance
 from reason8.game import maps
+from reason8.game.unitdefs import UnitDef
 from tests.portable import assert_no_local_paths
 from tools import army_general_data
 from tools import army_general_train as train
@@ -589,6 +590,137 @@ def test_an_aircraft_that_only_fights_aircraft_is_a_fighter(tmp_path, monkeypatc
     )
     found = general_data.general_kinds(army_classes, tmp_path, ["a game"])
     assert found["class"].to_list() == ["fighter", "air", "raider"]
+
+
+def unit_kinds(*names: str) -> pl.DataFrame:
+    return pl.DataFrame({"unit_def": names})
+
+
+def test_kinds_say_what_the_newest_game_shows_an_enemy(tmp_path, monkeypatch):
+    versions = {
+        "game 1": {
+            "cormaw": UnitDef("cormaw", {"decoyfor": "corfort"}),
+            "armclaw": UnitDef("armclaw", {"decoyfor": "armdrag"}),
+        },
+        "game 2": {
+            "cormaw": UnitDef("cormaw", {"decoyfor": "cordrag"}),
+            "armpw": UnitDef("armpw", {}),
+        },
+    }
+    monkeypatch.setattr(general_data, "game_unit_defs", lambda content, game: versions[game])
+    kinds = unit_kinds("cormaw", "cordrag", "armclaw", "armdrag", "armpw", "corfort")
+    found = general_data.with_disguises(kinds, tmp_path, ["game 1", "game 2"])
+    assert found["shown_as"].to_list() == ["cordrag", None, "armdrag", None, None, None]
+
+
+def test_only_the_disguises_of_types_played_need_a_kind(tmp_path, monkeypatch):
+    units = {
+        "corscavdtf": UnitDef("corscavdtf", {"decoyfor": "scavdrag"}),
+        "cormaw": UnitDef("cormaw", {"decoyfor": "cordrag"}),
+        "armclaw": UnitDef("armclaw", {"decoyfor": "armdrag"}),
+    }
+    monkeypatch.setattr(general_data, "game_unit_defs", lambda content, game: units)
+    names = unit_kinds("corscavdtf", "cormaw", "armclaw", "armdrag", "armpw")
+    kinds = general_data.with_disguises(names, tmp_path, ["a game"])
+
+    general_data.check_disguises(kinds, ["armclaw", "armpw"])
+    with pytest.raises(ValueError, match=r"No unit kinds for \['cordrag'\]"):
+        general_data.check_disguises(kinds, ["armclaw", "armpw", "cormaw"])
+
+
+def test_disguises_are_searched_again_only_when_the_classes_change(tmp_path, monkeypatch):
+    shown = {"tower": "wall"}
+    searches = []
+
+    def unit_defs(content, game):
+        searches.append(game)
+        return {name: UnitDef(name, {"decoyfor": wall}) for name, wall in shown.items()}
+
+    monkeypatch.setattr(general_data, "game_unit_defs", unit_defs)
+    path = tmp_path / "answering" / "unit_disguises.parquet"
+
+    def disguises(kinds, *, games=("game 1", "game 2"), signature="classes 1"):
+        searches.clear()
+        found = general_data.cached_disguises(
+            path, kinds, content=tmp_path, games=games, classes_signature=signature
+        )
+        assert found.equals(kinds.with_columns(shown_as=found["shown_as"]))
+        return found["shown_as"].to_list()
+
+    # no version has the files of "unknown", so all of them are searched
+    kinds = unit_kinds("tower", "wall", "fort", "unknown")
+    assert disguises(kinds) == ["wall", None, None, None]
+    assert searches == ["game 2", "game 1"]
+    shown["tower"] = "fort"
+    assert disguises(kinds) == ["wall", None, None, None]
+    assert searches == []
+
+    assert disguises(kinds, signature="classes 2") == ["fort", None, None, None]
+    assert searches == ["game 2", "game 1"]
+    assert disguises(kinds, games=["game 3"], signature="classes 2") == ["fort", None, None, None]
+    assert searches == ["game 3"]
+    fewer = unit_kinds("fort", "tower", "unknown")
+    assert disguises(fewer, games=["game 3"], signature="classes 2") == [None, "fort", None]
+    assert searches == ["game 3"]
+    assert [file.name for file in path.parent.iterdir()] == [path.name]
+
+
+def test_disguises_of_games_given_once_are_found_and_kept(tmp_path, monkeypatch):
+    units = {"tower": UnitDef("tower", {"decoyfor": "wall"})}
+    monkeypatch.setattr(general_data, "game_unit_defs", lambda content, game: units)
+    path = tmp_path / "unit_disguises.parquet"
+    games = ["game 1", "game 2"]
+
+    def disguises(selected):
+        return general_data.cached_disguises(
+            path,
+            unit_kinds("tower", "wall"),
+            content=tmp_path,
+            games=selected,
+            classes_signature="classes",
+        )["shown_as"].to_list()
+
+    assert disguises(game for game in games) == ["wall", None]
+    assert pl.read_parquet(path)["shown_as"].to_list() == ["wall", None]
+    units.clear()
+    assert disguises(games) == ["wall", None]
+
+
+def test_disguises_replaced_while_read_do_not_mix_with_the_older_signature(tmp_path, monkeypatch):
+    units = {"tower": UnitDef("tower", {"decoyfor": "wall"})}
+    monkeypatch.setattr(general_data, "game_unit_defs", lambda content, game: units)
+    path, newer = tmp_path / "unit_disguises.parquet", tmp_path / "newer.parquet"
+
+    def disguises(file, signature):
+        return general_data.cached_disguises(
+            file,
+            unit_kinds("tower", "wall", "fort"),
+            content=tmp_path,
+            games=["a game"],
+            classes_signature=signature,
+        )["shown_as"].to_list()
+
+    assert disguises(path, "classes 1") == ["wall", None, None]
+    units["tower"] = UnitDef("tower", {"decoyfor": "fort"})
+    assert disguises(newer, "classes 2") == ["fort", None, None]
+    read_metadata = pl.read_parquet_metadata
+
+    def read_metadata_then_replace(source):
+        found = read_metadata(source)
+        newer.replace(path)
+        return found
+
+    monkeypatch.setattr(general_data.pl, "read_parquet_metadata", read_metadata_then_replace)
+    assert disguises(path, "classes 1") == ["wall", None, None]
+    assert not newer.exists()
+
+
+def test_the_librarys_unit_classes_leave_out_what_enemies_are_shown():
+    kinds = pl.DataFrame(
+        {"unit_def": ["cormaw"], "class": ["defence"], "metal": [290.0], "extractor": [False]}
+    )
+    disguised = kinds.with_columns(shown_as=pl.lit("cordrag"))
+    assert general_data.unit_classes_json(disguised) == general_data.unit_classes_json(kinds)
 
 
 @pytest.mark.parametrize("validation_window", [False, None])

@@ -22,6 +22,7 @@ import polars as pl
 
 from reason8 import paths
 from reason8.analysis import army
+from reason8.army.general_data import cached_disguises, check_disguises
 from reason8.evaluation.games import RESULT_NAME, TEAMS_NAME, result_paths
 from tools.army_general_data import in_policy
 from tools.army_recipes import recipe_sha256
@@ -208,8 +209,17 @@ def game_teams(connection, prefix: str) -> list[dict]:
 
 def kinds_table(policy: Path | None = None) -> pl.DataFrame:
     data = paths.data_dir()
-    return army.army_classes(data, policy or data / "datasets" / army.POLICY_TABLE).select(
+    policy = policy or data / "datasets" / army.POLICY_TABLE
+    kinds = army.army_classes(data, policy).select(
         "unit_def", "class", "metal", "health", "speed", "range"
+    )
+    classes = data / army.OUT / "unit_classes.parquet"
+    return cached_disguises(
+        classes.with_name("unit_disguises.parquet"),
+        kinds,
+        content=data / "bar",
+        games=pl.read_parquet(policy / "games.parquet", columns=["game"])["game"],
+        classes_signature=pl.read_parquet_metadata(classes)["reason8.classes"],
     )
 
 
@@ -272,6 +282,8 @@ def run_batch(
             connection.execute(f"set variable {name} = {value}")
         for file in FILES:
             connection.execute((SQL / file).read_text())
+        played = connection.sql("select distinct unit_def from lives")
+        check_disguises(kinds, played.pl()["unit_def"])
         rows = pl.from_arrow(connection.sql("select * from seconds").arrow())
     return rows.join(batch.select("game", "match_id"), on="game")
 

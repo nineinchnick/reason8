@@ -58,13 +58,17 @@ join batch_teams as team using (game, team)
 join kinds as kind using (unit_def)
 where second.frame >= life.from_frame and second.frame < life.until_frame;
 
+-- The defences that stand, and what an enemy takes each for. The engine shows an enemy some
+-- types as another (`shown_as`): a pop-up tower as a piece of wall, which is no defence.
 create or replace temp table structures as
 select life.game, life.unit_id, life.team, team.ally_team, life.x::double as x,
-    life.z::double as z, kind.metal, life.from_frame, life.until_frame
+    life.z::double as z, shown.class = 'defence' as shown_as_defence,
+    shown.metal as shown_metal, life.from_frame, life.until_frame
 from lives as life
 join batch_teams as team using (game, team)
 join kinds as kind using (unit_def)
-where kind.class = 'defence';
+join kinds as shown on shown.unit_def = coalesce(kind.shown_as, kind.unit_def)
+where kind.class = 'defence' or shown.class = 'defence';
 
 -- Each team's start: where its commander first stood.
 create or replace temp table starts as

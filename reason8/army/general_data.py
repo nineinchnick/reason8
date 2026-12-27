@@ -1,9 +1,10 @@
 """Queries shared by general training and live input checks."""
 
 import hashlib
+import io
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import duckdb
@@ -247,19 +248,17 @@ def general_kinds(
     classes): its class, with fighters (`FIGHTER`) apart from other aircraft, its metal,
     whether it is an extractor, its kind of building (`building_kind`), its tech level,
     its weapons' reach and whether it is a tower whose weapon strikes the whole map
-    (`classes.reaches_whole_map`), from the unit files of `games` (newest first, an
-    older version only for the types the newer ones lack)."""
+    (`classes.reaches_whole_map`), from the unit files of `games`, and the type an enemy
+    is shown in its place (`with_disguises`)."""
     names = unit_classes["unit_def"].to_list()
     found: dict[str, tuple[str | None, int, bool]] = {}
-    for game in sorted(set(games), reverse=True):
-        for name, unit in game_unit_defs(content_dir, game).items():
-            building = building_kind(unit)
-            map_weapon = building == "towers" and classes.reaches_whole_map(unit)
-            found.setdefault(current_unit_name(name), (building, tech_level(unit), map_weapon))
-        if set(names) <= found.keys():
-            break
+    units = newest_unit_defs(content_dir, games, names)
+    for name, unit in units.items():
+        building = building_kind(unit)
+        map_weapon = building == "towers" and classes.reaches_whole_map(unit)
+        found[name] = (building, tech_level(unit), map_weapon)
     missing = (None, 1, False)
-    return unit_classes.select(
+    kinds = unit_classes.select(
         "unit_def",
         pl.when((pl.col("class") == classes.AIR) & (pl.col("detail") == FIGHTER))
         .then(pl.lit(FIGHTER))
@@ -272,6 +271,80 @@ def general_kinds(
         pl.col("range").fill_null(0.0),
         pl.Series("map_weapon", [found.get(name, missing)[2] for name in names], pl.Boolean),
     )
+    return _with_shown_types(kinds, units)
+
+
+def with_disguises(kinds: pl.DataFrame, content_dir: Path, games: Iterable[str]) -> pl.DataFrame:
+    """`kinds` with ``shown_as``: the type the engine shows an enemy in place of a type, in
+    sight and on radar (``decoyfor`` of the unit files of `games`), null for most. A shown
+    type can lack a kind: `check_disguises` says whether that matters to a game."""
+    return _with_shown_types(kinds, newest_unit_defs(content_dir, games, kinds["unit_def"]))
+
+
+def _with_shown_types(kinds: pl.DataFrame, units: Mapping[str, unitdefs.UnitDef]) -> pl.DataFrame:
+    names = kinds["unit_def"].to_list()
+    shown = {
+        name: current_unit_name(units[name].fields["decoyfor"])
+        for name in names
+        if name in units and units[name].fields.get("decoyfor")
+    }
+    return kinds.with_columns(pl.Series("shown_as", [shown.get(name) for name in names], pl.String))
+
+
+def check_disguises(kinds: pl.DataFrame, played: Iterable[str]) -> None:
+    """Refuse a game with units of the types `played` when an enemy is shown one of them as a
+    type without a kind. Many versions have such a type that no normal game plays: their
+    Scavenger towers are shown as a ``scavdrag``."""
+    shown = kinds.filter(pl.col("unit_def").is_in(list(played)))["shown_as"].drop_nulls()
+    if missing := sorted(set(shown) - set(kinds["unit_def"])):
+        raise ValueError(f"No unit kinds for {missing}, which enemies are shown for other types")
+
+
+def cached_disguises(
+    path: Path,
+    kinds: pl.DataFrame,
+    *,
+    content: Path,
+    games: Iterable[str],
+    classes_signature: str,
+) -> pl.DataFrame:
+    """`with_disguises`, whose types are kept in `path` for as long as `classes_signature`,
+    that of the unit classes of the same `games`, stays: a type that no version's files have
+    sends the search through all of them, which takes over a minute."""
+    games = sorted(set(games))
+    names = kinds["unit_def"].to_list()
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update(json.dumps([classes_signature, games, names]).encode())
+    signature = digest.hexdigest()
+    if path.is_file():
+        # read once: another process can replace the file between two reads
+        saved = path.read_bytes()
+        if pl.read_parquet_metadata(io.BytesIO(saved)).get("reason8.disguises") == signature:
+            return kinds.with_columns(pl.read_parquet(io.BytesIO(saved))["shown_as"])
+    disguised = with_disguises(kinds, content, games)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # extractions and trainings may write it at the same time: each writes all of it
+    temporary = path.with_suffix(f".{os.getpid()}.tmp")
+    disguised.select("unit_def", "shown_as").write_parquet(
+        temporary, metadata={"reason8.disguises": signature}
+    )
+    temporary.replace(path)
+    return disguised
+
+
+def newest_unit_defs(
+    content_dir: Path, games: Iterable[str], names: Iterable[str]
+) -> dict[str, unitdefs.UnitDef]:
+    """The unit files of `games` by the types' current names: the newest version's, and of an
+    older one only the types the newer ones lack, until all of `names` are found."""
+    wanted = set(names)
+    found: dict[str, unitdefs.UnitDef] = {}
+    for game in sorted(set(games), reverse=True):
+        for name, unit in game_unit_defs(content_dir, game).items():
+            found.setdefault(current_unit_name(name), unit)
+        if wanted <= found.keys():
+            break
+    return found
 
 
 def structure_shapes(content_dir: Path, games: Iterable[str], names: Iterable[str]) -> pl.DataFrame:

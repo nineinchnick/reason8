@@ -90,13 +90,14 @@ select game, frame, unit_id,
 from marked
 group by game, frame, unit_id;
 
--- Enemy defences near each hit unit in the unit's ally team's sight that second.
+-- Enemy defences near each hit unit in the unit's ally team's sight that second, as the
+-- engine shows them to it.
 create or replace temp table near_defences as
-select hit.game, hit.frame, hit.unit_id, sum(defence.metal) as enemy_defence_metal
+select hit.game, hit.frame, hit.unit_id, sum(defence.shown_metal) as enemy_defence_metal
 from hits as hit
 join structures as defence
     on defence.game = hit.game and defence.ally_team <> hit.ally_team
-    and hit.frame >= defence.from_frame and hit.frame < defence.until_frame
+    and defence.shown_as_defence and hit.frame >= defence.from_frame and hit.frame < defence.until_frame
 where abs(defence.x - hit.x) <= getvariable('radius')
     and abs(defence.z - hit.z) <= getvariable('radius')
     and sqrt((defence.x - hit.x) ^ 2 + (defence.z - hit.z) ^ 2) <= getvariable('radius')
