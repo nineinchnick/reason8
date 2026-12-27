@@ -693,13 +693,18 @@ games where built metal at 20:00 needs 40 or more
 the bot's teams, whether the army model is on or off. For each threat it
 takes:
 
-- the value lost and killed within 1,000 map units, from its first event to 30
-  s after its last;
+- the value the team lost, and the value its whole side lost and killed,
+  within 1,000 map units, from its first event to 30 s after its last;
 - the structures and extractors lost;
 - the enemy army in sight that died or left in those 30 s;
 - the value of own fighters that came within 30 s;
 - with the army model, whether and how soon it sent units, and which it took
   from BARb.
+
+The share destroyed that was the enemy's compares the two sides: what the
+bot's side killed at the threats, divided by what both sides lost there. The
+value, structures and extractors lost per threat are the threatened team's
+own.
 
 Per game it averages these over the threats and adds economy measures: built
 metal at 4:00, 10:00, 15:00 and 20:00, fighters' value at 10:00, value lost at
@@ -717,9 +722,14 @@ those folders to `reason8 eval fights`. Over 6 such pairs and 18 measures, 7
 of 108 differences left out zero (1 in 20 expected). The table gives the
 smallest differences those runs could detect with the army model off.
 
+**The first row rests on less.** The share destroyed that was the enemy's was
+redefined after those tests and measured again on the 30 games still kept,
+with one null pair instead of six. That pair did not differ
+([details](../research/measuring-fights.md#every-measure-under-the-null-test)).
+
 | measure, per game                    | found with 10 games | 20 games | 40 games |
 | ------------------------------------ | ------------------- | -------- | -------- |
-| share destroyed that was the enemy's | 14%                 | 10%      | 7%       |
+| share destroyed that was the enemy's | 20%                 | 14%      | 10%      |
 | value lost per threat                | 24%                 | 17%      | 12%      |
 | extractors lost per threat           | 26%                 | 19%      | 13%      |
 | enemy army gone 30 s after           | 15%                 | 11%      | 8%       |

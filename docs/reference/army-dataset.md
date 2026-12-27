@@ -333,14 +333,17 @@ first of a run of events of a kind with no gap of a minute.
   after the last and within 1,000 map units of any event: `outcome_lost_value`
   (the value, metal plus a sixtieth of energy, of the player's units the enemy
   destroyed), `outcome_structures_lost`, `outcome_extractors_lost`,
-  `outcome_killed_value` (the enemy's value the player's side destroyed),
+  `outcome_ally_lost_value` (the value the player's whole side lost to the
+  enemy), `outcome_killed_value` (the enemy's value that side destroyed),
   `outcome_enemy_value` (the enemy army in sight near the last event), of it
   `outcome_enemy_died_value` and `outcome_enemy_left_value` 30 s later,
   `outcome_army_before` and `outcome_army_after` (the player's fighters near
-  the first event at it and 30 s later), `outcome_damage_taken` and
-  `outcome_damage_dealt` (damage to the player's units by the enemy, and by
-  the player's side to the enemy, at the damaged unit's place that second).
-  Outcomes, not inputs: the loader does not read them into a sample.
+  the first event at it and 30 s later), `outcome_damage_taken`,
+  `outcome_ally_damage_taken` and `outcome_damage_dealt` (damage by the enemy
+  to the player's units and to the whole side's, and by that side to the
+  enemy, at the damaged unit's place that second). Tables built before the two
+  `outcome_ally_` columns existed lack them until they are rebuilt. Outcomes,
+  not inputs: the loader does not read them into a sample.
 
 `answers/<split>.parquet` has, for each threat with a whole minute of game
 after it, what the player did after it (`moment` `threat`) and after its

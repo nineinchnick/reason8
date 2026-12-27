@@ -22,24 +22,28 @@ army comes to a threat, and nothing else that these measures find.
   killed there, structures and extractors lost, the enemy that died or left,
   and the army that came. A game's threats are nearly independent (an
   intraclass correlation of 0.005 to 0.017), so a game's mean is tight: 10
-  games per run find a difference of 14% in the share of the value destroyed
+  games per run find a difference of 20% in the share of the value destroyed
   that was the enemy's, 24% in value lost per threat, 26% in extractors lost
-  per threat.
+  per threat. The first figure rests on 30 games and one repeat, the others on
+  60 games.
 - **Earlier economy.** Built metal at 10:00 finds a ratio of 1.14 with 10
   games and 1.10 with 20, extractors standing at 10:00 15% and 11%; at 20:00
   built metal needs a ratio of 1.57 with 10 games and 1.25 with 40.
 - **The null test holds.** Runs of the same setup against each other, 6 pairs
   and 18 measures, differ in 7 of 108 tests, about the 1 in 20 the intervals
   allow, once intervals use Student's t: resampling 5 games a side gave
-  intervals too narrow (22 of 108).
+  intervals too narrow (22 of 108). These counts have the exchange as first
+  defined. As it is now, only one pair of repeats could be tested, and it did
+  not differ.
 - **The army runs.** With the army model, 115 to 130 more value of the bot's
   own fighters comes within 30 s to a threat (all three models, beyond the
-  intervals). Value lost and killed per threat, the exchange and extractors
-  lost do not change beyond the intervals in any of the three, so an effect on
-  fights, if there is one, is below about 20%. Against one run without the
-  model (the joint model's), the model lost more at home by 10:00 and built
-  less at 10:00; against the next model's run without it, the same measures
-  did not move.
+  intervals). Value lost and killed per threat and extractors lost do not
+  change beyond the intervals in any of the three, so an effect on fights, if
+  there is one, is below about 20%. The exchange as it is now was measured for
+  `army_v2` only, 10 games a run, and does not change beyond its interval
+  there either. Against one run without the model (the joint model's), the
+  model lost more at home by 10:00 and built less at 10:00; against the next
+  model's run without it, the same measures did not move.
 
 What to use: `reason8 eval fights` on two runs, with the measures and number
 of games
@@ -191,7 +195,7 @@ as a ratio).
 | threats per team                      | 15.1  |   1.42 |                    0 | 12% / 8% / 6%                 |
 | value lost per threat                 | 2,320 |    440 |                    1 | 24% / 17% / 12%               |
 | enemy value killed per threat         | 4,390 |  1,180 |                    0 | 34% / 24% / 17%               |
-| share destroyed that was the enemy's  | 0.645 |  0.073 |                    0 | 14% / 10% / 7%                |
+| share destroyed that was the enemy's  | 0.298 |  0.048 |               0 of 1 | 20% / 14% / 10%               |
 | extractors lost per threat            | 1.24  |   0.26 |                    0 | 26% / 19% / 13%               |
 | structures lost per threat            | 8.56  |   1.98 |                    0 | 29% / 21% / 15%               |
 | enemy army gone 30 s later, share     | 0.556 |  0.067 |                    0 | 15% / 11% / 8%                |
@@ -207,10 +211,18 @@ as a ratio).
 | extractors standing, mean of minutes  | 3.66  |   0.40 |                    2 | 14% / 10% / 7%                |
 | land army's time on the enemy's side  | 0.061 |  0.052 |                    0 | 106% / 75% / 53%              |
 
+- **The exchange was measured again on fewer games.** It is what the bot's
+  side destroyed at the threats, as a share of what both sides lost there. The
+  first measurement set the losses of the threatened team alone against the
+  kills of all eight teams, and gave 0.645 for the bot and about 0.9 for BARb
+  in the same games. The row above counts the losses of the whole side. It
+  comes from the 30 games still kept, two repeats of one build and one run of
+  another, so only one pair is a null test.
 - The share destroyed that was the enemy's (the exchange at threats), the
   enemy army gone, extractors and value lost per threat, built metal at 10:00
   and extractors standing at 10:00 hold the null test and find 10% to 25% in
-  10 to 20 games.
+  10 to 20 games. For the exchange that is one pair of runs, for the others
+  six.
 - Fighters' value at 10:00 and extractors standing over the minutes differ in
   2 of 6 null tests each: they are the measures with the most variance between
   runs, and should not decide on their own.
@@ -243,11 +255,14 @@ Clock only, BARb's defenders left
 
 The model brings army to threats in every run. What it does to the fights is
 not found: value lost and killed per threat and the exchange move in different
-directions from run to run, each within its interval. The losses at home and
-the lower economy at 10:00 of the two clock-only runs are measured against the
-same run without the model, whose built metal at 10:00 was the highest of the
-runs without it (99% against 90% and 91%); the `army_v2` runs, with their own
-run without the model, show neither.
+directions from run to run, each within its interval. Those exchanges counted
+the losses of one team only. With the losses of the whole side, `army_v2` has
+0.283 against 0.268 without it (−0.03 to +0.06), and the other comparisons are
+not measured again. The losses at home and the lower economy at 10:00 of the
+two clock-only runs are measured against the same run without the model, whose
+built metal at 10:00 was the highest of the runs without it (99% against 90%
+and 91%); the `army_v2` runs, with their own run without the model, show
+neither.
 
 ## Reproduce
 

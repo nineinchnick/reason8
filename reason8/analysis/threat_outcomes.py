@@ -6,6 +6,12 @@ games, and `reason8 eval fights` (`reason8.evaluation.fights`) for every threat 
 bot's: the same function measures both, so that players' fights and the bot's are
 measured alike. A threat is a run of `reason8.analysis.army.threat_events` of one kind to
 one team.
+
+A threat is to one team, but its whole side fights there. ``lost_value``,
+``structures_lost``, ``extractors_lost`` and ``damage_taken`` are the threatened team's own;
+``ally_lost_value`` and ``ally_damage_taken`` are its side's, that team included.
+``killed_value`` and ``damage_dealt`` are its side's too, so compare them with the ``ally_``
+columns, never with one team's.
 """
 
 from __future__ import annotations
@@ -93,8 +99,13 @@ def damage_places(game: analysis.Game, unit_damage: pl.DataFrame) -> pl.DataFram
     """The damage of state format 8 (``unit_damage``: per damaged unit, attacker and
     second) between enemies, with where the damaged unit was (`DAMAGE_SCHEMA`: ``team``
     and ``ally`` are the damaged unit's, ``by_ally`` the attacker's). Damage by an attacker
-    the engine no longer knew counts as the enemy's; paralysis is not damage."""
+    the engine no longer knew (null or -1) counts as the enemy's, damage by Gaia's units, a
+    team outside `game.teams`, as nobody's; paralysis is not damage."""
     ally = game.teams
+    attacker = pl.col("attacker_team")
+    unit_damage = unit_damage.filter(
+        attacker.is_null() | (attacker < 0) | attacker.is_in(list(ally))
+    )
     if unit_damage.height == 0:
         return pl.DataFrame(schema=DAMAGE_SCHEMA)
     teams = unit_damage["team"].to_numpy().astype(np.int64)
@@ -138,8 +149,8 @@ def threat_rows(
     """One row per threat of `events` (`threat_events`) with what happened at it (module
     docs). `deaths` are the game's units destroyed by the enemy (`breakdown`): frame, team,
     kind, static, lost_value, x, z and killer (team). `unit_damage` is the game's damage per
-    unit and attacker (state format 8); without it ``damage_taken`` and ``damage_dealt``
-    are null."""
+    unit and attacker (state format 8); without it ``damage_taken``,
+    ``ally_damage_taken`` and ``damage_dealt`` are null."""
     ally = game.teams
     damage = damage_places(game, unit_damage) if unit_damage is not None else None
     if damage is not None:
@@ -177,6 +188,7 @@ def threat_rows(
             near = near_any(death_x[index], death_z[index], xs, zs)
         index = index[near]
         own = death_team[index] == team
+        side = (death_ally[index] == own_ally) & (killer_ally[index] != own_ally)
         enemy = (death_ally[index] != own_ally) & (killer_ally[index] == own_ally)
         lost = index[own]
 
@@ -190,15 +202,20 @@ def threat_rows(
         left = ~died & (np.hypot(later_x - xs[-1], later_z - zs[-1]) > AROUND)
         seen_value = game.life_metal[seen]
 
-        # damage near the threat in the same span: to the team by the enemy, and by the
-        # team's side to the enemy
-        taken = dealt = None
+        # damage near the threat in the same span: to the team and to its side by the enemy,
+        # and by the team's side to the enemy
+        taken = ally_taken = dealt = None
         if damage is not None:
             inside = (damage_frame >= first) & (damage_frame <= until)
             spot = np.nonzero(inside)[0]
             if spot.size:
                 spot = spot[near_any(damage_x[spot], damage_z[spot], xs, zs)]
             taken = float(damage_amount[spot][damage_team[spot] == team].sum())
+            ally_taken = float(
+                damage_amount[spot][
+                    (damage_ally[spot] == own_ally) & (damage_by[spot] != own_ally)
+                ].sum()
+            )
             dealt = float(
                 damage_amount[spot][
                     (damage_by[spot] == own_ally) & (damage_ally[spot] != own_ally)
@@ -217,6 +234,7 @@ def threat_rows(
                 "lost_value": float(death_value[lost].sum()),
                 "structures_lost": int(death_static[lost].sum()),
                 "extractors_lost": int(death_extractor[lost].sum()),
+                "ally_lost_value": float(death_value[index[side]].sum()),
                 "killed_value": float(death_value[index[enemy]].sum()),
                 "enemy_value": float(seen_value.sum()),
                 "enemy_died_value": float(seen_value[died].sum()),
@@ -231,6 +249,7 @@ def threat_rows(
                     min(first + ARRIVE_SECONDS * GAME_SPEED, last_frame),
                 ),
                 "damage_taken": taken,
+                "ally_damage_taken": ally_taken,
                 "damage_dealt": dealt,
             }
         )
@@ -261,6 +280,7 @@ THREAT_SCHEMA = {
     "lost_value": pl.Float64,
     "structures_lost": pl.Int32,
     "extractors_lost": pl.Int32,
+    "ally_lost_value": pl.Float64,
     "killed_value": pl.Float64,
     "enemy_value": pl.Float64,
     "enemy_died_value": pl.Float64,
@@ -268,5 +288,6 @@ THREAT_SCHEMA = {
     "army_before": pl.Float64,
     "army_after": pl.Float64,
     "damage_taken": pl.Float64,
+    "ally_damage_taken": pl.Float64,
     "damage_dealt": pl.Float64,
 }
