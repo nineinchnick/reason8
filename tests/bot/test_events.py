@@ -166,6 +166,47 @@ def test_a_damaged_archive_counts_as_a_bad_line(archived, damage):
     assert events.read_file(gzipped).bad_lines >= 1
 
 
+LINE = '{"v":1,"frame":1,"team":1,"ai":0,"kind":'
+NAMELESS = {
+    "empty": "",
+    "damaged": LINE[:20],
+    "newer": LINE.replace('"v":1', '"v":2') + '"file","short_name":"Reason8"}',
+    "unrecognized": LINE + '"map_ping"}',
+    "no name": LINE + '"file"}',
+    "no text for a name": LINE + '"file","short_name":true}',
+}
+
+
+@pytest.mark.parametrize("gzipped", [False, True])
+@pytest.mark.parametrize("content", NAMELESS.values(), ids=NAMELESS)
+def test_a_file_that_does_not_say_whose_it_is_fails_the_check(archived, content, gzipped):
+    """The engine log next to it holds only summaries, on which no check fails."""
+    run, path = archived
+    if not gzipped:
+        path.unlink()
+        path = path.with_suffix("")
+    path.write_bytes(gzip.compress(content.encode()) if gzipped else content.encode())
+    game = events.load(run / "infolog.txt", ("Reason8",))
+    assert (game.source, game.paths, game.nameless) == ("events", [path], 1)
+    assert (
+        "the event file is not read whole: 1 files do not name the AI that wrote them"
+        in check.check_events(game)["errors"]
+    )
+
+
+def test_a_file_of_no_bytes_at_all_fails_the_check(archived):
+    run, path = archived
+    path.write_bytes(b"")
+    game = events.load(run / "infolog.txt", ("Reason8",))
+    assert (game.source, game.nameless) == ("events", 1)
+
+
+def test_the_file_of_another_ai_is_left_out(tmp_path):
+    path = tmp_path / EVENT_FILE.name
+    events.write_file(path, [events.make("file", short_name="Another")])
+    assert events.from_files([path], ("Reason8",)).paths == []
+
+
 def test_load_keeps_the_teams_asked_for():
     game = events.load(INFOLOG, ("Reason8",), teams={2})
     assert all(event.team < 0 for event in game.events)
@@ -187,9 +228,15 @@ def test_the_event_file_and_the_engine_log_give_the_same_check():
         "pings_by_team",
         "pings",
         "inputs_off_teams",
-        "errors",
     ):
         assert from_events[name] == from_log[name], name
+    # the lines of the file that no reader of this version takes
+    assert from_events["errors"] == [
+        "the event file is not read whole: 1 lines are damaged or cut off",
+        "the event file is not read whole: 1 lines are of a newer schema than this check knows",
+        "the event file is not read whole: this check does not know the kinds {'map_ping': 1}",
+    ]
+    assert from_log["errors"] == []
     assert from_events["next_order_by_team"][1]["towers_on_fight"] == 1
     assert from_events["next_order_by_team"][1]["guards"]["construction"]["guards"] == 1
     assert from_events["pings_by_team"][1]["pings_by_kind"]["held"] == 1

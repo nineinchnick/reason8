@@ -9,12 +9,14 @@ all the AIs of the library in the process (``ai/native/Events.h``; the schema is
 gzipped (``.jsonl.gz``).
 
 `read_file` reads a file into records of the class of their kind (`RECORDS`): a field that
-the line leaves out is None. A kind or a field this reader does not know is ignored, and a
-line of a newer schema version than `SCHEMA_VERSION` is skipped and counted, so that the
-library and the reader can change independently; a last line cut off by a crash is
-dropped. `load` gives one game's records the same way whatever their source: the event file
-when the game has one, else the engine log through `reason8.bot.engine_log`, whose parsers
-make the same records from the text lines of libraries that wrote no file.
+the line leaves out is None, and one this reader does not know is ignored. A line of a kind
+it does not know, one of a newer schema version than `SCHEMA_VERSION` and one that is
+damaged or was cut off by a crash are skipped and counted, so that the library and the
+reader can change independently; `reason8 bot check` fails a game with any of them, or
+with a file that does not name its AI. `load`
+gives one game's records the same way whatever their source: the event file when the game
+has one, else the engine log through `reason8.bot.engine_log`, whose parsers make the same
+records from the text lines of libraries that wrote no file.
 """
 
 from __future__ import annotations
@@ -673,7 +675,13 @@ class EventFile:
     @property
     def short_name(self) -> str | None:
         first = next((event for event in self.events if event.kind == "file"), None)
-        return first.short_name if first is not None else None
+        name = first.short_name if first is not None else None
+        return name if isinstance(name, str) else None
+
+    @property
+    def nameless(self) -> int:
+        """1 for a file that does not say whose it is: an empty, damaged or newer one."""
+        return int(self.short_name is None)
 
 
 def read_file(path: Path) -> EventFile:
@@ -716,6 +724,8 @@ def _add_line(found: EventFile, text: str) -> None:
 def unread(found: EventFile | GameEvents) -> list[str]:
     """What of the lines of an event file, or of a game's files, this reader did not take."""
     problems = []
+    if found.nameless:
+        problems.append(f"{found.nameless} files do not name the AI that wrote them")
     if found.bad_lines:
         problems.append(f"{found.bad_lines} lines are damaged or cut off")
     if found.newer_lines:
@@ -827,6 +837,7 @@ class GameEvents:
     newer_lines: int = 0
     bad_lines: int = 0
     capped: bool = False
+    nameless: int = 0  # files that do not say whose they are
 
     @property
     def without_file(self) -> bool:
@@ -867,24 +878,26 @@ class GameEvents:
             "unknown_kinds": dict(self.unknown_kinds),
             "newer_lines": self.newer_lines,
             "bad_lines": self.bad_lines,
+            "nameless": self.nameless,
             "capped": self.capped,
         }
 
 
 def from_files(paths: Iterable[Path], short_names: Iterable[str] = ()) -> GameEvents:
     """The records of a game's event files, those of files by other AIs (`short_names`,
-    when given) left out."""
+    when given) left out. A file that names no AI is kept: it may be one of them."""
     names = set(short_names)
     game = GameEvents("events", [], [])
     for path in paths:
         found = read_file(path)
-        if names and found.short_name not in names:
+        if names and found.short_name not in names and not found.nameless:
             continue
         game.paths.append(path)
         game.events += found.events
         game.unknown_kinds += found.unknown_kinds
         game.newer_lines += found.newer_lines
         game.bad_lines += found.bad_lines
+        game.nameless += found.nameless
         game.capped = game.capped or found.capped
     return game
 

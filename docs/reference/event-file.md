@@ -110,6 +110,12 @@ The library and the readers change on their own, so:
   `frame`, `team` and `ai` (the last one, cut off by a crash) is dropped and
   counted.
 
+`reason8 bot check` fails a game with a line it could not read: one that is
+damaged or cut off, of a newer version or of an unknown kind. A file that does
+not name its AI fails too, such as an empty one: it may be the missing log. No
+check has seen what such a line says. So check a game with the code of the
+library that played it, or newer.
+
 The kinds and their fields are listed once in the library, in
 `REASON8_EVENT_KINDS` of `ai/native/Events.h`, and once in the reader,
 `reason8.bot.events.KINDS`; a test fails when the two differ.

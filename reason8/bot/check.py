@@ -390,7 +390,8 @@ RECORD_CHECKS = (
 #: The fields of the bot's own army control at the end of a game (``control_totals``).
 CONTROL_TOTALS = events.KINDS["control_totals"]
 #: Notices that leave the army without its controller (or without its answers) for the
-#: rest of the game, or for one decision (``general_failed``, until the third in a row).
+#: rest of the game, or for one decision (``general_failed``, until the third in a row), or
+#: the general without a part of the map or without its pings.
 FAILED_ARMY_NOTICES = frozenset(
     {
         "army_control_unknown",
@@ -402,6 +403,10 @@ FAILED_ARMY_NOTICES = frozenset(
         "general_no_start",
         "general_no_start_spots",
         "general_ground_mismatch",
+        "general_no_ground",
+        "general_no_spots",
+        "general_no_front",
+        "general_pings_failed",
         "general_failed",
         "general_retreat_unreadable",
         "general_retreat_unknown",
@@ -424,6 +429,11 @@ def control_problems(team: int, totals: Mapping) -> list[str]:
     return problems
 
 
+def unread_lines(game: events.GameEvents) -> list[str]:
+    """What the game's event files hold that no check has read."""
+    return [f"the event file is not read whole: {problem}" for problem in events.unread(game)]
+
+
 def repeated_records(records: Iterable[Event]) -> list[str]:
     """The records a team wrote again of what it writes once (`events.once_key`)."""
     written = Counter(
@@ -442,7 +452,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     """What the library did, per team, from its records (`reason8.bot.events`): the
     governor, the live state, the reaction delays waited out, the model's orders and the
     army's answers, with the errors among them."""
-    errors = repeated_records(game.events)
+    errors = unread_lines(game) + repeated_records(game.events)
     state_lines: dict[int, list[dict]] = {}
     model_teams: dict[int, dict] = {}
     army_teams: dict[int, dict] = {}

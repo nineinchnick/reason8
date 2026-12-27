@@ -1081,12 +1081,13 @@ def test_a_line_that_bot_check_leaves_out_is_not_scored(scored, tmp_path, capsys
         [FILE_RECORD | {"short_name": None}, FILE_RECORD],
     ],
 )
-def test_a_file_that_bot_check_leaves_out_is_not_scored(scored, tmp_path, capsys, named):
+def test_a_file_that_does_not_name_our_ai_is_not_scored(scored, tmp_path, capsys, named):
     assert scored(requested={}, spoil=lambda records: [*named, *records[1:], SLOW]) is None
-    assert "`bot check` would leave the file out" in capsys.readouterr().err
+    assert "`bot check` would not read it as ours" in capsys.readouterr().err
 
     log = tmp_path / "run/1/run/reason8/events/test_Reason8.jsonl"
-    assert events.from_files([log], ["Reason8"]).events == []
+    game = events.from_files([log], ["Reason8"])
+    assert game.nameless or game.paths == []
 
 
 @pytest.mark.parametrize("kind", ["control_totals", "governor_total"])
