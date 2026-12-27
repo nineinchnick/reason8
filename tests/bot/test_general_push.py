@@ -1,6 +1,7 @@
 import argparse
 import base64
 import json
+import math
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -71,7 +72,15 @@ def decision(moment: int, grid: np.ndarray, last: int, *, tick: bool = True) -> 
     return [line, events.make("general_inputs", team=TEAM, moment=moment, grid=logged)]
 
 
-def game() -> list[events.Event]:
+def game(thresholds: tuple[float, ...] = (0.5, 0.65, 0.9)) -> list[events.Event]:
+    """`decided` with what the library found for a ping at each decision."""
+    lines = decided()
+    grids = {line.moment: line.grid for line in lines if line.kind == "general_inputs"}
+    moments = [line for line in lines if line.kind == "general_decision"]
+    return lines + [ping_of(line, grids[line.moment], thresholds) for line in moments]
+
+
+def decided() -> list[events.Event]:
     """Hold, push at cell 40, keep it on a weaker moment only because it is remembered,
     a decision between two ticks that holds, and the next tick still told of cell 40."""
     return [
@@ -89,6 +98,30 @@ def game() -> list[events.Event]:
             "control_totals", team=TEAM, **dict.fromkeys(events.KINDS["control_totals"], 0)
         ),
     ]
+
+
+def ping_of(line: events.Event, logged: str, thresholds: tuple[float, ...]) -> events.Event:
+    grid = np.frombuffer(base64.b64decode(logged), np.float16)
+    grid = grid.reshape(len(general.CHANNELS), general.CELLS)
+    on_map = grid[general.CHANNELS.index("on_map")] > 0
+    logits = general_push.answer(NETWORK, grid, on_map, line.push_last, cut=CUT).ping_logits
+    probs, cells = [], []
+    for row in logits.tolist():
+        chance, cell = max(
+            (1 / (1 + math.exp(-logit)), -cell) for cell, logit in enumerate(row) if on_map[cell]
+        )
+        probs.append(chance)
+        cells.append(-cell)
+    margin, kind = max((p - t, -k) for k, (p, t) in enumerate(zip(probs, thresholds, strict=True)))
+    chosen = {"ping": general.PING_KINDS[-kind], "cell": cells[-kind]} if margin >= 0 else {}
+    return events.make(
+        "general_ping_eval",
+        team=TEAM,
+        moment=line.moment,
+        probs=probs,
+        cells=cells,
+        **{"ping": "", "cell": -1, **chosen},
+    )
 
 
 def with_models(lines: list[events.Event], **fields) -> list[events.Event]:
@@ -135,6 +168,99 @@ def test_a_game_that_follows_its_network_passes():
     assert report["places"] == {"400,512": 3}
     assert report["between_ticks_unlike_the_tick"] == 1
     assert max(report["worst_chance"], report["worst_share"]) < 1e-6
+
+
+def test_pings_that_follow_the_network_pass():
+    lines = game()
+    report = pushed.compare_game({TEAM: lines}, BUNDLE)[TEAM]
+    assert (report["problems"], report["pings_compared"]) == ([], 7)
+    assert report["worst_ping"] < 1e-6
+
+
+def pings(*moments: object) -> list[events.Event]:
+    """`game` with an evaluation of the pings at each of `moments` alone, also with pings
+    switched off: the library evaluates them all the same."""
+    lines = [line for line in game() if line.kind != "general_ping_eval"]
+    known = {line.moment: line for line in game() if line.kind == "general_ping_eval"}
+    off = events.make("pings_state", team=TEAM, on=False, text="off (the AI option team_pings)")
+    return [*lines, off, *(replace(known[at if at in EVERY else 900], moment=at) for at in moments)]
+
+
+EVERY = (900, 1800, 2700, 2850, 3600, 4500, 5400)
+
+
+@pytest.mark.parametrize(
+    ("moments", "problem"),
+    [
+        pytest.param(EVERY, None, id="one at each decision"),
+        pytest.param((), "7 decisions without their general_ping_eval", id="none"),
+        pytest.param(EVERY[1:], "1 decisions without their general_ping_eval", id="one missing"),
+        pytest.param(
+            (*EVERY, 1800), "1 decisions with more than one general_ping_eval", id="one twice"
+        ),
+        pytest.param(
+            (*EVERY, 1830), "1 general_ping_eval records without their decision", id="one too many"
+        ),
+        *(
+            pytest.param((*EVERY, moment), "1 general_ping_eval records at no frame", id=name)
+            for name, moment in (("no moment", None), ("true", True), ("a list", [900]))
+        ),
+    ],
+)
+def test_every_decision_has_one_evaluation_of_the_pings(moments, problem):
+    errors = errors_of(pings(*moments))
+    assert [problem in error for error in errors] == [True] * (problem is not None)
+
+
+#: What the library found on `STRONG`: "need help" at cell 24, 0.21 above its threshold, and
+#: "enemy coming" with a higher chance, below its own.
+HELP, _, COMING = general.PING_KINDS
+FOUND = [0.7147, 0.5343, 0.8924]
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({"probs": [0.7157, *FOUND[1:]]}, "the ping chances"),
+        ({"probs": FOUND[::-1]}, "the ping chances"),
+        ({"probs": FOUND[:2]}, "not one per kind"),
+        ({"probs": None}, "not one per kind"),
+        ({"probs": [None, *FOUND[1:]]}, "not one per kind"),
+        ({"probs": [True, *FOUND[1:]]}, "not one per kind"),
+        ({"cells": None}, "not one per kind"),
+        ({"cells": [25, 91, 64]}, f"{HELP} at cell 25, not where its chance is highest"),
+        ({"cells": [24, 91, general.CELLS]}, "a ping at the cell 144"),
+        ({"cells": [24, 91, True]}, "a ping at the cell True"),
+        ({"ping": "", "cell": -1}, f"no ping, though {HELP} passes its threshold"),
+        ({"ping": None}, f"no ping, though {HELP} passes its threshold"),
+        ({"ping": COMING, "cell": 64}, f"the ping {COMING}, which is not the furthest"),
+        ({"ping": "hello"}, "an unknown ping 'hello'"),
+        ({"cell": 24.0}, f"the ping {HELP} at cell 24.0"),
+        ({"cell": 64}, f"the ping {HELP} at cell 64, found best at 24"),
+    ],
+)
+def test_a_ping_the_network_did_not_answer_is_an_error(fields, problem):
+    lines = [
+        replace(line, **fields)
+        if line.kind == "general_ping_eval" and line.moment == 1800
+        else line
+        for line in game()
+    ]
+    (error,) = errors_of(lines)
+    assert "decision at frame 1800" in error
+    assert problem in error
+
+
+def test_the_pings_are_judged_by_the_folders_thresholds(tmp_path):
+    folder = shutil.copytree(BUNDLE, tmp_path / "bundle")
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["pings"]["thresholds"] = [0.99, 0.99, 0.5]
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    played = export.file_sha256(folder / "manifest.json")
+    follows = with_models(game((0.99, 0.99, 0.5)), manifest_sha256=played)
+    assert errors_of(follows, folder) == []
+    ignores = with_models(game(), manifest_sha256=played)
+    assert f"the ping {HELP}, which is not the furthest" in errors_of(ignores, folder)[0]
 
 
 def test_a_game_of_a_plain_general_has_no_report():
@@ -228,7 +354,7 @@ def test_without_the_folder_or_the_inputs_only_the_memory_is_checked():
             ],
             "0 general_times records, not one",
         ),
-        ([*game(), game()[-2]], "2 general_times records, not one"),
+        ([*game(), decided()[-2]], "2 general_times records, not one"),
         (at_moment(game(), 900, 900.0), "1 decisions without their inputs"),
         (at_moment(game(), 900, 900.0), "1 logged inputs at no frame, the first at 900.0"),
         (at_moment(game(), 900, True), "1 decisions without their inputs"),

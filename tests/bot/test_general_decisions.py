@@ -125,6 +125,7 @@ def test_the_largest_values_without_a_problem_can_be_compared():
         ([1.0, float("inf")], None),
         (["1", "2"], None),
         ([True, False], None),
+        ([1.0, True], None),
         ([[1.0], 2.0], None),
         ([1.0], None),
         ({"a": 1}, None),

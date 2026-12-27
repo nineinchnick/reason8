@@ -4,7 +4,11 @@ the event file.
 At every decision the network is told the start the player pushed at its last tick; the
 decisions between two ticks neither set nor clear it. With the general's folder and the
 decision's logged inputs, the network's own file is run again on them, and its chance, its
-target and the shares of every class have to be those the library acted on.
+target and the shares of every class have to be those the library acted on. The same answer
+holds the network's chances for a team ping per cell, from which the player pings at most
+once per decision: the place and chance the library found best for each kind of ping, and
+the kind it chose, have to follow from them too. What the ping limits then let through is
+not checked here.
 
 One general plays for every team of a game's AI, so its files and its cut have to be the
 same in every team's log, and those of the general's folder. The records themselves are
@@ -57,6 +61,7 @@ class Folder:
     network: Any = None
     general_sha256: str | None = None
     manifest_sha256: str | None = None
+    ping_thresholds: tuple[float, ...] = ()  # by `general.PING_KINDS`
 
 
 def compare_game(
@@ -133,6 +138,8 @@ def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[s
         "without_inputs": 0,
         "worst_chance": 0.0,
         "worst_share": 0.0,
+        "pings_compared": 0,
+        "worst_ping": 0.0,
         "problems": [],
     }
     problems = report["problems"]
@@ -149,6 +156,10 @@ def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[s
     grids = grids_by_moment(lines)
     problems.extend(_missing_records(lines, played, decisions, grids))
 
+    evaluated = [line for line in lines if line.kind == "general_ping_eval"]
+    problems.extend(_unpaired_pings(evaluated, decisions))
+    pings = {line.moment: line for line in evaluated if is_frame(line.moment)}
+
     places = Counter()
     told = general_push.NO_TARGET
     for decision in decisions:
@@ -156,7 +167,9 @@ def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[s
         if problem is None and decision.moment not in grids:
             report["without_inputs"] += 1
         elif problem is None and network is not None:
-            problem = _compare_answer(decision, grids[decision.moment], network, folder.cut, report)
+            problem = _compare_answer(
+                decision, pings.get(decision.moment), grids[decision.moment], folder, report
+            )
         if problem:
             problems.append(f"decision at frame {decision.moment}: {problem}")
         if decision.tick is not True:
@@ -220,14 +233,15 @@ def _load(bundle: Path) -> Folder:
         cut = general_push.check_bundle(bundle)
         if cut is None:
             return Folder()
-        manifest = json.loads((bundle / "manifest.json").read_bytes())
-        network = general_push.load_network(bundle / manifest["general"]["file"])
+        settings = json.loads((bundle / "manifest.json").read_bytes())
+        network = general_push.load_network(bundle / settings["general"]["file"])
     except ValueError as error:
         return Folder(problem=str(error))
     return Folder(
         cut=cut,
         network=network,
         **_digests(bundle),
+        ping_thresholds=tuple(settings["pings"]["thresholds"]),
     )
 
 
@@ -336,6 +350,22 @@ def _missing_records(
     return problems
 
 
+def _unpaired_pings(evaluated: Sequence[Event], decisions: Sequence[Event]) -> list[str]:
+    """A pushing general always answers the chances of a ping, and the library evaluates them
+    once at every decision, also where it sends none (``team_pings=off``)."""
+    moments = Counter(line.moment for line in evaluated if is_frame(line.moment))
+    decided = {line.moment for line in decisions if is_frame(line.moment)}
+    counts = {
+        "general_ping_eval records at no frame": len(evaluated) - moments.total(),
+        "decisions with more than one general_ping_eval": sum(
+            count > 1 for count in moments.values()
+        ),
+        "general_ping_eval records without their decision": len(moments.keys() - decided),
+        "decisions without their general_ping_eval": len(decided - moments.keys()),
+    }
+    return [f"{count} {what}" for what, count in counts.items() if count]
+
+
 def _decision_problem(decision: Event, told: int, cut: float) -> str | None:
     if not is_frame(decision.moment):
         return "the moment is no frame"
@@ -361,12 +391,14 @@ def _decision_problem(decision: Event, told: int, cut: float) -> str | None:
 
 
 def _compare_answer(
-    decision: Event, grid: Any, network: Any, cut: float, report: dict[str, Any]
+    decision: Event, ping: Event | None, grid: Any, folder: Folder, report: dict[str, Any]
 ) -> str | None:
     try:
         inputs = decode(grid).reshape(len(general.CHANNELS), general.CELLS)
         on_map = inputs[general.CHANNELS.index("on_map")] > 0
-        found = general_push.answer(network, inputs, on_map, decision.push_last, cut=cut)
+        found = general_push.answer(
+            folder.network, inputs, on_map, decision.push_last, cut=folder.cut
+        )
     except (TypeError, ValueError) as error:
         return f"the network does not answer the logged inputs: {error}"
     report["compared"] += 1
@@ -383,6 +415,52 @@ def _compare_answer(
         report["worst_share"] = max(report["worst_share"], apart)
         if apart > TOLERANCE:
             return f"a share of {item['class']} {apart:.2g} from the network's file"
+    if ping is None:
+        return None
+    report["pings_compared"] += 1
+    return _ping_problem(ping, found.ping_logits, on_map, folder.ping_thresholds, report)
+
+
+def _ping_problem(
+    ping: Event,
+    logits: np.ndarray,
+    on_map: np.ndarray,
+    thresholds: Sequence[float],
+    report: dict[str, Any],
+) -> str | None:
+    """What is wrong with the pings the library found at a decision (``Evaluate`` in
+    ``ai/native/GeneralPings.h``). Within `TOLERANCE` either of two near chances may win."""
+    kinds = len(general.PING_KINDS)
+    logged = finite_array(ping.probs, (kinds,))
+    cells = ping.cells
+    if logged is None or not isinstance(cells, list) or len(cells) != kinds:
+        return f"the ping chances {ping.probs!r} at the cells {cells!r}, not one per kind"
+    chances = np.where(on_map, 1 / (1 + np.exp(-logits.astype(np.float64))), -1.0)
+    best = chances.max(axis=1)
+    apart = float(np.abs(logged - best).max())
+    report["worst_ping"] = max(report["worst_ping"], apart)
+    if apart > TOLERANCE:
+        return f"the ping chances {ping.probs}, the network's file gives {best.round(6).tolist()}"
+    for kind, cell in enumerate(cells):
+        if not is_whole(cell) or not 0 <= cell < general.CELLS:
+            return f"a ping at the cell {cell!r}"
+        if chances[kind, cell] < best[kind] - TOLERANCE:
+            return f"{general.PING_KINDS[kind]} at cell {cell}, not where its chance is highest"
+    margins = best - thresholds
+    if not ping.ping:
+        kind = int(margins.argmax())
+        return (
+            f"no ping, though {general.PING_KINDS[kind]} passes its threshold"
+            if margins[kind] > TOLERANCE
+            else None
+        )
+    if ping.ping not in general.PING_KINDS:
+        return f"an unknown ping {ping.ping!r}"
+    chosen = general.PING_KINDS.index(ping.ping)
+    if margins[chosen] < max(0.0, margins.max()) - TOLERANCE:
+        return f"the ping {ping.ping}, which is not the furthest above its threshold"
+    if not is_whole(ping.cell) or ping.cell != cells[chosen]:
+        return f"the ping {ping.ping} at cell {ping.cell!r}, found best at {cells[chosen]}"
     return None
 
 
