@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import polars as pl
+import pytest
 
 from reason8.analysis.unit_classes import ARMY, SCOUT
 from reason8.army.general_data import (
@@ -267,8 +268,9 @@ def test_enemy_weak_checks_army_loss_and_every_future_snapshot(tmp_path):
     # That tank was still alive at snapshot 1800, which is before the moment and must NOT
     # disqualify enemy_weak at frame 1805.
     # Ally holds 1200 metal in (1, 1) from 0..4000; enemy has 600 metal (exact 0.5 share)
-    # in (1, 1) from 1805..4000 -> stays weak.
+    # in (1, 1) from 1805..4000 -> stays weak, with its extractor there to attack.
     units = [
+        (MATCH, 1, "mex", 1, 1500, 1500, 0, 0, None, False),
         (MATCH, 10, "tank", 1, 1500, 1500, 0, 0, 1805, True),
         (MATCH, 11, "tank", 1, 1500, 1500, 0, 0, 4000, True),
         (MATCH, 20, "tank", 0, 1500, 1500, 0, 0, 4000, True),
@@ -291,6 +293,7 @@ def test_enemy_weak_fails_if_enemy_reinforces_at_any_snapshot_in_window(tmp_path
     # An enemy reinforcement tank (600 metal > 0.5 * 600) is alive only across snapshot 2400,
     # then dies before 2550 -> one snapshot breaks `bool_and`, disqualifying (1, 1).
     units = [
+        (MATCH, 1, "mex", 1, 1500, 1500, 0, 0, None, False),
         (MATCH, 20, "tank", 0, 1500, 1500, 0, 0, 4000, True),
         (MATCH, 11, "tank", 1, 1500, 1500, 2300, 2300, 2500, True),
     ]
@@ -301,10 +304,39 @@ def test_enemy_weak_fails_if_enemy_reinforces_at_any_snapshot_in_window(tmp_path
 
 
 def test_enemy_weak_fires_when_neither_side_has_army_left(tmp_path):
+    units = [(MATCH, 1, "mex", 1, 500, 500, 0, 0, None, False)]
     hurt = [(MATCH, 1500, 10, 1, 500.0, 500.0, "lost", "assault", 1000.0, True)]
-    targets = _run_ping_targets(tmp_path, moments=[(1800, 0)], hurt=hurt)
+    targets = _run_ping_targets(tmp_path, moments=[(1800, 0)], units=units, hurt=hurt)
 
     assert _cells_of(targets, "enemy_weak", 0, 1800) == {(0, 0), (0, 1), (1, 0), (1, 1)}
+
+
+@pytest.mark.parametrize(
+    ("enemy_unit", "expected"),
+    [
+        pytest.param(None, set(), id="nothing-left"),
+        pytest.param(("tank", 500, 500, 0, 0, None, True), set(), id="a-lone-attacker"),
+        pytest.param(("mex", 500, 500, 0, 5000, None, False), set(), id="unfinished"),
+        pytest.param(("mex", 500, 500, 0, 0, 1700, False), set(), id="already-destroyed"),
+        pytest.param(("mex", 3500, 3500, 0, 0, None, False), set(), id="structure-elsewhere"),
+        pytest.param(
+            ("mex", 2500, 500, 0, 0, None, False), {(1, 0), (1, 1)}, id="structure-beside"
+        ),
+    ],
+)
+def test_enemy_weak_needs_an_enemy_structure_to_attack(tmp_path, enemy_unit, expected):
+    # An attack worth 1000 broke on the allied base in (0, 0), which 1800 of army holds.
+    units = [
+        (MATCH, 1, "factory", 0, 500, 500, 0, 0, None, False),
+        (MATCH, 2, "mex", 0, 1500, 500, 0, 0, None, False),
+        *((MATCH, unit, "tank", 0, 500, 500, 0, 0, None, True) for unit in (20, 21, 22)),
+    ]
+    if enemy_unit is not None:
+        units.append((MATCH, 30, enemy_unit[0], 1, *enemy_unit[1:]))
+    hurt = [(MATCH, 1500, 10, 1, 500.0, 500.0, "lost", "assault", 1000.0, True)]
+    targets = _run_ping_targets(tmp_path, moments=[(1800, 0)], units=units, hurt=hurt)
+
+    assert _cells_of(targets, "enemy_weak", 0, 1800) == expected
 
 
 def test_enemy_coming_detects_approaching_force_and_excludes_already_near(tmp_path):
@@ -446,6 +478,7 @@ def test_enemy_weak_catches_off_snapshot_reinforcement_at_deadline(tmp_path):
     # (after snapshot 2850, before exact deadline 2950) -> MUST suppress enemy_weak,
     # whereas arriving at 2960 (after deadline) MUST still emit enemy_weak.
     units = [
+        (MATCH, 1, "mex", 1, 1500, 1500, 0, 0, None, False),
         (MATCH, 20, "tank", 0, 1500, 1500, 0, 0, 4000, True),
         (MATCH, 11, "tank", 1, 3500, 3500, 0, 0, 4000, True),
     ]
