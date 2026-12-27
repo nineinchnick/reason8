@@ -5,6 +5,9 @@
 #ifndef REASON8_WORK_TASK_H
 #define REASON8_WORK_TASK_H
 
+#include "Model.h"
+
+#include <string_view>
 #include <unordered_set>
 
 namespace reason8 {
@@ -26,6 +29,13 @@ constexpr int CMD_RECLAIM_ID = 90;
 constexpr int CMD_RESTORE_ID = 110;
 constexpr int CMD_RESURRECT_ID = 125;
 constexpr int CMD_CAPTURE_ID = 130;
+
+/* Whether a unit of `kind` (of Model.h) has a work task at all. The export
+ * writes no work lines for factories, so the samples have none for them. */
+inline bool HasWorkTask(float buildPower, std::string_view kind)
+{
+	return buildPower > 0.f && kind != FACTORY;
+}
 
 /* What a builder with `commandId` at the front of its queue works on. */
 inline Work WorkOf(int commandId)

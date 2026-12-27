@@ -4606,7 +4606,7 @@ private:
 			// a finished structure with no health line yet was finished since the
 			// last: at full health, as the table has it until its first line
 			PlaceAsSeen(unit, stateFrame, seen.Find(id), eachSecond, 100);
-			if (facts.buildPower > 0.f) {
+			if (HasWorkTask(facts.buildPower, facts.kind)) {
 				friendlyCache.builderIndices.emplace_back(friendlyCache.units.size(), defId);
 			}
 			friendlyCache.units.push_back(unit);
@@ -4694,11 +4694,11 @@ private:
 	}
 
 	/* What a builder of the team works on, as the export's work lines name it
-	 * (WORK_TASKS), from its first command: -1 for a unit that is no builder or
-	 * has never worked, `none` for one that worked before. */
+	 * (WORK_TASKS), from its first command: -1 for a unit without a work task
+	 * (HasWorkTask) or that has never worked, `none` for one that worked before. */
 	int TaskOf(int unitId, const UnitFacts& facts)
 	{
-		if (facts.buildPower <= 0.f) {
+		if (!HasWorkTask(facts.buildPower, facts.kind)) {
 			return -1;
 		}
 		const SSkirmishAICallback* engine = Engine();
