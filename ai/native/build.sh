@@ -203,6 +203,7 @@ native_sources=(
 	"$here/SiteSearch.h"
 	"$here/Timing.h"
 	"$here/WayOutOrder.h"
+	"$here/WorkTask.h"
 	"$here/NextOrder.h"
 	"$here/NextOrder.cpp"
 	"$here/ArmyState.h"
