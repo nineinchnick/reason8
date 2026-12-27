@@ -1105,8 +1105,10 @@ Checked against training
 The policy also reads the units, features and metal spots the team has, as
 `reason8 policy prepare` takes them from a re-simulated replay
 (`reason8.context.entities`, `reason8.policy.samples`), in `LiveEntities.h`
-and `NextOrder.cpp`. The state is that of the frame before the decision's,
-around the builder:
+and `NextOrder.cpp`. The state is that of the frame before the decision's. All
+places are measured from the builder's own place among the units, which is up
+to a second old for one that moves. Where the bot looks for the nearest site
+or target itself, it starts from where the builder is now.
 
 Units
 : The 128 nearest to the builder: the team's own, its allies'
