@@ -54,7 +54,7 @@ Notes on common traps:
 ### Engines when decision times are judged
 
 **When a run has to show that no decision takes more than 50 ms, run at most 4
-engines on `orb` and 3 on `janmac`.** Free memory allows more, but a slower or
+engines on `orb` and 1 on `janmac`.** Free memory allows more, but a slower or
 emulated processor then misses the limit. Measured in full games with
 `army_general_v5`:
 
@@ -64,8 +64,10 @@ emulated processor then misses the limit. Measured in full games with
 
 `janmac`
 : One game alone peaked at 19.6 ms for the army and 28.8 ms for builders. With
-  4 engines, some builder decisions took up to 74 ms. The limit of 3 leaves a
-  margin and has not been measured itself.
+  4 engines, some builder decisions took up to 74 ms. With 3, all 9 full
+  games, including ones with the shipped models, had a decision over 50 ms: up
+  to 186 ms for the army and 84 ms for builders. 2 engines have not been
+  measured.
 
 ### Sample builds beside a GPU training
 
