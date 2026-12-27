@@ -1650,7 +1650,7 @@ void FactoriesHaveNoWorkTask()
 	EXPECT(!reason8::HasWorkTask(0.f, reason8::OTHER_BUILDER));
 }
 
-void ABuildersTaskIsTheWorkOfItsFrontCommand()
+void EachCommandIsForItsWork()
 {
 	using reason8::Work;
 	EXPECT(reason8::WorkOf(-12) == Work::BUILD);
@@ -1662,6 +1662,109 @@ void ABuildersTaskIsTheWorkOfItsFrontCommand()
 	const int fight = reason8::EngineCommandId(reason8::Command::FIGHT, 0);
 	EXPECT(reason8::WorkOf(fight) == Work::NONE);
 	EXPECT(reason8::WorkOf(0) == Work::NONE);
+}
+
+constexpr int UNIT_TYPES = 700;
+constexpr reason8::GameIds GAME_IDS{.units = UNIT_LIMIT, .unitDefinitions = UNIT_TYPES};
+
+/* What `command` works on, as its kind and id. */
+std::pair<reason8::WorkTarget::Kind, int> Named(const reason8::FrontCommand& command)
+{
+	const reason8::WorkTarget target = reason8::TargetOf(command, GAME_IDS);
+	return {target.kind, target.id};
+}
+
+void ACommandNamesItsTargetInEachOfItsForms()
+{
+	using Kind = reason8::WorkTarget::Kind;
+	const std::pair nothing{Kind::NONE, -1};
+
+	const reason8::WorkTarget site = reason8::TargetOf({-12, 4, {640.f, 90.f, 320.f, 1.f}}, GAME_IDS);
+	EXPECT(site.kind == Kind::SITE && site.id == 12 && site.x == 640.f && site.z == 320.f);
+	EXPECT(Named({-12, 0, {}}) == nothing);  // a factory's
+
+	for (const int id : {reason8::CMD_REPAIR_ID, reason8::CMD_RECLAIM_ID, reason8::CMD_CAPTURE_ID}) {
+		EXPECT(Named({id, 1, {77.f}}) == std::pair(Kind::UNIT, 77));  // ordered, or put in front by a guard
+		EXPECT(Named({id, 5, {77.f, 10.f, 0.f, 20.f, 300.f}}) == std::pair(Kind::UNIT, 77));  // by a fight or an area
+		EXPECT(Named({id, 4, {77.f, 0.f, 20.f, 300.f}}) == nothing);  // the area, still searched
+		EXPECT(Named({id, 1, {-1.f}}) == nothing);
+		EXPECT(Named({id, 0, {}}) == nothing);
+	}
+	EXPECT(Named({reason8::CMD_RECLAIM_ID, 1, {UNIT_LIMIT - 1.f}}) == std::pair(Kind::UNIT, UNIT_LIMIT - 1));
+	for (const int id : {reason8::CMD_RECLAIM_ID, reason8::CMD_RESURRECT_ID}) {
+		EXPECT(Named({id, 1, {UNIT_LIMIT + 0.f}}) == std::pair(Kind::FEATURE, 0));
+		EXPECT(Named({id, 5, {UNIT_LIMIT + 9.f, 10.f, 0.f, 20.f, 300.f}}) == std::pair(Kind::FEATURE, 9));
+	}
+
+	const reason8::WorkTarget ground =
+		reason8::TargetOf({reason8::CMD_RESTORE_ID, 4, {50.f, 0.f, 60.f, 100.f}}, GAME_IDS);
+	EXPECT(ground.kind == Kind::GROUND && ground.x == 50.f && ground.z == 60.f && Near(ground.radius / 70.f, 1.f));
+
+	const int guard = reason8::EngineCommandId(reason8::Command::GUARD, 0);
+	// help to build or repair has a repair in front of the guard; help to reclaim,
+	// to resurrect or to shape the ground has not, and is missed
+	EXPECT(Named({guard, 1, {77.f}}) == nothing);
+	const int fight = reason8::EngineCommandId(reason8::Command::FIGHT, 0);
+	EXPECT(Named({fight, 3, {77.f, 0.f, 20.f}}) == nothing);
+}
+
+void ABuildOfNoTypeOfTheGameNamesNothing()
+{
+	using Kind = reason8::WorkTarget::Kind;
+	const std::pair nothing{Kind::NONE, -1};
+	const auto build = [](int id) { return Named({id, 4, {640.f, 90.f, 320.f, 1.f}}); };
+	EXPECT(build(-1) == std::pair(Kind::SITE, 1));
+	EXPECT(build(-UNIT_TYPES) == std::pair(Kind::SITE, UNIT_TYPES));
+	EXPECT(build(-UNIT_TYPES - 1) == nothing);
+	EXPECT(build(std::numeric_limits<int>::min()) == nothing);
+	const reason8::FrontCommand command{-1, 4, {640.f, 90.f, 320.f, 1.f}};
+	EXPECT(reason8::TargetOf(command, {.units = UNIT_LIMIT, .unitDefinitions = 0}).kind == Kind::NONE);
+}
+
+void AJobNamesOnlyWhatItCanWorkOn()
+{
+	using Kind = reason8::WorkTarget::Kind;
+	const std::pair nothing{Kind::NONE, -1};
+	for (const int id : {reason8::CMD_REPAIR_ID, reason8::CMD_CAPTURE_ID}) {
+		EXPECT(Named({id, 1, {UNIT_LIMIT - 1.f}}) == std::pair(Kind::UNIT, UNIT_LIMIT - 1));
+		EXPECT(Named({id, 1, {UNIT_LIMIT + 0.f}}) == nothing);  // a feature
+		EXPECT(Named({id, 5, {UNIT_LIMIT + 9.f, 10.f, 0.f, 20.f, 300.f}}) == nothing);
+	}
+	EXPECT(Named({reason8::CMD_RESURRECT_ID, 1, {77.f}}) == nothing);  // a unit
+	EXPECT(Named({reason8::CMD_RESURRECT_ID, 1, {UNIT_LIMIT - 1.f}}) == nothing);
+}
+
+void AParameterThatIsNoIdNamesNothing()
+{
+	constexpr float TWO_TO_THE_31 = 2147483648.f;
+	EXPECT(reason8::IdOf(0.f) == 0);
+	EXPECT(reason8::IdOf(std::nextafter(TWO_TO_THE_31, 0.f)) == 2147483520);
+	const std::pair nothing{reason8::WorkTarget::Kind::NONE, -1};
+	constexpr float INFINITE = std::numeric_limits<float>::infinity();
+	for (const float parameter :
+		{-1.f, TWO_TO_THE_31, std::numeric_limits<float>::max(), INFINITE, -INFINITE, std::numeric_limits<float>::quiet_NaN()}) {
+		EXPECT(!reason8::IdOf(parameter).has_value());
+		EXPECT(Named({reason8::CMD_RECLAIM_ID, 1, {parameter}}) == nothing);
+	}
+}
+
+void ABuilderWorksOnceItsTargetIsInRange()
+{
+	using reason8::Work;
+	const reason8::BuildReach builder{.x = 100.f, .z = 200.f, .range = 130.f};
+	const int build = -12;
+	EXPECT(reason8::WorkUnderWay(build, reason8::WorkPlace{260.f, 200.f, 30.f}, builder) == Work::BUILD);
+	EXPECT(reason8::WorkUnderWay(build, reason8::WorkPlace{261.f, 200.f, 30.f}, builder) == Work::NONE);
+	EXPECT(reason8::WorkUnderWay(build, std::nullopt, builder) == Work::NONE);
+	EXPECT(reason8::WorkUnderWay(reason8::CMD_RECLAIM_ID, reason8::WorkPlace{100.f, 300.f, 0.f}, builder) == Work::RECLAIM);
+
+	// on the way it shows no work: none for one that worked before, and no task for one that never did
+	reason8::WorkedBuilders workedBuilders;
+	const reason8::WorkPlace distant{900.f, 200.f, 30.f};
+	const reason8::WorkPlace close{150.f, 200.f, 30.f};
+	EXPECT(workedBuilders.TaskOf(7, reason8::WorkUnderWay(build, distant, builder), WORK_TASK_IDS) == -1);
+	EXPECT(workedBuilders.TaskOf(7, reason8::WorkUnderWay(build, close, builder), WORK_TASK_IDS) == 1);
+	EXPECT(workedBuilders.TaskOf(7, reason8::WorkUnderWay(build, distant, builder), WORK_TASK_IDS) == 0);
 }
 
 void ABuilderHasNoTaskUntilItWorks()
@@ -1741,7 +1844,12 @@ int main()
 	ASearchCutShortGoesOnOnlyWhereAndWhileItHolds();
 	AWayOutInALaterFrameEndsTheSearch();
 	FactoriesHaveNoWorkTask();
-	ABuildersTaskIsTheWorkOfItsFrontCommand();
+	EachCommandIsForItsWork();
+	ACommandNamesItsTargetInEachOfItsForms();
+	ABuildOfNoTypeOfTheGameNamesNothing();
+	AJobNamesOnlyWhatItCanWorkOn();
+	AParameterThatIsNoIdNamesNothing();
+	ABuilderWorksOnceItsTargetIsInRange();
 	ABuilderHasNoTaskUntilItWorks();
 	ASearchKeepsTheWaysItBeganWith();
 	AWayOutMayEndOnceItIsFarEnough();
