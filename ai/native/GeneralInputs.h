@@ -52,7 +52,6 @@ constexpr int SECOND = 30;
 /* The settings of the moments and the inputs (reason8.army.general_data.SETTINGS),
  * which the manifest must hold too. */
 constexpr int TICK_FRAMES = 30 * SECOND;
-constexpr int LAST_FRAME = 18 * 60 * SECOND;
 constexpr int DEBOUNCE_FRAMES = 5 * SECOND;
 constexpr int SNAPSHOT_FRAMES = 5 * SECOND;
 constexpr int ARRIVAL_FRAMES = 15 * SECOND;
@@ -758,8 +757,7 @@ struct Economy {
 
 /* What the team knew at a moment, and the moment. */
 struct View {
-	int frame = 0;      // the moment, as the state export has it
-	int timeFrame = 0;  // the game time its input reads
+	int frame = 0;  // the moment, as the state export has it
 	bool tick = true;
 	unsigned kinds = 0;  // bits of MOMENT_KIND_NAMES
 	float armyMetal = 0.f;
@@ -966,7 +964,7 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 	}
 	std::ranges::copy(map, grid.begin() + static_cast<std::ptrdiff_t>(CELL_CHANNELS) * CELLS);
 	std::array<float, GLOBAL_CHANNELS> globals{};
-	globals[MINUTE] = static_cast<float>(view.timeFrame / MINUTE_SCALE);
+	globals[MINUTE] = static_cast<float>(view.frame / MINUTE_SCALE);
 	globals[ARMY_METAL] = static_cast<float>(std::log1p(view.armyMetal / 1000.));
 	globals[ARMY_UNITS] = static_cast<float>(std::log1p(static_cast<double>(view.armyUnits)) / 5.);
 	globals[SCOUT_METAL] = static_cast<float>(std::log1p(view.scoutMetal / 100.));

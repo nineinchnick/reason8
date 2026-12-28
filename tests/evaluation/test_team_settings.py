@@ -17,7 +17,6 @@ STARTED = {
     "skill": "",
     "batch_cap": "16.000000",
     "army_control": "general",
-    "clamp_game_time": "on",
     "general_retreat": "learned",
     "general_retreat_cut": "0.50",
     "general_explore": "off",
@@ -29,7 +28,7 @@ STARTED = {
 MANIFEST_CUT = 0.8
 #: What the manifest of a general trained on whole games says of it.
 WHOLE_GAMES = {"retreat_cut": MANIFEST_CUT, "last_frame": None}
-#: And of one trained on the first 18 minutes, whose clock the library clamps.
+#: And of one trained on the first 18 minutes, whose clock an older library clamps.
 EARLY_GAME = WHOLE_GAMES | {"last_frame": 18 * 60 * 30}
 
 
@@ -77,17 +76,17 @@ def team_log(team=0, **started):
     if options["army_control"] == "general":
         learned = options["general_retreat"] != "off"
         cut = options["general_retreat_cut"]
-        records.append(
-            {
-                "kind": "general_models",
-                "general_sha256": "1" * 64,
-                "manifest_sha256": "4" * 64,
-                "log_inputs": options["log_inputs"] == "on",
-                "clamp_game_time": False,  # trained on whole games
-                "retreat_cut": float(cut or MANIFEST_CUT) if learned else 0.0,
-                "retreat_cut_source": ("option" if cut else "manifest") if learned else "off",
-            }
-        )
+        models = {
+            "kind": "general_models",
+            "general_sha256": "1" * 64,
+            "manifest_sha256": "4" * 64,
+            "log_inputs": options["log_inputs"] == "on",
+            "retreat_cut": float(cut or MANIFEST_CUT) if learned else 0.0,
+            "retreat_cut_source": ("option" if cut else "manifest") if learned else "off",
+        }
+        if "clamp_game_time" in options:  # an older library, whose general saw whole games
+            models["clamp_game_time"] = False
+        records.append(models)
         if options["general_explore"] == "blocks":
             records.append({"kind": "general_explore", "mode": "blocks"})
     return [{**record, "team": team} for record in records]
@@ -126,7 +125,6 @@ def threats(**changes):
         {"general_retreat_cut": "0.8"},
         {"general_retreat_cut": ""},
         {"general_explore": "blocks"},
-        {"clamp_game_time": "off"},
         {"log_inputs": "on"},
         {"team_pings": "off"},
         {"share_builders": "off"},
@@ -141,12 +139,10 @@ def test_teams_that_played_what_was_asked_pass(requested):
 
 
 def test_the_settings_are_the_ones_the_library_made_of_the_options():
-    log = changed("general_models", clamp_game_time=True)
-    assert check({0: log}, general=EARLY_GAME) == STARTED | {
+    assert check({0: team_log()}) == STARTED | {
         "batch_cap": 16,
         "skill": 45.5,
         "skill_source": "the 0.9 quantile of training",
-        "clamp_game_time": "on",
         "general_retreat_cut": 0.5,
         "general_retreat_cut_source": "option",
         "budget_band": "30-40",
@@ -207,7 +203,6 @@ def test_teams_that_all_started_otherwise_are_refused(requested, started, proble
         (team_log() + [{"kind": "general_decision", "explore_block": 0}], "not asked for"),
         (team_log() + [team_log()[-1]], "2 general_models records"),
         (changed("general_models", log_inputs=True), "logged log_inputs=True"),
-        (changed("general_models", clamp_game_time=None), "clamps the game time: None"),
         (changed("general_models", retreat_cut=0.8), "retreat cut 0.8 from 'option'"),
         (changed("general_models", retreat_cut=True), "retreat cut True"),
         (changed("general_models", retreat_cut=math.nan), "retreat cut nan"),
@@ -346,7 +341,7 @@ def test_a_skill_the_model_does_not_read_is_refused():
         ("off", {"retreat_cut": MANIFEST_CUT}, False),  # off needs no manifest
     ],
 )
-def test_the_clock_the_option_and_the_manifest_ask_for_passes(asked, general, clamps):
+def test_the_clock_an_older_library_was_asked_for_passes(asked, general, clamps):
     log = changed("general_models", clamp_game_time=clamps)
     log[0]["options"] = STARTED | {"clamp_game_time": asked}
     settings = check({0: log}, expected(clamp_game_time=asked), general=general)
@@ -359,12 +354,11 @@ def test_the_clock_the_option_and_the_manifest_ask_for_passes(asked, general, cl
         ("on", WHOLE_GAMES, True, "clamps the game time: True.*last_frame None"),
         ("on", EARLY_GAME, False, "clamps the game time: False.*last_frame 32400"),
         ("off", EARLY_GAME, True, "clamps the game time: True.*clamp_game_time='off'"),
+        ("on", WHOLE_GAMES, None, "clamps the game time: None"),
         ("on", {"retreat_cut": MANIFEST_CUT}, False, "records no last_frame"),
     ],
 )
-def test_a_clock_the_option_and_the_manifest_do_not_ask_for_is_refused(
-    asked, general, clamps, problem
-):
+def test_a_clock_an_older_library_was_not_asked_for_is_refused(asked, general, clamps, problem):
     log = changed("general_models", clamp_game_time=clamps)
     log[0]["options"] = STARTED | {"clamp_game_time": asked}
     with pytest.raises(ValueError, match=f"team 0: .*{problem}"):

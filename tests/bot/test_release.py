@@ -51,7 +51,7 @@ def models_dir(tmp_path):
     directory = tmp_path / "models"
     write(directory / "policy_v9.r8onnx", POLICY)
     write(directory / "army_v9.r8army", ARMY_MODEL)
-    manifest = {"format": build.ARMY_GENERAL_FORMAT}
+    manifest = {"format": build.ARMY_GENERAL_FORMAT, "settings": {"last_frame": None}}
     for section in ("general", "unit_classes", "maps", "vectors"):
         content = f"{section} contents".encode()
         write(directory / "general_v9" / f"{section}.bin", content)

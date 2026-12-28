@@ -18,6 +18,7 @@
 #include "ArmyControl.h"
 #include "ArmyOrders.h"
 #include "ArmyState.h"
+#include "ControlSetup.h"
 #include "GeneralInputs.h"
 #include "GeneralNetwork.h"
 #include "GeneralPings.h"
@@ -220,7 +221,7 @@ void TestMarkerDecisions(OnnxModel& network, const std::vector<int>& channels)
 	}
 	const auto decide = [&](const reason8::news::Ping& ping) {
 		View view;
-		view.frame = view.timeFrame = 2379;
+		view.frame = 2379;
 		const int kind = ping.help ? HELP : PING;
 		MomentClock clock;
 		clock.Heard(MomentKindOf(kind), ping.frame, view.frame);
@@ -929,6 +930,17 @@ void TestFolder(const std::string& folder)
 	TestOrdersExport(folder, manifest, vectors);
 }
 
+void TestTrainedOnWholeGames()
+{
+	Json::Value settings(Json::objectValue);
+	EXPECT(!reason8::TrainedOnWholeGames(Json::Value()));
+	EXPECT(!reason8::TrainedOnWholeGames(settings));  // the member is missing
+	settings["last_frame"] = 32400;
+	EXPECT(!reason8::TrainedOnWholeGames(settings));
+	settings["last_frame"] = Json::Value();
+	EXPECT(reason8::TrainedOnWholeGames(settings));
+}
+
 void TestHalf()
 {
 	EXPECT(RoundToHalf(1.f) == 1.f);
@@ -1071,7 +1083,6 @@ void TestInputs()
 	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
 	View view;
 	view.frame = 3000;
-	view.timeFrame = 3000;
 	view.tick = false;
 	view.kinds = 1u << 2;  // threat
 	view.armyMetal = 300.f;
@@ -1140,7 +1151,6 @@ void TestKnowledge()
 	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
 	View view;
 	view.frame = 3000;
-	view.timeFrame = 3000;
 	Friendly hurtTank;
 	hurtTank.x = 500.f;
 	hurtTank.z = 500.f;
@@ -1231,7 +1241,6 @@ void TestMapWeaponReach()
 	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
 	View view;
 	view.frame = 3000;
-	view.timeFrame = 3000;
 	Enemy tower;
 	tower.x = 2560.f;
 	tower.z = 512.f;
@@ -2165,7 +2174,6 @@ void TestGuards()
 	// Out-of-range armyClass / happening.kind / moment kind must be ignored safely.
 	View view;
 	view.frame = TICK_FRAMES;
-	view.timeFrame = TICK_FRAMES;
 	Friendly badFriend;
 	badFriend.own = true;
 	badFriend.army = true;
@@ -2389,6 +2397,7 @@ void TestAMomentThatAnswersAPing()
 
 int main(int argc, char** argv)
 {
+	TestTrainedOnWholeGames();
 	TestHalf();
 	TestLayout();
 	TestMirroredStart();

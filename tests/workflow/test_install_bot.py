@@ -186,7 +186,11 @@ def _candidate_library(choice, engine, *, cache_dir, engine_commit):
 
 def _write_general(folder):
     folder.mkdir(parents=True)
-    manifest = {"format": build.ARMY_GENERAL_FORMAT, "retreat": {}}
+    manifest = {
+        "format": build.ARMY_GENERAL_FORMAT,
+        "settings": {"last_frame": None},
+        "retreat": {},
+    }
     for key, name in (
         ("general", "general.onnx"),
         ("unit_classes", "unit_classes.json"),

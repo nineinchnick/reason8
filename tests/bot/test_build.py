@@ -691,7 +691,8 @@ def test_general_files_must_match_their_manifest(tmp_path):
         build.army_general_files(exported)
 
     # Missing required sections, empty filenames, and missing files must fail with SystemExit.
-    (exported / "manifest.json").write_text(json.dumps({"format": build.ARMY_GENERAL_FORMAT}))
+    bare = {"format": build.ARMY_GENERAL_FORMAT, "settings": {"last_frame": None}}
+    (exported / "manifest.json").write_text(json.dumps(bare))
     with pytest.raises(SystemExit, match="missing required section"):
         build.army_general_files(exported)
 
@@ -725,6 +726,21 @@ def test_general_files_must_match_their_manifest(tmp_path):
     manifest["retreat"]["trees"]["file"] = ""
     (exported / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(SystemExit, match="invalid or duplicate"):
+        build.army_general_files(exported)
+
+
+def test_a_general_the_library_would_refuse_is_not_installed(tmp_path):
+    exported = tmp_path / "army_general_v3"
+    shutil.copytree(REPO_ROOT / "tests" / "models" / "army_general", exported)
+    build.army_general_files(exported)
+    manifest = json.loads((exported / "manifest.json").read_text())
+    manifest["settings"]["last_frame"] = 18 * 60 * 30
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="part of the game only"):
+        build.army_general_files(exported)
+    del manifest["settings"]["last_frame"]
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="last_frame is missing"):
         build.army_general_files(exported)
 
 

@@ -144,6 +144,7 @@ def _make_army_general_dir(
 
     manifest: dict = {
         "format": format_name,
+        "settings": {"last_frame": None},
         "general": {"file": "general.onnx", "sha256": _sha256(onnx_bytes)},
         "unit_classes": {"file": "unit_classes.json", "sha256": _sha256(unit_classes)},
         "maps": {"file": "maps.json", "sha256": _sha256(maps_bytes)},
