@@ -95,10 +95,10 @@ private:
 
 class PlayerArmy final : public ArmyControl {
 public:
-	PlayerArmy(CCircuitAI* circuit, const char* mode) : circuit(circuit)
+	explicit PlayerArmy(CCircuitAI* circuit) : circuit(circuit)
 	{
-		Log(std::string(mode) + ": the bot's own controller commands every mobile unit of BARb's military manager");
-		Event(events::Kind::army_control).Str("mode", mode);
+		Log("general: the bot's own controller commands every mobile unit of BARb's military manager");
+		Event(events::Kind::army_control).Str("mode", "general");
 		SetCommandObserver(Id(),
 			[this](int frame, const UnitCommand& command, const void*, bool marked) { CommandSent(frame, command, marked); },
 			[this](int frame, const UnitCommand& command) {
@@ -500,11 +500,8 @@ void StartArmyControl(CCircuitAI* circuit)
 		general = MakeGeneralController(circuit);
 	}
 	switch (PlayedArmyControl(mode, general != nullptr)) {
-		case ArmyControlMode::PLAYER:
-			armies[id] = std::make_unique<PlayerArmy>(circuit, "player");
-			break;
 		case ArmyControlMode::GENERAL:
-			armies[id] = std::make_unique<PlayerArmy>(circuit, "general");
+			armies[id] = std::make_unique<PlayerArmy>(circuit);
 			armies[id]->SetController(std::move(general));
 			break;
 		case ArmyControlMode::BARB:

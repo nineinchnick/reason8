@@ -1009,7 +1009,7 @@ void TestWhoCommandsTheArmy()
 	EXPECT(played(pairs, twoEach) == ArmyControlMode::GENERAL);
 	EXPECT(played(pairs, oneEach) == ArmyControlMode::BARB);
 	EXPECT(played({}, twoEach) == ArmyControlMode::BARB);
-	for (const ArmyControlMode mode : {ArmyControlMode::BARB, ArmyControlMode::THREATS, ArmyControlMode::PLAYER}) {
+	for (const ArmyControlMode mode : {ArmyControlMode::BARB, ArmyControlMode::THREATS}) {
 		EXPECT(PlayedArmyControl(mode, false) == mode && PlayedArmyControl(mode, true) == mode);
 	}
 }

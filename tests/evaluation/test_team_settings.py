@@ -66,8 +66,8 @@ def team_log(team=0, **started):
             else "the 0.9 quantile of training",
         },
     ]
-    if options["army_control"] in ("player", "general"):
-        records.append({"kind": "army_control", "mode": options["army_control"]})
+    if options["army_control"] == "general":
+        records.append({"kind": "army_control", "mode": "general"})
     if options["army_control"] == "threats":
         if not delayed:
             records.append({"kind": "notice", "code": "no_reaction_delays"})
@@ -120,7 +120,6 @@ def threats(**changes):
         {"army_control": "threats"},
         {"army_control": "threats", "reaction_delays": "off"},
         {"army_control": "threats", "skill": "25"},
-        {"army_control": "player"},
         {"skill": "30"},
         {"batch_cap": "1"},
         {"general_retreat": "off"},
@@ -166,6 +165,7 @@ def test_the_settings_are_the_ones_the_library_made_of_the_options():
         ({}, {"army_control": "barb"}, "army_control='barb', not 'general'"),
         ({"batch_cap": "1"}, {}, "batch_cap='16.000000', not '1'"),
         ({"command_budget": "maybe"}, {"command_budget": "maybe"}, "unknown command_budget"),
+        ({"army_control": "player"}, {"army_control": "player"}, "unknown army_control"),
         ({"general_retreat": "of"}, {"general_retreat": "of"}, "unknown general_retreat"),
         ({"clamp_game_time": "no"}, {"clamp_game_time": "no"}, "unknown clamp_game_time"),
         ({"team_pings": "of"}, {"team_pings": "of"}, "unknown team_pings"),

@@ -1,6 +1,6 @@
 /* Reason8 army control: who commands the army, the AI option `army_control`
- * (ADR 0006), and in the `player` and `general` modes the units the bot's
- * own controller commands. GPL-2.0-or-later.
+ * (ADR 0006), and in the `general` mode the units the bot's own controller
+ * commands. GPL-2.0-or-later.
  *
  * `reason8 bot build` makes `general` the option's default in a build that
  * holds a general and `barb` in any other. Without a value the library takes
@@ -9,7 +9,7 @@
  *   barb     BARb's military manager commands the whole army.
  *   threats  The army model answers threats with the units it chooses
  *            (ArmyAnswers.h); BARb's manager commands the army otherwise.
- *   player   The library takes every mobile unit of BARb's military manager
+ *   general  The library takes every mobile unit of BARb's military manager
  *            (scouts, raiders, assault, artillery, anti-air, support, air,
  *            naval; not the commander, builders, factories or static
  *            weapons) into one task of BARb's player-controlled type, which
@@ -24,18 +24,16 @@
  *            threat, which BARb's builders ask for defences by, still count
  *            them. BARb is not told when one of them fails to move (it
  *            would send it a move of its own, or stop it and reclaim it);
- *            the controller is. A controller (ArmyController) decides their
- *            orders; with none, they keep what their factory gave them.
+ *            the controller is. The army's general and its matching decide
+ *            their orders (GeneralController.h).
  *            BARb still sends them settings: those it gives every finished
  *            unit, when the governor held them past the takeover, and the
  *            stockpile of a mobile stockpiler.
- *   general  The same takeover, with the army's general and its matching
- *            as the controller (GeneralController.h). A general that cannot
- *            play this game, because its files do not read or it does not know
- *            the map or the number of players, takes no unit: BARb's military
- *            manager commands the army as in `barb`. One that fails at three
- *            decisions in a row gives its units back, and BARb commands the
- *            army from then on.
+ *            A general that cannot play this game, because its files do not
+ *            read or it does not know the map or the number of players, takes
+ *            no unit: BARb's military manager commands the army as in `barb`.
+ *            One that fails at three decisions in a row gives its units back,
+ *            and BARb commands the army from then on.
  *
  * Every line goes to the engine log with the prefix
  * "Reason8 army control: team <id>: ". */
@@ -54,7 +52,7 @@ class CCircuitAI;
 
 namespace reason8 {
 
-enum class ArmyControlMode { BARB, THREATS, PLAYER, GENERAL };
+enum class ArmyControlMode { BARB, THREATS, GENERAL };
 
 constexpr const char* ARMY_CONTROL_OPTION = "army_control";
 
@@ -67,10 +65,6 @@ inline bool ParseArmyControl(const char* value, ArmyControlMode& mode)
 	}
 	if (std::strcmp(value, "threats") == 0) {
 		mode = ArmyControlMode::THREATS;
-		return true;
-	}
-	if (std::strcmp(value, "player") == 0) {
-		mode = ArmyControlMode::PLAYER;
 		return true;
 	}
 	if (std::strcmp(value, "general") == 0) {
@@ -103,7 +97,7 @@ struct Gesture {
 	std::vector<Order> orders;
 };
 
-/* The army the controller commands in `player` and `general` modes. */
+/* The army the controller commands in the `general` mode. */
 class ArmyControl {
 public:
 	virtual ~ArmyControl() = default;
@@ -139,7 +133,7 @@ struct UnitDamage {
 	bool paralyzer = false;
 };
 
-/* What decides the army's orders in `player` and `general` modes, consulted on every frame
+/* What decides the army's orders in the `general` mode, consulted on every frame
  * after new units are taken. */
 class ArmyController {
 public:
@@ -169,15 +163,15 @@ public:
 	virtual void Release(int /*frame*/) {}
 };
 
-/* Reads the AI option; in `player` mode, and in `general` mode with a general that can
- * play this game, starts taking the army. */
+/* Reads the AI option; in `general` mode with a general that can play this game, starts
+ * taking the army. */
 void StartArmyControl(circuit::CCircuitAI* circuit);
 
 /* Whether the bot's own controller has the AI's army, from StartArmyControl on. */
 bool OwnControllerHasArmy(int skirmishAIId);
 
-/* The army of an AI in `player` and `general` modes, null otherwise or before BARb's
- * managers exist. */
+/* The army of an AI in the `general` mode, null otherwise or before BARb's managers
+ * exist. */
 ArmyControl* FindArmyControl(int skirmishAIId);
 
 /* Called on every frame of an AI, before BARb's own update. */
