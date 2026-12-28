@@ -494,7 +494,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
                 no_waits[event.team] += 1
         if event.kind == "control_totals":
             control[event.team] = {name: getattr(event, name) for name in CONTROL_TOTALS}
-        if event.kind == "army_control" and event.mode in ("player", "general"):
+        if event.kind == "army_control":
             control_teams.add(event.team)
         if event.kind in timings:
             timings[event.kind][event.team] = event.fields()

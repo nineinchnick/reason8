@@ -40,7 +40,7 @@ UNREQUESTED = {
 KNOWN_VALUES = {
     "command_budget": budget.GOVERNOR_MODES,
     "reaction_delays": ("on", "off"),
-    "army_control": ("barb", "threats", "player", "general"),
+    "army_control": ("barb", "threats", "general"),
     "clamp_game_time": ("on", "off"),
     "general_retreat": ("learned", "off"),
     "general_explore": ("off", "blocks"),
@@ -178,7 +178,7 @@ def _budget_settings(lines: Sequence[dict], options: Mapping) -> dict:
 def _check_controller(lines: Sequence[dict], options: Mapping) -> None:
     control = options["army_control"]
     modes = [record.get("mode") for record in _records(lines, "army_control")]
-    if modes != ([control] if control in ("player", "general") else []):
+    if modes != (["general"] if control == "general" else []):
         raise ValueError(f"army_control records of {modes} with army_control={control}")
     if bool(_records(lines, "general_models")) != (control == "general"):
         raise ValueError(f"the general is loaded for army_control=general alone, not for {control}")

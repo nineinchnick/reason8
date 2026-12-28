@@ -512,8 +512,8 @@ def test_a_second_clean_total_does_not_hide_the_first():
 
 def test_a_game_with_army_control_but_no_totals_is_invalid():
     records = [
-        events.make("army_control", 0, 2, mode="player"),
-        events.make("army_control", 0, 3, mode="player"),
+        events.make("army_control", 0, 2, mode="general"),
+        events.make("army_control", 0, 3, mode="general"),
         events.make(
             "control_totals",
             27000,
