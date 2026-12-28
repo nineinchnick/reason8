@@ -16,7 +16,6 @@ REPORTED_OPTIONS = (
     "skill",
     "batch_cap",
     "army_control",
-    "clamp_game_time",
     "general_retreat",
     "general_retreat_cut",
     "general_explore",
@@ -25,6 +24,8 @@ REPORTED_OPTIONS = (
     "log_inputs",
     "event_file",
 )
+#: The options only older libraries had and report.
+LEGACY_OPTIONS = ("clamp_game_time",)
 #: What a game asks for by not naming an option, where another value would lift a limit of
 #: ADR 0004, leave the army to another commander or is not for play. Any other option
 #: defaults to what the installed build says, and the teams only have to agree on it.
@@ -90,7 +91,11 @@ def expected_options(identity: Mapping) -> dict[str, str]:
     requested = identity["options"][identity["ais"].index("Reason8")]
     return {
         **UNREQUESTED,
-        **{key: value for key, value in requested.items() if key in REPORTED_OPTIONS},
+        **{
+            key: value
+            for key, value in requested.items()
+            if key in REPORTED_OPTIONS + LEGACY_OPTIONS
+        },
     }
 
 
@@ -258,15 +263,22 @@ def _general_settings(lines: Sequence[dict], options: Mapping, manifest: Mapping
     record = records[0]
     if record.get("log_inputs") is not (options["log_inputs"] == "on"):
         raise ValueError(f"logged log_inputs={record.get('log_inputs')!r}")
-    clamps = _check_clock(record, options, manifest)
-    return {"clamp_game_time": "on" if clamps else "off"} | _retreat_settings(
+    return _clock_settings(record, options, manifest) | _retreat_settings(
         record, options, manifest.get("retreat_cut")
     )
 
 
-def _check_clock(record: Mapping, options: Mapping, manifest: Mapping) -> bool:
-    """Whether the general clamps the game time, as its option and its manifest ask. One
-    trained on whole games (no ``last_frame``) reads the time as it is whatever the option."""
+def _clock_settings(record: Mapping, options: Mapping, manifest: Mapping) -> dict:
+    """Whether the general of an older library clamps the game time, as its option and its
+    manifest ask. One trained on whole games (no ``last_frame``) reads the time as it is
+    whatever the option. Newer libraries play only such generals and log neither."""
+    if "clamp_game_time" not in options and "clamp_game_time" not in record:
+        if manifest.get("last_frame") is not None:
+            raise ValueError(
+                f"the manifest's last_frame {manifest['last_frame']!r} is of a general trained "
+                "on part of the game, which a library without clamp_game_time does not play"
+            )
+        return {}
     asked = _played(options, "clamp_game_time") == "on"
     if asked and "last_frame" not in manifest:
         raise ValueError(
@@ -280,7 +292,7 @@ def _check_clock(record: Mapping, options: Mapping, manifest: Mapping) -> bool:
             f"clamp_game_time={options.get('clamp_game_time')!r} and the manifest's "
             f"last_frame {manifest.get('last_frame')!r}"
         )
-    return clamps
+    return {"clamp_game_time": "on" if clamps else "off"}
 
 
 def _retreat_settings(record: Mapping, options: Mapping, manifest_cut: float | None) -> dict:

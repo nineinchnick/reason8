@@ -524,9 +524,9 @@ maps, opponent and game settings must match across arms.
 
 A run with the army general in command needs a plan that records what the
 general's manifest says. A run without a plan, or with a plan from a version
-that did not record it, is refused unless it asked for `clamp_game_time=off`
-and named its retreat cut or turned the retreat off. This holds for a baseline
-too.
+that did not record it, is refused unless it named its retreat cut or turned
+the retreat off. If its library still had the option `clamp_game_time`, it
+must also have asked for `clamp_game_time=off`. This holds for a baseline too.
 
 The scorer checks every replay, two at a time unless `--jobs` says otherwise.
 It compares the policy, the general's network and the general's manifest that
@@ -538,9 +538,11 @@ the models the games played.
 It also reads each Reason8 team's log for what the team played with: its AI
 options, the command budget, who commanded the army, the policy's skill, batch
 cap and input logging, the army model's reaction delays, and the general's
-exploration, clock and retreat cut. It compares the cut with the one asked
-for, or else with the manifest's, and the clock with what the option and the
-manifest ask for, as the benchmark's plan recorded the manifest. It refuses a
+exploration and retreat cut. It compares the cut with the one asked for, or
+else with the manifest's, as the benchmark's plan recorded the manifest. For a
+library that still had `clamp_game_time`, it also compares the general's clock
+with what the option and the manifest ask for. For a newer one it refuses a
+manifest with a `last_frame`, which such a library does not play. It refuses a
 run where a team differs from what its game asked for, or where two teams or
 two games differ from each other. The report lists what was asked (`options`)
 apart from what was played (`settings`).

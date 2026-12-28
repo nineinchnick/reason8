@@ -1052,9 +1052,14 @@ def test_a_cut_the_plan_does_not_give_is_refused(scored, capsys, cut, problem):
     assert problem in capsys.readouterr().err
 
 
-def test_the_plan_says_whether_the_general_has_to_clamp_the_time(scored, capsys):
-    assert scored(requested={}, last_frame=32400) is None
+def test_the_plan_says_whether_an_older_librarys_general_has_to_clamp_the_time(scored, capsys):
+    assert scored(requested={}, started={"clamp_game_time": "on"}, last_frame=32400) is None
     assert "clamps the game time: False" in capsys.readouterr().err
+
+
+def test_a_general_trained_on_part_of_the_game_cannot_have_played_a_newer_library(scored, capsys):
+    assert scored(requested={}, last_frame=32400) is None
+    assert "last_frame 32400 is of a general trained on part" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
