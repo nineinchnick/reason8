@@ -21,7 +21,7 @@ import json
 import sys
 import zlib
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -51,6 +51,7 @@ from reason8.evaluation.diagnose_flags import (
 from reason8.evaluation.diagnose_render import build_header, render_markdown
 from reason8.evaluation.diagnose_sql import (
     CALCULATION_VERSION,
+    CHECKPOINT_MINUTES,
     FIGHT_BUCKETS,
     FIGHT_DOMAINS,
     FRAMES_PER_MINUTE,
@@ -65,6 +66,7 @@ from reason8.game import maps as game_maps
 from reason8.game.unitdefs import game_unit_defs
 
 __all__ = [
+    "ArmAnalysis",
     "CALCULATION_VERSION",
     "CheckOutcome",
     "FIGHT_BUCKETS",
@@ -75,9 +77,11 @@ __all__ = [
     "OWNERSHIP_SQL",
     "RedFlag",
     "SQL_DIR",
+    "ValidatedGameEntry",
     "add_arguments",
     "analyze_game",
     "analyze_state_tables",
+    "analyze_validated_entries",
     "build_unit_meta",
     "diagnose_runs",
     "evaluate_checks",
@@ -85,10 +89,14 @@ __all__ = [
     "list_skipped_checks",
     "load_human_reference",
     "load_role_lookup",
+    "planned_general_for",
+    "read_plan_if_present",
     "render_markdown",
     "run",
     "sql_files_sha256",
     "summarize_check_outcomes",
+    "validate_result_structure",
+    "verify_game_package",
 ]
 
 HUMAN_REFERENCE_PATH = Path(__file__).parent / "human_reference.json"
@@ -106,9 +114,19 @@ REQUIRED_IDENTITY_STRING_FIELDS = (
 
 
 @dataclass(frozen=True)
-class _ValidatedGameEntry:
+class ValidatedGameEntry:
     folder: Path
     result: dict[str, Any]
+
+
+@dataclass(frozen=True, kw_only=True)
+class ArmAnalysis:
+    """Detailed per-arm output including raw floats and verified team settings."""
+
+    summary: dict[str, Any]
+    raw: dict[str, Any]
+    by_key: dict[Any, dict[str, Any]]
+    settings: dict[str, Any]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -215,14 +233,14 @@ def diagnose_runs(
 ) -> dict[str, Any]:
     """Validate and analyze candidate (and optional matched baseline) runs."""
     candidate_arm = _load_validated_arm(candidate_dir)
-    candidate_plan = _read_plan_if_present(candidate_dir)
+    candidate_plan = read_plan_if_present(candidate_dir)
     baseline_arm = (
         _match_baseline_arm(baseline_dir, candidate_arm) if baseline_dir is not None else None
     )
 
     resolved_data_dir = data_dir if data_dir is not None else paths.data_dir() / "bar"
     first_candidate = next(iter(candidate_arm.values()))
-    game_name = _verify_game_package(resolved_data_dir, first_candidate.result["identity"])
+    game_name = verify_game_package(resolved_data_dir, first_candidate.result["identity"])
     resolved_unit_meta = (
         unit_meta
         if unit_meta is not None
@@ -231,11 +249,11 @@ def diagnose_runs(
     roles = role_lookup if role_lookup is not None else load_role_lookup(resolved_data_dir)
     role_lookup_missing = role_lookup is None and not roles
     reference = dict(human_reference) if human_reference is not None else load_human_reference()
-    candidate_general = _planned_general_for(candidate_dir, candidate_arm)
+    candidate_general = planned_general_for(candidate_dir, candidate_arm)
 
     with views_sql.temporary_database(threads=2, memory_limit="2GB") as connection:
         views_sql.table_of(connection, "unit_meta", resolved_unit_meta)
-        candidate_summary, candidate_raw, candidate_by_key = _analyze_run_detailed(
+        candidate_arm_analysis = analyze_validated_entries(
             connection,
             candidate_arm,
             label=candidate_label or _default_label(candidate_dir),
@@ -243,20 +261,25 @@ def diagnose_runs(
             general=candidate_general,
             role_lookup_missing=role_lookup_missing,
         )
+        candidate_summary = candidate_arm_analysis.summary
+        candidate_raw = candidate_arm_analysis.raw
+        candidate_by_key = candidate_arm_analysis.by_key
         baseline_summary, baseline_raw, matched_public, matched_raw = None, None, None, None
         if baseline_dir is not None and baseline_arm is not None:
-            baseline_summary, baseline_raw, baseline_by_key = _analyze_run_detailed(
+            baseline_arm_analysis = analyze_validated_entries(
                 connection,
                 baseline_arm,
                 label=baseline_label or _default_label(baseline_dir),
                 role_lookup=roles,
-                general=_planned_general_for(
+                general=planned_general_for(
                     baseline_dir, baseline_arm, fallback_plan=candidate_plan
                 ),
                 role_lookup_missing=role_lookup_missing,
             )
+            baseline_summary = baseline_arm_analysis.summary
+            baseline_raw = baseline_arm_analysis.raw
             matched_public, matched_raw = compute_matched_comparisons(
-                candidate_by_key, baseline_by_key
+                candidate_by_key, baseline_arm_analysis.by_key
             )
 
     red_flags, check_outcomes = evaluate_checks(
@@ -351,6 +374,7 @@ def analyze_game(
     first_push_frame: int | None = None,
     has_push_telemetry: bool = False,
     push_telemetry_corrupt: bool = False,
+    checkpoint_minutes: Sequence[int] = CHECKPOINT_MINUTES,
 ) -> dict[str, Any]:
     """Run the DuckDB SQL pipeline on one validated benchmark game directory."""
     metadata = _parse_game_metadata(game_dir, result, role_lookup)
@@ -360,6 +384,7 @@ def analyze_game(
         teams_info=metadata.teams_info,
         last_frame=metadata.last_frame,
         our_ally=metadata.our_ally_team,
+        checkpoint_minutes=checkpoint_minutes,
     )
     if first_push_frame is not None:
         state_metrics["milestones"].setdefault(metadata.our_ally_team, {})["first_push"] = (
@@ -382,38 +407,21 @@ def analyze_game(
     }
 
 
-# --- Private helpers: Run orchestration and arm validation
-
-
-def _match_baseline_arm(
-    baseline_dir: Path,
-    candidate_arm: Mapping[tuple[Any, ...], _ValidatedGameEntry],
-) -> dict[tuple[Any, ...], _ValidatedGameEntry]:
-    loaded_baseline = _load_validated_arm(baseline_dir)
-    matched_baseline: dict[tuple[Any, ...], _ValidatedGameEntry] = {}
-    for match_key, candidate_entry in candidate_arm.items():
-        baseline_entry = loaded_baseline.get(match_key)
-        if (
-            baseline_entry is None
-            or scoreboard.match_inputs(candidate_entry.result)
-            != scoreboard.match_inputs(baseline_entry.result)
-            or candidate_entry.result["identity"]["map_sha256"]
-            != baseline_entry.result["identity"]["map_sha256"]
-        ):
-            raise ValueError(f"{baseline_dir}: no matching baseline for {match_key}")
-        matched_baseline[match_key] = baseline_entry
-    return matched_baseline
-
-
-def _analyze_run_detailed(
+def analyze_validated_entries(
     connection: duckdb.DuckDBPyConnection,
-    keyed_entries: Mapping[Any, _ValidatedGameEntry],
+    keyed_entries: Mapping[Any, ValidatedGameEntry],
     *,
     label: str,
     role_lookup: Mapping[tuple[str, str], str],
     general: Mapping[str, Any] | None = None,
     role_lookup_missing: bool = False,
-) -> tuple[dict[str, Any], dict[str, Any], dict[Any, dict[str, Any]]]:
+    checkpoint_minutes: Sequence[int] = CHECKPOINT_MINUTES,
+    on_game_analyzed: Callable[
+        [duckdb.DuckDBPyConnection, Any, ValidatedGameEntry, dict[str, Any]], None
+    ]
+    | None = None,
+) -> ArmAnalysis:
+    """Validate event logs, run the SQL pipeline on each entry, and aggregate arm metrics."""
     if not keyed_entries:
         raise ValueError(f"{label}: no games to analyze")
     manifest_general = dict(general) if general is not None else {}
@@ -434,39 +442,24 @@ def _analyze_run_detailed(
             first_push_frame=validation.first_push_frame,
             has_push_telemetry=validation.has_push_telemetry,
             push_telemetry_corrupt=validation.push_telemetry_corrupt,
+            checkpoint_minutes=checkpoint_minutes,
         )
+        if on_game_analyzed is not None:
+            on_game_analyzed(connection, match_key, entry, game_metrics)
         analyzed_games.append(game_metrics)
         analyzed_by_key[match_key] = game_metrics
     summary, raw_metrics = aggregate_arm(
         analyzed_games, label=label, role_lookup_missing=role_lookup_missing
     )
-    return summary, raw_metrics, analyzed_by_key
+    return ArmAnalysis(
+        summary=summary,
+        raw=raw_metrics,
+        by_key=analyzed_by_key,
+        settings=arm_settings or {},
+    )
 
 
-def _load_validated_arm(directory: Path) -> dict[tuple[Any, ...], _ValidatedGameEntry]:
-    if not directory.is_dir():
-        raise ValueError(f"{directory}: directory does not exist")
-    try:
-        raw_arm = scoreboard.load_arm(directory)
-    except (json.JSONDecodeError, TypeError, IndexError, KeyError, AttributeError) as error:
-        raise ValueError(f"{directory}: invalid benchmark files: {error}") from error
-    validated_arm: dict[tuple[Any, ...], _ValidatedGameEntry] = {}
-    for match_key, (folder, result) in raw_arm.items():
-        events_path = folder / "state.events.parquet"
-        if not events_path.is_file():
-            raise ValueError(f"{events_path}: missing required events table")
-        _validate_result_structure(folder / games.RESULT_NAME, result)
-        validated_arm[match_key] = _ValidatedGameEntry(folder=folder, result=result)
-    return validated_arm
-
-
-def _require_json_object(value: Any, result_path: Path, field_label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{result_path}: {field_label} must be a JSON object")
-    return value
-
-
-def _validate_result_structure(result_path: Path, result: Any) -> None:
+def validate_result_structure(result_path: Path, result: Any) -> None:
     """Validate result.json nested mappings, strict ok=True, and ally_team in {0, 1}."""
     result_map = _require_json_object(result, result_path, "result")
     if result_map.get("ok") is not True:
@@ -491,6 +484,111 @@ def _validate_result_structure(result_path: Path, result: Any) -> None:
             raise ValueError(
                 f"{result_path}: invalid ally_team {ally_team!r} in team entry {team_entry!r}"
             )
+
+
+def read_plan_if_present(directory: Path) -> dict[str, Any] | None:
+    plan_path = directory / benchmark.PLAN
+    if not plan_path.is_file():
+        return None
+    try:
+        parsed = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"{plan_path}: invalid benchmark plan JSON: {error}") from error
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{plan_path}: benchmark plan must be a JSON object")
+    return parsed
+
+
+def planned_general_for(
+    directory: Path,
+    arm: Mapping[Any, ValidatedGameEntry],
+    *,
+    fallback_plan: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    plan = read_plan_if_present(directory)
+    if plan is not None:
+        general = plan.get("general")
+        if general is None:
+            return {}
+        if not isinstance(general, Mapping):
+            raise ValueError(f"{directory / benchmark.PLAN}: general must be an object")
+        return dict(general)
+    if fallback_plan is None:
+        return {}
+    plan_hashes = fallback_plan.get("sha256")
+    plan_general = fallback_plan.get("general")
+    if not isinstance(plan_hashes, Mapping) or not isinstance(plan_general, Mapping):
+        return {}
+    manifest_sha = plan_hashes.get("general_manifest")
+    first_entry = next(iter(arm.values()))
+    try:
+        arm_hashes = benchmark.build_hashes(first_entry.result["identity"])
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"{directory}: invalid benchmark file hashes: {error}") from error
+    if manifest_sha and arm_hashes.get("general_manifest") == manifest_sha:
+        return dict(plan_general)
+    return {}
+
+
+def verify_game_package(data_dir: Path, identity: Mapping[str, Any]) -> str:
+    game = identity.get("game")
+    if not isinstance(game, str) or not game:
+        raise ValueError(f"{data_dir}: benchmark identity is missing game name")
+    expected_sha = identity.get("game_package_sha256")
+    if not _is_sha256(expected_sha):
+        raise ValueError(
+            f"{data_dir}: benchmark identity has invalid or missing game_package_sha256"
+        )
+    package = games.find_game_package(data_dir, game)
+    if games.file_sha256(package) != expected_sha:
+        raise ValueError(f"{data_dir}: installed game package differs from the benchmark")
+    return game
+
+
+# --- Private helpers: Run orchestration and arm validation
+
+
+def _match_baseline_arm(
+    baseline_dir: Path,
+    candidate_arm: Mapping[tuple[Any, ...], ValidatedGameEntry],
+) -> dict[tuple[Any, ...], ValidatedGameEntry]:
+    loaded_baseline = _load_validated_arm(baseline_dir)
+    matched_baseline: dict[tuple[Any, ...], ValidatedGameEntry] = {}
+    for match_key, candidate_entry in candidate_arm.items():
+        baseline_entry = loaded_baseline.get(match_key)
+        if (
+            baseline_entry is None
+            or scoreboard.match_inputs(candidate_entry.result)
+            != scoreboard.match_inputs(baseline_entry.result)
+            or candidate_entry.result["identity"]["map_sha256"]
+            != baseline_entry.result["identity"]["map_sha256"]
+        ):
+            raise ValueError(f"{baseline_dir}: no matching baseline for {match_key}")
+        matched_baseline[match_key] = baseline_entry
+    return matched_baseline
+
+
+def _load_validated_arm(directory: Path) -> dict[tuple[Any, ...], ValidatedGameEntry]:
+    if not directory.is_dir():
+        raise ValueError(f"{directory}: directory does not exist")
+    try:
+        raw_arm = scoreboard.load_arm(directory)
+    except (json.JSONDecodeError, TypeError, IndexError, KeyError, AttributeError) as error:
+        raise ValueError(f"{directory}: invalid benchmark files: {error}") from error
+    validated_arm: dict[tuple[Any, ...], ValidatedGameEntry] = {}
+    for match_key, (folder, result) in raw_arm.items():
+        events_path = folder / "state.events.parquet"
+        if not events_path.is_file():
+            raise ValueError(f"{events_path}: missing required events table")
+        validate_result_structure(folder / games.RESULT_NAME, result)
+        validated_arm[match_key] = ValidatedGameEntry(folder=folder, result=result)
+    return validated_arm
+
+
+def _require_json_object(value: Any, result_path: Path, field_label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{result_path}: {field_label} must be a JSON object")
+    return value
 
 
 def _validate_result_identity(result_path: Path, raw_identity: Any) -> None:
@@ -530,71 +628,12 @@ def _validate_result_identity(result_path: Path, raw_identity: Any) -> None:
     )
 
 
-def _read_plan_if_present(directory: Path) -> dict[str, Any] | None:
-    plan_path = directory / benchmark.PLAN
-    if not plan_path.is_file():
-        return None
-    try:
-        parsed = json.loads(plan_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"{plan_path}: invalid benchmark plan JSON: {error}") from error
-    if not isinstance(parsed, dict):
-        raise ValueError(f"{plan_path}: benchmark plan must be a JSON object")
-    return parsed
-
-
-def _planned_general_for(
-    directory: Path,
-    arm: Mapping[Any, _ValidatedGameEntry],
-    *,
-    fallback_plan: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    plan = _read_plan_if_present(directory)
-    if plan is not None:
-        general = plan.get("general")
-        if general is None:
-            return {}
-        if not isinstance(general, Mapping):
-            raise ValueError(f"{directory / benchmark.PLAN}: general must be an object")
-        return dict(general)
-    if fallback_plan is None:
-        return {}
-    plan_hashes = fallback_plan.get("sha256")
-    plan_general = fallback_plan.get("general")
-    if not isinstance(plan_hashes, Mapping) or not isinstance(plan_general, Mapping):
-        return {}
-    manifest_sha = plan_hashes.get("general_manifest")
-    first_entry = next(iter(arm.values()))
-    try:
-        arm_hashes = benchmark.build_hashes(first_entry.result["identity"])
-    except (KeyError, TypeError, AttributeError) as error:
-        raise ValueError(f"{directory}: invalid benchmark file hashes: {error}") from error
-    if manifest_sha and arm_hashes.get("general_manifest") == manifest_sha:
-        return dict(plan_general)
-    return {}
-
-
 def _is_sha256(value: Any) -> bool:
     return (
         isinstance(value, str)
         and len(value) == SHA256_HEX_LENGTH
         and all(character in SHA256_HEX_CHARACTERS for character in value)
     )
-
-
-def _verify_game_package(data_dir: Path, identity: Mapping[str, Any]) -> str:
-    game = identity.get("game")
-    if not isinstance(game, str) or not game:
-        raise ValueError(f"{data_dir}: benchmark identity is missing game name")
-    expected_sha = identity.get("game_package_sha256")
-    if not _is_sha256(expected_sha):
-        raise ValueError(
-            f"{data_dir}: benchmark identity has invalid or missing game_package_sha256"
-        )
-    package = games.find_game_package(data_dir, game)
-    if games._sha256(package) != expected_sha:
-        raise ValueError(f"{data_dir}: installed game package differs from the benchmark")
-    return game
 
 
 # --- Private helpers: Event-log verification and metadata parsing

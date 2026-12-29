@@ -518,12 +518,17 @@ def team_measures_at(
     }
 
 
-def _sha256(path: Path) -> str:
+def file_sha256(path: Path) -> str:
+    """Hex SHA-256 digest of an installed file, failing cleanly if unreadable."""
     try:
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
     except OSError as error:
         raise SystemExit(f"Cannot verify {path}. Check the installed files. {error}") from error
+
+
+# Compatibility alias kept for reason8.evaluation.scenario.
+_sha256 = file_sha256
 
 
 def _ai_files(folder: Path, digest: Callable[[Path], str]) -> dict[str, str]:
@@ -544,7 +549,7 @@ def installed_content(
     game: str,
     map_name: str,
     ais: tuple[str, str],
-    digest: Callable[[Path], str] = _sha256,
+    digest: Callable[[Path], str] = file_sha256,
 ) -> dict:
     executable = headless_run.headless_executable(engine_dir)
     if executable is None:
@@ -574,7 +579,7 @@ class GameInputs:
     identity: dict
 
 
-def _game_inputs(
+def game_inputs(
     spec: GameSpec,
     *,
     map_name: str,
@@ -670,17 +675,18 @@ def verified_result(
 
 
 def _resume(game_dir: Path, identity: dict) -> dict | None:
-    result = _saved_result(game_dir, identity)
+    result = saved_result(game_dir, identity)
     if result is not None:
-        _refuse_unbacked({game_dir: result})
+        refuse_unbacked_exports({game_dir: result})
     return result
 
 
-def _saved_result(game_dir: Path, identity: dict) -> dict | None:
+def saved_result(game_dir: Path, identity: dict) -> dict | None:
+    """Verify and return a saved game result when `game_dir` matches `identity`, else None."""
     return verified_result(game_dir, identity, fields=("map", "seed", "ais"), measurements="teams")
 
 
-def _refuse_unbacked(saved: Mapping[Path, dict]) -> None:
+def refuse_unbacked_exports(saved: Mapping[Path, dict]) -> None:
     """Exit at the first game, in the order of `saved`, that counted and whose export no
     longer backs it."""
     counted = [(game_dir, result) for game_dir, result in saved.items() if result["ok"]]
@@ -717,7 +723,7 @@ def play_game(
     if expected_content is not None and content != expected_content:
         raise SystemExit(f"Installed files changed before playing {spec.name}. Use a fresh output.")
     game_dir = out_dir / spec.name
-    inputs = _game_inputs(
+    inputs = game_inputs(
         spec,
         game_dir=game_dir,
         data_dir=data_dir,
@@ -1077,7 +1083,7 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
     minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
     timing = dict(minutes=minutes, timeout=timeout, full_game=full_game, deathmode=deathmode)
     # Share file reads during preflight only. A worker checks the install again around play.
-    digest = cache(_sha256)
+    digest = cache(file_sha256)
     content_by_game = {}
     resumed = {}
     try:
@@ -1090,7 +1096,7 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
                 task.engine_dir, data_dir, args.game, spec.map_name, spec.ais, digest
             )
             content_by_game[game_dir] = content
-            inputs = _game_inputs(
+            inputs = game_inputs(
                 spec,
                 game_dir=game_dir,
                 data_dir=data_dir,
@@ -1102,13 +1108,13 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
                 threads=args.threads,
                 **timing,
             )
-            existing = _saved_result(game_dir, inputs.identity)
+            existing = saved_result(game_dir, inputs.identity)
             if existing is not None:
                 resumed[game_dir] = existing
     except Exception, SystemExit:
-        _refuse_unbacked(resumed)  # an earlier game's export is what stops the run
+        refuse_unbacked_exports(resumed)  # an earlier game's export is what stops the run
         raise
-    _refuse_unbacked(resumed)
+    refuse_unbacked_exports(resumed)
 
     unit_defs = game_unit_defs(data_dir, args.game)
     memory_lock = threading.Lock()

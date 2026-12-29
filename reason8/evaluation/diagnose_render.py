@@ -24,7 +24,7 @@ from reason8.evaluation.diagnose_sql import (
     MILESTONE_SPECS,
 )
 
-type _Alignment = Literal["left", "right"]
+type TableAlignment = Literal["left", "right"]
 
 _MIN_TABLE_COLUMN_WIDTH = 3
 
@@ -223,7 +223,7 @@ def _render_section_match_results(
     candidate_results = candidate["match_results"]
     baseline_results = baseline["match_results"] if baseline else {}
     groups = list(dict.fromkeys([*candidate_results.keys(), *baseline_results.keys()]))
-    alignments: list[_Alignment] = ["left", "right", "right", "right", "right"]
+    alignments: list[TableAlignment] = ["left", "right", "right", "right", "right"]
 
     if baseline is None:
         headers = [
@@ -268,7 +268,7 @@ def _render_section_match_results(
             for group in groups
         ]
 
-    lines.extend(_aligned_table(headers, rows, alignments))
+    lines.extend(aligned_table(headers, rows, alignments))
     lines.append("")
     return lines
 
@@ -297,7 +297,7 @@ def _render_section_standing_metal(
         "Defense (k)",
         "Commander & Utility (k)",
     ]
-    alignments: list[_Alignment] = ["left", *(["right"] * (len(headers) - 1))]
+    alignments: list[TableAlignment] = ["left", *(["right"] * (len(headers) - 1))]
 
     has_any_checkpoint = False
     for minute in CHECKPOINT_MINUTES:
@@ -321,7 +321,7 @@ def _render_section_standing_metal(
         human_checkpoint = human_standing.get(minute_key)
         if human_checkpoint is not None:
             rows.append(_human_standing_row(human_checkpoint))
-        lines.extend(_aligned_table(headers, rows, alignments))
+        lines.extend(aligned_table(headers, rows, alignments))
         lines.append("")
 
     if not has_any_checkpoint:
@@ -402,7 +402,7 @@ def _render_economy_health_table(
         "Tier 1 Factories (20/30m)",
         "Tier 2+ Factories (20/30m)",
     ]
-    alignments: list[_Alignment] = ["left", *(["right"] * (len(headers) - 1))]
+    alignments: list[TableAlignment] = ["left", *(["right"] * (len(headers) - 1))]
     rows: list[list[str]] = [
         _economy_row(candidate["label"], candidate["economy_and_factories"]["ours"]),
     ]
@@ -416,7 +416,7 @@ def _render_economy_health_table(
         "### Economy Health (healthy Build Power per Metal/s band: "
         f"{HEALTHY_BUILD_POWER_PER_METAL_S_LOW:.0f}-{HEALTHY_BUILD_POWER_PER_METAL_S_HIGH:.0f})"
     )
-    return [heading, "", *_aligned_table(headers, rows, alignments), ""]
+    return [heading, "", *aligned_table(headers, rows, alignments), ""]
 
 
 def _render_empty_factory_table(
@@ -435,7 +435,7 @@ def _render_empty_factory_table(
         "Tier 2+ Empty 20-30m (pre-Gantry %)",
         "Tier 2+ Empty 30m+ (%)",
     ]
-    alignments: list[_Alignment] = ["left", *(["right"] * (len(headers) - 1))]
+    alignments: list[TableAlignment] = ["left", *(["right"] * (len(headers) - 1))]
     rows: list[list[str]] = [
         _factory_row(candidate["label"], candidate["economy_and_factories"]["ours"]),
     ]
@@ -448,7 +448,7 @@ def _render_empty_factory_table(
     return [
         "### Empty Factory Time (% of standing factory-minutes idle)",
         "",
-        *_aligned_table(headers, rows, alignments),
+        *aligned_table(headers, rows, alignments),
         "",
     ]
 
@@ -538,7 +538,7 @@ def _render_section_milestones(
     if baseline is not None:
         headers.append(baseline["label"])
     headers.extend([candidate["opponent"], "Human 8v8 (ref, >= 25m)"])
-    alignments: list[_Alignment] = ["left", *(["right"] * (len(headers) - 1))]
+    alignments: list[TableAlignment] = ["left", *(["right"] * (len(headers) - 1))]
 
     rows: list[list[str]] = []
     for milestone_key, title in MILESTONE_SPECS:
@@ -556,7 +556,7 @@ def _render_section_milestones(
             row.append(_format_milestone(human_milestones.get(milestone_key)))
         rows.append(row)
 
-    lines.extend(_aligned_table(headers, rows, alignments))
+    lines.extend(aligned_table(headers, rows, alignments))
     lines.append("")
     return lines
 
@@ -615,7 +615,7 @@ def _render_roles_single_arm_table(
         "Opp Army 20m (k)",
         "Human Army 20m (k)",
     ]
-    alignments: list[_Alignment] = ["left", *(["right"] * (len(headers) - 1))]
+    alignments: list[TableAlignment] = ["left", *(["right"] * (len(headers) - 1))]
     rows: list[list[str]] = []
     for role_name in sorted(candidate_map_roles):
         candidate_role = candidate_map_roles[role_name]
@@ -639,7 +639,7 @@ def _render_roles_single_arm_table(
                 _format_number(human_role.get("fighting_army_20m_k")),
             ]
         )
-    return _aligned_table(headers, rows, alignments)
+    return aligned_table(headers, rows, alignments)
 
 
 def _render_roles_comparison_table(
@@ -658,7 +658,7 @@ def _render_roles_comparison_table(
         "Commanders Lost (/seat, Cand vs Base)",
         "Human Cmdr Lost (/seat)",
     ]
-    alignments: list[_Alignment] = ["left", *(["right"] * (len(headers) - 1))]
+    alignments: list[TableAlignment] = ["left", *(["right"] * (len(headers) - 1))]
     rows: list[list[str]] = []
     for role_name in sorted(candidate_map_roles):
         candidate_role = candidate_map_roles[role_name]
@@ -695,7 +695,7 @@ def _render_roles_comparison_table(
                 _format_number(human_role.get("commanders_lost_per_seat_per_game"), 2),
             ]
         )
-    return _aligned_table(headers, rows, alignments)
+    return aligned_table(headers, rows, alignments)
 
 
 def _render_section_fights(
@@ -720,7 +720,15 @@ def _render_section_fights(
         lines.extend(["Zero local fight episodes observed across available games.", ""])
         return lines
 
-    alignments: list[_Alignment] = ["left", "right", "right", "right", "right", "right", "right"]
+    alignments: list[TableAlignment] = [
+        "left",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+    ]
     if baseline_fights is None:
         headers = [
             "Domain and Engagement",
@@ -744,7 +752,7 @@ def _render_section_fights(
         ]
         rows = _build_comparison_fight_rows(candidate_fights, baseline_fights)
 
-    lines.extend(_aligned_table(headers, rows, alignments))
+    lines.extend(aligned_table(headers, rows, alignments))
     lines.append("")
     return lines
 
@@ -821,14 +829,14 @@ def _escape_cell(text: str) -> str:
     return normalized.replace("|", "\\|")
 
 
-def _pad_cell(text: str, width: int, alignment: _Alignment) -> str:
+def _pad_cell(text: str, width: int, alignment: TableAlignment) -> str:
     return text.rjust(width) if alignment == "right" else text.ljust(width)
 
 
 def _format_table_row(
     cells: Sequence[str],
     column_widths: Sequence[int],
-    alignments: Sequence[_Alignment],
+    alignments: Sequence[TableAlignment],
 ) -> str:
     padded_cells = [
         _pad_cell(cell, width, alignment)
@@ -837,11 +845,12 @@ def _format_table_row(
     return "| " + " | ".join(padded_cells) + " |"
 
 
-def _aligned_table(
+def aligned_table(
     headers: Sequence[str],
     rows: Iterable[Sequence[str]],
-    alignments: Sequence[_Alignment],
+    alignments: Sequence[TableAlignment],
 ) -> list[str]:
+    """Format a plain-ASCII Markdown table with equal-width padded columns."""
     escaped_headers = [_escape_cell(header) for header in headers]
     materialized_rows = [[_escape_cell(cell) for cell in row] for row in rows]
     if materialized_rows:

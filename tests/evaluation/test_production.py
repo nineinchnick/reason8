@@ -266,7 +266,7 @@ def test_score_selected_map_or_link_to_paired_run(
             settings={"Reason8Events": True},
             options=[{}, {}],
             side=side,
-            game_package_sha256=production._sha256(package),
+            game_package_sha256=production.file_sha256(package),
             engine_sha256="engine",
             map_sha256="map",
             widget_sha256="widget",

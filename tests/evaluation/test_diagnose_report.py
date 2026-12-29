@@ -470,7 +470,7 @@ def test_missing_or_empty_game_package_sha256_rejected(
 
     for bad_sha in (None, ""):
         with pytest.raises(ValueError, match="game_package_sha256"):
-            diagnose._verify_game_package(
+            diagnose.verify_game_package(
                 tmp_path / "bar", {"game": "Synthetic BAR", "game_package_sha256": bad_sha}
             )
 

@@ -10,10 +10,12 @@ import statistics
 import subprocess
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 
 import duckdb
 import polars as pl
@@ -155,18 +157,7 @@ def _read_games(raw: Path, exported: list[tuple[Path, dict]]) -> dict:
             if not result["ok"] or run["exit_code"] or run["timed_out"] or run["desyncs"]:
                 raise ValueError("failed game")
             exported.append((path.parent, result))
-            teams = result["teams"]
-            if (
-                len({t["team"] for t in teams}) != 16
-                or len(teams) != 16
-                or any(
-                    t["ai"] != ais[t["ally_team"]]
-                    or t["faction"] != identity["sides"][t["ally_team"]]
-                    for t in teams
-                )
-                or sum(t["ai"] == "Reason8" for t in teams) != 8
-            ):
-                raise ValueError("expected two complete teams of eight")
+            validate_teams(result["teams"], ais, identity["sides"])
             options = identity["options"][side]
             build = (match_inputs(result), identity["bots"], options)
             if reference is None:
@@ -180,6 +171,46 @@ def _read_games(raw: Path, exported: list[tuple[Path, dict]]) -> dict:
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise ValueError(f"{path}: {error}") from error
     return arm
+
+
+def validate_teams(
+    teams: Any,
+    ais: Sequence[str],
+    sides: Sequence[str],
+) -> frozenset[int]:
+    """Validate two complete 8-player teams matching `ais` and `sides`; return Reason8 IDs."""
+    if (
+        not isinstance(teams, list)
+        or len(teams) != 16
+        or len(ais) != 2
+        or len(sides) != 2
+        or ais.count("Reason8") != 1
+    ):
+        raise ValueError("expected two complete teams of eight")
+    seen_ids: set[int] = set()
+    our_teams: set[int] = set()
+    ally_counts: Counter[int] = Counter()
+    for entry in teams:
+        if not isinstance(entry, Mapping):
+            raise ValueError("expected two complete teams of eight")
+        team_id = entry.get("team")
+        ally = entry.get("ally_team")
+        if type(ally) is not int or ally < 0:
+            raise ValueError(f"invalid ally_team {ally!r}")
+        if (
+            type(team_id) is not int
+            or team_id < 0
+            or entry.get("ai") != ais[ally]
+            or entry.get("faction") != sides[ally]
+        ):
+            raise ValueError("expected two complete teams of eight")
+        seen_ids.add(team_id)
+        ally_counts[ally] += 1
+        if entry["ai"] == "Reason8":
+            our_teams.add(team_id)
+    if len(seen_ids) != 16 or ally_counts[0] != 8 or ally_counts[1] != 8 or len(our_teams) != 8:
+        raise ValueError("expected two complete teams of eight")
+    return frozenset(our_teams)
 
 
 def check_exports(saved: list[tuple[Path, dict]]) -> None:
@@ -558,7 +589,7 @@ def check_game(folder: Path, cache: Path) -> dict:
     infolog = run / "infolog.txt"
     digest = hashlib.sha256(f"{PARSER_VERSION}:{LIMIT_MS}".encode())
     for path in [*demos, infolog, *events, *sorted((paths.REPO_ROOT / "reason8/bot").glob("*.py"))]:
-        digest.update(games._sha256(path).encode())
+        digest.update(games.file_sha256(path).encode())
     saved = cache / f"{digest.hexdigest()}.json"
     if saved.is_file():
         return json.loads(saved.read_text())
@@ -598,7 +629,7 @@ def event_files(folder: Path) -> list[Path]:
 
 def unit_table(data: Path, identity: dict) -> pl.DataFrame:
     game = identity["game"]
-    if games._sha256(games.find_game_package(data, game)) != identity["game_package_sha256"]:
+    if games.file_sha256(games.find_game_package(data, game)) != identity["game_package_sha256"]:
         raise ValueError(f"{data}: installed game package differs from the benchmark")
     classes = unit_classes.unit_classes([game], data)
     types = player_objectives.unit_types([game], data)

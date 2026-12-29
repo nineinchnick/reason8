@@ -14,7 +14,7 @@ from reason8.bot.game import FRAMES_PER_MINUTE
 from reason8.context import views_sql
 from reason8.evaluation.breakdown import kinds_table
 from reason8.evaluation.fights import built_metal
-from reason8.evaluation.games import GAMES, _sha256, result_paths
+from reason8.evaluation.games import GAMES, file_sha256, result_paths
 from reason8.game.package import find_game_package
 from reason8.game.unitdefs import game_unit_defs
 from reason8.headless.tables import replay_name, table_path
@@ -233,7 +233,7 @@ def load_report(runs: list[Path], data_dir: Path) -> dict:
                 if reference is None:
                     reference = build
                     package = find_game_package(data_dir, identity["game"])
-                    if _sha256(package) != identity["game_package_sha256"]:
+                    if file_sha256(package) != identity["game_package_sha256"]:
                         raise ValueError("installed game package differs from the saved games")
                     kinds = kinds_table(game_unit_defs(data_dir, identity["game"]))
                 if build != reference:

@@ -48,6 +48,8 @@ def aggregate_arm(
     standing_opponent, _ = _aggregate_standing(analyzed, side="opponent")
     economy_ours, economy_ours_raw = _aggregate_economy_and_factories(analyzed, side="ours")
     economy_opponent, _ = _aggregate_economy_and_factories(analyzed, side="opponent")
+    milestones_ours, milestones_ours_raw = _aggregate_milestones(analyzed, side="ours")
+    milestones_opponent, _ = _aggregate_milestones(analyzed, side="opponent")
     roles_ours, roles_ours_raw = _aggregate_roles(analyzed, side="ours")
     roles_opponent, _ = _aggregate_roles(analyzed, side="opponent")
     fights_summary, fights_raw = _aggregate_fights(analyzed)
@@ -98,8 +100,8 @@ def aggregate_arm(
         "standing_metal_k": {"ours": standing_ours, "opponent": standing_opponent},
         "economy_and_factories": {"ours": economy_ours, "opponent": economy_opponent},
         "milestones_min": {
-            "ours": _aggregate_milestones(analyzed, side="ours"),
-            "opponent": _aggregate_milestones(analyzed, side="opponent"),
+            "ours": milestones_ours,
+            "opponent": milestones_opponent,
             "push_telemetry_games": coverage["general_push_games"],
             "push_telemetry_corrupt_games": coverage["general_push_corrupt_games"],
         },
@@ -109,6 +111,7 @@ def aggregate_arm(
     raw_metrics = {
         "standing_metal_k": {"ours": standing_ours_raw},
         "economy_and_factories": {"ours": economy_ours_raw},
+        "milestones_min": {"ours": milestones_ours_raw},
         "roles_by_map": {"ours": roles_ours_raw},
         "fights": fights_raw,
     }
@@ -438,6 +441,9 @@ def _aggregate_standing(
         standing_raw[minute_key] = {
             "games": len(metric_samples["total"]),
             "fighting_army_k": _mean_or_none(metric_samples["fighting_army"]),
+            "fighting_army_share_pct": _mean_or_none(metric_samples["fighting_army_share_pct"]),
+            "build_power_per_metal_s": _mean_or_none(metric_samples["bp_per_metal_s"]),
+            "build_power_per_metal_s_games": len(metric_samples["bp_per_metal_s"]),
         }
     return standing_public, standing_raw
 
@@ -513,8 +519,11 @@ def _aggregate_economy_and_factories(
         "t2plus_20_30m_pre_gantry_standing_min": round(pre_gantry_standing / FRAMES_PER_MINUTE, 2),
     }
     raw = {
+        "metal_overflow_pct": _mean_or_none(metal_overflow_percents),
+        "metal_overflow_games": len(metal_overflow_percents),
         "metal_stall_10_20m_pct": _mean_or_none(metal_stall_percents),
         "build_power_per_metal_s_20m": _mean_or_none(build_power_per_metal_s["20"]),
+        "bp_per_metal_s_20m_games": len(build_power_per_metal_s["20"]),
         "build_power_per_metal_s_30m": _mean_or_none(build_power_per_metal_s["30"]),
         "empty_factory_pct": raw_empty_factory_percent,
         "empty_factory_frames": raw_empty_factory_frames,
@@ -576,9 +585,10 @@ def _aggregate_pre_gantry_factory_window(
 
 def _aggregate_milestones(
     analyzed: Sequence[Mapping[str, Any]], *, side: str
-) -> dict[str, dict[str, Any]]:
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     total_games = len(analyzed)
     milestones_by_key: dict[str, dict[str, Any]] = {}
+    raw_by_key: dict[str, dict[str, Any]] = {}
     for milestone_key, _milestone_title in MILESTONE_SPECS:
         deadline_frames = MILESTONE_DEADLINE_FRAMES.get(milestone_key)
         all_reached_frames: list[int] = []
@@ -608,6 +618,11 @@ def _aggregate_milestones(
 
         denominator = observed_total if milestone_key == "first_push" else total_games
         reached_minutes = [frame / FRAMES_PER_MINUTE for frame in all_reached_frames]
+        raw_p50_frames = (
+            _percentile([float(frame) for frame in all_reached_frames], 0.50)
+            if all_reached_frames
+            else None
+        )
         entry: dict[str, Any] = {
             "p10": round(_percentile(reached_minutes, 0.10), 1) if reached_minutes else None,
             "p50": round(_percentile(reached_minutes, 0.50), 1) if reached_minutes else None,
@@ -617,6 +632,11 @@ def _aggregate_milestones(
             "reached_pct": (
                 round(100.0 * len(all_reached_frames) / denominator, 1) if denominator else None
             ),
+        }
+        raw_entry: dict[str, Any] = {
+            "p50_frames": raw_p50_frames,
+            "reached": len(all_reached_frames),
+            "total": denominator,
         }
         if deadline_frames is not None:
             eligible_total = len(eligible_reached_frames) + eligible_missed_count
@@ -640,8 +660,17 @@ def _aggregate_milestones(
                     ),
                 }
             )
+            raw_entry.update(
+                {
+                    "eligible": eligible_total,
+                    "eligible_reached": len(eligible_reached_frames),
+                    "eligible_missed": eligible_missed_count,
+                    "censored_p50_frames": censored_median,
+                }
+            )
         milestones_by_key[milestone_key] = entry
-    return milestones_by_key
+        raw_by_key[milestone_key] = raw_entry
+    return milestones_by_key, raw_by_key
 
 
 def _aggregate_roles(
