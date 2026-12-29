@@ -11,6 +11,7 @@
 description = "A raid on the bot's outlying extractors from the north-east"
 map = "Supreme Isthmus v2.1"
 minutes = 5
+layout = "1v1"
 
 [bot]
 side = "Armada"

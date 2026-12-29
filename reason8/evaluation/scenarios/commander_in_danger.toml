@@ -10,6 +10,7 @@
 description = "An early enemy group walks into the base, where the commander works"
 map = "Supreme Isthmus v2.1"
 minutes = 4
+layout = "1v1"
 
 [bot]
 side = "Armada"

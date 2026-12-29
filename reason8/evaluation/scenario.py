@@ -2,49 +2,40 @@
 
 Usage::
 
-    # the raid on the extractors: 10 games (seeds 1 to 10), one at a time
-    uv run reason8 eval scenario raid_on_extractors --data-dir data/bar \\
+    # an 8v8 general scenario (army_control=general runs unmodified)
+    uv run reason8 eval scenario raid_land_extractors --data-dir data/bar \\
         --game "Beyond All Reason test-32018-ad135b9" \\
         --engine-dir data/bar/engine-variants/reason8 \\
-        --ai-option army_control=threats --out data/eval/scenarios/raid-army-on
-    # every scenario of the repo, each into its own folder of --out
+        --out data/eval/scenarios/raid-land
+    # every scenario of the repo (or --layout 8v8 / 1v1), each into its own folder of --out
     uv run reason8 eval scenario all ... --out data/eval/scenarios/army-on
     # the games of a folder played before, measured again from their files
     uv run reason8 eval scenario raid_on_extractors ... --measure-again \\
         --out data/eval/scenarios/raid-army-on
 
-The games that judge the bot (`reason8 eval games`, ADR 0003) show a raid or a push a few
-times each, at moments of their own. A scenario shows one situation every time: the bot
-finds itself with a base and units, and an enemy group does what the scenario says. It is a
-check to run next to those games, not in place of them: it says whether the bot defended,
-not whether it plays well.
+A scenario shows one fixed situation every time: the bot starts with a base and units, and
+an enemy group executes scripted orders. It complements `reason8 eval games` (ADR 0003) by
+isolating specific fights rather than measuring full-game strength.
 
-**A scenario is a file** (``reason8/evaluation/scenarios/<name>.toml``, or any path): the
-map, the game time, and for the bot's team and the enemy's the faction, the start point and
-every unit with its place; for the enemy also its orders. Adding a scenario is adding a
-file.
+**A scenario file** (``reason8/evaluation/scenarios/<name>.toml``, or any path) sets the
+map, game minutes, optional ``layout`` (``"8v8"`` default for the passive-seat scaffold that
+lets ``army_control=general`` load unmodified, or ``"1v1"`` for legacy single-seat drills),
+optional ``[ai_options]`` defaults, the bot team(s) (``[bot]`` or ``[[bots]]``) and
+``[enemy]`` with faction, start point, optional 8v8 ``seat`` index, units and enemy orders.
+When ``seat`` is set in an 8v8 scenario, the map's recommended 8v8 start spot sets
+``StartPosX``/``StartPosZ`` in the start script; ``start`` is used for nearest-seat
+resolution when ``seat`` is omitted (and sets ``StartPosX``/``StartPosZ`` in ``1v1``).
 
-**How the situation is set up.** The game has single-player scenarios of its own, and its
-"Scenario Loadout" gadget places the units a start script lists in the mod option
-``scenariooptions`` before the first frame, in place of the commanders; this command writes
-that option. The bot's team is played by the evaluated AI, which learns of its units through
-the engine's interface for AIs as in any game and sees the enemy only by its own sight and
-radar. No AI plays the enemy's team (the engine's NullAI holds it): the host, a spectator,
-gives its units their orders with the widget ``reason8_scenario_orders.lua``, which a
-spectator may do only in the engine's god mode, so the start script turns cheats and god
-mode on in its first frames (the game's ``debugcommands`` mod option). Every scenario game
-runs that way, and its ``result.json`` says so (``god_mode``); only the host uses it, and
-only for those orders. The host also writes the state export, as in `reason8 eval games`.
+**Setup.** `scenario_layout` parses scenario files, resolves 8v8/1v1 seats, and builds the
+start script. Active bot seats run the evaluated AI; the enemy seat and any unused ``8v8``
+seats run ``NullAI`` (zero units for passive seats). The spectating host enables cheats and
+god mode via ``debugcommands`` so ``reason8_scenario_orders.lua`` can issue the enemy's
+scripted orders, and writes the state export as in `reason8 eval games`.
 
-**What is measured**, per game, from the state export and the bot's event file
-(`MEASURES`): what the bot lost and killed, when it first saw and first hit the enemy, and
-whether and when its army model answered. Each game's folder keeps its start script, engine
-log, replay, state file and event file, and ``result.json``; only a game with matching inputs
-can be resumed. The table printed at the end has each measure's mean and spread over the
-selected games: the spread between games of one setup is what a difference between two
-builds has to beat, and `reason8 eval scenario-compare` says whether two folders differ.
-The seed does not make two games alike (the bot draws its orders anew in every game), so a
-comparison is 10 games a build, whatever their seeds.
+**Scoring.** `scenario_measure`, `scenario_events`, and `scenario_report` compute per-game
+`MEASURES`, verify army control and governor checks, and print summary tables. Each game
+folder keeps its start script, engine log, replay, state export, event file, and
+``result.json``; only matching inputs can be resumed.
 """
 
 from __future__ import annotations
@@ -55,12 +46,12 @@ import json
 import shutil
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from reason8.bot.game import parse_options
+from reason8.bot.game import _lua_tables, parse_options, played_installation
 from reason8.evaluation.games import (
     _sha256,
     available_gigabytes,
@@ -72,9 +63,11 @@ from reason8.evaluation.scenario_events import (
     ARMY_CONTROL,
     BARB_CONTROL,
     DEFAULT_AI,
+    STOCK_AIS,
     UNPROVEN,
     army_commander,
     army_problems,
+    events_are_complete,
     god_mode_on,
     load_events,
     orders_given,
@@ -82,15 +75,24 @@ from reason8.evaluation.scenario_events import (
 )
 from reason8.evaluation.scenario_layout import (
     CHEAT_FRAME,
+    DEFAULT_LAYOUT,
     FIRST_ORDER_SECOND,
     GOD_MODE_FRAME,
+    LAYOUT_1V1,
+    LAYOUT_8V8,
+    LAYOUTS,
     ORDER_KINDS,
+    PLAYERS_PER_SIDE,
+    TEAMS_PER_GAME,
     Order,
+    ResolvedSeats,
     Scenario,
     ScenarioError,
     ScenarioTeam,
+    StartSlot,
     orders_setting,
     parse_scenario,
+    resolve_seats,
     scenario_script,
     unit_loadout,
 )
@@ -98,12 +100,20 @@ from reason8.evaluation.scenario_measure import (
     BOT_TEAM,
     ENEMY_TEAM,
     FRAMES_PER_SECOND,
-    MEASURES,
+    is_combat_fighter,
     measure,
     spread,
+    starting_build_power,
+    state_problems,
     unit_value,
 )
-from reason8.evaluation.scenario_report import spread_text
+from reason8.evaluation.scenario_report import (
+    MEASURE_SPECS,
+    MEASURES,
+    MeasureSpec,
+    StartContext,
+    spread_text,
+)
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
 
@@ -114,14 +124,20 @@ __all__ = [
     "BOT_TEAM",
     "CHEAT_FRAME",
     "DEFAULT_AI",
+    "DEFAULT_LAYOUT",
     "ENEMY_TEAM",
     "FIRST_ORDER_SECOND",
     "FRAMES_PER_SECOND",
     "GOD_MODE_FRAME",
+    "LAYOUTS",
+    "LAYOUT_1V1",
+    "LAYOUT_8V8",
     "MEASURES",
+    "MEASURE_SPECS",
     "ORDERS_SETTING",
     "ORDERS_WIDGET",
     "ORDER_KINDS",
+    "PLAYERS_PER_SIDE",
     "RESULT_FIELDS",
     "RESULT_NAME",
     "SCENARIO_DIR",
@@ -130,13 +146,18 @@ __all__ = [
     "SPEED",
     "SPREAD_NAME",
     "STATE_NAME",
+    "TEAMS_PER_GAME",
     "UNPROVEN",
     "WORKER_THREADS",
+    "MeasureSpec",
     "Order",
+    "ResolvedSeats",
     "Scenario",
     "ScenarioError",
     "ScenarioGame",
     "ScenarioTeam",
+    "StartContext",
+    "StartSlot",
     "add_arguments",
     "army_commander",
     "army_problems",
@@ -151,6 +172,7 @@ __all__ = [
     "parse_scenario",
     "play_game",
     "play_scenario",
+    "resolve_seats",
     "run",
     "scenario_names",
     "scenario_script",
@@ -173,7 +195,7 @@ SPEED = 100
 WORKER_THREADS = 1
 SNAPSHOT_SECONDS = 5
 SPREAD_NAME = "spread.json"
-#: In place of a scenario's name: every scenario of the repo.
+#: In place of a scenario's name: every scenario of the repo (filtered by --layout).
 ALL = "all"
 
 
@@ -184,6 +206,7 @@ class ScenarioGame:
     request: headless_run.LaunchRequest
     identity: dict
     existing: dict | None
+    seats: ResolvedSeats
 
 
 def load_scenario(name_or_path: str) -> Scenario:
@@ -206,7 +229,7 @@ def check_units(scenario: Scenario, unit_defs: Mapping[str, UnitDef]) -> None:
     unknown = sorted(
         {
             name
-            for team in (scenario.bot, scenario.enemy)
+            for team in (*scenario.bot_teams, scenario.enemy)
             for name, _, _ in team.units
             if name not in unit_defs
         }
@@ -228,14 +251,21 @@ def play_game(
     game_dir = task.folder
     identity = task.identity
     ai = identity["ai"]
+    seats = task.seats
     result_path = game_dir / RESULT_NAME
     run_dir = game_dir / "run"
+
     if task.existing is not None:
         result = task.existing
         if measure_again and "measures" in result:
-            records = load_events(game_dir, ai)
-            result["measures"] = measure(game_dir / STATE_NAME, records.events, unit_defs)
-            result = with_army_check(result, records)
+            result = _measure_saved_game(
+                game_dir,
+                result,
+                scenario=scenario,
+                seats=seats,
+                unit_defs=unit_defs,
+                options=result.get("options", {}),
+            )
             _write_json_atomic(result_path, result)
         return result
 
@@ -253,23 +283,33 @@ def play_game(
     check_install()
     result = {key: identity[key] for key in RESULT_FIELDS}
     result.update(identity=identity, run=played)
+    if scenario.layout == LAYOUT_8V8:
+        result["bot_teams"] = list(seats.bot_team_ids)
+        result["enemy_team"] = seats.enemy_team
+        result["bot_ally"] = seats.bot_ally_team
+    has_state = state.is_file()
+    if not has_state:
+        result["missing_state"] = True
     ok = played["exit_code"] == 0 and not played["timed_out"]
-    ok = ok and played["frames"] >= scenario.frames - 1 and state.is_file()
+    ok = ok and played["frames"] >= scenario.frames - 1 and has_state
     result["ok"] = ok
-    if state.is_file():
+    if has_state:
         with state.open("rb") as source, gzip.open(game_dir / STATE_NAME, "wb") as target:
             shutil.copyfileobj(source, target)
         state.unlink()
     if ok:
-        records = load_events(game_dir, ai)
-        result["events"] = records.summary()
-        # the game ran with cheats and god mode on, for the host's orders to the enemy only
         result["god_mode"] = god_mode_on(run_dir / "infolog.txt")
         result["orders_given"] = orders_given(run_dir / "infolog.txt")
-        result["measures"] = measure(game_dir / STATE_NAME, records.events, unit_defs)
-        # a scenario whose orders did not reach the enemy is another situation
         result["ok"] = result["god_mode"] and result["orders_given"] == len(scenario.enemy.orders)
-        result = with_army_check(result, records)
+        result = _measure_saved_game(
+            game_dir,
+            result,
+            scenario=scenario,
+            seats=seats,
+            unit_defs=unit_defs,
+            options=identity["options"],
+            record_events_summary=True,
+        )
     shutil.rmtree(run_dir / "cache", ignore_errors=True)
     _write_json_atomic(result_path, result)
     return result
@@ -279,7 +319,6 @@ def collect(out_dir: Path) -> list[dict]:
     """Read the last completed selection, including its failed games."""
     selection = out_dir / SELECTION_NAME
     if not selection.exists():
-        # Historical comparisons predate selections and can only report the whole folder.
         results = {
             path.parent: json.loads(path.read_text(encoding="utf-8"))
             for path in sorted(out_dir.glob(f"*/{RESULT_NAME}"))
@@ -334,12 +373,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "scenario",
         help=f"a scenario's name (reason8/evaluation/scenarios), a file, or '{ALL}' for every "
-        "scenario of the repo, each into its own folder of --out",
+        "matching scenario of the repo, each into its own folder of --out",
     )
     parser.add_argument("--data-dir", required=True, help="content dir (reason8 headless setup)")
     parser.add_argument("--game", required=True, help="installed game version, by name")
     parser.add_argument("--engine-dir", help="engine with the AI installed (reason8 bot build)")
     parser.add_argument("--ai", default="Reason8", help="the AI that plays the bot's team")
+    parser.add_argument(
+        "--layout",
+        choices=(LAYOUT_8V8, LAYOUT_1V1, ALL),
+        default=None,
+        help="which layouts to include when scenario is 'all' ('8v8', '1v1', or 'all'; "
+        "default: '8v8' when army_control=general is requested, else 'all')",
+    )
     parser.add_argument(
         "--seeds",
         default="10",
@@ -370,8 +416,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="an option of the AI, e.g. army_control=barb (repeatable). The general does not "
-        "know one team against one: with army_control=general the games fail",
+        help="an option of the AI, e.g. army_control=general (repeatable). Scenarios default to "
+        "layout = '8v8' so army_control=general runs unmodified; legacy '1v1' scenarios still "
+        "fail with army_control=general",
     )
     parser.add_argument("--out", type=Path, required=True, help="folder of the games")
 
@@ -406,11 +453,12 @@ def play_scenario(
             measure_again=args.measure_again,
         )
         run_facts = result["run"]
+        reasons = _failure_reasons(scenario, result)
         with print_lock:
             print(
                 f"{scenario.name} {result['game']} {'ok' if result['ok'] else 'FAILED'}: "
                 f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
-                *(f"  army control: {problem}" for problem in result.get("army_problems", ())),
+                *(f"  {reason}" for reason in reasons),
                 sep="\n",
                 flush=True,
             )
@@ -427,25 +475,244 @@ def play_scenario(
     )
     table = spread(played)
     _write_json_atomic(out_dir / SPREAD_NAME, table)
-    print(f"{scenario.name}: {sum(1 for result in played if result.get('ok'))} games")
-    print(spread_text(table))
+    context = _start_context(scenario, unit_defs)
+    ok_count = sum(1 for result in played if result.get("ok"))
+    options = tasks[0].identity["options"] if tasks else {}
+    effective_army = _effective_army_control(options, engine_dir=engine_dir, ai=args.ai)
+    print(_scenario_summary_header(scenario, played, context))
+    print(
+        spread_text(
+            table,
+            played_games=len(played),
+            ok_games=ok_count,
+            general_requested=(effective_army == "general"),
+            start_context=context,
+        )
+    )
     return failed
 
 
 def run(args: argparse.Namespace) -> int:
-    unit_defs = game_unit_defs(Path(args.data_dir).resolve(), args.game)
-    if args.scenario == ALL:
-        scenarios = [(load_scenario(name), args.out / name) for name in scenario_names()]
-    else:
-        scenarios = [(load_scenario(args.scenario), args.out)]
+    data_dir = Path(args.data_dir).resolve()
+    engine_dir = (
+        Path(args.engine_dir).resolve()
+        if args.engine_dir
+        else headless_run.find_engine(data_dir, None)
+    )
+    unit_defs = game_unit_defs(data_dir, args.game)
+    scenarios = _select_scenarios(args, engine_dir=engine_dir)
+    seeds = parse_seeds(args.seeds)
+    if not seeds or len(set(seeds)) != len(seeds) or args.repeats < 1:
+        raise SystemExit("Select distinct seeds and at least one game per seed.")
     for scenario, _ in scenarios:
         check_units(scenario, unit_defs)
+        try:
+            resolve_seats(scenario)
+        except ScenarioError as error:
+            raise SystemExit(f"{scenario.name}: {error}") from error
+        _parse_scenario_options(scenario, args.ai_option, engine_dir=engine_dir, ai=args.ai)
     failed = []
     for scenario, out_dir in scenarios:
         failed += play_scenario(scenario, out_dir, args, unit_defs)
     if failed:
         print("failed: " + ", ".join(failed))
     return 1 if failed else 0
+
+
+def _select_scenarios(args: argparse.Namespace, *, engine_dir: Path) -> list[tuple[Scenario, Path]]:
+    if args.scenario != ALL:
+        return [(load_scenario(args.scenario), args.out)]
+    layout_filter = args.layout
+    if layout_filter is None:
+        requested = _requested_army_control(args.ai_option)
+        effective = (
+            requested
+            if requested is not None
+            else _installed_default_army_control(engine_dir, args.ai)
+        )
+        layout_filter = LAYOUT_8V8 if effective == "general" else ALL
+    selected: list[tuple[Scenario, Path]] = []
+    for name in scenario_names():
+        loaded = load_scenario(name)
+        if layout_filter == ALL or loaded.layout == layout_filter:
+            selected.append((loaded, args.out / name))
+    if not selected:
+        raise SystemExit(f"no scenarios match layout {layout_filter!r}")
+    return selected
+
+
+def _requested_army_control(raw_options: Sequence[str]) -> str | None:
+    controller: str | None = None
+    for entry in raw_options:
+        key, sep, value = entry.partition("=")
+        if sep and key == ARMY_CONTROL:
+            controller = value
+    return controller
+
+
+def _installed_default_army_control(engine_dir: Path, ai: str) -> str | None:
+    if ai in STOCK_AIS:
+        return None
+    try:
+        _, folder = played_installation(engine_dir, ai)
+    except OSError, SystemExit:
+        return None
+    menu_path = folder / "AIOptions.lua"
+    if not menu_path.is_file():
+        return None
+    for table in _lua_tables(menu_path.read_text(encoding="utf-8")):
+        for entry in table.tables():
+            if entry.fields.get("key") == ARMY_CONTROL:
+                default_value = entry.fields.get("def")
+                return default_value if isinstance(default_value, str) else None
+    return None
+
+
+def _effective_army_control(options: Mapping[str, str], *, engine_dir: Path, ai: str) -> str | None:
+    if ARMY_CONTROL in options:
+        return options[ARMY_CONTROL]
+    return _installed_default_army_control(engine_dir, ai)
+
+
+def _parse_scenario_options(
+    scenario: Scenario,
+    cli_options: Sequence[str],
+    *,
+    engine_dir: Path,
+    ai: str,
+) -> dict[str, str]:
+    raw_options = [f"{key}={value}" for key, value in scenario.ai_options] + list(cli_options)
+    parsed = parse_options(raw_options, engine_dir=engine_dir, ai=ai)
+    return dict(sorted(parsed.items()))
+
+
+def _measure_saved_game(
+    game_dir: Path,
+    result: Mapping,
+    *,
+    scenario: Scenario,
+    seats: ResolvedSeats,
+    unit_defs: Mapping[str, UnitDef],
+    options: Mapping[str, str],
+    record_events_summary: bool = False,
+) -> dict:
+    updated = dict(result)
+    bot_teams = set(seats.bot_team_ids)
+    records = load_events(game_dir, updated.get("ai", DEFAULT_AI), teams=bot_teams)
+    if record_events_summary:
+        updated["events"] = records.summary()
+    errors = state_problems(game_dir / STATE_NAME, min_frame=scenario.frames - 1)
+    updated["state_problems"] = errors
+    if errors:
+        updated["ok"] = False
+        return with_army_check(updated, records, teams=bot_teams)
+    updated["measures"] = measure(
+        game_dir / STATE_NAME,
+        records.events,
+        unit_defs,
+        bot_teams=seats.bot_team_ids,
+        enemy_teams=(seats.enemy_team,),
+        bot_ally=seats.bot_ally_team,
+        options=options,
+        events_complete=events_are_complete(records),
+    )
+    return with_army_check(updated, records, teams=bot_teams)
+
+
+def _failure_reasons(scenario: Scenario, result: Mapping) -> list[str]:
+    if result.get("ok"):
+        return []
+    reasons: list[str] = []
+    run_facts = result.get("run", {})
+    exit_code = run_facts.get("exit_code")
+    if exit_code is not None and exit_code != 0:
+        reasons.append(f"exit code {exit_code}")
+    if run_facts.get("timed_out"):
+        reasons.append("timed out")
+    frames = run_facts.get("frames")
+    target_frame = scenario.frames - 1
+    if frames is not None and frames < target_frame:
+        reasons.append(f"ended early at frame {frames} < {target_frame}")
+    if result.get("missing_state"):
+        reasons.append("missing state export")
+    if result.get("god_mode") is False:
+        reasons.append("god mode off")
+    given = result.get("orders_given")
+    expected_orders = len(scenario.enemy.orders)
+    if given is not None and given != expected_orders:
+        reasons.append(f"orders given {given} != {expected_orders}")
+    reasons.extend(f"state export: {problem}" for problem in result.get("state_problems", ()))
+    reasons.extend(f"army control: {problem}" for problem in result.get("army_problems", ()))
+    return reasons
+
+
+def _start_context(scenario: Scenario, unit_defs: Mapping[str, UnitDef]) -> StartContext:
+    bot_fighting_metal = round(
+        sum(
+            unit.number("metalcost")
+            for team in scenario.bot_teams
+            for name, _, _ in team.units
+            if (unit := unit_defs.get(name)) is not None and is_combat_fighter(unit)
+        )
+    )
+    bot_build_power = round(
+        sum(
+            starting_build_power(unit)
+            for team in scenario.bot_teams
+            for name, _, _ in team.units
+            if (unit := unit_defs.get(name)) is not None
+        )
+    )
+    bot_extractors = sum(
+        1
+        for team in scenario.bot_teams
+        for name, _, _ in team.units
+        if (unit := unit_defs.get(name)) is not None and unit.number("extractsmetal") > 0
+    )
+    enemy_fighting_metal = round(
+        sum(
+            unit.number("metalcost")
+            for name, _, _ in scenario.enemy.units
+            if (unit := unit_defs.get(name)) is not None and is_combat_fighter(unit)
+        )
+    )
+    enemy_has_commander = any(
+        bool(unit.custom.get("iscommander"))
+        for name, _, _ in scenario.enemy.units
+        if (unit := unit_defs.get(name)) is not None
+    )
+    bot_has_commander = any(
+        bool(unit.custom.get("iscommander"))
+        for team in scenario.bot_teams
+        for name, _, _ in team.units
+        if (unit := unit_defs.get(name)) is not None
+    )
+    return StartContext(
+        minutes=scenario.minutes,
+        bot_seats=len(scenario.bot_teams),
+        bot_fighting_metal=bot_fighting_metal,
+        bot_build_power=bot_build_power,
+        bot_extractors=bot_extractors,
+        enemy_fighting_metal=enemy_fighting_metal,
+        enemy_has_commander=enemy_has_commander,
+        bot_has_commander=bot_has_commander,
+    )
+
+
+def _scenario_summary_header(
+    scenario: Scenario, played: Sequence[Mapping], context: StartContext
+) -> str:
+    ok_games = sum(1 for result in played if result.get("ok"))
+    seat_word = "seat" if context.bot_seats == 1 else "seats"
+    extractor_word = "extractor" if context.bot_extractors == 1 else "extractors"
+    enemy_commander = " + commander" if context.enemy_has_commander else ""
+    return (
+        f"{scenario.name}: {ok_games}/{len(played)} games ok "
+        f"({context.minutes:g} min; start: {context.bot_seats} bot {seat_word}, "
+        f"{context.bot_fighting_metal:,} metal fighting army, {context.bot_build_power:,} BP, "
+        f"{context.bot_extractors} {extractor_word}; "
+        f"enemy: {context.enemy_fighting_metal:,} metal fighters{enemy_commander})"
+    )
 
 
 def _write_json_atomic(path: Path, payload: Mapping) -> None:
@@ -472,18 +739,23 @@ def _army_checked(folder: Path, result: dict) -> dict:
     if not (folder / "run" / "infolog.txt").is_file():
         problems = [f"{UNPROVEN}: the game's engine log is gone"]
         return {**result, "army_problems": problems, "ok": False}
-    # the first results held neither the AI nor its options
-    return with_army_check(result, load_events(folder, result.get("ai", DEFAULT_AI)))
+    teams = set(result.get("bot_teams") or (BOT_TEAM,))
+    return with_army_check(
+        result, load_events(folder, result.get("ai", DEFAULT_AI), teams=teams), teams=teams
+    )
 
 
 def _prepare_games(
     scenario: Scenario, out_dir: Path, args: argparse.Namespace, *, data_dir: Path, engine_dir: Path
 ) -> list[ScenarioGame]:
-    parsed = parse_options(args.ai_option, engine_dir=engine_dir, ai=args.ai)
-    options = dict(sorted(parsed.items()))
+    options = _parse_scenario_options(scenario, args.ai_option, engine_dir=engine_dir, ai=args.ai)
     seeds = parse_seeds(args.seeds)
     if not seeds or len(set(seeds)) != len(seeds) or args.repeats < 1:
         raise SystemExit("Select distinct seeds and at least one game per seed.")
+    try:
+        seats = resolve_seats(scenario)
+    except ScenarioError as error:
+        raise SystemExit(f"{scenario.name}: {error}") from error
     content = _content(engine_dir, data_dir, args.game, scenario.map_name, args.ai)
     tasks = []
     for seed in seeds:
@@ -503,7 +775,7 @@ def _prepare_games(
                 snapshots=True,
                 snapshot_seconds=SNAPSHOT_SECONDS,
                 extra_widgets=(ORDERS_WIDGET,),
-                overrides=((ORDERS_SETTING, orders_setting(scenario)),),
+                overrides=((ORDERS_SETTING, orders_setting(scenario, seats)),),
             )
             identity = {
                 "scenario": scenario.name,
@@ -523,6 +795,7 @@ def _prepare_games(
                     request=request,
                     identity=identity,
                     existing=_saved_game(folder, identity),
+                    seats=seats,
                 )
             )
     return tasks

@@ -5,8 +5,14 @@ import argparse
 import pytest
 
 from reason8.evaluation import scenario_from_state
-from reason8.evaluation.scenario import load_scenario
-from reason8.evaluation.scenario_from_state import block, enemy_army, state_at
+from reason8.evaluation.scenario import DEFAULT_LAYOUT, load_scenario
+from reason8.evaluation.scenario_from_state import (
+    ExtractedTeam,
+    block,
+    enemy_army,
+    scenario_text,
+    state_at,
+)
 from reason8.game.unitdefs import UnitDef
 from tests.openings.test_contact import write_state
 
@@ -74,7 +80,6 @@ def test_state_at_a_frame(state_file):
     state = state_at(state_file, 1800)
     assert (state.map_name, state.game) == ("Some Map 1.0", "Game 1")
     team = state.of_team(4)
-    # structures first; units where they stood at the frame; the unit given counts
     assert [(found.name, found.x, found.z) for found in team] == [
         ("armmex", 1200, 2200),
         ("armcom", 1010, 2010),
@@ -115,6 +120,9 @@ def arguments(state_file, out, **changes):
         "state": state_file,
         "data_dir": "content",
         "team": 4,
+        "extra_team": [],
+        "layout": DEFAULT_LAYOUT,
+        "enemy_seat": None,
         "minute": 1,
         "enemy_team": [12, 13],
         "enemy_value": None,
@@ -135,6 +143,8 @@ def test_run_writes_a_scenario_that_plays(state_file, tmp_path, monkeypatch, cap
     assert scenario_from_state.run(arguments(state_file, out)) == 0
     written = load_scenario(str(out))
     assert written.name == "push" and written.description == 'A push on the "front"'
+    assert written.layout == "8v8"
+    assert written.bot.seat == 4 and written.enemy.seat == 12
     assert (written.map_name, written.minutes) == ("Some Map 1.0", 5.0)
     assert written.bot.side == "Armada" and written.bot.start == (1010.0, 2010.0)
     assert written.bot.units == (
@@ -143,7 +153,6 @@ def test_run_writes_a_scenario_that_plays(state_file, tmp_path, monkeypatch, cap
         ("armpw", 1500.0, 2500.0),
         ("armpw", 3000.0, 3000.0),
     )
-    # the bot's two fighters are worth 138: three of the enemy's reach that
     assert written.enemy.side == "Cortex" and written.enemy.start == (9000.0, 8000.0)
     assert written.enemy.units == (
         ("corak", 4976.0, 5976.0),
@@ -171,11 +180,119 @@ def test_run_with_a_value_for_the_enemy(state_file, tmp_path, monkeypatch):
     assert len(load_scenario(str(out)).enemy.units) == 1
 
 
+def test_run_writes_explicit_1v1_layout(state_file, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario_from_state, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    out = tmp_path / "legacy_1v1.toml"
+    assert scenario_from_state.run(arguments(state_file, out, layout="1v1")) == 0
+    written = load_scenario(str(out))
+    assert written.layout == "1v1"
+    assert written.bot.seat is None and written.enemy.seat is None
+    assert 'layout = "1v1"' in out.read_text(encoding="utf-8")
+
+
+def test_state_at_reads_snapshot_records_at_requested_minute(tmp_path):
+    base = records()
+    pre_tail = base[:-3]
+    tail = base[-3:]
+    path = write_state(
+        tmp_path / "snapshot_at_minute.jsonl.gz",
+        [
+            *pre_tail,
+            {"t": "p", "f": 1770, "units": [[5, 1600, 2600, 80]]},
+            {
+                "t": "s",
+                "f": 1800,
+                "units": [
+                    [1, DEF_IDS["armcom"], 4, 1010, 2010, 100, 100],
+                    [5, DEF_IDS["armpw"], 4, 2100, 3100, 80, 100],
+                ],
+            },
+            *tail,
+        ],
+    )
+    state = state_at(path, 1800)
+    positions = {unit.unit_id: (unit.x, unit.z) for unit in state.of_team(4)}
+    assert positions[5] == (2100, 3100)
+
+
+def test_run_writes_8v8_and_multiseat_scenarios(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(scenario_from_state, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    base = records()
+    multiseat_records = [
+        *base[:-3],
+        *made(0, 20, "armcom", 5, 2000, 2000),
+        *made(350, 21, "armpw", 5, 2100, 2100),
+        *made(450, 22, "corak", 12, 9200, 8000),
+        *base[-3:],
+    ]
+    multi_state = write_state(tmp_path / "multi.jsonl.gz", multiseat_records)
+
+    out = tmp_path / "push_8v8.toml"
+    assert (
+        scenario_from_state.run(
+            arguments(multi_state, out, layout="8v8", extra_team=[5], enemy_seat=12)
+        )
+        == 0
+    )
+    written = load_scenario(str(out))
+    assert written.layout == "8v8"
+    assert [team.seat for team in written.bot_teams] == [4, 5]
+    assert written.enemy.seat == 12
+    assert len(written.bot_teams[0].units) == 4
+    assert written.bot_teams[1].units == (("armcom", 2000.0, 2000.0), ("armpw", 2100.0, 2100.0))
+    assert len(written.enemy.units) == 4
+    text = out.read_text(encoding="utf-8")
+    assert "teams 4, 5:" in text
+    assert "of teams 4, 5 (" in capsys.readouterr().out
+
+    duplicate_out = tmp_path / "duplicate.toml"
+    with pytest.raises(SystemExit, match="duplicate"):
+        scenario_from_state.run(
+            arguments(multi_state, duplicate_out, layout="8v8", extra_team=[4], enemy_seat=12)
+        )
+    assert not duplicate_out.exists()
+
+    opposing_out = tmp_path / "opposing.toml"
+    with pytest.raises(SystemExit, match="same ally team"):
+        scenario_from_state.run(
+            arguments(multi_state, opposing_out, layout="8v8", extra_team=[12], enemy_seat=13)
+        )
+    assert not opposing_out.exists()
+
+    rendered = scenario_text(
+        description="Two seats",
+        comment=["Two seats"],
+        map_name="Some Map 1.0",
+        minutes=5.0,
+        bot_side="Armada",
+        bot_start=(1000.0, 2000.0),
+        bot_units=(("armcom", 1000.0, 2000.0),),
+        enemy_side="Cortex",
+        enemy_start=(9000.0, 8000.0),
+        enemy_units=(("corak", 5000.0, 6000.0),),
+        order="fight",
+        second=30.0,
+        path=((1000.0, 2000.0),),
+        bot_seat=4,
+        extra_bots=(
+            ExtractedTeam(
+                seat=5,
+                side="Armada",
+                start=(2000.0, 2000.0),
+                units=(("armpw", 2100.0, 2100.0),),
+            ),
+        ),
+        enemy_seat=12,
+    )
+    assert rendered.count("[[bots]]") == 2 and "seat = 5" in rendered
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({"team": 9}, "team 9 has no finished unit at minute 1"),
         ({"enemy_team": [5]}, "no fighters at that minute"),
+        ({"enemy_team": [15, 12]}, "enemy team 15 has no unit by minute 1"),
         ({"enemy_second": 1.0}, "--enemy-second must be at least 2"),
         ({"enemy_second": 400.0}, "would not play"),
     ],
