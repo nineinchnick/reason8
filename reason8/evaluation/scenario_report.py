@@ -154,7 +154,7 @@ MEASURE_SPECS: dict[str, MeasureSpec] = {
     ),
     "build_power_per_metal_s": MeasureSpec(
         unit="BP per metal/s",
-        guide="reference: 45-70 in 8v8",
+        guide="reference: 40-60 in 8v8",
         meaning="surviving eligible builder BP / final combined metal/s (omitted if <=0)",
     ),
     "governor_ok": MeasureSpec(

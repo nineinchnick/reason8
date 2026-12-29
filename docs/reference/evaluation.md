@@ -510,16 +510,31 @@ separate v4/BARb regression thresholds tuned for 2-3 game screening stages.
 Stage 2 and Stage 3 army floors (`13.5k` / `17%` at 10:00 and `38.0k` / `20%`
 at 20:00) are Shipped v4 regression floors that most human 8v8 sides miss
 (human 10:00 mean `12.9k` and P75 share `16.6%`; human 20:00 P75 share
-`19.0%`), while 20:00 BP/(metal/s) uses a wider `<= 95` ceiling for 2-start
-variance and Fusion is advisory because 2-start variance can miss 20.5m. On
+`18.8%`), and Fusion is advisory because 2-start variance can miss 20.5m. On
 the four calibration seeds (`671-674`), all three stages have a `0/4`
 in-sample false-alarm rate on Shipped v4 while catching v5.2 macro regressions
-on 3/4 seeds in Stage 1 and 4/4 seeds in Stages 2-3; across arbitrary
-mixed-start combinations the whole-screen false-alarm rate is roughly ~25-30%,
+on 3/4 seeds in Stage 1, 4/4 in Stage 2 and 3/4 in Stage 3; across arbitrary
+mixed-start combinations the whole-screen false-alarm rate is roughly 19-27%,
 so confirm any borderline single-seed Stage 2 or Stage 3 failure with a second
 seed (`--seed 672`) or Tier 3. Advisory diagnostic red flags from
 `eval diagnose` are filtered to windows covered by the stage and do not
 override the stage verdict.
+
+Build Power per Metal/s counts every standing unit that can build or assist.
+It leaves out factories and resurrection units, such as Graverobbers, which
+cannot build. A side far above the human values has more builders than its
+income can feed.
+
+| time  | human mean (P25-P75) | Stock BARb | Shipped v4 | screen ceiling | `eval diagnose` ceiling |
+| ----- | -------------------- | ---------- | ---------- | -------------- | ----------------------- |
+| 5:00  | not measured         | 43.7       | 43.1       | 50             | none                    |
+| 10:00 | 41.6 (35.2-47.1)     | 59.6       | 52.9       | 65             | none                    |
+| 20:00 | 49.1 (44.4-54.4)     | 57.5       | 58.4       | 70             | 70                      |
+| 30:00 | 53.6 (48.3-58.7)     | 53.6       | 81.4       | none           | 75                      |
+
+The bots' values are means over the 24 full games v4 and BARb played against
+each other on the three maps. The two `eval diagnose` ceilings sit just above
+the highest human side (68.4 at 20:00 and 74.5 at 30:00).
 
 By default `--fail-fast` stops before launching later stages after a stage
 fails (`--no-fail-fast` runs all selected stages; `--stage {5m,10m,20m,all}`
@@ -1114,7 +1129,7 @@ The measures, per game:
 `fighting_army_metal_end`, `build_power_per_metal_s`
 : Surviving bot combat fighter metal at game end (`is_combat_fighter`), and
   standing eligible-builder build power (from post-processed header
-  `loaded[].bp`, in `BP per metal/s`, reference `45-70` in 8v8) divided by
+  `loaded[].bp`, in `BP per metal/s`, reference `40-60` in 8v8) divided by
   final combined metal income per second (`None` when income is missing for
   any active seat or nonpositive).
 

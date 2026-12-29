@@ -12,6 +12,11 @@ import pytest
 from reason8 import cli
 from reason8.bot import events as bot_events
 from reason8.evaluation import benchmark, diagnose, games, screen_eco, screen_eco_render
+from reason8.evaluation.diagnose import load_human_reference
+from reason8.evaluation.diagnose_flags import (
+    BUILD_POWER_PER_METAL_S_20M_MAX,
+    BUILD_POWER_PER_METAL_S_30M_MAX,
+)
 from reason8.evaluation.screen_eco_gates import (
     GateSpec,
     StagePlan,
@@ -112,6 +117,37 @@ def test_dry_run_seed_options_and_argument_validation(
     ):
         assert cli.main(bad_args) == 2
     capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    ("stage_name", "ceiling"),
+    [("5m", 50.0), ("10m", 65.0), ("20m", 70.0)],
+)
+def test_build_power_gate_passes_at_its_ceiling_and_fails_just_above(
+    stage_name: str, ceiling: float
+) -> None:
+    metric = f"build_power_per_metal_s_{stage_name}"
+    (stage,) = selected_stages(stage_name)
+    (gate,) = [gate for gate in stage.gates if gate.metric == metric]
+
+    assert (gate.operator, gate.threshold, gate.advisory) == ("<=", ceiling, False)
+    assert evaluate_gate(gate, ceiling).status == "pass"
+    assert evaluate_gate(gate, math.nextafter(ceiling, math.inf)).status == "fail"
+
+
+def test_build_power_ceilings_agree_with_diagnose_and_pass_human_play() -> None:
+    human = load_human_reference()["standing_metal_k"]
+    ceilings = {
+        gate.metric: gate.threshold for stage in selected_stages("all") for gate in stage.gates
+    }
+
+    assert ceilings["build_power_per_metal_s_20m"] == BUILD_POWER_PER_METAL_S_20M_MAX
+    for minute, ceiling in (
+        ("10", ceilings["build_power_per_metal_s_10m"]),
+        ("20", BUILD_POWER_PER_METAL_S_20M_MAX),
+        ("30", BUILD_POWER_PER_METAL_S_30M_MAX),
+    ):
+        assert human[minute]["build_power_per_metal_s"]["p75"] < ceiling
 
 
 # --- Tests: Unrounded precision, boundary formatting, and Glitters 10-20m window

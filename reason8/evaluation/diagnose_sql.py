@@ -33,7 +33,7 @@ SQL_DIR = Path(__file__).parent / "sql"
 OWNERSHIP_SQL = (
     Path(__file__).resolve().parent.parent / "army" / "own_games" / "sql" / "00_ownership.sql"
 )
-CALCULATION_VERSION = "diagnose-v2"
+CALCULATION_VERSION = "diagnose-v3"
 
 HUMAN_REFERENCE_SQL_FILES: tuple[str, ...] = (
     "00_ownership.sql",
