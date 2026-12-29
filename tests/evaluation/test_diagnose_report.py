@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -276,6 +277,17 @@ def test_red_flags_per_seat_commanders_and_milestone_misses() -> None:
     cand["fights"]["by_domain"]["mixed"]["local_exchange_pct"] = 10.0
     cand["fights"]["by_bucket"]["unknown:raid"]["net_local_army_change_30s_metal"] = -500.0
     assert diagnose.evaluate_checks(cand, base)[0] == []
+
+    for metric, ceiling in (
+        ("build_power_per_metal_s_20m", 70.0),
+        ("build_power_per_metal_s_30m", 75.0),
+    ):
+        crowded = healthy_run("Too many builders")
+        economy = crowded["economy_and_factories"]["ours"]
+        economy[metric] = ceiling
+        assert diagnose.evaluate_checks(crowded, base)[0] == []
+        economy[metric] = math.nextafter(ceiling, math.inf)
+        assert [flag.metric for flag in diagnose.evaluate_checks(crowded, base)[0]] == [metric]
 
     # 6/10 eligible games missing T2 fac (even if 4 reached at 6m!) MUST trigger T2 alert!
     broken = healthy_run("Broken")

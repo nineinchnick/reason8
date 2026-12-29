@@ -1204,7 +1204,7 @@ def test_measure_specs_units_guides_and_builder_build_power():
         assert spec.guide, f"{name} missing guide"
         assert spec.meaning, f"{name} missing meaning"
     assert MEASURE_SPECS["build_power_per_metal_s"].unit == "BP per metal/s"
-    assert MEASURE_SPECS["build_power_per_metal_s"].guide == "reference: 45-70 in 8v8"
+    assert MEASURE_SPECS["build_power_per_metal_s"].guide == "reference: 40-60 in 8v8"
     assert MEASURE_SPECS["army_arrived_30s"].guide == ">0 local gain, <0 drop"
     assert MEASURE_SPECS["general_decisions"].unit == "decisions"
 

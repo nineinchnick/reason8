@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "calculation_version": "diagnose-v2",
+    "calculation_version": "diagnose-v3",
     "description": "Reference percentiles from 60 complete 8v8 human replays (120 team-sides, 20 per map, at least 25 minutes long) computed with the exact diagnose SQL pipeline.",
     "game_version": "Beyond All Reason test-32018-ad135b9",
     "selection_method": "Newest complete non-AI 8v8 replays in state-v8 lasting at least 25 minutes with events and team_stats tables, scanned by date directory descending and filename ascending, taking the first 20 per target map.",
@@ -91,16 +91,16 @@
       "30": 60
     },
     "stall_predicate": "metal_storage > 0 and metal < 0.02 * metal_storage and metal_pull > metal_income (and equivalent for energy), excluding NULL and non-positive-storage samples",
-    "fighting_units": "armed mobile combat units including armed scouts (e.g. Flea, Rover, Drone); excludes commanders, mobile builders, transports, mobile radar/jammers, and unarmed scout planes",
+    "fighting_units": "armed mobile combat units including armed scouts (e.g. Flea, Rover, Drone); excludes commanders, mobile builders, unarmed transports, mobile radar/jammers, spies, interceptor-only antinukes, and unarmed scout planes",
     "commander_losses_predicate": "finished non-reclaimed commanders destroyed in combat (opposing attacker with non-negative or crash weapon, or unnamed destroyer with weapon >= 0 or crash -8); excludes self-destructs (-10), Lua removals (-21), and same-ally kills",
-    "generated_date": "2026-12-29",
+    "generated_date": "2026-12-30",
     "units": {
       "standing_metal_k": "thousands of metal cost of finished units per 8-player team-side",
       "fighting_army_share_pct": "percentage of total standing metal in armed mobile fighting units",
       "metal_produced_k": "thousands of cumulative metal produced per 8-player team-side",
       "metal_overflow_pct": "percentage of produced metal lost to overflow",
       "stall_pct": "percentage of 1-second (30-frame) available resource samples stalling on metal or energy",
-      "build_power_per_metal_s": "total standing builder workerTime divided by per-frame mean side metal income/s within +/- 30 s",
+      "build_power_per_metal_s": "workerTime of standing units that can build or assist (factories and resurrection units excluded) divided by per-frame mean side metal income/s within +/- 30 s",
       "empty_factory_pct": "percentage of standing factory-minutes with zero units under construction",
       "milestones_min": "game minutes from match start (linearly interpolated P10/P50/P90)",
       "reached_pct": "percentage of 120 human team-sides reaching the milestone",
@@ -143,37 +143,37 @@
       "factory_t1_count_mean": 6.2,
       "factory_t2plus_count_mean": 2.0,
       "defense_mean": 4.1,
-      "commander_and_utility_mean": 17.9,
+      "commander_and_utility_mean": 18.0,
       "build_power_per_metal_s": {
-        "mean": 48.0,
-        "p25": 40.5,
-        "p50": 48.2,
-        "p75": 54.1,
+        "mean": 41.6,
+        "p25": 35.2,
+        "p50": 42.0,
+        "p75": 47.1,
         "n_sides": 120
       }
     },
     "20": {
       "n_sides": 120,
-      "total_mean": 268.0,
+      "total_mean": 268.1,
       "fighting_army": {
-        "mean": 44.3,
+        "mean": 43.9,
         "p25": 33.1,
-        "p50": 40.8,
-        "p75": 53.5,
+        "p50": 40.3,
+        "p75": 53.4,
         "n_sides": 120
       },
       "fighting_army_share_pct": {
-        "mean": 16.6,
+        "mean": 16.5,
         "p25": 13.1,
-        "p50": 15.5,
-        "p75": 19.0,
+        "p50": 15.4,
+        "p75": 18.8,
         "n_sides": 120
       },
-      "fighting_land_mean": 32.0,
+      "fighting_land_mean": 31.5,
       "fighting_air_mean": 7.7,
       "fighting_sea_mean": 4.7,
       "economy_mean": 119.1,
-      "build_con_mean": 15.8,
+      "build_con_mean": 15.3,
       "build_turret": {
         "mean": 28.7,
         "p25": 23.1,
@@ -182,16 +182,16 @@
         "n_sides": 120
       },
       "factory_t1_mean": 5.0,
-      "factory_t2plus_mean": 16.4,
+      "factory_t2plus_mean": 16.5,
       "factory_t1_count_mean": 9.3,
       "factory_t2plus_count_mean": 4.9,
       "defense_mean": 21.3,
-      "commander_and_utility_mean": 17.3,
+      "commander_and_utility_mean": 18.2,
       "build_power_per_metal_s": {
-        "mean": 54.4,
-        "p25": 48.4,
-        "p50": 54.0,
-        "p75": 59.6,
+        "mean": 49.1,
+        "p25": 44.4,
+        "p50": 48.4,
+        "p75": 54.4,
         "n_sides": 120
       }
     },
@@ -199,24 +199,24 @@
       "n_sides": 74,
       "total_mean": 534.7,
       "fighting_army": {
-        "mean": 103.3,
-        "p25": 76.8,
+        "mean": 102.8,
+        "p25": 76.2,
         "p50": 96.9,
-        "p75": 131.4,
+        "p75": 130.4,
         "n_sides": 74
       },
       "fighting_army_share_pct": {
-        "mean": 19.5,
-        "p25": 16.0,
+        "mean": 19.4,
+        "p25": 16.1,
         "p50": 19.7,
-        "p75": 22.2,
+        "p75": 22.1,
         "n_sides": 74
       },
-      "fighting_land_mean": 75.4,
+      "fighting_land_mean": 74.9,
       "fighting_air_mean": 17.8,
       "fighting_sea_mean": 10.2,
       "economy_mean": 248.2,
-      "build_con_mean": 21.3,
+      "build_con_mean": 20.5,
       "build_turret": {
         "mean": 58.2,
         "p25": 42.3,
@@ -229,12 +229,12 @@
       "factory_t1_count_mean": 12.3,
       "factory_t2plus_count_mean": 6.8,
       "defense_mean": 48.7,
-      "commander_and_utility_mean": 19.0,
+      "commander_and_utility_mean": 20.3,
       "build_power_per_metal_s": {
-        "mean": 60.2,
-        "p25": 52.8,
-        "p50": 60.0,
-        "p75": 66.6,
+        "mean": 53.6,
+        "p25": 48.3,
+        "p50": 53.5,
+        "p75": 58.7,
         "n_sides": 74
       }
     }
@@ -261,24 +261,24 @@
     "energy_stall_10_20m_pct": 2.2,
     "energy_stall_10_20m_n_sides": 120,
     "build_power_per_metal_s_20m": {
-      "mean": 54.4,
-      "p25": 48.4,
-      "p50": 54.0,
-      "p75": 59.6,
+      "mean": 49.1,
+      "p25": 44.4,
+      "p50": 48.4,
+      "p75": 54.4,
       "n_sides": 120
     },
     "build_power_per_metal_s_30m": {
-      "mean": 60.2,
-      "p25": 52.8,
-      "p50": 60.0,
-      "p75": 66.6,
+      "mean": 53.6,
+      "p25": 48.3,
+      "p50": 53.5,
+      "p75": 58.7,
       "n_sides": 74
     },
     "empty_factory_pct": {
       "T1": {
         "0-10": 21.6,
-        "10-20": 32.0,
-        "20+": 35.2
+        "10-20": 32.1,
+        "20+": 35.3
       },
       "T2+": {
         "10-20": 31.4,
@@ -286,7 +286,7 @@
         "30+": 26.5
       }
     },
-    "empty_t2plus_20_30m_pre_gantry_pct": 30.0
+    "empty_t2plus_20_30m_pre_gantry_pct": 30.4
   },
   "milestones_min": {
     "first_t2_fac": {
@@ -309,25 +309,25 @@
       "p10": 9.4,
       "p50": 11.2,
       "p90": 13.4,
-      "reached_sides": 119,
+      "reached_sides": 120,
       "total_sides": 120,
-      "reached_pct": 99.2
+      "reached_pct": 100.0
     },
     "first_afus": {
       "p10": 13.5,
       "p50": 18.1,
       "p90": 21.8,
-      "reached_sides": 116,
+      "reached_sides": 117,
       "total_sides": 120,
-      "reached_pct": 96.7
+      "reached_pct": 97.5
     },
     "first_gantry_fin": {
       "p10": 14.8,
-      "p50": 19.6,
-      "p90": 23.9,
-      "reached_sides": 118,
+      "p50": 19.7,
+      "p90": 24.0,
+      "reached_sides": 119,
       "total_sides": 120,
-      "reached_pct": 98.3
+      "reached_pct": 99.2
     },
     "first_com_lost": {
       "p10": 4.5,
@@ -357,7 +357,7 @@
         "n_sides_20m": 40,
         "n_sides_30m": 26,
         "seats_per_side": 6.0,
-        "fighting_army_20m_k": 26.9,
+        "fighting_army_20m_k": 26.8,
         "fighting_army_30m_k": 64.0,
         "extractors_20m": 53.7,
         "empty_t2plus_factory_pct": 30.6,
@@ -370,7 +370,7 @@
         "n_sides_20m": 40,
         "n_sides_30m": 26,
         "seats_per_side": 1.0,
-        "fighting_army_20m_k": 2.1,
+        "fighting_army_20m_k": 2.0,
         "fighting_army_30m_k": 13.5,
         "extractors_20m": 6.7,
         "empty_t2plus_factory_pct": 30.1,
@@ -399,7 +399,7 @@
         "n_sides_30m": 24,
         "seats_per_side": 5.0,
         "fighting_army_20m_k": 29.3,
-        "fighting_army_30m_k": 46.8,
+        "fighting_army_30m_k": 46.6,
         "extractors_20m": 36.2,
         "empty_t2plus_factory_pct": 26.7,
         "turret_metal_20m_k": 17.0,
@@ -411,8 +411,8 @@
         "n_sides_20m": 40,
         "n_sides_30m": 24,
         "seats_per_side": 2.0,
-        "fighting_army_20m_k": 18.9,
-        "fighting_army_30m_k": 46.0,
+        "fighting_army_20m_k": 18.8,
+        "fighting_army_30m_k": 45.9,
         "extractors_20m": 18.2,
         "empty_t2plus_factory_pct": 29.2,
         "turret_metal_20m_k": 12.4,
@@ -426,8 +426,8 @@
         "n_sides_20m": 40,
         "n_sides_30m": 24,
         "seats_per_side": 1.0,
-        "fighting_army_20m_k": 6.4,
-        "fighting_army_30m_k": 12.5,
+        "fighting_army_20m_k": 6.3,
+        "fighting_army_30m_k": 12.4,
         "extractors_20m": 4.0,
         "empty_t2plus_factory_pct": 17.5,
         "turret_metal_20m_k": 4.9,
@@ -439,8 +439,8 @@
         "n_sides_20m": 40,
         "n_sides_30m": 24,
         "seats_per_side": 3.0,
-        "fighting_army_20m_k": 9.9,
-        "fighting_army_30m_k": 23.9,
+        "fighting_army_20m_k": 9.7,
+        "fighting_army_30m_k": 23.7,
         "extractors_20m": 12.7,
         "empty_t2plus_factory_pct": 33.5,
         "turret_metal_20m_k": 7.4,
@@ -452,8 +452,8 @@
         "n_sides_20m": 40,
         "n_sides_30m": 24,
         "seats_per_side": 1.0,
-        "fighting_army_20m_k": 6.9,
-        "fighting_army_30m_k": 8.7,
+        "fighting_army_20m_k": 6.7,
+        "fighting_army_30m_k": 8.4,
         "extractors_20m": 3.8,
         "empty_t2plus_factory_pct": 30.7,
         "turret_metal_20m_k": 2.6,
@@ -465,7 +465,7 @@
         "n_sides_20m": 40,
         "n_sides_30m": 24,
         "seats_per_side": 2.0,
-        "fighting_army_20m_k": 16.3,
+        "fighting_army_20m_k": 16.4,
         "fighting_army_30m_k": 36.4,
         "extractors_20m": 15.8,
         "empty_t2plus_factory_pct": 32.5,
@@ -478,8 +478,8 @@
         "n_sides_20m": 40,
         "n_sides_30m": 24,
         "seats_per_side": 1.0,
-        "fighting_army_20m_k": 3.4,
-        "fighting_army_30m_k": 31.5,
+        "fighting_army_20m_k": 2.8,
+        "fighting_army_30m_k": 30.8,
         "extractors_20m": 4.1,
         "empty_t2plus_factory_pct": 33.6,
         "turret_metal_20m_k": 6.0,
