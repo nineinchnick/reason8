@@ -792,23 +792,26 @@ comparison in [ADR 0004](../decisions/0004-play-under-human-like-limits.md).
 ## Scripted scenarios
 
 **Summary.** Short games from fixed situations show what the army does there.
-With `army_v2` on, the tested bot lost more fighters in each of the three
-scenarios (2.8 more in the raid, 7.8 in the push, 5.7 in the attack on its
-base) and saved no more of what it defended. In the raid it lost 3.6 of the 4
-outlying extractors either way.
-
-**The shipped army general cannot play a scenario.** It knows only games of
-eight a side on three maps, and a scenario is one against one. With
-`army_control=general`, the default of a build that holds one, BARb commands
-the army instead and the runner counts every game as failed. Pass
-`--ai-option army_control=barb` to test the builders or BARb's army, or
-`army_control=threats` for the army model.
+The shipped army general knows only games of eight a side on three maps, so
+`layout` defaults to `"8v8"`, placing all 16 teams at the map's recommended
+8v8 start spots with `Reason8` on the active seat(s) (`[bot]` or multi-seat
+`[[bots]]`) and passive `NullAI` with zero units on the remaining seats so
+`army_control=general` loads unmodified. Legacy 1v1 scenarios set
+`layout = "1v1"` explicitly, still fail under `army_control=general`, and need
+`--ai-option army_control=barb` or `army_control=threats`. Running an `8v8`
+scenario requires cached 8v8 map metadata (`data/maps-metadata/`, fetched by
+`reason8 maps fetch` and read through `team_game_layout`). When `seat` is set
+in an `8v8` scenario, that seat's recommended 8v8 start spot sets
+`StartPosX`/`StartPosZ`; when `seat` is omitted, the runner reserves explicit
+seats first, derives bot and enemy ally teams, and assigns the nearest
+remaining compatible 8v8 start spot from `start`.
 
 Until the bot acts, a game repeats to a tenth of a second. What the bot then
 does differs from game to game whatever the seed, so two builds are compared
-like two runs. With 10 games each, the smallest differences found are 0.8 of
-the 4 extractors of the raid, 2 to 6 fighters, and half of the commander's
-health. Whether the commander lives is too coarse for 10 games.
+like two runs. With 10 games each, the smallest differences found in the
+legacy calibration are 0.8 of the 4 extractors of the raid, 2 to 6 fighters,
+and half of the commander's health. Whether the commander lives is too coarse
+for 10 games.
 
 Scenarios are checks to run next to the paired games, which still judge a
 change
@@ -817,19 +820,29 @@ change
 `reason8 eval scenario NAME` plays the scenario of
 `reason8/evaluation/scenarios/NAME.toml`, 10 games by default (parallelized
 with `--jobs N`), and measures each from its state export and the bot's event
-file ([`event-file.md`](event-file.md)); `all` plays every scenario, each into
-its own folder. `reason8 eval scenario-compare` compares two folders, and
-`reason8 eval scenario-from-state` writes a scenario from a game the bot
-played ([workflow](workflows.md#scripted-scenarios)).
+file ([`event-file.md`](event-file.md)). `all` plays every matching scenario
+of the repo into its own folder under `--out`; pass `--layout 8v8`,
+`--layout 1v1`, or `--layout all` to choose layouts explicitly (when omitted,
+`all` selects `8v8` if `army_control=general` is passed via `--ai-option` or
+is the installed AI's default in `AIOptions.lua`, else all scenarios). The
+runner validates unit types, seats, and AI options for every selected scenario
+before launching the first game. `reason8 eval scenario-compare` compares two
+folders, and `reason8 eval scenario-from-state` writes a scenario from a game
+the bot played ([workflow](workflows.md#scripted-scenarios)).
 
 - **The situation comes from the game's own scenario support.** The gadget
   "Scenario Loadout" places the units listed in the mod option
   `scenariooptions` of the start script (unit type, place, team) before the
   first frame, in place of the commanders, as it does for the game's
-  single-player scenarios. The bot's team gets its base that way and plays it
-  through the engine's interface for AIs as in any game: it is told of its
-  units, finds its start position among the map's and sees the enemy by sight
-  and radar only. It is one team of the bot against one scripted team.
+  single-player scenarios. Each active bot team gets its base that way and
+  plays it through the engine's interface for AIs as in any game: it is told
+  of its units, finds its start position among the map's and sees the enemy by
+  sight and radar only. Legacy `"1v1"` scenarios run one bot team against one
+  scripted team; `"8v8"` scenarios run one (`[bot]`) or more (`[[bots]]`)
+  active bot teams against one scripted enemy team, with passive zero-unit
+  `NullAI` filling unused 8v8 seats. Single-seat `8v8` drills set
+  `share_builders = "off"` in `[ai_options]` so empty passive seats do not
+  trigger tech-role handovers.
 - **The enemy group is ordered by a widget of ours**,
   `reason8_scenario_orders.lua`, on the spectating host: at the seconds the
   scenario says, every unit of the enemy's team gets a move, fight or patrol
@@ -850,14 +863,16 @@ played ([workflow](workflows.md#scripted-scenarios)).
   mission file, but loads that file through the game's file system, so a
   mission of ours would have to be packed into an archive the game loads;
   stock BARb given the enemy's units decides for itself where they go.
-- **A scenario is a file**: the map, the game time, each team's faction, start
-  point and units with their places, and the enemy's orders. The raid's file,
+- **A scenario is a file**: the map, the game time, optional `layout` and
+  `[ai_options]`, each team's faction, optional 8v8 `seat`, start point and
+  units with their places, and the enemy's orders. The legacy raid's file,
   shortened:
 
 ```toml
 description = "A raid on the bot's outlying extractors from the north-east"
 map = "Supreme Isthmus v2.1"
 minutes = 5
+layout = "1v1"
 
 [bot]
 side = "Armada"
@@ -883,15 +898,21 @@ path = [[5720, 6184], [6256, 6872]]
 - **A base of the middle of a game is taken from a game the bot played.**
   `reason8 eval scenario-from-state` writes the scenario from the state file
   of a game between AIs: every finished unit a team has at a minute, in its
-  place. The enemy gets the oldest fighters of the opposing teams, until they
-  are worth what the bot's own fighters are.
+  place (using both position lines and 5-second snapshots up to that minute).
+  By default it writes `"8v8"` scenarios preserving the map's 8v8 seat indices
+  (pass `--enemy-seat` to override the enemy slot, repeat `--extra-team` to
+  include additional allied bot seats under `[[bots]]`, or pass `--layout 1v1`
+  for legacy single-seat drills). The enemy gets the oldest fighters of the
+  opposing teams, until they are worth what the selected bot teams' own
+  fighters are.
 - **What it leaves out:** the units' health, units under construction, the
-  stock of metal and energy, wrecks and allies. It refuses the state of a
+  stock of metal and energy, wrecks, and any allies not selected with
+  `--extra-team` (all allies in `"1v1"` layout). It refuses the state of a
   replay, since a scenario file is committed and nothing of players' games
   goes into one.
 
-The scenarios, all at the front position P5 of Supreme Isthmus, the bot as
-Armada against Cortex units:
+The three legacy 1v1 scenarios (`layout = "1v1"`), all at the front position
+P5 of Supreme Isthmus, the bot as Armada against Cortex units:
 
 `raid_on_extractors`
 : The bot has its commander, a bot lab, three extractors at home and four
@@ -916,19 +937,101 @@ Armada against Cortex units:
   commander's laser, and four `corak` wait 2,100 map units away and at 20 s
   walk to where the commander starts and round the base. 4 minutes.
 
+The six 8v8 general drills (using the default `"8v8"` layout), all runnable
+with shipped `army_control=general`:
+
+`raid_land_extractors`
+: Rosetta front (`P4`, seat 3) at 10:00 defending four outlying extractors
+  against 10 fast Cortex raiders (`6 corak`, `4 corgator`) from the east
+  flank. 5 minutes.
+
+`skirmish_front_chokepoint`
+: Rosetta front (`P3`, seat 2) at 10:00 with T1 and T2 bot labs meeting an
+  equal-value Cortex T1/T2 combat group down the front lane. 5 minutes.
+
+`raid_sea_coastline`
+: Supreme Isthmus sea seat (`P8`, seat 7) at 14:00 with shipyard, 13 coastal
+  tidals and fleet defending against six Cortex ships (`3 corpship`,
+  `3 corroy`). 5 minutes.
+
+`raid_air_backline`
+: All That Glitters two-seat drill (`P2` Air seat 1 and `P3` Tech seat 2) at
+  12:00 defending backline factories against eight Cortex bombers (`corshad`)
+  and six fighters (`corveng`) starting out of sight and radar range. 5
+  minutes.
+
+`commander_under_fire_budget`
+: 8v8 version of `commander_in_danger` on Supreme Isthmus (`P5`, seat 4) with
+  `command_budget = "defer"`. 4 minutes.
+
+`closing_push_20m`
+: All That Glitters front (`P13`, seat 12) at 20:00 with a 2× army lead
+  pushing a defended enemy commander (`P8`, seat 7) 2,500 map units away. 6
+  minutes.
+
+The printed summary opens with the scenario duration and starting fighting
+army, builder build power, extractors, and enemy force (including whether the
+enemy has a commander), followed by:
+
+- **`Health checks:`** covering hard runtime health (`governor_ok` requiring
+  full `defer` window passes across every completed game and `max_decision_ms`
+  staying at or below 50 ms across every completed game). It never prints
+  `all clear` when any game failed, when either check has partial coverage, or
+  when command-budget limits were not enforced.
+- **`Outcome:`** summarizing objective results (extractors lost vs start, bot
+  commander survival or loss, enemy commander kills when present, fighter
+  trade %, and fighting army start to end metal).
+
+Every row shows explicit `unit` and `guide` columns. Inactive legacy
+threat-model rows are omitted when the threat model did not fire;
+`general_decisions` stays visible with `(event data incomplete)` whenever
+`army_control=general` was requested and event coverage is broken.
+
 The measures, per game:
 
 `*_lost` and `lost_value`
 : The bot's finished units the game destroyed, by kind (`extractors_lost`,
-  `structures_lost`, `fighters_lost`, `builders_lost`, `commander_lost`), and
-  their value (metal plus a sixtieth of energy).
+  `structures_lost`, `fighters_lost` for mobile non-builders, `builders_lost`,
+  `commander_lost`), and their value (metal plus a sixtieth of energy). Lua
+  script removals (`weapon = -21`) where a builder upgrades a T1 extractor to
+  a T2 extractor on the same spot are excluded from losses.
 
 `extractors_end`, `extractors_mean`
 : The bot's extractors standing at the end, and averaged over the game's time:
   those it had, less the ones lost, plus the ones it built.
 
 `commander_health`
-: The commander's lowest health in percent, 0 when it was destroyed.
+: The lowest sampled health percentage across bot commanders (floored by the
+  exporter, so 0 means destroyed or under 1%).
+
+`enemy_commander_lost`
+: Count of enemy commanders destroyed.
+
+`fighter_exchange_pct`, `army_arrived_30s`
+: Enemy fighter metal killed divided by total combat fighter metal lost across
+  the scenario (`50%` = even, `> 50%` = favorable trade), and net friendly
+  fighter metal arriving within 1,000 map units of first opposing-team contact
+  over the strictly bounded 30 s window (`None` if the game ends before 30 s
+  elapse). Both use `is_combat_fighter` (armed mobile combat units including
+  armed scouts and crawling bombs, excluding unarmed transports, radar, and
+  unarmed scouts). Unnamed deaths are attributed via a lightweight 30 s
+  opposing-hit recency approximation, and detonated crawling or kamikaze bombs
+  count as their own side's combat fighter loss.
+
+`fighting_army_metal_end`, `build_power_per_metal_s`
+: Surviving bot combat fighter metal at game end (`is_combat_fighter`), and
+  standing eligible-builder build power (from post-processed header
+  `loaded[].bp`, in `BP per metal/s`, reference `45-70` in 8v8) divided by
+  final combined metal income per second (`None` when income is missing for
+  any active seat or nonpositive).
+
+`governor_ok`, `max_decision_ms`, `general_decisions`
+: Whether every active bot seat enforced `command_budget=defer` within budget
+  windows (`1` for passing `defer`, `0` for failed `defer` or mode mismatch,
+  `None` when `command_budget` is `off` or `count`), the slowest logged
+  builder, general, retreat, or legacy army decision (ms, including
+  `general_minute.max_ms`), and the per-seat sum of army general decisions
+  (`None` when event coverage is incomplete).
 
 `enemy_killed`, `killed_value`, `damage_dealt`, `damage_taken`
 : The enemy's units destroyed and their value; the damage each side's units
@@ -939,8 +1042,9 @@ The measures, per game:
 
 `seen_s`, `first_hurt_s`, `first_loss_s`, `fighters_hit_s`
 : The game second the bot first had an enemy unit in sight or on radar, the
-  enemy first damaged a unit of the bot, the bot first lost a unit, and an
-  army unit of the bot first damaged an enemy unit.
+  damage-window second the enemy first hit a unit of the bot (any hit), the
+  game second the bot first lost a unit, and the damage-window second a bot
+  mobile non-builder first hit an enemy unit.
 
 `threats`, `answers`, `sends`, `units_sent`
 : From the event file: the threats the library opened, the orders the army
@@ -976,12 +1080,14 @@ both runs.
   second, come upon the waiting group before it moves (at 39 s in the raid,
   within 0.8 s over 30 games, and at about 30 s in the push), so the first
   shots fall where the enemy waits, not at the extractors.
-- **Cost.** A game takes 44 s (38 to 56), of which 31 s load the game, and 5.4
-  GB at most, on one core, measured on a machine busy with other engines; its
-  folder is 3 MB. `--jobs N` runs games in parallel while respecting
-  `--free-memory` (default 8 GB): 10 games of each of the three scenarios (30
-  games) take about 4 minutes at `--jobs 6` (or 23 minutes serially at
-  `--jobs 1`).
+- **Cost.** Earlier 1v1 measurements took 44 s (38 to 56, 31 s loading) and
+  5.4 GB at most on a busy machine; single-game 8v8 drills run in roughly 21
+  to 31 s and ~4.8–5.3 GB on an unloaded host (3 MB per game folder).
+  `--jobs N` runs games in parallel while respecting `--free-memory` (default
+  8 GB): 10 games of each of the six 8v8 drills (60 games) take an estimated
+  5–8 minutes at `--jobs 6` (extrapolated from single-game timings), and 10
+  games of the three legacy 1v1 scenarios (30 games) take about 4 minutes at
+  `--jobs 6`.
 - **Best for army, commander, and C++ checks — not builder macro screening.**
   Because "Scenario Loadout" spawns units at frame 0, synthetic mid-game
   scenarios reset `time_s = 0` and start with empty builder order history.
@@ -989,8 +1095,10 @@ both runs.
   checks, while short real 8v8 games (`eval games --minutes 5` for ~4–6 min
   opening/sea checks, `--minutes 10.5` for ~10 min Tier 2 macro checks) are
   preferred for screening builder policy changes.
-- **Not covered:** one team against one, without allies; one map and one start
-  position; the sea; scenarios with the human-like limits on.
+- **Not covered:** active AI allies beyond the explicitly configured
+  `[[bots]]` seats (remaining `8v8` seats are passive `NullAI`), full 8v8
+  multi-front macro dynamics, Legion faction, and late-game builder macro
+  timing.
 
 ## What the games cost
 
