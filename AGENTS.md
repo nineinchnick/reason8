@@ -27,10 +27,22 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   push to `main`.
 - Verify a PR before asking for review: run everything it changes, including
   the steps it needs beyond the tests (a sample build, a training, games), and
-  put the results in the description. A PR that still waits on such a step is
-  a draft, with one line saying which step; it becomes ready for review once
-  the step has run and its result is in.
-- A PR can have several commits, each one a self-contained step.
+  put the results in the description in plain English. Skip generic `pytest`
+  and `pre-commit` lines (CI already reports those). A PR that still waits on
+  a verification step is a draft, with one line saying which step; it becomes
+  ready for review once the step has run and its result is in.
+- A PR can have several commits, each one a self-contained step. Keep each
+  changed module focused on one concern instead of growing one file past about
+  1,000 lines; extract helpers or split refactors into earlier commits so the
+  diff stays reviewable.
+- Make a PR description show the change in practice:
+  - For a PR adding a command, tool or visible behavior, include a real
+    command and its actual output.
+  - For a large PR (over 500 lines), state where the lines live (production
+    code, tests, data or fixtures).
+  - End with "What to look at": link the exact file, function and line range
+    for each choice that deserves the reviewer's eye, and say *why* (the
+    trade-off or risk they are signing off on).
 - **No churn in ready PRs.** Before marking a PR ready for review, squash
   fixups, self-corrections, and pre-review agent fixes into the commits they
   belong to so the reviewer never has to read code that a later commit in the
@@ -50,8 +62,6 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   reviewed it, each with its effort setting, or that nobody reviewed it. Write
   it as one plain line, such as `Written by <model>, reviewed by <model>.`
   This line is the one exception to the rule against attribution above.
-- End a PR description with what to look at: the one or two choices in the
-  change that deserve the reviewer's attention.
 - Do refactors (renames, moves, reformatting existing files) in separate
   commits that come before the change that needs them.
 - Address each review comment with a fix and a reply in the thread, then
