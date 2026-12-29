@@ -388,6 +388,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "plain-English diagnostic report with red flags and human reference ranges",
             ),
             (
+                "screen-eco",
+                CommandTarget("reason8.evaluation.screen_eco"),
+                "fast authentic-clock 8v8 economy and builder screen (5m/10m/20m)",
+            ),
+            (
                 "report",
                 CommandTarget("reason8.evaluation.report"),
                 "compare the evaluated AI with its opponent",
