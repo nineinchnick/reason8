@@ -449,6 +449,93 @@ options change.
 - For an A/A test, the same AI on both sides, use `--ai BARb` and a separate
   output folder.
 
+### Fast authentic-clock economy screen
+
+Use `eval screen-eco` before a full benchmark to catch builder, factory, and
+macro regressions from frame 0 without a synthetic clock reset:
+
+```sh
+# Print the exact planned starts, clocks and calibrated gate thresholds
+uv run reason8 eval screen-eco --dry-run
+
+# Run all three fail-fast stages (5m -> 10m -> 20m) locally (default --seed 671)
+uv run reason8 eval screen-eco --engine-dir data/bar/engine-variants/candidate \
+    --game "Beyond All Reason test-32018-ad135b9" --out data/eval/screen-candidate
+
+# Confirm a borderline Stage 2 or Stage 3 failure on a second seed
+uv run reason8 eval screen-eco --seed 672 --engine-dir data/bar/engine-variants/candidate \
+    --game "Beyond All Reason test-32018-ad135b9" --out data/eval/screen-candidate-s672
+
+# Re-score saved stage directories against a baseline screen
+uv run reason8 eval screen-eco --score-only --out data/eval/screen-candidate \
+    --baseline data/eval/screen-baseline --json data/eval/screen-candidate/screen.json
+```
+
+The screen runs up to eight 8v8 games across three stages on `--seed` (default
+`671`), saving each stage in its own folder (`5m/`, `10m/`, `20m/`) with a
+`benchmark.json` plan so every stage is also readable by `eval diagnose` and
+`eval scoreboard`. Estimated wall times below assume the 56 GB host at
+`--jobs 3` (Stages 1-2) and `--jobs 2` (Stage 3, median 422 s per 20.5m game;
+\~8-11 min total across all three stages):
+
+- **Stage 1 (`5m`, 5.5 game min, 3 starts, ~1.5 min):** All That Glitters
+  sides `a` (Armada) and `b` (Cortex) plus Rosetta side `a` (Armada). Checks
+  early T1 factory idle time, seats without a factory by 5:00 (pooled average
+  with per-start counts), 5:00 fighting army and pooled ratio vs opponent, and
+  5:00 Build Power per Metal/s.
+- **Stage 2 (`10m`, 10.5 game min, 3 starts, ~3 min):** All That Glitters
+  (`06`), Rosetta (`01`), and Supreme Isthmus (`02`), all Armada. Checks 10:00
+  fighting army and army share, first Tier 2 factory timing, 10:00 Build Power
+  per Metal/s, and whole-game metal overflow.
+- **Stage 3 (`20m`, 20.5 game min, 2 starts, ~7 min):** All That Glitters
+  (`06`) and Rosetta (`01`), both Armada. Checks 10-20m empty Tier 2+ factory
+  time overall and on the Glitters Tech seat (strictly within
+  `[18000, 36000)`), 20:00 fighting army and share, first Tier 2 extractor
+  timing, advisory first Fusion timing, 20:00 Build Power per Metal/s, and
+  metal overflow.
+
+Every stage enforces hard health gates (`0` broken, crashed, desynced,
+wrong-clock, non-16-player, or missing starts; complete per-team `release` and
+governor accounting with defer windows under `command_budget=defer` or
+`count`; no failed army-controller notices; and `<= 50 ms` unrounded worst
+decision latency) and validates cross-stage build identity. All three stages
+verify full 8-seat sampling cadence and deduplication in
+`state.resources.parquet`; `state.team_stats.parquet` is checked at `10m` and
+`20m` only (for metal overflow). Missing or corrupt telemetry fails closed
+rather than passing silently. Unknown event kinds from newer candidate
+libraries are reported as warnings without hiding economy gates.
+
+The screen shares measurement definitions with `eval diagnose` but applies
+separate v4/BARb regression thresholds tuned for 2-3 game screening stages.
+Stage 2 and Stage 3 army floors (`13.5k` / `17%` at 10:00 and `38.0k` / `20%`
+at 20:00) are Shipped v4 regression floors that most human 8v8 sides miss
+(human 10:00 mean `12.9k` and P75 share `16.6%`; human 20:00 P75 share
+`19.0%`), while 20:00 BP/(metal/s) uses a wider `<= 95` ceiling for 2-start
+variance and Fusion is advisory because 2-start variance can miss 20.5m. On
+the four calibration seeds (`671-674`), all three stages have a `0/4`
+in-sample false-alarm rate on Shipped v4 while catching v5.2 macro regressions
+on 3/4 seeds in Stage 1 and 4/4 seeds in Stages 2-3; across arbitrary
+mixed-start combinations the whole-screen false-alarm rate is roughly ~25-30%,
+so confirm any borderline single-seed Stage 2 or Stage 3 failure with a second
+seed (`--seed 672`) or Tier 3. Advisory diagnostic red flags from
+`eval diagnose` are filtered to windows covered by the stage and do not
+override the stage verdict.
+
+By default `--fail-fast` stops before launching later stages after a stage
+fails (`--no-fail-fast` runs all selected stages; `--stage {5m,10m,20m,all}`
+selects one stage or all). Live runs preflight all selected stage directories
+and any `--baseline` contents before launching Stage 1, require a fresh
+`--out` directory unless `--resume` is passed (which verifies and reuses
+matching saved starts without re-checking exports), reject `event_file=off`,
+and enforce a 6.5 GB per-engine memory reservation (130 s settle window) on
+top of `--free-memory`. During scoring, baseline faults never fail the
+candidate verdict or trigger `--fail-fast`; instead they are reported as
+comparison unavailable (`baseline_errors`). Played Reason8 AI options are
+printed in every report. When all gates pass with ADR 0004 limits relaxed
+(`command_budget` set to `off` or `count`, or `reaction_delays=off`), the
+report emits `PASS (limits off)` and exits with code 1 so automated checks
+only see exit code 0 on compliant runs.
+
 ### Matched benchmarks
 
 Use `eval benchmark` to play both slots with both faction orders. One seed on

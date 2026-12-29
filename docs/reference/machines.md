@@ -727,13 +727,13 @@ fails. A full 20-game paired comparison (or a multi-map full-game run) takes
 metal at 20:00 only when it is as large as ×1.38
 ([`evaluation.md`](evaluation.md#telling-runs-apart)).
 
-| tier | check                                                                                                                                                                  | wall time | purpose and stop rule                                        |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------ |
-| 0    | fast dev training + 1-game `bot check --state --max-decision-ms 50`                                                                                                    | 2–5 min   | verify loss trend, C++/Python input parity, no >50 ms stalls |
-| 1    | `eval scenario all --jobs 6 --ai-option army_control=general` (60 games, 6 8v8 drills) or `--layout 1v1 --ai-option army_control=barb` (30 games) or 8v8 `--minutes 5` | 4–6 min   | scenarios for army/commander/C++; 5m 8v8 for opening/sea     |
-| 2    | 12-game 10-minute 8v8 screen (`--minutes 10.5`)                                                                                                                        | ~10 min   | kill macro regressions early (>8% behind or >2× overflow)    |
-| 3    | interleaved 20+20 games to 20:30 (`eval compare`)                                                                                                                      | 45–90 min | confirm economy/fight winners with Student's *t*             |
-| 4    | full games on all maps (`eval benchmark`, `eval scoreboard`)                                                                                                           | 2–4 hr    | confirm the win rate and the economy on each map             |
+| tier | check                                                                                                                                                                             | wall time | purpose and stop rule                                                 |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------- |
+| 0    | fast dev training + 1-game `bot check --state --max-decision-ms 50`                                                                                                               | 2–5 min   | verify loss trend, C++/Python input parity, no >50 ms stalls          |
+| 1    | `eval scenario all --jobs 6 --ai-option army_control=general` (60 games, 6 8v8 drills) or `--layout 1v1 --ai-option army_control=barb` (30 games) or `eval screen-eco --stage 5m` | 1.5–6 min | scenarios for army/commander/C++; `screen-eco --stage 5m` for opening |
+| 2    | `eval screen-eco` (`5m -> 10m -> 20m` fail-fast, 8 games, `--jobs 3` on 56 GB host) or 12-game 10-minute 8v8 screen (`--minutes 10.5`)                                            | 8–11 min  | kill army starvation, T2+ factory stalls, BP bloat early              |
+| 3    | interleaved 20+20 games to 20:30 (`eval compare`)                                                                                                                                 | 45–90 min | confirm economy/fight winners with Student's *t*                      |
+| 4    | full games on all maps (`eval benchmark`, `eval scoreboard`)                                                                                                                      | 2–4 hr    | confirm the win rate and the economy on each map                      |
 
 Rules for applying the funnel:
 
@@ -742,10 +742,12 @@ Rules for applying the funnel:
   training.
 - **Match the Tier 1 screen to what changed.** For the army, the commander and
   C++ execution, use the scripted scenarios. For what builders build, use
-  short real 8v8 games: `--minutes 5` (4–6 min) for openings and the sea,
-  `--minutes 10.5` (about 10 min) for the Tier 2 check of the economy. A
-  scenario starts its clock at zero and without earlier orders, which misleads
-  the policy.
+  `eval screen-eco` (authentic-clock 8v8 from frame 0, on the 56 GB host at
+  `--jobs 3`: `5m` in ~1.5 min for openings, `10m` in ~3 min for early army
+  and T2 timing, `20m` in ~7 min for Tier 2+ factory utilization, ~8–11 min
+  total, stopping at the first failing stage with `--fail-fast`). A scenario
+  starts its clock at zero and without earlier orders, which misleads the
+  policy.
 - **Play baseline and candidate in the same batch** with `eval compare`
   (interleaved across the same time window and host load), because between-run
   variance across nights is 2–4× larger than within-run variance.

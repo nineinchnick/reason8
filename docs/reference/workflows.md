@@ -208,6 +208,13 @@ games from it — until all benchmark games finish), and each worker reads its
 `REASON8_BAR_DIR` from `hosts.toml`:
 
 ```sh
+# fast authentic-clock economy and builder screen (5m -> 10m -> 20m, fail-fast)
+uv run reason8 eval screen-eco --dry-run
+uv run reason8 eval screen-eco \
+    --engine-dir data/bar/engine-variants/candidate \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --out data/eval/screen-candidate
+
 # the plan and its jobs; remove --dry-run to submit them
 uv run reason8 eval benchmark --dry-run --host orb --host ryzen \
     --engine-dir data/bar/engine-variants/candidate \
@@ -1192,12 +1199,13 @@ Each plays 10 seeds from both sides, in the same batch
 ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
 [`evaluation.md`](evaluation.md)).
 
-| question                                    | play             | read                         |
-| ------------------------------------------- | ---------------- | ---------------------------- |
-| does the opening or the economy regress?    | `eval games`     | `eval report`                |
-| is a change better than the bot without it? | `eval compare`   | `eval report`, `eval fights` |
-| does the bot win full games?                | `eval benchmark` | `eval scoreboard`            |
-| what happened in one situation?             | `eval scenario`  | `eval scenario-compare`      |
+| question                                    | play              | read                               |
+| ------------------------------------------- | ----------------- | ---------------------------------- |
+| did a builder or eco change break macro?    | `eval screen-eco` | inline gate table (`--score-only`) |
+| does the opening or the economy regress?    | `eval games`      | `eval report`                      |
+| is a change better than the bot without it? | `eval compare`    | `eval report`, `eval fights`       |
+| does the bot win full games?                | `eval benchmark`  | `eval scoreboard`, `eval diagnose` |
+| what happened in one situation?             | `eval scenario`   | `eval scenario-compare`            |
 
 Start with the cheapest that can reject the change
 ([the four tiers](machines.md#the-four-tier-fast-fail-evaluation-funnel)).
@@ -1205,6 +1213,12 @@ Every game needs about 6 GB of memory, which decides `--jobs`.
 
 ```sh
 G="Beyond All Reason test-32018-ad135b9"
+
+# fast fail-fast economy screen: 5m (3g) -> 10m (3g) -> 20m (2g)
+uv run reason8 eval screen-eco --dry-run
+uv run reason8 eval screen-eco --data-dir data/bar --game "$G" \
+    --engine-dir data/bar/engine-variants/candidate \
+    --jobs 3 --out data/eval/screen-candidate
 
 # a quick look: 5 minutes for openings and the sea, 10.5 for the economy
 uv run reason8 eval games --data-dir data/bar --game "$G" \
@@ -1252,8 +1266,9 @@ judge the change
 ([ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 Use them for the army, the commander and C++ checks. For what builders build,
-play short real games instead (`eval games --minutes 5`): a scenario starts
-its clock at zero and without earlier orders, which misleads the policy.
+play authentic-clock 8v8 games instead (`eval screen-eco` or
+`eval games --minutes 5`): a scenario starts its clock at zero and without
+earlier orders, which misleads the policy.
 [`evaluation.md`](evaluation.md#scripted-scenarios) describes the scenarios
 and what they measure.
 
