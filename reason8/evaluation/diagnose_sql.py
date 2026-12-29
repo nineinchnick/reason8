@@ -21,10 +21,11 @@ from reason8.evaluation.unit_roles import (
     ADVANCED_FUSION_UNIT_DEFS,
     FUSION_UNIT_DEFS,
     GANTRY_UNIT_DEFS,
-    TIER2_EXTRACTOR_UNIT_DEFS,
     builder_build_power,
     evaluation_kind,
     is_combat_fighter,
+    is_tier2_extractor,
+    tech_level,
 )
 from reason8.game.unitdefs import UnitDef
 
@@ -203,8 +204,7 @@ def build_unit_meta(unit_defs: Mapping[str, UnitDef]) -> pl.DataFrame:
     rows: list[dict[str, Any]] = []
     for unit_name, unit_def in unit_defs.items():
         kind, domain = evaluation_kind(unit_def)
-        raw_tech_level = unit_def.custom.get("techlevel")
-        tech_level = int(raw_tech_level) if raw_tech_level is not None else 1
+        tier = tech_level(unit_def)
         metal_cost = float(unit_def.number("metalcost"))
         energy_cost = float(unit_def.number("energycost"))
         is_fighter = is_combat_fighter(unit_def)
@@ -213,17 +213,17 @@ def build_unit_meta(unit_defs: Mapping[str, UnitDef]) -> pl.DataFrame:
                 "unit_def": unit_name,
                 "kind": kind,
                 "domain": domain or "static",
-                "category": _unit_category(kind, domain, tech_level, is_fighter=is_fighter),
+                "category": _unit_category(kind, domain, tier, is_fighter=is_fighter),
                 "metal": metal_cost,
                 "value": metal_cost + energy_cost / ENERGY_PER_METAL,
                 "bp": float(unit_def.number("workertime")),
-                "tech": tech_level,
+                "tech": tier,
                 "is_static": bool(unit_def.is_static),
                 "is_fighter": is_fighter,
-                "is_t1_fac": kind == "factory" and tech_level == 1,
-                "is_t2plus_fac": kind == "factory" and tech_level >= 2,
+                "is_t1_fac": kind == "factory" and tier == 1,
+                "is_t2plus_fac": kind == "factory" and tier >= 2,
                 "is_gantry": unit_name in GANTRY_UNIT_DEFS,
-                "is_t2_mex": unit_name in TIER2_EXTRACTOR_UNIT_DEFS,
+                "is_t2_mex": is_tier2_extractor(unit_def),
                 "is_fus": unit_name in FUSION_UNIT_DEFS,
                 "is_afus": unit_name in ADVANCED_FUSION_UNIT_DEFS,
                 "is_extractor": kind == "extractor",
@@ -531,11 +531,11 @@ def _load_fight_damage_domains(
 # --- Private helpers: Unit classification and SQL readers
 
 
-def _unit_category(kind: str, domain: str | None, tech_level: int, *, is_fighter: bool) -> str:
+def _unit_category(kind: str, domain: str | None, tier: int, *, is_fighter: bool) -> str:
     if is_fighter:
         return f"fighting_{domain}" if domain in ("air", "sea") else "fighting_land"
     if kind == "factory":
-        return "factory_t2plus" if tech_level >= 2 else "factory_t1"
+        return "factory_t2plus" if tier >= 2 else "factory_t1"
     return _STATIC_KIND_CATEGORIES.get(kind, "utility")
 
 
