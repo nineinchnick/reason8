@@ -1267,50 +1267,55 @@ sequenceDiagram
 ```
 
 ```sh
-# once per build: the AI in a copy of the engine, here with the army model
-# besides the shipped ones (the AI option army_control=threats turns it on)
-uv run reason8 bot build --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" --army-model army_v6 \
-    --engine-copy data/bar/engine-variants/reason8
-
-# every scenario, 10 games each, parallelized with --jobs 6 (~4 min for 30 games)
+# all six 8v8 general drills, 10 games each (~5–8 min estimated at --jobs 6 for 60 games);
+# passing army_control=general (or using a build whose default is general) filters `all` to 8v8
 uv run reason8 eval scenario all --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
     --jobs 6 \
-    --ai-option reaction_delays=off --ai-option command_budget=off \
-    --ai-option batch_cap=1 --ai-option army_control=threats \
-    --out data/eval/scenarios/army-on
+    --ai-option army_control=general --ai-option command_budget=defer \
+    --out data/eval/scenarios/general-candidate
 # one scenario only, into a folder of its own
-uv run reason8 eval scenario raid_on_extractors ... \
-    --out data/eval/scenarios/raid-army-on
+uv run reason8 eval scenario raid_land_extractors ... \
+    --out data/eval/scenarios/raid-land
+# legacy 1v1 scenarios only (pass --layout 1v1 with army_control=barb or threats)
+uv run reason8 eval scenario all --layout 1v1 --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --engine-dir data/bar/engine-variants/reason8 \
+    --jobs 6 --ai-option army_control=barb \
+    --out data/eval/scenarios/legacy-barb
 
 # two builds, or two settings of one: every scenario both played
-# (army-off: the command above with army_control=barb, never without the option:
-# the shipped general cannot play a scenario, and every game would count as failed)
-uv run reason8 eval scenario-compare data/eval/scenarios/army-off \
-    data/eval/scenarios/army-on
+uv run reason8 eval scenario-compare data/eval/scenarios/general-base \
+    data/eval/scenarios/general-candidate
 
 # a new scenario from minute 11 of a game the bot played: team 4's base, and
 # as much of the army of teams 12 and 13 as the bot's own army is worth
+# (writes an 8v8 scenario by default; add --extra-team for multi-seat drills,
+# or pass --layout 1v1 for legacy single-seat drills)
 uv run reason8 eval scenario-from-state \
     data/eval/reason8-vs-barb/006-a/state.jsonl.gz --data-dir data/bar \
     --team 4 --minute 11 --enemy-team 12 --enemy-team 13 \
     --enemy-at 6900 4900 --enemy-path 5720,6184 4595,7440 \
+    --layout 1v1 \
     --description "A push on the bot's front at a mid-game army size" \
     --out reason8/evaluation/scenarios/push_on_front.toml
 ```
 
 A scenario is a file in `reason8/evaluation/scenarios/`, or any path. It names
-the map, the game time, every unit with its place and the enemy's orders.
-Write a small one by hand. `eval scenario-from-state` takes a mid-game base
-from a game between AIs. It refuses the state of a replay, since nothing of
-players' games goes into a scenario.
+the map, the game time, optional `layout` (`"8v8"` default or `"1v1"`), every
+unit with its place and the enemy's orders. Write a small one by hand.
+`eval scenario-from-state` takes a mid-game base from a game between AIs. It
+refuses the state of a replay, since nothing of players' games goes into a
+scenario.
 
-A game takes under a minute and 5.4 GB of memory. All three scenarios with 10
-games each take about 4 minutes at `--jobs 6`. A game with a `result.json` is
-not played again. After adding a measure, `--measure-again` measures the saved
-games. The command prints a table of all games in the folder and writes it as
+A game takes under a minute (~21–31 s on 8v8 drills, 44 s on earlier 1v1 runs)
+and ~5.4 GB of memory. All six 8v8 drills with 10 games each (60 games) take
+an estimated 5–8 minutes at `--jobs 6` (extrapolated from single-game
+timings), and the three legacy 1v1 scenarios (30 games) take about 4 minutes.
+A game with a `result.json` is not played again. After adding a measure,
+`--measure-again` measures the saved games. The command prints health checks,
+objective outcomes, and a per-measure table and writes the table as
 `spread.json`.
 
 ## Playing a lobby game with the bot
