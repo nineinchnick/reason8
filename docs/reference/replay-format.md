@@ -118,8 +118,16 @@ replaced with placeholders.
 Things the parser output loses before the document: the raw script and setup
 text (they contain names and IPs), `hostSettings` (IPs; only `server_match_id`
 is kept), SPADS settings, the parser's `chatlog` (the same as the `chat`
-events), Lua messages (FPS, mouse positions, selected units and similar),
-system and log messages, and sync and frame packets.
+events), Lua messages (camera state, mouse positions, FPS, selected units and
+similar), system and log messages, and sync and frame packets.
+
+BAR's always-on gadgets broadcast each player's camera
+(`luarules/gadgets/data_camera_broadcast.lua`, `=` prefix plus 2-byte
+validation tag, every 0.10-0.35 s, 14-bit packed floats) and ground cursor
+(`luarules/gadgets/cmd_mouse_pos_broadcast.lua`, UTF-8 `£` / `0xC2 0xA3` plus
+2-byte validation tag, every 0.12-0.35 s) as `NETMSG_LUAMSG` packets in every
+`.sdfz` replay. Neither is parsed into the tables today, so both stay
+available directly from the raw `.sdfz` files when needed.
 
 One Lua message is read separately: the list of user widgets each player had
 installed, which BAR sends one second into the game. `reason8 widgets` reads

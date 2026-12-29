@@ -92,8 +92,10 @@ a change of the caps changes both sides of a matched game.
 2. **Queue ahead.** One look gives a unit as much work as players give it at
    once, so that it stays busy until it needs attention again.
 3. **A focus, later.** One point of attention that moves over the map at a
-   cost. Replays record no camera, so this waits until selections and
-   re-simulated games show how attention moves.
+   cost. BAR replays record every player's camera and cursor broadcasts
+   ([`replay-format.md`](../reference/replay-format.md#document)), though the
+   parser currently drops Lua messages. Decoding them waits until focus limits
+   or camera-filtered training labels become the active bottleneck.
 
 **Evaluating with and without limits.** Fog-of-war limits (visibility and
 radar) are always on in both training and play, because they define what the
