@@ -182,8 +182,9 @@ def generate_human_reference(
                     "on metal or energy"
                 ),
                 "build_power_per_metal_s": (
-                    "total standing builder workerTime divided by per-frame mean side "
-                    "metal income/s within +/- 30 s"
+                    "workerTime of standing units that can build or assist (factories and "
+                    "resurrection units excluded) divided by per-frame mean side metal "
+                    "income/s within +/- 30 s"
                 ),
                 "empty_factory_pct": (
                     "percentage of standing factory-minutes with zero units under construction"
