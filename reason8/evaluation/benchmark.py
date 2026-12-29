@@ -11,8 +11,10 @@ import math
 import os
 import shlex
 import shutil
+from collections.abc import Callable, Mapping, Sequence
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 from reason8 import paths
 from reason8.bot import build, installed_ais
@@ -78,35 +80,25 @@ def run(args: argparse.Namespace) -> int:
     options = games.parse_options(
         [*default_options(engine), *args.ai_option], engine_dir=engine, ai="Reason8"
     )
-    digest = cache(games._sha256)
-    content = {}
     if args.index is not None:
         specs = [specs[args.index]]
-    for spec in specs:
-        if spec.map_name not in content:
-            content[spec.map_name] = games.installed_content(
-                engine, data, args.game, spec.map_name, spec.ais, digest
-            )
+    content = installed_content_by_map(engine, data, args.game, specs)
     try:
-        hashes = build_hashes(content[specs[0].map_name])
+        plan = build_plan(
+            args.game,
+            minutes=minutes,
+            full_game=args.full_game,
+            options=options,
+            engine=engine,
+            specs=specs,
+            content_by_map=content,
+        )
     except KeyError as error:
         raise SystemExit(f"{engine}: missing benchmark file {error}") from error
     if args.index is not None:
         if fingerprint(content[specs[0].map_name]) != args.expected:
             raise SystemExit("Installed files differ from the submitted benchmark plan.")
         args.out = paths.data_dir() / args.out
-    plan = {
-        "game": args.game,
-        "minutes": minutes,
-        "full_game": args.full_game,
-        "options": options,
-        "general": installed_general(engine),
-        "sha256": hashes,
-        "starts": [
-            {"key": start_key(spec), "content": fingerprint(content[spec.map_name])}
-            for spec in specs
-        ],
-    }
     jobs = []
     if args.host:
         if args.host_engine_dir is None and args.out.expanduser().resolve().is_relative_to(engine):
@@ -184,42 +176,130 @@ def write_plan(path: Path, plan: dict) -> None:
     path.write_text(text)
 
 
+def installed_content_by_map(
+    engine: Path,
+    data: Path,
+    game: str,
+    specs: Sequence[games.GameSpec],
+) -> dict[str, dict[str, Any]]:
+    """Compute installed content hashes once per unique map across `specs`."""
+    digest = cache(games.file_sha256)
+    content_by_map: dict[str, dict[str, Any]] = {}
+    for spec in specs:
+        if spec.map_name is None:
+            raise ValueError(f"GameSpec {spec.name} is missing map_name")
+        if spec.map_name not in content_by_map:
+            content_by_map[spec.map_name] = games.installed_content(
+                engine, data, game, spec.map_name, spec.ais, digest
+            )
+    return content_by_map
+
+
+def build_plan(
+    game: str,
+    *,
+    minutes: float,
+    full_game: bool,
+    options: Mapping[str, str],
+    engine: Path,
+    specs: Sequence[games.GameSpec],
+    content_by_map: Mapping[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble the `benchmark.json` plan dict shared by benchmark and screen runs."""
+    if not specs:
+        raise ValueError("Cannot build a plan with no starts.")
+    first_map = specs[0].map_name
+    assert first_map is not None
+    return {
+        "game": game,
+        "minutes": minutes,
+        "full_game": full_game,
+        "options": dict(options),
+        "general": installed_general(engine),
+        "sha256": build_hashes(content_by_map[first_map]),
+        "starts": [
+            {"key": start_key(spec), "content": fingerprint(content_by_map[spec.map_name])}
+            for spec in specs
+            if spec.map_name is not None
+        ],
+    }
+
+
+def play_slot(
+    spec: games.GameSpec,
+    *,
+    raw_slot: Path,
+    failed_slot: Path,
+    data_dir: Path,
+    engine_dir: Path,
+    game: str,
+    minutes: float,
+    timeout: float,
+    options: Mapping[str, str],
+    unit_defs: Mapping[str, Any],
+    expected_content: Mapping[str, Any],
+    full_game: bool,
+    threads: int,
+    before_launch: Callable[[], None] | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Play one start into `.partial`, then commit it to `raw_slot` or `failed_slot`."""
+    raw_slot.parent.mkdir(parents=True, exist_ok=True)
+    # A preempted attempt must not leave a half-written game at the collection path. It
+    # is killed without a chance to clean up, so the next attempt has to find its folder.
+    partial_slot = raw_slot.with_name(f"{raw_slot.name}.partial")
+    shutil.rmtree(partial_slot, ignore_errors=True)
+    played_before = raw_slot.exists()
+    if not played_before:
+        if before_launch is not None:
+            before_launch()
+        partial_slot.mkdir()
+    result = games.play_game(
+        spec,
+        out_dir=raw_slot if played_before else partial_slot,
+        map_name=spec.map_name,
+        game=game,
+        data_dir=data_dir,
+        engine_dir=engine_dir,
+        minutes=minutes,
+        timeout=timeout,
+        unit_defs=unit_defs,
+        options=options,
+        full_game=full_game,
+        expected_content=dict(expected_content),
+        threads=threads,
+    )
+    folder = raw_slot
+    if not played_before:
+        if not result.get("ok"):
+            # The next attempt reuses a result at `raw_slot`, so a failed one there would
+            # fail every retry.
+            folder = failed_slot
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.parent.mkdir(parents=True, exist_ok=True)
+        partial_slot.rename(folder)
+    return folder, result
+
+
 def play(args, specs, *, data, engine, options, minutes, timeout, content) -> int:
     definitions = games.game_unit_defs(data, args.game)
     for index, spec in enumerate(specs):
         out = args.out if args.index is not None else args.out / "raw" / f"{index:02}"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        # A preempted attempt must not leave a half-written game at the collection path. It
-        # is killed without a chance to clean up, so the next attempt has to find its folder.
-        stage = out.with_name(f"{out.name}.partial")
-        shutil.rmtree(stage, ignore_errors=True)
-        played_before = out.exists()
-        if not played_before:
-            stage.mkdir()
-        result = games.play_game(
+        failed = out.parent.parent / "failed" / out.name
+        folder, result = play_slot(
             spec,
-            out_dir=out if played_before else stage,
-            map_name=spec.map_name,
-            game=args.game,
+            raw_slot=out,
+            failed_slot=failed,
             data_dir=data,
             engine_dir=engine,
+            game=args.game,
             minutes=minutes,
             timeout=timeout,
-            unit_defs=definitions,
             options=options,
-            full_game=args.full_game,
+            unit_defs=definitions,
             expected_content=content[spec.map_name],
+            full_game=args.full_game,
             threads=args.threads,
         )
-        folder = out
-        if not played_before:
-            if not result["ok"]:
-                # The next attempt reuses a result at `out`, so a failed one there would
-                # fail every retry.
-                folder = out.parent.parent / "failed" / out.name
-                shutil.rmtree(folder, ignore_errors=True)
-                folder.parent.mkdir(exist_ok=True)
-            stage.rename(folder)
         print(f"{folder}: {spec.name} {'ok' if result['ok'] else 'failed'}", flush=True)
         if not result["ok"]:
             return 1

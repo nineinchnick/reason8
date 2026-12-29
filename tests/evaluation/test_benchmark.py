@@ -1142,7 +1142,7 @@ def test_a_report_promotes_the_general_that_played_and_no_other_bundle(
     content = installed()
     files = content["bots"]["Reason8"]["files_sha256"]
     for name in ("general.onnx", "manifest.json"):
-        files[f"reason8/army_general/{name}"] = games._sha256(played / name)
+        files[f"reason8/army_general/{name}"] = games.file_sha256(played / name)
     report = scored(requested={"army_control": "general"}, content=content)
 
     with pytest.raises(ValueError, match="games did not play this army_general"):

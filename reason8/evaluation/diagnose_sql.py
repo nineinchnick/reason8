@@ -245,6 +245,7 @@ def analyze_state_tables(
     teams_info: Sequence[Mapping[str, Any]],
     last_frame: int,
     our_ally: int | None,
+    checkpoint_minutes: Sequence[int] = CHECKPOINT_MINUTES,
 ) -> dict[str, Any]:
     """Run the shared DuckDB SQL pipeline on one game's `state.*.parquet` tables.
 
@@ -261,6 +262,7 @@ def analyze_state_tables(
         teams_info=teams_info,
         last_frame=last_frame,
         our_ally=our_ally,
+        checkpoint_minutes=checkpoint_minutes,
     )
 
     standing_by_side = _read_standing_by_side(connection, events_path)
@@ -301,6 +303,7 @@ def _initialize_core_sql_views(
     teams_info: Sequence[Mapping[str, Any]],
     last_frame: int,
     our_ally: int | None,
+    checkpoint_minutes: Sequence[int] = CHECKPOINT_MINUTES,
 ) -> None:
     teams_frame = pl.DataFrame(
         list(teams_info), schema={"team": pl.Int32, "ally_team": pl.Int32, "role": pl.String}
@@ -335,7 +338,7 @@ def _initialize_core_sql_views(
 
     active_cuts = [
         (minute, minute * FRAMES_PER_MINUTE)
-        for minute in CHECKPOINT_MINUTES
+        for minute in checkpoint_minutes
         if minute * FRAMES_PER_MINUTE <= last_frame
     ]
     cuts_frame = pl.DataFrame(
