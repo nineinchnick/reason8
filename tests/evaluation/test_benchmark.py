@@ -633,7 +633,18 @@ def test_sql_uses_owner_at_cutoff_and_distinguishes_damage_repair_and_reclaim(tm
             ("tank", "assault", 100, False, False, 3, "army"),
             ("armcom", "commander", 500, False, False, 1, "builders"),
             ("armmoho", "structure", 50, True, True, 2, "economy"),
+            ("cormexp", "defence", 60, True, True, 2, "economy"),
+            ("legmoho", "structure", 70, True, True, 2, "economy"),
+            ("armmex", "structure", 5, True, True, 1, "economy"),
             ("armafus", "structure", 300, False, True, 2, "economy"),
+            ("armckfus", "structure", 40, False, True, 2, "economy"),
+            ("coruwfus", "structure", 30, False, True, 2, "economy"),
+            ("coruwageo", "structure", 20, False, True, 2, "economy"),
+            ("armgmm", "structure", 7, False, True, 2, "economy"),
+            ("corbhmth", "defence", 8, False, True, 2, "economy"),
+            ("legrampart", "defence", 9, False, True, 2, "economy"),
+            ("armgeo", "structure", 6, False, True, 1, "economy"),
+            ("armuwmmm", "structure", 10, False, True, 2, "economy"),
             ("armshltx", "factory", 200, False, True, 3, "factories"),
         ],
         schema=["unit_def", "class", "metal", "extractor", "static", "tech", "bucket"],
@@ -660,6 +671,17 @@ def test_sql_uses_owner_at_cutoff_and_distinguishes_damage_repair_and_reclaim(tm
         (36003, "finished", 6, "armafus", 0, False),
         (36004, "created", 7, "tank", 0, False),
         (36005, "finished", 7, "tank", 0, False),
+        (36006, "finished", 8, "armckfus", 0, False),
+        (36006, "finished", 9, "coruwfus", 0, False),
+        (36006, "finished", 10, "coruwageo", 0, False),
+        (36006, "finished", 11, "armuwmmm", 0, False),
+        (36006, "finished", 12, "armgmm", 0, False),
+        (36006, "finished", 13, "corbhmth", 0, False),
+        (36006, "finished", 14, "legrampart", 0, False),
+        (36006, "finished", 15, "armgeo", 0, False),
+        (36006, "finished", 16, "cormexp", 0, False),
+        (36006, "finished", 17, "legmoho", 0, False),
+        (36006, "finished", 18, "armmex", 0, False),
     ]
     pl.DataFrame(
         events, schema=["frame", "kind", "unit_id", "unit_def", "team", "reclaimed"], orient="row"
@@ -701,8 +723,9 @@ def test_sql_uses_owner_at_cutoff_and_distinguishes_damage_repair_and_reclaim(tm
     assert period["mex"] == [1, 0]
     production = score.production(rows)
     assert production["gantry_finished"] == 1
-    assert production["t2_mex"] == 1
-    assert production["t2_eco_after20_per_game"] == 300
+    assert production["t2_mex"] == 3
+    assert (production["fus"], production["afus"], production["ageo"]) == (2, 1, 4)
+    assert production["t2_eco_after20_per_game"] == 300 + 40 + 30 + 20 + 10 + 7 + 8 + 9
     assert production["t3_army_after20_per_game"] == 100
 
 

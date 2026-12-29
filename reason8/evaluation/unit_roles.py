@@ -37,6 +37,31 @@ ADVANCED_FUSION_UNIT_DEFS = frozenset(
         "legafus",  # Legion Advanced Fusion Reactor
     }
 )
+#: Every geothermal plant of the second tier: the advanced ones, the safe one (`armgmm`, Prude)
+#: and the two that are also defences (`corbhmth`, Cerberus; `legrampart`, Rampart).
+ADVANCED_GEOTHERMAL_UNIT_DEFS = frozenset(
+    {
+        "armageo",  # Armada Advanced Geothermal Powerplant
+        "armgmm",  # Armada Prude (Safe Geothermal Powerplant)
+        "armuwageo",  # Armada Underwater Advanced Geothermal Powerplant
+        "corageo",  # Cortex Advanced Geothermal Powerplant
+        "corbhmth",  # Cortex Cerberus (Geothermal Plasma Battery)
+        "coruwageo",  # Cortex Underwater Advanced Geothermal Powerplant
+        "legageo",  # Legion Advanced Geothermal Powerplant
+        "leganavaladvgeo",  # Legion Advanced Underwater Geothermal Powerplant
+        "legrampart",  # Legion Rampart (Armed Geothermal Powerplant)
+    }
+)
+ADVANCED_CONVERTER_UNIT_DEFS = frozenset(
+    {
+        "armmmkr",  # Armada Advanced Energy Converter
+        "armuwmmm",  # Armada Naval Advanced Energy Converter
+        "cormmkr",  # Cortex Advanced Energy Converter
+        "coruwmmm",  # Cortex Naval Advanced Energy Converter
+        "legadveconv",  # Legion Advanced Energy Converter
+        "leganavaleconv",  # Legion Naval Advanced Energy Converter
+    }
+)
 
 
 #: The kinds whose work rate can go into building. Legion's extractors with a work rate are not

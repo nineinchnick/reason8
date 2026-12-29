@@ -56,12 +56,16 @@ with assets as (
     group by all
 ), production as (
     select period, ours,
-        countif(unit_def in ('armmoho', 'cormoho', 'armuwmme', 'coruwmme')) as t2_mex,
-        countif(unit_def in ('armfus', 'corfus')) as fus,
-        countif(unit_def in ('armafus', 'corafus')) as afus,
-        countif(unit_def in ('armageo', 'corageo')) as ageo,
-        sum(metal) filter (unit_def in ('armfus', 'corfus', 'armafus', 'corafus',
-            'armmmkr', 'cormmkr', 'armageo', 'corageo')) as t2_eco,
+        countif(extractor and tech >= 2) as t2_mex,
+        countif(list_contains(getvariable('fusions'), unit_def)) as fus,
+        countif(list_contains(getvariable('advanced_fusions'), unit_def)) as afus,
+        countif(list_contains(getvariable('advanced_geothermals'), unit_def)) as ageo,
+        sum(metal) filter (
+            list_contains(getvariable('fusions'), unit_def)
+            or list_contains(getvariable('advanced_fusions'), unit_def)
+            or list_contains(getvariable('advanced_geothermals'), unit_def)
+            or list_contains(getvariable('advanced_converters'), unit_def)
+        ) as t2_eco,
         sum(metal) filter (t3_army) as t3_army
     from events join players using (team) join unit_kinds using (unit_def)
     join cuts on frame <= cutoff
