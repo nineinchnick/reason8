@@ -25,12 +25,12 @@ from reason8.analysis import player_objectives, unit_classes
 from reason8.bot import events, provenance
 from reason8.context import views_sql
 from reason8.evaluation import benchmark, games, report, team_settings
+from reason8.evaluation.unit_roles import GANTRY_UNIT_DEFS
 from reason8.markdown import table as markdown_table
 from reason8.replays.parse import PARSER_VERSION
 
 LIMIT_MS = 50
 SQL = Path(__file__).parent / "sql"
-GANTRIES = ("armshltx", "corgant", "armshltxuw", "corgantuw")
 PERIODS = ("10", "20", "30", "end")
 CONTENT = ("engine_sha256", "game_package_sha256", "widget_sha256", "map_sha256", "bots")
 
@@ -367,7 +367,7 @@ def read_events(
                     case {"kind": "decision_times", "final": True}:
                         builders[team] = event
                         continue
-                    case {"kind": kind, "answer": answer} if answer in GANTRIES:
+                    case {"kind": kind, "answer": answer} if answer in GANTRY_UNIT_DEFS:
                         if kind == "decision" and event["outcome"] == "model_chose":
                             orders["gantry_chosen"] += 1
                         if kind == "order":
@@ -645,7 +645,7 @@ def game_scores(folder: Path, result: dict, types: pl.DataFrame) -> dict:
     variables = {
         "minute": games.FRAMES_PER_MINUTE,
         "last_frame": result["outcome"]["end_frame"],
-        "gantries": list(GANTRIES),
+        "gantries": sorted(GANTRY_UNIT_DEFS),
         **{
             f"{name}_file": str(folder / f"state.{name}.parquet")
             for name in ("events", "units", "positions", "unit_damage")

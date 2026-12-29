@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reason8.bot import events as bot_events
-from reason8.evaluation.breakdown import unit_kind
 from reason8.evaluation.scenario_events import (
     general_decisions,
     governor_ok,
@@ -20,6 +19,11 @@ from reason8.evaluation.scenario_events import (
     max_decision_ms,
 )
 from reason8.evaluation.scenario_report import MEASURES
+from reason8.evaluation.unit_roles import (
+    builder_build_power,
+    is_combat_fighter,
+    is_crawling_bomb,
+)
 from reason8.game.unitdefs import UnitDef
 from reason8.headless.state import EndRecordError, check_end_records, read_records
 
@@ -64,35 +68,9 @@ _COUNT_KEYS = (
 )
 
 
-def is_crawling_bomb(unit: UnitDef) -> bool:
-    """Mobile explosive or kamikaze unit whose detonation spends the unit in combat."""
-    if unit.is_static:
-        return False
-    return unit.custom.get("unitgroup") == "explo" or bool(unit.fields.get("kamikaze"))
-
-
-def is_combat_fighter(unit: UnitDef) -> bool:
-    """Armed mobile combat units, including armed scouts (Flea, Rover) and crawling bombs,
-    and excluding unarmed transports, mobile radar, and unarmed scout planes."""
-    kind = unit_kind(unit)[0]
-    return kind == "fighter" or (kind == "scout" and unit.has_weapons) or is_crawling_bomb(unit)
-
-
 def unit_value(unit: UnitDef | None) -> float:
     """A unit's value as `reason8 eval fights` counts it: metal plus a sixtieth of energy."""
     return unit.number("metalcost") + unit.number("energycost") / 60 if unit else 0.0
-
-
-def starting_build_power(unit: UnitDef) -> float:
-    """Eligible non-factory builder build power from static UnitDef fields."""
-    has_build_options = bool(unit.build_options)
-    if unit.is_static and has_build_options:
-        return 0.0
-    if unit_kind(unit)[0] not in ("commander", "builder", "turret"):
-        return 0.0
-    if unit.fields.get("canassist") is False and not has_build_options:
-        return 0.0
-    return unit.number("workertime")
 
 
 def state_problems(state_path: Path, *, min_frame: int) -> list[str]:
@@ -823,7 +801,7 @@ def _eligible_builder_build_power(
         if unit_def_id not in builder_defs or build_power <= 0 or not can_work:
             return 0.0
         return build_power
-    return starting_build_power(unit)
+    return builder_build_power(unit)
 
 
 def _fighter_exchange_pct(

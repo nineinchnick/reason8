@@ -100,10 +100,8 @@ from reason8.evaluation.scenario_measure import (
     BOT_TEAM,
     ENEMY_TEAM,
     FRAMES_PER_SECOND,
-    is_combat_fighter,
     measure,
     spread,
-    starting_build_power,
     state_problems,
     unit_value,
 )
@@ -114,6 +112,7 @@ from reason8.evaluation.scenario_report import (
     StartContext,
     spread_text,
 )
+from reason8.evaluation.unit_roles import builder_build_power, is_combat_fighter
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
 
@@ -657,7 +656,7 @@ def _start_context(scenario: Scenario, unit_defs: Mapping[str, UnitDef]) -> Star
     )
     bot_build_power = round(
         sum(
-            starting_build_power(unit)
+            builder_build_power(unit)
             for team in scenario.bot_teams
             for name, _, _ in team.units
             if (unit := unit_defs.get(name)) is not None
