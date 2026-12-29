@@ -16,12 +16,14 @@ import polars as pl
 from reason8.analysis import army as army_analysis
 from reason8.analysis.player_objectives import ENERGY_PER_METAL
 from reason8.context import views_sql
-from reason8.evaluation import breakdown, games
+from reason8.evaluation import games
 from reason8.evaluation.unit_roles import (
     ADVANCED_FUSION_UNIT_DEFS,
     FUSION_UNIT_DEFS,
     GANTRY_UNIT_DEFS,
     TIER2_EXTRACTOR_UNIT_DEFS,
+    evaluation_kind,
+    is_combat_fighter,
 )
 from reason8.game.unitdefs import UnitDef
 
@@ -192,18 +194,19 @@ def build_unit_meta(unit_defs: Mapping[str, UnitDef]) -> pl.DataFrame:
     """Build unit metadata table used by all diagnose SQL queries.
 
     Fighting units (`is_fighter = True`) are all armed mobile combat units, including
-    armed scouts (for example Flea, Rover, and carrier drones). Unarmed mobile units
-    (transports, mobile radar/jammers, and unarmed scout planes) are classified as
-    `utility` and excluded from fighting army metal everywhere.
+    armed scouts (for example Flea, Rover, and carrier drones). Mobile units that cannot
+    hurt others (unarmed transports, mobile radar/jammers, spies, interceptor-only antinukes,
+    and unarmed scout planes) are classified as `utility` and excluded from fighting army
+    metal everywhere.
     """
     rows: list[dict[str, Any]] = []
     for unit_name, unit_def in unit_defs.items():
-        kind, domain = breakdown.unit_kind(unit_def)
+        kind, domain = evaluation_kind(unit_def)
         raw_tech_level = unit_def.custom.get("techlevel")
         tech_level = int(raw_tech_level) if raw_tech_level is not None else 1
         metal_cost = float(unit_def.number("metalcost"))
         energy_cost = float(unit_def.number("energycost"))
-        is_fighter = kind == "fighter" or (kind == "scout" and unit_def.has_weapons)
+        is_fighter = is_combat_fighter(unit_def)
         rows.append(
             {
                 "unit_def": unit_name,

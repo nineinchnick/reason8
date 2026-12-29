@@ -55,6 +55,7 @@ from reason8.evaluation.scenario import (
 )
 from reason8.evaluation.scenario_measure import POSITION_RECORD, SNAPSHOT_RECORD
 from reason8.evaluation.unit_files import evaluation_unit_defs
+from reason8.evaluation.unit_roles import is_combat_fighter
 from reason8.game.unitdefs import UnitDef
 from reason8.headless.state import read_records
 
@@ -74,12 +75,7 @@ class StateUnit:
     z: float
     created_frame: int
     static: bool
-    builder: bool
     finished: bool = False
-
-    @property
-    def fighter(self) -> bool:
-        return not self.static and not self.builder
 
 
 @dataclass
@@ -111,7 +107,6 @@ def state_at(state_path: Path, frame: int) -> StateAt:
     """The state of a game at `frame`, from its state file."""
     names: dict[int, str] = {}
     static: set[int] = set()
-    builders: set[int] = set()
     state: StateAt | None = None
     # with the snapshots: the position lines are among them
     for record in read_records(state_path, snapshots=True):
@@ -124,7 +119,6 @@ def state_at(state_path: Path, frame: int) -> StateAt:
                 )
             names = {int(unit_def_id): name for unit_def_id, name in record["unitdefs"].items()}
             static = set(record.get("static", ()))
-            builders = set(record.get("builders", ()))
             state = StateAt(record["map"], record["game"])
             continue
         if state is None:
@@ -141,7 +135,6 @@ def state_at(state_path: Path, frame: int) -> StateAt:
                     z=record["z"],
                     created_frame=record["f"],
                     static=record["d"] in static,
-                    builder=record["d"] in builders,
                 )
                 state.units[unit.unit_id] = unit
                 state.first_unit.setdefault(unit.team, unit)
@@ -179,7 +172,7 @@ def enemy_army(
         (
             unit
             for unit in state.units.values()
-            if unit.team in teams and unit.finished and unit.fighter
+            if unit.team in teams and unit.finished and is_fighter(unit, unit_defs)
         ),
         key=lambda unit: (unit.created_frame, unit.unit_id),
     )
@@ -190,6 +183,11 @@ def enemy_army(
         army.append(unit)
         worth += unit_value(unit_defs.get(unit.name))
     return army
+
+
+def is_fighter(unit: StateUnit, unit_defs: Mapping[str, UnitDef]) -> bool:
+    definition = unit_defs.get(unit.name)
+    return definition is not None and is_combat_fighter(definition)
 
 
 def block(count: int, centre: tuple[float, float]) -> list[tuple[float, float]]:
@@ -346,7 +344,8 @@ def run(args: argparse.Namespace) -> int:
         )
     if args.enemy_second < FIRST_ORDER_SECOND:
         raise SystemExit(f"--enemy-second must be at least {FIRST_ORDER_SECOND}")
-    own_value = sum(unit_value(unit_defs.get(unit.name)) for unit in all_bot_units if unit.fighter)
+    own_army = [unit for unit in all_bot_units if is_fighter(unit, unit_defs)]
+    own_value = sum(unit_value(unit_defs.get(unit.name)) for unit in own_army)
     wanted = own_value if args.enemy_value is None else args.enemy_value
     army = enemy_army(state, args.enemy_team, wanted, unit_defs)
     if not army:
@@ -356,7 +355,6 @@ def run(args: argparse.Namespace) -> int:
     if enemy_commander is None:
         raise SystemExit(f"enemy team {first_enemy_team} has no unit by minute {args.minute:g}")
     army_value = sum(unit_value(unit_defs.get(unit.name)) for unit in army)
-    fighters = sum(1 for unit in all_bot_units if unit.fighter)
     structures = sum(1 for unit in all_bot_units if unit.static)
     primary = bot_groups[0]
     enemy_seat = args.enemy_seat
@@ -378,7 +376,7 @@ def run(args: argparse.Namespace) -> int:
                 f"The bot's {team_label}: {len(all_bot_units)} units, "
                 f"{structures} of them structures and"
             ),
-            f"{fighters} fighters worth {own_value:,.0f}. The enemy: {len(army)} fighters",
+            f"{len(own_army)} fighters worth {own_value:,.0f}. The enemy: {len(army)} fighters",
             f"worth {army_value:,.0f}, sent at {args.enemy_second:g} s.",
         ],
         map_name=state.map_name,
@@ -407,7 +405,7 @@ def run(args: argparse.Namespace) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text, encoding="utf-8")
     print(
-        f"{args.out}: {len(all_bot_units)} units of {team_label} ({fighters} fighters worth "
+        f"{args.out}: {len(all_bot_units)} units of {team_label} ({len(own_army)} fighters worth "
         f"{own_value:,.0f}) against {len(army)} fighters worth {army_value:,.0f}"
     )
     return 0

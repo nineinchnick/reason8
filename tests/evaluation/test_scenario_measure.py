@@ -82,7 +82,14 @@ def _rich_defs() -> dict[str, UnitDef]:
         ),
         "armnanotc": UnitDef("armnanotc", {"metalcost": 210, "workertime": 150}),
         "armrectr": UnitDef(
-            "armrectr", {"speed": 60, "metalcost": 100, "workertime": 200, "canassist": False}
+            "armrectr",
+            {
+                "speed": 60,
+                "metalcost": 100,
+                "workertime": 200,
+                "canassist": False,
+                "canresurrect": True,
+            },
         ),
         "armatlas": UnitDef("armatlas", {"speed": 100, "canfly": True, "metalcost": 130}),
         "armpw": UnitDef("armpw", {"speed": 80, "metalcost": 54, "energycost": 900, **WEAPON}),
@@ -337,6 +344,88 @@ def test_diagnostic_measures_combat_economy_and_events(tmp_path):
     assert found["governor_ok"] == 1.0
     assert found["max_decision_ms"] == 31.5
     assert found["general_decisions"] == 4
+
+
+def test_losses_of_units_that_only_carry_a_work_rate_are_not_builder_losses(tmp_path):
+    """The engine lists the Webber (`armspid`) as a builder, though it only fights."""
+    webber = UnitDef(
+        "armspid",
+        {"speed": 50, "metalcost": 250, "workertime": 150, "canassist": False, **WEAPON},
+    )
+    unit_defs = _rich_defs() | {"armspid": webber}
+    ids = {name: index for index, name in enumerate(unit_defs)}
+    lost = ("armspid", "armrectr")
+    records = [
+        {
+            "t": "header",
+            "v": 8,
+            "unitdefs": {str(index): name for name, index in ids.items()},
+            "static": [],
+            "builders": [ids[name] for name in lost],
+        },
+        *(
+            {
+                "t": "destroyed",
+                "f": 400,
+                "u": unit_id,
+                "d": ids[name],
+                "team": 0,
+                "x": 2000,
+                "z": 2000,
+                "built": True,
+                "by_team": 1,
+                "weapon": 5,
+            }
+            for unit_id, name in enumerate(lost)
+        ),
+        {"t": "end", "f": 900, "winners": []},
+    ]
+    found = measure(write_state(tmp_path / "losses.jsonl.gz", records), [], unit_defs)
+    assert found["fighters_lost"] == 1
+    assert found["builders_lost"] == 1
+
+
+def test_an_extractor_leaves_build_power_to_its_attached_turret(tmp_path):
+    """The game spawns the construction turret of a Legion extractor as a unit of its own, and
+    lists both as builders that assist."""
+    unit_defs = {
+        "legmohocon": UnitDef(
+            "legmohocon", {"builder": True, "workertime": 400, "extractsmetal": 0.004}
+        ),
+        "legmohoconct": UnitDef(
+            "legmohoconct", {"builder": True, "workertime": 400, "canassist": True}
+        ),
+        "legmohobp": UnitDef(
+            "legmohobp", {"builder": True, "workertime": 1, "extractsmetal": 0.004}
+        ),
+        "legmohobpct": UnitDef("legmohobpct", {"builder": True, "workertime": 400}),
+        "raptor_matriarch_basic": UnitDef(
+            "raptor_matriarch_basic", {"speed": 50, "builder": False, "workertime": 5000, **WEAPON}
+        ),
+    }
+    names = dict(enumerate(unit_defs))
+    header = {
+        "t": "header",
+        "v": 8,
+        "unitdefs": {str(index): name for index, name in names.items()},
+        "static": [0, 1, 2, 3],
+        "builders": [0, 1, 2, 3],
+    }
+    loaded = {
+        str(index): {"bp": unit_defs[name].number("workertime"), "options": [], "can": "apr"}
+        for index, name in names.items()
+    }
+    game = [
+        *(
+            {"t": "finished", "f": 30, "u": index, "d": index, "team": 0, "x": 1000, "z": 1000}
+            for index in names
+        ),
+        {"t": "r", "f": 900, "wind": 5.0, "teams": [[0, 100, 1000, 10.0, 5]]},
+        {"t": "end", "f": 900, "reason": "shutdown", "winners": []},
+    ]
+    for label, first in (("static", header), ("live", header | {"loaded": loaded})):
+        path = write_state(tmp_path / f"{label}.jsonl.gz", [first, *game])
+        assert measure(path, [], unit_defs)["build_power_per_metal_s"] == 800 / 10, label
 
 
 def test_crawling_bombs_and_kamikaze_count_as_own_side_combat_losses(tmp_path):

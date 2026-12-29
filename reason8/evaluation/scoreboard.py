@@ -26,7 +26,7 @@ from reason8.bot import events, provenance
 from reason8.context import views_sql
 from reason8.evaluation import benchmark, games, report, team_settings
 from reason8.evaluation.unit_files import evaluation_unit_defs
-from reason8.evaluation.unit_roles import GANTRY_UNIT_DEFS
+from reason8.evaluation.unit_roles import GANTRY_UNIT_DEFS, is_combat_fighter
 from reason8.markdown import table as markdown_table
 from reason8.replays.parse import PARSER_VERSION
 
@@ -635,7 +635,15 @@ def unit_table(data: Path, identity: dict) -> pl.DataFrame:
     unit_defs = evaluation_unit_defs(data, game)
     classes = pl.DataFrame(unit_classes.class_rows(unit_defs), schema=unit_classes.SCHEMA)
     types = pl.DataFrame([player_objectives.unit_facts(unit) for unit in unit_defs.values()])
-    return classes.join(types.select("unit_def", "bucket", "static", "tech"), on="unit_def")
+    fighters = pl.DataFrame(
+        {
+            "unit_def": list(unit_defs),
+            "combat_fighter": [is_combat_fighter(unit) for unit in unit_defs.values()],
+        }
+    )
+    return classes.join(types.select("unit_def", "bucket", "static", "tech"), on="unit_def").join(
+        fighters, on="unit_def"
+    )
 
 
 def game_scores(folder: Path, result: dict, types: pl.DataFrame) -> dict:

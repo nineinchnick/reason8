@@ -665,7 +665,8 @@ Read the scoreboard as follows.
   out scouts.
 - `army_kill` compares the fighter and ground scout metal they lost with ours.
   Armada loses far more scouts than Cortex, so a ratio without them favours
-  Armada. Aircraft, commanders and unarmed support units are not counted.
+  Armada. Aircraft and commanders are not counted, nor are units that cannot
+  hurt others, such as naval jammers and interceptor-only antinuke ships.
 - `mex20` gives each game equal weight through the geometric mean of our
   extractor count divided by theirs at 20:00. The two counts alongside it are
   totals. The benchmark floors ratio denominators at one.
@@ -1079,9 +1080,11 @@ The measures, per game:
 `*_lost` and `lost_value`
 : The bot's finished units the game destroyed, by kind (`extractors_lost`,
   `structures_lost`, `fighters_lost` for mobile non-builders, `builders_lost`,
-  `commander_lost`), and their value (metal plus a sixtieth of energy). Lua
-  script removals (`weapon = -21`) where a builder upgrades a T1 extractor to
-  a T2 extractor on the same spot are excluded from losses.
+  `commander_lost`), and their value (metal plus a sixtieth of energy). A unit
+  that can neither build, assist nor resurrect is no builder, even where the
+  engine lists it as one (spies, antinuke ships, the Webber). Lua script
+  removals (`weapon = -21`) where a builder upgrades a T1 extractor to a T2
+  extractor on the same spot are excluded from losses.
 
 `extractors_end`, `extractors_mean`
 : The bot's extractors standing at the end, and averaged over the game's time:
@@ -1100,10 +1103,11 @@ The measures, per game:
   fighter metal arriving within 1,000 map units of first opposing-team contact
   over the strictly bounded 30 s window (`None` if the game ends before 30 s
   elapse). Both use `is_combat_fighter` (armed mobile combat units including
-  armed scouts and crawling bombs, excluding unarmed transports, radar, and
-  unarmed scouts). Unnamed deaths are attributed via a lightweight 30 s
-  opposing-hit recency approximation, and detonated crawling or kamikaze bombs
-  count as their own side's combat fighter loss.
+  armed scouts and crawling bombs, excluding unarmed transports, radar,
+  unarmed scouts, spies and interceptor-only antinukes). Unnamed deaths are
+  attributed via a lightweight 30 s opposing-hit recency approximation, and
+  detonated crawling or kamikaze bombs count as their own side's combat
+  fighter loss.
 
 `fighting_army_metal_end`, `build_power_per_metal_s`
 : Surviving bot combat fighter metal at game end (`is_combat_fighter`), and

@@ -121,7 +121,8 @@ def _render_header(
         "per 8-player side.",
         "  - Fighting army (`Army`): armed mobile combat units including armed scouts "
         "(for example Flea, Rover, and drones); excludes commanders, mobile builders, "
-        "transports, mobile radar/jammers, and unarmed scout planes.",
+        "unarmed transports, mobile radar/jammers, spies, interceptor-only antinukes, and "
+        "unarmed scout planes.",
         "  - Build Power per Metal/s: total standing builder workerTime / per-frame mean "
         "side metal income/s within +/- 30 s of the checkpoint (healthy Human and "
         f"Stock BARb band: {HEALTHY_BUILD_POWER_PER_METAL_S_LOW:.0f}-"

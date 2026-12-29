@@ -159,8 +159,8 @@ def generate_human_reference(
             ),
             "fighting_units": (
                 "armed mobile combat units including armed scouts (e.g. Flea, Rover, Drone); "
-                "excludes commanders, mobile builders, transports, mobile radar/jammers, and "
-                "unarmed scout planes"
+                "excludes commanders, mobile builders, unarmed transports, mobile radar/jammers, "
+                "spies, interceptor-only antinukes, and unarmed scout planes"
             ),
             "commander_losses_predicate": (
                 "finished non-reclaimed commanders destroyed in combat (opposing attacker with "

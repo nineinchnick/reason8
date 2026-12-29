@@ -10,17 +10,43 @@ from reason8.evaluation.scenario_from_state import (
     ExtractedTeam,
     block,
     enemy_army,
+    is_fighter,
     scenario_text,
     state_at,
 )
 from reason8.game.unitdefs import UnitDef
 from tests.openings.test_contact import write_state
 
-UNIT_NAMES = {"0": "armcom", "1": "armmex", "2": "armpw", "3": "corcom", "4": "corak", "5": "corck"}
+NAMES = ("armcom", "armmex", "armpw", "corcom", "corak", "corck", "armspid", "armscab")
+UNIT_NAMES = {str(number): name for number, name in enumerate(NAMES)}
 DEF_IDS = {name: int(number) for number, name in UNIT_NAMES.items()}
+LASER = {"laser": {"weapontype": "BeamLaser"}}
+INTERCEPTOR = {"interceptor": {"weapontype": "StarburstLauncher", "interceptor": 1}}
+BUILDER = {"builder": True, "workertime": 150}
 UNIT_DEFS = {
-    "armpw": UnitDef("armpw", {"metalcost": 54, "energycost": 900}),
-    "corak": UnitDef("corak", {"metalcost": 43, "energycost": 820}),
+    name: UnitDef(name, fields)
+    for name, fields in {
+        "armcom": BUILDER | {"speed": 37, "customparams": {"iscommander": True}},
+        "corcom": BUILDER | {"speed": 37, "customparams": {"iscommander": True}},
+        "armmex": {"extractsmetal": 0.001},
+        "corck": BUILDER | {"speed": 36, "buildoptions": ["cormex"]},
+        "armpw": {"speed": 87, "metalcost": 54, "energycost": 900, "weapondefs": LASER},
+        "corak": {"speed": 81, "metalcost": 43, "energycost": 820, "weapondefs": LASER},
+        "armspid": BUILDER
+        | {
+            "speed": 60,
+            "canassist": False,
+            "metalcost": 250,
+            "energycost": 5000,
+            "weapondefs": LASER,
+        },
+        "armscab": {
+            "speed": 49,
+            "metalcost": 1150,
+            "energycost": 30000,
+            "weapondefs": INTERCEPTOR,
+        },
+    }.items()
 }
 AK_VALUE = 43 + 820 / 60
 
@@ -86,7 +112,7 @@ def test_state_at_a_frame(state_file):
         ("armpw", 1500, 2500),
         ("armpw", 3000, 3000),
     ]
-    assert [found.fighter for found in team] == [False, False, True, True]
+    assert [is_fighter(found, UNIT_DEFS) for found in team] == [False, False, True, True]
     assert state.first_unit[4].name == "armcom" and state.first_unit[12].name == "corcom"
 
 
@@ -102,6 +128,32 @@ def test_enemy_army_takes_the_oldest_fighters_up_to_a_value(state_file):
     assert [found.unit_id for found in enemy_army(state, [12, 13], 60, UNIT_DEFS)] == [8, 9]
     assert [found.unit_id for found in enemy_army(state, [12], 60, UNIT_DEFS)] == [8, 10]
     assert enemy_army(state, [5], 1e9, UNIT_DEFS) == []
+
+
+def test_armies_take_the_webber_and_leave_out_the_mobile_antinuke(tmp_path, monkeypatch, capsys):
+    """The state file lists the Webber (`armspid`) as a builder and the antinuke (`armscab`)
+    as neither structure nor builder."""
+
+    def army(first_id, team):
+        return [
+            *made(100, first_id, "armscab", team),
+            *made(200, first_id + 1, "armspid", team),
+            *made(300, first_id + 2, "armpw", team),
+        ]
+
+    header = {**records()[0], "builders": [DEF_IDS[name] for name in ("armcom", "armspid")]}
+    lines = [header, *made(0, 1, "armcom", 4), *made(0, 2, "armcom", 12), *army(10, 4)]
+    path = write_state(tmp_path / "state.jsonl.gz", [*lines, *army(20, 12)])
+    state = state_at(path, 1800)
+    assert [found.name for found in enemy_army(state, [12], 200, UNIT_DEFS)] == ["armspid"]
+    assert [found.name for found in enemy_army(state, [12], 1e9, UNIT_DEFS)] == ["armspid", "armpw"]
+
+    monkeypatch.setattr(scenario_from_state, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
+    out = tmp_path / "webbers.toml"
+    scenario_from_state.run(arguments(path, out, enemy_team=[12]))
+    worth = f"2 fighters worth {250 + 5000 / 60 + 54 + 900 / 60:,.0f}"
+    assert f"{worth}. The enemy: {worth[:10]}" in out.read_text().replace("\n#", "")
+    assert worth in capsys.readouterr().out
 
 
 def test_block():
