@@ -17,6 +17,12 @@ from reason8.analysis import army as army_analysis
 from reason8.analysis.player_objectives import ENERGY_PER_METAL
 from reason8.context import views_sql
 from reason8.evaluation import breakdown, games
+from reason8.evaluation.unit_roles import (
+    ADVANCED_FUSION_UNIT_DEFS,
+    FUSION_UNIT_DEFS,
+    GANTRY_UNIT_DEFS,
+    TIER2_EXTRACTOR_UNIT_DEFS,
+)
 from reason8.game.unitdefs import UnitDef
 
 SQL_DIR = Path(__file__).parent / "sql"
@@ -52,12 +58,6 @@ ARRIVAL_SNAPSHOT_TOLERANCE_FRAMES = 150
 ENGAGEMENT_RADIUS_ELMOS = float(army_analysis.FIGHT_RADIUS)
 ENGAGEMENT_RADIUS_SQ = ENGAGEMENT_RADIUS_ELMOS * ENGAGEMENT_RADIUS_ELMOS
 STRUCTURE_PROXIMITY_RADIUS_SQ = float(army_analysis.HOME * army_analysis.HOME)
-
-# BAR unitDef short names for milestone structures across Armada and Cortex (land + underwater).
-GANTRY_UNIT_DEFS = frozenset({"armshltx", "corgant", "armshltxuw", "corgantuw"})
-TIER2_EXTRACTOR_UNIT_DEFS = frozenset({"armmoho", "cormoho", "armuwmme", "coruwmme"})
-FUSION_UNIT_DEFS = frozenset({"armfus", "corfus", "armuwfus", "coruwfus"})
-ADVANCED_FUSION_UNIT_DEFS = frozenset({"armafus", "corafus"})
 
 EARLY_GANTRY_MAX_MINUTES = 25.0
 EARLY_GANTRY_MAX_FRAME = int(EARLY_GANTRY_MAX_MINUTES * FRAMES_PER_MINUTE)

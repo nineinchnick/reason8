@@ -17,19 +17,17 @@ from reason8.evaluation.scenario_events import (
     max_decision_ms,
     with_army_check,
 )
-from reason8.evaluation.scenario_measure import (
-    is_combat_fighter,
-    is_crawling_bomb,
-    measure,
-    spread,
-    starting_build_power,
-    state_problems,
-)
+from reason8.evaluation.scenario_measure import measure, spread, state_problems
 from reason8.evaluation.scenario_report import (
     MEASURE_SPECS,
     MEASURES,
     StartContext,
     spread_text,
+)
+from reason8.evaluation.unit_roles import (
+    builder_build_power,
+    is_combat_fighter,
+    is_crawling_bomb,
 )
 from reason8.game.unitdefs import UnitDef
 from reason8.headless.state import EndRecordError
@@ -1110,7 +1108,7 @@ def test_general_decisions_max_ms_and_events_completeness():
     assert max_decision_ms([mixed[0]], frozenset({1})) is None
 
 
-def test_measure_specs_units_guides_and_starting_build_power():
+def test_measure_specs_units_guides_and_builder_build_power():
     assert "commander_min_health" not in MEASURES
     for name, spec in MEASURE_SPECS.items():
         assert spec.unit, f"{name} missing unit"
@@ -1122,10 +1120,10 @@ def test_measure_specs_units_guides_and_starting_build_power():
     assert MEASURE_SPECS["general_decisions"].unit == "decisions"
 
     defs = _rich_defs()
-    assert starting_build_power(defs["armcom"]) == 250.0
-    assert starting_build_power(defs["armnanotc"]) == 150.0
-    assert starting_build_power(defs["armlab"]) == 0.0
-    assert starting_build_power(defs["armrectr"]) == 0.0
+    assert builder_build_power(defs["armcom"]) == 250.0
+    assert builder_build_power(defs["armnanotc"]) == 150.0
+    assert builder_build_power(defs["armlab"]) == 0.0
+    assert builder_build_power(defs["armrectr"]) == 0.0
 
 
 def test_is_combat_fighter_includes_armed_scouts_and_excludes_unarmed_units():
