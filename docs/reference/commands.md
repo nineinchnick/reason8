@@ -342,6 +342,18 @@ these to use when.
   times. `--baseline RUN` compares the same starts. `--json FILE` writes the
   numbers, which `bot promote --benchmark` reads.
 
+`eval diagnose RUN`
+: Print a plain-English diagnostic report explaining why a benchmark won, drew
+  or lost: red flags with check status, broken-down alive metal, Build Power
+  per Metal/s, empty factory time by tier, tech milestones, role totals and
+  per-seat combat commander losses, and symmetric local fight exchanges by
+  domain and engagement type. Standing metal, economy/factories and milestones
+  include Stock BARb and cached 60-game human 8v8 (>= 25 min) references; the
+  role table includes Stock BARb and Human army columns in single-arm mode,
+  while `--baseline RUN` compares Candidate vs Baseline on matched starts
+  (keeping Human combat commander losses as reference). `--json` writes
+  structured JSON.
+
 `eval fights RUN [OTHER]`
 : Measure the fights at every threat, and tell whether two runs differ
   ([how](evaluation.md#telling-runs-apart)).
