@@ -20,7 +20,9 @@ from reason8.evaluation.scenario_events import (
 )
 from reason8.evaluation.scenario_report import MEASURES
 from reason8.evaluation.unit_roles import (
+    BUILDER_KINDS,
     builder_build_power,
+    evaluation_kind,
     is_combat_fighter,
     is_crawling_bomb,
 )
@@ -332,7 +334,12 @@ class _ScenarioMeasurement:
             if (unit := self.unit_defs.get(name)) is not None
         }
         self.static_defs = set(record.get("static", ()))
-        self.builder_defs = set(record.get("builders", ()))
+        self.builder_defs = {
+            unit_def_id
+            for unit_def_id in record.get("builders", ())
+            if (unit := self.units_by_definition_id.get(unit_def_id)) is None
+            or evaluation_kind(unit)[0] in BUILDER_KINDS
+        }
         self.loaded_defs = {
             int(unit_def_id): info
             for unit_def_id, info in record.get("loaded", {}).items()

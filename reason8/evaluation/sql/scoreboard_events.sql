@@ -4,7 +4,8 @@ from read_parquet(getvariable('events_file'), file_row_number = true)
 where kind in ('created', 'finished', 'given', 'destroyed');
 
 create temp table unit_kinds as
-select *, class in ('raider', 'assault', 'artillery', 'antiair', 'naval') as army,
+-- Aircraft and scouts are combat fighters too, but the scoreboard keeps them out of the army.
+select *, combat_fighter and class not in ('air', 'scout') as army,
     not static and tech >= 3 and bucket in ('army', 'air', 'sea', 'strategic') as t3_army
 from types;
 

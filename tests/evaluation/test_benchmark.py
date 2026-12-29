@@ -638,7 +638,7 @@ def test_sql_uses_owner_at_cutoff_and_distinguishes_damage_repair_and_reclaim(tm
         ],
         schema=["unit_def", "class", "metal", "extractor", "static", "tech", "bucket"],
         orient="row",
-    ).with_columns(health=100)
+    ).with_columns(health=100, combat_fighter=pl.col("unit_def") == "tank")
     events = [
         (0, "created", 1, "tank", 0, False),
         (1, "finished", 1, "tank", 0, False),
