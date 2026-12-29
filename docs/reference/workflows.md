@@ -217,13 +217,28 @@ uv run reason8 eval benchmark --dry-run --host orb --host ryzen \
 # once every game is back
 uv run reason8 eval scoreboard data/eval/candidate \
     --baseline data/eval/base --json data/eval/candidate/scoreboard.json
+uv run reason8 eval diagnose data/eval/candidate \
+    --baseline data/eval/base --candidate-label "Candidate" \
+    --baseline-label "Baseline"
 ```
 
 `--baseline` names an earlier benchmark of the shipped bot on the same starts.
 The scoreboard compares wins, economy, fights and decision times, and fails
-when a replay breaks the bot's limits. Keep the JSON file for the next step.
-[Matched benchmarks](evaluation.md#matched-benchmarks) explains every column.
-Before 48 full games, run the
+when a replay breaks the bot's limits;
+[Matched benchmarks](evaluation.md#matched-benchmarks) explains the scoreboard
+columns. Keep the JSON file for the next step. `eval diagnose` turns the same
+validated benchmark games into a plain-English Markdown (and optional
+`--json`) report in about 1-2 minutes for 24 games in a single process. It
+reports automatic red flags and check status, coverage notes, broken-down
+standing metal, Build Power per Metal/s, empty Tier 1 and Tier 2+ factory
+time, tech milestones, role totals and per-seat combat commander losses, and
+symmetric local fight exchanges by domain and engagement type (its header
+includes an inline reading guide). Standing metal, economy and factories, and
+milestones include Stock BARb and 60-game human 8v8 (>= 25 min) references. In
+single-arm mode the role table includes Stock BARb and Human army columns,
+while `--baseline` compares Candidate vs Baseline (keeping Human combat
+commander losses as reference); local fights compare candidate against
+baseline. Before 48 full games, run the
 [cheaper screens](machines.md#the-four-tier-fast-fail-evaluation-funnel).
 
 ### 5. Promote it

@@ -383,6 +383,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "check benchmark games and compare matched results",
             ),
             (
+                "diagnose",
+                CommandTarget("reason8.evaluation.diagnose"),
+                "plain-English diagnostic report with red flags and human reference ranges",
+            ),
+            (
                 "report",
                 CommandTarget("reason8.evaluation.report"),
                 "compare the evaluated AI with its opponent",
