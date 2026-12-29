@@ -147,6 +147,43 @@ def test_build_power_counts_only_units_that_build_or_assist(unit_meta, name, bui
     assert (row["bp"] if row["is_builder_bp"] else 0) == build_power
 
 
+def test_milestones_know_every_structure_that_reaches_them():
+    extractor = {"extractsmetal": 0.004, "customparams": {"techlevel": 2}}
+    reactor = {"energymake": 750, "customparams": {"techlevel": 2}}
+    gantry = {"workertime": 1800, "buildoptions": ["armbanth"], "customparams": {"techlevel": 3}}
+    structures = {
+        "armmex": {"extractsmetal": 0.001},
+        "corexp": {"extractsmetal": 0.001, "weapondefs": LASER},
+        **dict.fromkeys(("armmoho", "armuwmme", "cormoho", "coruwmme", "legmoho"), extractor),
+        "cormexp": extractor | {"weapondefs": LASER},
+        **dict.fromkeys(("armfus", "armckfus", "armuwfus", "coruwfus", "legfus"), reactor),
+        **dict.fromkeys(("armafus", "corafus", "legafus"), reactor),
+        **dict.fromkeys(("armshltx", "armshltxuw", "corgantuw", "leggant"), gantry),
+        "armplat": {"buildoptions": ["armcsa"], "customparams": {"techlevel": 1.5}},
+        "armasy": {"buildoptions": ["armcrus"], "customparams": {"techlevel": 2}},
+    }
+    table = diagnose_sql.build_unit_meta(
+        {name: UnitDef(name, fields) for name, fields in structures.items()}
+    )
+
+    def names(flag):
+        return set(table.filter(table[flag])["unit_def"])
+
+    assert names("is_t2_mex") == {
+        "armmoho",
+        "armuwmme",
+        "cormoho",
+        "coruwmme",
+        "legmoho",
+        "cormexp",
+    }
+    assert names("is_fus") == {"armfus", "armckfus", "armuwfus", "coruwfus", "legfus"}
+    assert names("is_afus") == {"armafus", "corafus", "legafus"}
+    assert names("is_gantry") == {"armshltx", "armshltxuw", "corgantuw", "leggant"}
+    assert names("is_t1_fac") == {"armplat"}
+    assert names("is_t2plus_fac") == {"armasy"} | names("is_gantry")
+
+
 def test_the_kinds_training_reads_keep_their_meaning():
     """The army samples and the factory counts were made with these kinds."""
     assert unit_kind(UNITS["armspid"]) == ("builder", "land")

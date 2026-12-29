@@ -7,35 +7,34 @@ from collections.abc import Mapping
 from reason8.evaluation.breakdown import unit_kind
 from reason8.game.unitdefs import UnitDef
 
-#: BAR unitDef short names for milestone structures across Armada and Cortex (land + underwater).
+#: BAR unitDef short names for milestone structures of all three factions (land + underwater).
 GANTRY_UNIT_DEFS = frozenset(
     {
         "armshltx",  # Armada Experimental Gantry
         "armshltxuw",  # Armada Underwater Experimental Gantry
         "corgant",  # Cortex Experimental Gantry
         "corgantuw",  # Cortex Underwater Experimental Gantry
+        "leggant",  # Legion Experimental Gantry
+        "leggantuw",  # Legion Underwater Experimental Gantry
     }
 )
-TIER2_EXTRACTOR_UNIT_DEFS = frozenset(
-    {
-        "armmoho",  # Armada Advanced Metal Extractor
-        "armuwmme",  # Armada Underwater Advanced Metal Extractor
-        "cormoho",  # Cortex Advanced Metal Extractor
-        "coruwmme",  # Cortex Underwater Advanced Metal Extractor
-    }
-)
+#: `armckfus` is the Cloakable Fusion Reactor, which only Armada has.
 FUSION_UNIT_DEFS = frozenset(
     {
         "armfus",  # Armada Fusion Reactor
+        "armckfus",  # Armada Cloakable Fusion Reactor
         "armuwfus",  # Armada Naval Fusion Reactor
         "corfus",  # Cortex Fusion Reactor
         "coruwfus",  # Cortex Naval Fusion Reactor
+        "legfus",  # Legion Fusion Reactor
+        "leganavalfusion",  # Legion Naval Fusion Reactor
     }
 )
 ADVANCED_FUSION_UNIT_DEFS = frozenset(
     {
         "armafus",  # Armada Advanced Fusion Reactor
         "corafus",  # Cortex Advanced Fusion Reactor
+        "legafus",  # Legion Advanced Fusion Reactor
     }
 )
 
@@ -69,6 +68,19 @@ def is_combat_fighter(unit: UnitDef) -> bool:
     kind = evaluation_kind(unit)[0]
     is_armed_scout = kind == "scout" and has_combat_weapon(unit)
     return kind == "fighter" or is_armed_scout or is_crawling_bomb(unit)
+
+
+def is_tier2_extractor(unit: UnitDef) -> bool:
+    """Every extractor of the second tier, the armed ones (`cormexp`) included: they extract
+    at the same rate as a plain advanced extractor."""
+    return evaluation_kind(unit)[0] == "extractor" and tech_level(unit) >= 2
+
+
+def tech_level(unit: UnitDef) -> int:
+    """The unit's tier. BAR gives hovercraft, amphibious and seaplane factories tier 1.5; they
+    count as the first tier, since a builder of the first tier makes them."""
+    raw_level = unit.custom.get("techlevel")
+    return 1 if raw_level is None else int(raw_level)
 
 
 def is_crawling_bomb(unit: UnitDef) -> bool:
