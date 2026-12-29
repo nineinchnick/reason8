@@ -1,0 +1,492 @@
+{
+  "provenance": {
+    "calculation_version": "diagnose-v2",
+    "description": "Reference percentiles from 60 complete 8v8 human replays (120 team-sides, 20 per map, at least 25 minutes long) computed with the exact diagnose SQL pipeline.",
+    "game_version": "Beyond All Reason test-32018-ad135b9",
+    "selection_method": "Newest complete non-AI 8v8 replays in state-v8 lasting at least 25 minutes with events and team_stats tables, scanned by date directory descending and filename ascending, taking the first 20 per target map.",
+    "games": 60,
+    "sides": 120,
+    "maps": {
+      "All That Glitters v2.2.3": 20,
+      "Rosetta 1.4.4": 20,
+      "Supreme Isthmus v2.1": 20
+    },
+    "replay_date_range": "2026-11-07 to 2026-11-21",
+    "replays_sha256": "d990040119cbcae21a29b5f6721bfeefa2f3a9e5a704938088b1a1da86a62204",
+    "replay_ids": [
+      "2026-11-07_03-36-06-369_Rosetta 1.4.4_2026.07.04",
+      "2026-11-08_04-56-56-234_Rosetta 1.4.4_2026.07.04",
+      "2026-11-09_20-06-37-305_Rosetta 1.4.4_2026.07.04",
+      "2026-11-10_19-54-54-105_Rosetta 1.4.4_2026.07.04",
+      "2026-11-10_21-37-34-670_Rosetta 1.4.4_2026.07.04",
+      "2026-11-11_22-39-20-519_Rosetta 1.4.4_2026.07.04",
+      "2026-11-12_06-18-44-873_Rosetta 1.4.4_2026.07.04",
+      "2026-11-13_13-40-20-528_Rosetta 1.4.4_2026.07.04",
+      "2026-11-13_16-13-07-880_Rosetta 1.4.4_2026.07.04",
+      "2026-11-14_04-49-11-934_Rosetta 1.4.4_2026.07.04",
+      "2026-11-14_19-00-20-122_Rosetta 1.4.4_2026.07.04",
+      "2026-11-14_19-53-13-376_Rosetta 1.4.4_2026.07.04",
+      "2026-11-14_21-37-20-774_Rosetta 1.4.4_2026.07.04",
+      "2026-11-14_22-32-06-102_Rosetta 1.4.4_2026.07.04",
+      "2026-11-14_23-48-03-546_Rosetta 1.4.4_2026.07.04",
+      "2026-11-15_04-23-00-800_Rosetta 1.4.4_2026.07.04",
+      "2026-11-17_18-50-55-670_Rosetta 1.4.4_2026.09.03",
+      "2026-11-17_20-16-06-513_Rosetta 1.4.4_2026.09.03",
+      "2026-11-18_04-37-54-997_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-18_05-54-56-443_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-19_00-23-51-259_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-19_01-27-39-453_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-19_01-38-19-026_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-19_02-30-50-751_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-19_03-11-43-245_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-19_03-38-24-872_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-19_03-44-31-031_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-19_15-48-47-182_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_00-25-53-463_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_00-41-20-435_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_01-34-28-997_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_04-26-55-256_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_05-15-50-380_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_05-18-29-349_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_08-33-00-596_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_08-40-57-725_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_09-43-16-109_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_09-49-51-001_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_09-57-36-195_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_12-50-18-529_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_15-54-33-015_Rosetta 1.4.4_2026.09.03",
+      "2026-11-20_16-29-18-749_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_16-52-29-313_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_17-25-38-152_Rosetta 1.4.4_2026.09.03",
+      "2026-11-20_18-14-56-223_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_19-35-37-380_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_20-13-07-204_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_20-14-09-376_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_20-39-34-482_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_21-12-19-431_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_21-46-48-093_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_21-50-12-187_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_22-34-23-442_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_22-48-24-757_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-20_23-00-43-358_Supreme Isthmus v2.1_2026.09.03",
+      "2026-11-20_23-26-59-720_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-21_00-31-06-432_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-21_01-21-30-078_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-21_02-20-50-891_All That Glitters v2.2.3_2026.09.03",
+      "2026-11-21_03-47-15-084_All That Glitters v2.2.3_2026.09.03"
+    ],
+    "sql_queries": [
+      "00_ownership.sql",
+      "diagnose_events.sql",
+      "diagnose_lives.sql",
+      "diagnose_standing.sql",
+      "diagnose_factories.sql",
+      "diagnose_milestones.sql",
+      "diagnose_team_stats.sql",
+      "diagnose_resources.sql"
+    ],
+    "sql_sha256": "d1b47c82bfa7c6c9a8f1a0cf2d96cd72b8453aea1d3f1f9fe99758cb2b0c54c8",
+    "resource_cadence_frames": 30,
+    "resource_cadence_verified_games": {
+      "30": 60
+    },
+    "stall_predicate": "metal_storage > 0 and metal < 0.02 * metal_storage and metal_pull > metal_income (and equivalent for energy), excluding NULL and non-positive-storage samples",
+    "fighting_units": "armed mobile combat units including armed scouts (e.g. Flea, Rover, Drone); excludes commanders, mobile builders, transports, mobile radar/jammers, and unarmed scout planes",
+    "commander_losses_predicate": "finished non-reclaimed commanders destroyed in combat (opposing attacker with non-negative or crash weapon, or unnamed destroyer with weapon >= 0 or crash -8); excludes self-destructs (-10), Lua removals (-21), and same-ally kills",
+    "generated_date": "2026-12-29",
+    "units": {
+      "standing_metal_k": "thousands of metal cost of finished units per 8-player team-side",
+      "fighting_army_share_pct": "percentage of total standing metal in armed mobile fighting units",
+      "metal_produced_k": "thousands of cumulative metal produced per 8-player team-side",
+      "metal_overflow_pct": "percentage of produced metal lost to overflow",
+      "stall_pct": "percentage of 1-second (30-frame) available resource samples stalling on metal or energy",
+      "build_power_per_metal_s": "total standing builder workerTime divided by per-frame mean side metal income/s within +/- 30 s",
+      "empty_factory_pct": "percentage of standing factory-minutes with zero units under construction",
+      "milestones_min": "game minutes from match start (linearly interpolated P10/P50/P90)",
+      "reached_pct": "percentage of 120 human team-sides reaching the milestone",
+      "extractors": "standing metal extractor count per role group at 20:00",
+      "commanders_lost_per_seat_per_game": "finished non-reclaimed commanders destroyed in combat per participating seat per game"
+    }
+  },
+  "standing_metal_k": {
+    "10": {
+      "n_sides": 120,
+      "total_mean": 89.1,
+      "fighting_army": {
+        "mean": 12.9,
+        "p25": 11.1,
+        "p50": 12.5,
+        "p75": 14.7,
+        "n_sides": 120
+      },
+      "fighting_army_share_pct": {
+        "mean": 14.7,
+        "p25": 12.2,
+        "p50": 14.5,
+        "p75": 16.6,
+        "n_sides": 120
+      },
+      "fighting_land_mean": 9.2,
+      "fighting_air_mean": 1.5,
+      "fighting_sea_mean": 2.2,
+      "economy_mean": 29.4,
+      "build_con_mean": 9.2,
+      "build_turret": {
+        "mean": 6.9,
+        "p25": 5.3,
+        "p50": 6.7,
+        "p75": 8.3,
+        "n_sides": 120
+      },
+      "factory_t1_mean": 3.3,
+      "factory_t2plus_mean": 5.3,
+      "factory_t1_count_mean": 6.2,
+      "factory_t2plus_count_mean": 2.0,
+      "defense_mean": 4.1,
+      "commander_and_utility_mean": 17.9,
+      "build_power_per_metal_s": {
+        "mean": 48.0,
+        "p25": 40.5,
+        "p50": 48.2,
+        "p75": 54.1,
+        "n_sides": 120
+      }
+    },
+    "20": {
+      "n_sides": 120,
+      "total_mean": 268.0,
+      "fighting_army": {
+        "mean": 44.3,
+        "p25": 33.1,
+        "p50": 40.8,
+        "p75": 53.5,
+        "n_sides": 120
+      },
+      "fighting_army_share_pct": {
+        "mean": 16.6,
+        "p25": 13.1,
+        "p50": 15.5,
+        "p75": 19.0,
+        "n_sides": 120
+      },
+      "fighting_land_mean": 32.0,
+      "fighting_air_mean": 7.7,
+      "fighting_sea_mean": 4.7,
+      "economy_mean": 119.1,
+      "build_con_mean": 15.8,
+      "build_turret": {
+        "mean": 28.7,
+        "p25": 23.1,
+        "p50": 28.3,
+        "p75": 33.8,
+        "n_sides": 120
+      },
+      "factory_t1_mean": 5.0,
+      "factory_t2plus_mean": 16.4,
+      "factory_t1_count_mean": 9.3,
+      "factory_t2plus_count_mean": 4.9,
+      "defense_mean": 21.3,
+      "commander_and_utility_mean": 17.3,
+      "build_power_per_metal_s": {
+        "mean": 54.4,
+        "p25": 48.4,
+        "p50": 54.0,
+        "p75": 59.6,
+        "n_sides": 120
+      }
+    },
+    "30": {
+      "n_sides": 74,
+      "total_mean": 534.7,
+      "fighting_army": {
+        "mean": 103.3,
+        "p25": 76.8,
+        "p50": 96.9,
+        "p75": 131.4,
+        "n_sides": 74
+      },
+      "fighting_army_share_pct": {
+        "mean": 19.5,
+        "p25": 16.0,
+        "p50": 19.7,
+        "p75": 22.2,
+        "n_sides": 74
+      },
+      "fighting_land_mean": 75.4,
+      "fighting_air_mean": 17.8,
+      "fighting_sea_mean": 10.2,
+      "economy_mean": 248.2,
+      "build_con_mean": 21.3,
+      "build_turret": {
+        "mean": 58.2,
+        "p25": 42.3,
+        "p50": 57.0,
+        "p75": 73.9,
+        "n_sides": 74
+      },
+      "factory_t1_mean": 6.6,
+      "factory_t2plus_mean": 29.4,
+      "factory_t1_count_mean": 12.3,
+      "factory_t2plus_count_mean": 6.8,
+      "defense_mean": 48.7,
+      "commander_and_utility_mean": 19.0,
+      "build_power_per_metal_s": {
+        "mean": 60.2,
+        "p25": 52.8,
+        "p50": 60.0,
+        "p75": 66.6,
+        "n_sides": 74
+      }
+    }
+  },
+  "economy_and_factories": {
+    "metal_produced_20m_k": {
+      "mean": 403.6,
+      "p25": 347.4,
+      "p50": 382.1,
+      "p75": 469.0,
+      "n_sides": 120
+    },
+    "metal_produced_30m_k": {
+      "mean": 936.5,
+      "p25": 811.2,
+      "p50": 928.5,
+      "p75": 1025.1,
+      "n_sides": 74
+    },
+    "metal_overflow_pct": 1.0,
+    "metal_overflow_n_sides": 120,
+    "metal_stall_10_20m_pct": 16.7,
+    "metal_stall_10_20m_n_sides": 120,
+    "energy_stall_10_20m_pct": 2.2,
+    "energy_stall_10_20m_n_sides": 120,
+    "build_power_per_metal_s_20m": {
+      "mean": 54.4,
+      "p25": 48.4,
+      "p50": 54.0,
+      "p75": 59.6,
+      "n_sides": 120
+    },
+    "build_power_per_metal_s_30m": {
+      "mean": 60.2,
+      "p25": 52.8,
+      "p50": 60.0,
+      "p75": 66.6,
+      "n_sides": 74
+    },
+    "empty_factory_pct": {
+      "T1": {
+        "0-10": 21.6,
+        "10-20": 32.0,
+        "20+": 35.2
+      },
+      "T2+": {
+        "10-20": 31.4,
+        "20-30": 28.8,
+        "30+": 26.5
+      }
+    },
+    "empty_t2plus_20_30m_pre_gantry_pct": 30.0
+  },
+  "milestones_min": {
+    "first_t2_fac": {
+      "p10": 4.3,
+      "p50": 5.2,
+      "p90": 5.9,
+      "reached_sides": 120,
+      "total_sides": 120,
+      "reached_pct": 100.0
+    },
+    "first_t2_mex": {
+      "p10": 5.3,
+      "p50": 6.4,
+      "p90": 7.5,
+      "reached_sides": 120,
+      "total_sides": 120,
+      "reached_pct": 100.0
+    },
+    "first_fus": {
+      "p10": 9.4,
+      "p50": 11.2,
+      "p90": 13.4,
+      "reached_sides": 119,
+      "total_sides": 120,
+      "reached_pct": 99.2
+    },
+    "first_afus": {
+      "p10": 13.5,
+      "p50": 18.1,
+      "p90": 21.8,
+      "reached_sides": 116,
+      "total_sides": 120,
+      "reached_pct": 96.7
+    },
+    "first_gantry_fin": {
+      "p10": 14.8,
+      "p50": 19.6,
+      "p90": 23.9,
+      "reached_sides": 118,
+      "total_sides": 120,
+      "reached_pct": 98.3
+    },
+    "first_com_lost": {
+      "p10": 4.5,
+      "p50": 7.9,
+      "p90": 19.3,
+      "reached_sides": 115,
+      "total_sides": 120,
+      "reached_pct": 95.8
+    }
+  },
+  "roles_by_map": {
+    "All That Glitters v2.2.3": {
+      "air": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 26,
+        "seats_per_side": 1.0,
+        "fighting_army_20m_k": 6.9,
+        "fighting_army_30m_k": 15.3,
+        "extractors_20m": 6.5,
+        "empty_t2plus_factory_pct": 23.5,
+        "turret_metal_20m_k": 4.7,
+        "turret_metal_30m_k": 9.1,
+        "commanders_lost_per_side": 0.23,
+        "commanders_lost_per_seat_per_game": 0.23
+      },
+      "front": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 26,
+        "seats_per_side": 6.0,
+        "fighting_army_20m_k": 26.9,
+        "fighting_army_30m_k": 64.0,
+        "extractors_20m": 53.7,
+        "empty_t2plus_factory_pct": 30.6,
+        "turret_metal_20m_k": 16.7,
+        "turret_metal_30m_k": 35.2,
+        "commanders_lost_per_side": 4.05,
+        "commanders_lost_per_seat_per_game": 0.68
+      },
+      "tech": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 26,
+        "seats_per_side": 1.0,
+        "fighting_army_20m_k": 2.1,
+        "fighting_army_30m_k": 13.5,
+        "extractors_20m": 6.7,
+        "empty_t2plus_factory_pct": 30.1,
+        "turret_metal_20m_k": 4.0,
+        "turret_metal_30m_k": 8.0,
+        "commanders_lost_per_side": 0.05,
+        "commanders_lost_per_seat_per_game": 0.05
+      }
+    },
+    "Rosetta 1.4.4": {
+      "air": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 1.0,
+        "fighting_army_20m_k": 6.1,
+        "fighting_army_30m_k": 12.2,
+        "extractors_20m": 4.1,
+        "empty_t2plus_factory_pct": 16.7,
+        "turret_metal_20m_k": 5.3,
+        "turret_metal_30m_k": 10.3,
+        "commanders_lost_per_side": 0.25,
+        "commanders_lost_per_seat_per_game": 0.25
+      },
+      "front": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 5.0,
+        "fighting_army_20m_k": 29.3,
+        "fighting_army_30m_k": 46.8,
+        "extractors_20m": 36.2,
+        "empty_t2plus_factory_pct": 26.7,
+        "turret_metal_20m_k": 17.0,
+        "turret_metal_30m_k": 34.0,
+        "commanders_lost_per_side": 3.6,
+        "commanders_lost_per_seat_per_game": 0.72
+      },
+      "front/tech": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 2.0,
+        "fighting_army_20m_k": 18.9,
+        "fighting_army_30m_k": 46.0,
+        "extractors_20m": 18.2,
+        "empty_t2plus_factory_pct": 29.2,
+        "turret_metal_20m_k": 12.4,
+        "turret_metal_30m_k": 23.4,
+        "commanders_lost_per_side": 0.45,
+        "commanders_lost_per_seat_per_game": 0.23
+      }
+    },
+    "Supreme Isthmus v2.1": {
+      "air": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 1.0,
+        "fighting_army_20m_k": 6.4,
+        "fighting_army_30m_k": 12.5,
+        "extractors_20m": 4.0,
+        "empty_t2plus_factory_pct": 17.5,
+        "turret_metal_20m_k": 4.9,
+        "turret_metal_30m_k": 9.2,
+        "commanders_lost_per_side": 0.05,
+        "commanders_lost_per_seat_per_game": 0.05
+      },
+      "front": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 3.0,
+        "fighting_army_20m_k": 9.9,
+        "fighting_army_30m_k": 23.9,
+        "extractors_20m": 12.7,
+        "empty_t2plus_factory_pct": 33.5,
+        "turret_metal_20m_k": 7.4,
+        "turret_metal_30m_k": 13.8,
+        "commanders_lost_per_side": 1.75,
+        "commanders_lost_per_seat_per_game": 0.58
+      },
+      "front/tech": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 1.0,
+        "fighting_army_20m_k": 6.9,
+        "fighting_army_30m_k": 8.7,
+        "extractors_20m": 3.8,
+        "empty_t2plus_factory_pct": 30.7,
+        "turret_metal_20m_k": 2.6,
+        "turret_metal_30m_k": 3.9,
+        "commanders_lost_per_side": 0.25,
+        "commanders_lost_per_seat_per_game": 0.25
+      },
+      "sea": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 2.0,
+        "fighting_army_20m_k": 16.3,
+        "fighting_army_30m_k": 36.4,
+        "extractors_20m": 15.8,
+        "empty_t2plus_factory_pct": 32.5,
+        "turret_metal_20m_k": 5.2,
+        "turret_metal_30m_k": 13.2,
+        "commanders_lost_per_side": 0.95,
+        "commanders_lost_per_seat_per_game": 0.47
+      },
+      "tech": {
+        "n_sides_20m": 40,
+        "n_sides_30m": 24,
+        "seats_per_side": 1.0,
+        "fighting_army_20m_k": 3.4,
+        "fighting_army_30m_k": 31.5,
+        "extractors_20m": 4.1,
+        "empty_t2plus_factory_pct": 33.6,
+        "turret_metal_20m_k": 6.0,
+        "turret_metal_30m_k": 15.0,
+        "commanders_lost_per_side": 0.05,
+        "commanders_lost_per_seat_per_game": 0.05
+      }
+    }
+  }
+}
