@@ -1,0 +1,98 @@
+# Naval raid against Supreme Isthmus sea seat coastline.
+#
+# Extracted from minute 14 of a parity game on Supreme Isthmus v2.1, Team 7 (P8 Sea),
+# with shipyard, 13 coastal tidals, and coastal fleet. Six Cortex ships
+# (3 corvettes, 3 destroyers) raid the coastal tidals and shipyard at 35 s.
+
+description = "Naval raid against Supreme Isthmus sea seat coastal tidals and shipyard at 14:00"
+map = "Supreme Isthmus v2.1"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 7
+side = "Armada"
+start = [4814, 11077]
+units = [
+    ["armfrad", 5704, 10440],
+    ["armfrad", 7480, 7160],
+    ["armfrad", 8888, 6664],
+    ["armmex", 4896, 11328],
+    ["armmex", 6688, 10592],
+    ["armmex", 6848, 9664],
+    ["armmex", 7296, 11360],
+    ["armmex", 8640, 5648],
+    ["armmex", 9184, 5984],
+    ["armmoho", 4608, 11072],
+    ["armsy", 5872, 10736],
+    ["armtide", 5768, 10648],
+    ["armtide", 5768, 10696],
+    ["armtide", 5768, 10744],
+    ["armtide", 5768, 10792],
+    ["armtide", 5768, 10840],
+    ["armtide", 5784, 10584],
+    ["armtide", 5800, 10520],
+    ["armtide", 5832, 10568],
+    ["armtide", 5912, 10584],
+    ["armtide", 5992, 10584],
+    ["armtide", 6072, 10584],
+    ["armtide", 6152, 10600],
+    ["armtide", 6232, 10600],
+    ["armtl", 5640, 10520],
+    ["armtl", 5688, 10360],
+    ["armtl", 7400, 11272],
+    ["armtl", 7544, 11288],
+    ["armtl", 7688, 11304],
+    ["armtl", 8648, 6616],
+    ["armtl", 8952, 6584],
+    ["armtl", 8968, 6776],
+    ["armtl", 9048, 6888],
+    ["armwin", 4552, 11080],
+    ["armwin", 5448, 10824],
+    ["armack", 4774, 11218],
+    ["armcom", 5717, 10739],
+    ["armcs", 8724, 5590],
+    ["armdecade", 6011, 10790],
+    ["armdecade", 6272, 10687],
+    ["armdecade", 6644, 8642],
+    ["armdecade", 6734, 7222],
+    ["armdecade", 7676, 6653],
+    ["armdecade", 7685, 7638],
+    ["armdecade", 7692, 6690],
+    ["armdecade", 7709, 7741],
+    ["armdecade", 8548, 6450],
+    ["armdecade", 8690, 6671],
+    ["armdecade", 8763, 5622],
+    ["armpship", 5866, 9949],
+    ["armpship", 7807, 5663],
+    ["armpship", 8754, 6667],
+    ["armpt", 6613, 9727],
+    ["armpt", 7680, 8703],
+    ["armpt", 8683, 5605],
+    ["armrecl", 5837, 10740],
+    ["armroy", 6655, 10751],
+    ["armroy", 7679, 7687],
+    ["armroy", 8742, 5545],
+    ["armsub", 7681, 9726],
+    ["armsub", 8488, 8011],
+]
+
+[enemy]
+seat = 15
+side = "Cortex"
+start = [7492, 1220]
+units = [
+    ["corpship", 9200, 8950],
+    ["corpship", 9248, 8950],
+    ["corpship", 9296, 8950],
+    ["corroy", 9200, 8998],
+    ["corroy", 9248, 8998],
+    ["corroy", 9296, 8998],
+]
+
+[[enemy.orders]]
+second = 35
+order = "fight"
+path = [[7400, 9800], [6232, 10600], [5872, 10736]]

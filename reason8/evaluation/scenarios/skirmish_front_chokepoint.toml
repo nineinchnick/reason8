@@ -1,0 +1,94 @@
+# Equal-value front chokepoint skirmish on Rosetta.
+#
+# Extracted from minute 10 of a parity game on Rosetta 1.4.4, Team 2 (P3 Front),
+# with both a Tier 1 bot lab and Tier 2 advanced bot lab. An equal-value Cortex
+# T1/T2 combat group (~1,710 metal) attacks down the front lane at 35 s.
+
+description = "Equal-value front chokepoint skirmish on Rosetta at 10:00"
+map = "Rosetta 1.4.4"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 2
+side = "Armada"
+start = [2053, 2680]
+units = [
+    ["armadvsol", 2096, 2336],
+    ["armalab", 2200, 2152],
+    ["armbeamer", 2576, 3296],
+    ["armbeamer", 3984, 2656],
+    ["armestor", 3016, 2088],
+    ["armlab", 2256, 2480],
+    ["armllt", 2288, 2320],
+    ["armllt", 2384, 2768],
+    ["armllt", 2416, 2336],
+    ["armllt", 2464, 2640],
+    ["armllt", 2576, 2640],
+    ["armllt", 2960, 1760],
+    ["armllt", 3184, 1920],
+    ["armmex", 1360, 2128],
+    ["armmex", 1632, 1840],
+    ["armmex", 1888, 2768],
+    ["armmex", 2016, 2560],
+    ["armmex", 2272, 2688],
+    ["armmex", 2752, 2064],
+    ["armmex", 2960, 2288],
+    ["armmex", 3056, 1888],
+    ["armmex", 4416, 2656],
+    ["armnanotc", 2184, 2344],
+    ["armrad", 3248, 2112],
+    ["armrad", 3264, 2032],
+    ["armsolar", 2072, 2712],
+    ["armsolar", 2072, 2792],
+    ["armsolar", 2136, 2872],
+    ["armsolar", 2152, 2696],
+    ["armsolar", 2152, 2776],
+    ["armsolar", 2232, 2840],
+    ["armsolar", 2312, 2856],
+    ["armsolar", 2856, 1912],
+    ["armsolar", 2872, 1832],
+    ["armsolar", 2936, 2008],
+    ["armck", 2080, 2212],
+    ["armck", 2147, 2322],
+    ["armck", 2580, 2027],
+    ["armck", 3706, 2501],
+    ["armck", 3847, 2567],
+    ["armck", 4319, 3924],
+    ["armcom", 2161, 2292],
+    ["armfark", 1416, 2348],
+    ["armmark", 3368, 2488],
+    ["armpw", 3548, 2568],
+    ["armpw", 3577, 1554],
+    ["armpw", 4583, 2559],
+    ["armrectr", 2578, 2530],
+    ["armrock", 2693, 2506],
+    ["armrock", 4362, 2965],
+    ["armvader", 2350, 2151],
+    ["armvader", 2906, 1953],
+    ["armwar", 2247, 2547],
+    ["armwar", 3446, 2552],
+    ["armwar", 3579, 2577],
+    ["armwar", 3839, 2523],
+]
+
+[enemy]
+seat = 10
+side = "Cortex"
+start = [8175, 5413]
+units = [
+    ["corcan", 5652, 2552],
+    ["corpyro", 5700, 2552],
+    ["corpyro", 5748, 2552],
+    ["corraid", 5652, 2600],
+    ["corraid", 5700, 2600],
+    ["corthud", 5748, 2600],
+    ["corthud", 5652, 2648],
+]
+
+[[enemy.orders]]
+second = 35
+order = "fight"
+path = [[4416, 2656], [2960, 2288], [2256, 2480]]

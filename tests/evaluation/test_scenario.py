@@ -3,6 +3,8 @@
 import argparse
 import gzip
 import json
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -28,7 +30,7 @@ from reason8.evaluation.scenario import (
     unit_loadout,
 )
 from reason8.game.maps import Layout, SpawnPoint, decode_option
-from reason8.game.unitdefs import UnitDef
+from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
 from tests.evaluation.test_games import install_fake_ai
 from tests.openings.test_contact import write_state
@@ -102,9 +104,59 @@ def test_every_scenario_of_the_repo_parses():
     files = sorted(scenario.SCENARIO_DIR.glob("*.toml"))
     assert files
     for path in files:
-        parsed = parse_scenario(path.stem, path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        assert "track b" not in text.lower(), f"{path.name} contains internal Track B label"
+        parsed = parse_scenario(path.stem, text)
         assert parsed.enemy.orders, path.name
         assert parsed is not None and scenario.load_scenario(path.stem.replace("_", "-")) == parsed
+        if parsed.layout == scenario.LAYOUT_8V8 and len(parsed.bot_teams) == 1:
+            assert dict(parsed.ai_options).get("share_builders") == "off", (
+                f"{path.name} must disable share_builders on single-seat 8v8 drills"
+            )
+
+
+def test_no_8v8_scenario_starts_with_enemy_in_bot_sight_or_radar():
+    """Enemy groups in 8v8 drills must start outside bot sight and radar ranges."""
+    min_starting_separation_elmos = 650.0
+    bar_dir = Path(os.environ.get("REASON8_DATA_DIR", "data")) / "bar"
+    unit_defs = None
+    if bar_dir.is_dir():
+        try:
+            unit_defs = game_unit_defs(bar_dir, "Beyond All Reason test-32018-ad135b9")
+        except OSError, SystemExit:
+            unit_defs = None
+
+    eight_v_eight_count = 0
+    for name in scenario.scenario_names():
+        parsed = scenario.load_scenario(name)
+        if parsed.layout != scenario.LAYOUT_8V8:
+            continue
+        eight_v_eight_count += 1
+        for bot_team in parsed.bot_teams:
+            for bot_name, bot_x, bot_z in bot_team.units:
+                for enemy_name, enemy_x, enemy_z in parsed.enemy.units:
+                    distance = math.hypot(bot_x - enemy_x, bot_z - enemy_z)
+                    assert distance > min_starting_separation_elmos, (
+                        f"{name}: {enemy_name} at ({enemy_x}, {enemy_z}) starts {distance:.1f} "
+                        f"elmos from bot {bot_name} at ({bot_x}, {bot_z})"
+                    )
+                    if unit_defs is None:
+                        continue
+                    bot_def = unit_defs[bot_name]
+                    enemy_def = unit_defs[enemy_name]
+                    sight = bot_def.number("sightdistance")
+                    if enemy_def.fields.get("canfly"):
+                        sight = max(sight, bot_def.number("airsightdistance"))
+                    assert distance > sight, (
+                        f"{name}: {enemy_name} starts inside {bot_name} sight "
+                        f"({distance:.1f} <= {sight:.1f})"
+                    )
+                    radar = bot_def.number("radardistance")
+                    assert distance > radar, (
+                        f"{name}: {enemy_name} starts inside {bot_name} radar "
+                        f"({distance:.1f} <= {radar:.1f})"
+                    )
+    assert eight_v_eight_count == 6
 
 
 def test_parse_scenario():
