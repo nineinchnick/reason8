@@ -12,20 +12,22 @@ from pathlib import Path
 import pytest
 
 from reason8.bot import events
-from reason8.evaluation import games, scenario, scenario_compare
+from reason8.evaluation import games, scenario, scenario_compare, scenario_layout
 from reason8.evaluation.scenario import (
     BOT_TEAM,
     ENEMY_TEAM,
     MEASURES,
+    ResolvedSeats,
     ScenarioError,
     measure,
     orders_setting,
     parse_scenario,
+    resolve_seats,
     scenario_script,
     spread,
     unit_loadout,
 )
-from reason8.game.maps import decode_option
+from reason8.game.maps import Layout, SpawnPoint, decode_option
 from reason8.game.unitdefs import UnitDef
 from reason8.headless import run as headless_run
 from tests.evaluation.test_games import install_fake_ai
@@ -35,6 +37,7 @@ TEXT = """
 description = "Two raiders at one extractor"
 map = "Some Map 1.0"
 minutes = 2
+layout = "1v1"
 
 [bot]
 side = "Armada"
@@ -65,13 +68,28 @@ UNIT_DEFS = {
             "speed": 40,
             "metalcost": 2700,
             "energycost": 26000,
+            "workertime": 300,
+            "customparams": {"iscommander": True},
+            **WEAPON,
+        },
+    ),
+    "corcom": UnitDef(
+        "corcom",
+        {
+            "speed": 40,
+            "metalcost": 2700,
+            "energycost": 26000,
+            "workertime": 300,
             "customparams": {"iscommander": True},
             **WEAPON,
         },
     ),
     "armmex": UnitDef("armmex", {"metalcost": 50, "energycost": 500, "extractsmetal": 0.001}),
     "armrad": UnitDef("armrad", {"metalcost": 60, "energycost": 630}),
-    "armck": UnitDef("armck", {"speed": 40, "builder": True, "metalcost": 110, "energycost": 1600}),
+    "armck": UnitDef(
+        "armck",
+        {"speed": 40, "builder": True, "workertime": 80, "metalcost": 110, "energycost": 1600},
+    ),
     "armpw": UnitDef("armpw", {"speed": 80, "metalcost": 54, "energycost": 900, **WEAPON}),
     "corak": UnitDef("corak", {"speed": 80, "metalcost": 43, "energycost": 820, **WEAPON}),
 }
@@ -115,6 +133,19 @@ def test_parse_scenario():
         ("path = [[5000, 6000]]", "path = []", "path"),
         ("[bot]", "[robot]", "[bot]"),
         ("minutes = 2", "minutes = ", "Invalid value"),
+        ("minutes = 2", "minutes = true", "minutes"),
+        ("minutes = 2", "minutes = nan", "minutes"),
+        ("minutes = 2", "minutes = inf", "minutes"),
+        ("start = [1000, 2000]", "start = [true, 2000]", "bot.start"),
+        ("start = [1000, 2000]", "start = [nan, 2000]", "bot.start"),
+        ("start = [1000, 2000]", "start = [inf, 2000]", "bot.start"),
+        ('["armpw", 1040, 2000]', '["armpw", false, 2000]', "bot.units"),
+        ('["armpw", 1040, 2000]', '["armpw", inf, 2000]', "bot.units"),
+        ("second = 10", "second = true", "second must be a number"),
+        ("second = 10", "second = nan", "second must be a number"),
+        ("second = 10", "second = inf", "second must be a number"),
+        ("path = [[5000, 6000]]", "path = [[false, 6000]]", "enemy.orders path"),
+        ("path = [[5000, 6000]]", "path = [[nan, 6000]]", "enemy.orders path"),
     ],
 )
 def test_a_scenario_that_cannot_be_played_says_why(old, new, message):
@@ -310,7 +341,7 @@ def test_measure(tmp_path):
         "damage_taken": 100.0,
         "metal_income": 4.25,
         "fighting_army_metal_end": 0.0,
-        "build_power_per_metal_s": 0.0,
+        "build_power_per_metal_s": round(300 / 4.25, 1),
         "governor_ok": None,
         "max_decision_ms": None,
         "general_decisions": None,
@@ -385,7 +416,8 @@ def launch_game(args):
             events.make("start", frame=0, team=BOT_TEAM, ai=0, options={"army_control": "barb"}),
         ],
     )
-    Path(args.out).write_bytes(gzip.decompress(state(run, []).read_bytes()))
+    end = {"t": "end", "f": 3600, "reason": "shutdown", "winners": []}
+    Path(args.out).write_bytes(gzip.decompress(state(run, [end]).read_bytes()))
     return {"exit_code": 0, "timed_out": False, "frames": 3600}
 
 
@@ -396,7 +428,13 @@ def test_a_game_played_before_is_not_played_again_but_can_be_measured_again(
     parsed = parse_scenario("raid", TEXT)
     assert not scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
     monkeypatch.setattr(headless_run, "play", lambda args: pytest.fail("unexpected launch"))
-    state(args.out / "001-1", [destroyed(700, BOT_TEAM, "armmex")])
+    state(
+        args.out / "001-1",
+        [
+            destroyed(700, BOT_TEAM, "armmex"),
+            {"t": "end", "f": 3600, "reason": "shutdown", "winners": []},
+        ],
+    )
     scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
     assert scenario.collect(args.out)[0]["measures"]["extractors_lost"] == 0
     args.measure_again = True
@@ -748,6 +786,457 @@ def test_scenario_cli_jobs_flag():
             "out",
             "--jobs",
             "6",
+            "--layout",
+            "8v8",
         ]
     )
-    assert args.jobs == 6
+    assert args.jobs == 6 and args.layout == "8v8"
+
+
+def _fake_8v8_layout() -> Layout:
+    side0 = tuple(
+        SpawnPoint(id=f"P{index + 1}", x=1000.0 + index * 200.0, z=1000.0, role="front")
+        for index in range(8)
+    )
+    side1 = tuple(
+        SpawnPoint(id=f"P{index + 9}", x=1000.0 + index * 200.0, z=9000.0, role="front")
+        for index in range(8)
+    )
+    return Layout(team_count=2, players_per_team=8, sides=(side0, side1))
+
+
+def test_layout_defaults_to_8v8():
+    omitted_layout = TEXT.replace('layout = "1v1"\n', "")
+    parsed = parse_scenario("default-8v8", omitted_layout)
+    assert parsed.layout == "8v8"
+
+
+def test_8v8_layout_script_loadout_and_orders():
+    text = """
+description = "8v8 raid"
+map = "Some Map 1.0"
+minutes = 4
+layout = "8v8"
+
+[ai_options]
+command_budget = "defer"
+
+[bot]
+seat = 3
+side = "Armada"
+start = [1600, 1000]
+units = [["armcom", 1600, 1000], ["armpw", 1650, 1050]]
+
+[enemy]
+seat = 11
+side = "Cortex"
+start = [1600, 9000]
+units = [["corak", 1600, 5000]]
+
+[[enemy.orders]]
+second = 20
+order = "fight"
+path = [[1600, 1000]]
+"""
+    parsed = parse_scenario("raid-8v8", text)
+    assert parsed.layout == "8v8"
+    assert parsed.ai_options == (("command_budget", "defer"),)
+    layout = _fake_8v8_layout()
+    seats = resolve_seats(parsed, map_layout=layout)
+    assert seats.bot_team_ids == (3,)
+    assert seats.enemy_team == 11
+    assert (seats.bot_ally_team, seats.enemy_ally_team) == (0, 1)
+
+    script = scenario_script(
+        parsed,
+        game="Game 1",
+        ai="Reason8",
+        seed=5,
+        options={"army_control": "general", "command_budget": "defer"},
+        map_layout=layout,
+    )
+    for team_id in range(16):
+        assert f"[TEAM{team_id}]" in script
+        assert f"[AI{team_id}]" in script
+    assert "[TEAM3] { Side=Armada; Handicap=0; AllyTeam=0; TeamLeader=0; StartPosX=1600;" in script
+    assert "[TEAM11] { Side=Cortex; Handicap=0; AllyTeam=1; TeamLeader=0; StartPosX=1600;" in script
+    assert "Name=Reason8-P4; ShortName=Reason8; Team=3; [OPTIONS]" in script
+    assert "Name=Scripted; ShortName=NullAI; Version=0.1; Team=11;" in script
+    assert "Name=Passive-P1; ShortName=NullAI; Version=0.1; Team=0;" in script
+    assert script.count("ShortName=Reason8;") == 1
+    assert script.count("ShortName=NullAI;") == 15
+
+    encoded = re.search(r"scenariooptions=([A-Za-z0-9_-]+);", script)[1]
+    loadout = decode_option(encoded)["unitloadout"]
+    assert [unit["team"] for unit in loadout] == [3, 3, 11]
+    assert orders_setting(parsed, seats) == "600,11,fight,1600,1000,0"
+
+
+def test_8v8_inferred_seats_and_ally_team_one():
+    text = """
+description = "Ally 1 push"
+map = "Some Map 1.0"
+minutes = 5
+
+[bot]
+side = "Cortex"
+start = [1810, 8990]
+units = [["corak", 1810, 8990]]
+
+[enemy]
+side = "Armada"
+start = [1820, 1010]
+units = [["armcom", 1820, 1010]]
+
+[[enemy.orders]]
+second = 15
+order = "fight"
+path = [[1820, 1010]]
+"""
+    parsed = parse_scenario("ally1-push", text)
+    seats = resolve_seats(parsed, map_layout=_fake_8v8_layout())
+    assert seats.bot_team_ids == (12,)
+    assert seats.enemy_team == 4
+    assert (seats.bot_ally_team, seats.enemy_ally_team) == (1, 0)
+
+
+def test_multiseat_bots_and_seat_inference_order():
+    text = """
+description = "Reversed bots ordering"
+map = "Some Map 1.0"
+minutes = 4
+
+[[bots]]
+side = "Armada"
+start = [1400, 1000]
+units = [["armpw", 1400, 1000]]
+
+[[bots]]
+seat = 2
+side = "Armada"
+start = [1400, 1000]
+units = [["armcom", 1400, 1000]]
+
+[enemy]
+seat = 10
+side = "Cortex"
+start = [1400, 9000]
+units = [["corak", 1400, 5000]]
+
+[[enemy.orders]]
+second = 10
+order = "fight"
+path = [[1400, 1000]]
+"""
+    parsed = parse_scenario("reversed-bots", text)
+    seats = resolve_seats(parsed, map_layout=_fake_8v8_layout())
+    assert seats.bot_team_ids == (1, 2)
+    assert seats.enemy_team == 10
+    assert (seats.bot_ally_team, seats.enemy_ally_team) == (0, 1)
+    with pytest.raises(TypeError):
+        ResolvedSeats((), 1, 0, 1, ())
+
+
+def test_malformed_8v8_map_layouts_and_invalid_options_rejected():
+    parsed = parse_scenario("default-8v8", TEXT.replace('layout = "1v1"\n', ""))
+    side_nine = tuple(
+        SpawnPoint(id=f"P{index + 1}", x=1000.0 + index * 200.0, z=1000.0, role="front")
+        for index in range(9)
+    )
+    side_seven = tuple(
+        SpawnPoint(id=f"P{index + 10}", x=1000.0 + index * 200.0, z=9000.0, role="front")
+        for index in range(7)
+    )
+    unbalanced = Layout(team_count=2, players_per_team=8, sides=(side_nine, side_seven))
+    with pytest.raises(ScenarioError, match=r"expected 2 sides of 8 start spots, got \[9, 7\]"):
+        resolve_seats(parsed, map_layout=unbalanced)
+
+    with pytest.raises(ScenarioError, match="layout"):
+        parse_scenario("bad", TEXT.replace('layout = "1v1"', 'layout = "4v4"'))
+    with pytest.raises(ScenarioError, match="ai_options.command_budget"):
+        parse_scenario("bad", TEXT + "\n[ai_options]\ncommand_budget = 1\n")
+    with pytest.raises(ScenarioError, match="not both"):
+        parse_scenario(
+            "bad",
+            TEXT + '\n[[bots]]\nside = "Armada"\nstart = [0, 0]\nunits = [["armcom", 0, 0]]\n',
+        )
+
+
+def test_invalid_seats_rejected():
+    base = """
+description = "Bad seats"
+map = "Some Map 1.0"
+minutes = 4
+
+[[bots]]
+seat = {first_seat}
+side = "Armada"
+start = [0, 0]
+units = [["armcom", 0, 0]]
+
+[[bots]]
+seat = {second_seat}
+side = "Armada"
+start = [100, 0]
+units = [["armpw", 100, 0]]
+
+[enemy]
+seat = {enemy_seat}
+side = "Cortex"
+start = [5000, 5000]
+units = [["corak", 5000, 5000]]
+
+[[enemy.orders]]
+second = 10
+order = "fight"
+path = [[0, 0]]
+"""
+    with pytest.raises(ScenarioError, match="duplicate seat"):
+        parse_scenario("duplicate", base.format(first_seat=1, second_seat=1, enemy_seat=9))
+    with pytest.raises(ScenarioError, match="same ally team"):
+        parse_scenario("mixed", base.format(first_seat=1, second_seat=9, enemy_seat=10))
+    with pytest.raises(ScenarioError, match="opposite ally team"):
+        parse_scenario("same-side", base.format(first_seat=1, second_seat=2, enemy_seat=3))
+
+
+def test_scenario_ai_options_defaults_and_cli_override(scenario_args):
+    args = scenario_args
+    ai_dir = Path(args.data_dir) / "engine" / "recoil_test" / "AI" / "Skirmish" / "Reason8" / "0.1"
+    (ai_dir / "AIOptions.lua").write_text(
+        "return {\n"
+        "  { key = 'command_budget', type = 'list', def = 'defer',\n"
+        "    items = { { key = 'defer' }, { key = 'off' } } },\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    text = TEXT + '\n[ai_options]\ncommand_budget = "defer"\n'
+    parsed = parse_scenario("budget", text)
+    scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    saved = scenario.collect(args.out)[0]
+    assert saved["options"]["command_budget"] == "defer"
+
+    args.ai_option = ["command_budget=off"]
+    other_out = args.out.parent / "override"
+    scenario.play_scenario(parsed, other_out, args, UNIT_DEFS)
+    overridden = scenario.collect(other_out)[0]
+    assert overridden["options"]["command_budget"] == "off"
+
+
+def test_truncated_state_export_fails_run_and_remeasure(scenario_args, monkeypatch):
+    args = scenario_args
+    parsed = parse_scenario("raid", TEXT)
+
+    def launch_truncated(launch_args):
+        played = launch_game(launch_args)
+        Path(launch_args.out).write_bytes(
+            gzip.decompress(state(Path(launch_args.run_dir), []).read_bytes())
+        )
+        return played
+
+    monkeypatch.setattr(headless_run, "play", launch_truncated)
+    failed = scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    assert failed == ["raid 001-1"]
+    saved = json.loads((args.out / "001-1" / scenario.RESULT_NAME).read_text(encoding="utf-8"))
+    assert not saved["ok"] and "no end record" in saved["state_problems"][0]
+
+    valid_out = args.out.parent / "valid"
+    args.out = valid_out
+    monkeypatch.setattr(headless_run, "play", launch_game)
+    assert not scenario.play_scenario(parsed, valid_out, args, UNIT_DEFS)
+    state(valid_out / "001-1", [{"t": "end", "f": 1000, "reason": "shutdown", "winners": []}])
+    args.measure_again = True
+    assert scenario.play_scenario(parsed, valid_out, args, UNIT_DEFS) == ["raid 001-1"]
+    remeasured = json.loads(
+        (valid_out / "001-1" / scenario.RESULT_NAME).read_text(encoding="utf-8")
+    )
+    assert not remeasured["ok"] and "before frame" in remeasured["state_problems"][0]
+
+
+def test_explicit_failure_reasons_are_printed(scenario_args, monkeypatch, capsys):
+    parsed = parse_scenario("raid", TEXT)
+
+    # Non-zero exit code + timed out + ended early + missing state export
+    def launch_broken(launch_args):
+        Path(launch_args.run_dir).mkdir(parents=True, exist_ok=True)
+        return {"exit_code": 2, "timed_out": True, "frames": 100}
+
+    monkeypatch.setattr(headless_run, "play", launch_broken)
+    capsys.readouterr()
+    assert scenario.play_scenario(parsed, scenario_args.out, scenario_args, UNIT_DEFS) == [
+        "raid 001-1"
+    ]
+    out = capsys.readouterr().out
+    assert "FAILED:" in out
+    assert "exit code 2" in out
+    assert "timed out" in out
+    assert "ended early at frame 100 < 3599" in out
+    assert "missing state export" in out
+    assert "all clear" not in out
+
+    # God mode off + wrong orders_given count
+    def launch_bad_orders(launch_args):
+        played = launch_game(launch_args)
+        (Path(launch_args.run_dir) / "infolog.txt").write_text("[R8] scenario order: given\n")
+        return played
+
+    monkeypatch.setattr(headless_run, "play", launch_bad_orders)
+    capsys.readouterr()
+    orders_out = scenario_args.out.parent / "bad-orders"
+    assert scenario.play_scenario(parsed, orders_out, scenario_args, UNIT_DEFS) == ["raid 001-1"]
+    out2 = capsys.readouterr().out
+    assert "god mode off" in out2
+    assert "orders given 1 != 3" in out2
+
+
+def test_run_layout_selection_and_upfront_validation(scenario_args, monkeypatch):
+    args = scenario_args
+    args.scenario = scenario.ALL
+    one_v_one = parse_scenario("legacy_one", TEXT)
+    eight_v_eight = parse_scenario("drill_eight", TEXT.replace('layout = "1v1"\n', ""))
+    by_name = {"legacy_one": one_v_one, "drill_eight": eight_v_eight}
+    monkeypatch.setattr(scenario, "game_unit_defs", lambda *_: UNIT_DEFS)
+    monkeypatch.setattr(scenario, "scenario_names", lambda: sorted(by_name))
+    monkeypatch.setattr(scenario, "load_scenario", lambda name: by_name[name])
+    monkeypatch.setattr(scenario_layout, "team_game_layout", lambda *_: _fake_8v8_layout())
+
+    played_names: list[str] = []
+    monkeypatch.setattr(
+        scenario,
+        "play_scenario",
+        lambda sc, out_dir, args, defs: played_names.append(sc.name) or [],
+    )
+
+    # Default with army_control=general selects only 8v8 scenarios.
+    args.layout = None
+    args.ai_option = ["army_control=general"]
+    assert scenario.run(args) == 0
+    assert played_names == ["drill_eight"]
+
+    # Default without army_control=general selects all scenarios.
+    played_names.clear()
+    args.ai_option = ["army_control=barb"]
+    assert scenario.run(args) == 0
+    assert played_names == ["drill_eight", "legacy_one"]
+
+    # Explicit --layout 1v1 overrides auto-selection.
+    played_names.clear()
+    args.layout = "1v1"
+    args.ai_option = ["army_control=general"]
+    assert scenario.run(args) == 0
+    assert played_names == ["legacy_one"]
+
+    # Upfront validation stops BEFORE launching the first game when a later scenario fails seats
+    # or options validation.
+    played_names.clear()
+    args.layout = "all"
+    args.ai_option = []
+    monkeypatch.setattr(
+        scenario,
+        "resolve_seats",
+        lambda sc: (
+            (_ for _ in ()).throw(ScenarioError("bad 8v8 seats"))
+            if sc.name == "drill_eight"
+            else ResolvedSeats(
+                bot_teams=((0, sc.bot),),
+                enemy_team=1,
+                bot_ally_team=0,
+                enemy_ally_team=1,
+                starts=(),
+            )
+        ),
+    )
+    with pytest.raises(SystemExit, match="drill_eight: bad 8v8 seats"):
+        scenario.run(args)
+    assert played_names == []
+
+
+def test_scenario_summary_header_includes_build_power_and_enemy_commander():
+    parsed = parse_scenario("raid", TEXT)
+    context = scenario._start_context(parsed, UNIT_DEFS)
+    header = scenario._scenario_summary_header(parsed, [{"ok": True}, {"ok": False}], context)
+    assert header == (
+        "raid: 1/2 games ok (2 min; start: 1 bot seat, 54 metal fighting army, "
+        "300 BP, 1 extractor; enemy: 86 metal fighters)"
+    )
+
+    with_enemy_com = parse_scenario(
+        "closing",
+        TEXT.replace('["CORAK", 4040, 4000]', '["corcom", 4040, 4000]'),
+    )
+    com_context = scenario._start_context(with_enemy_com, UNIT_DEFS)
+    assert com_context.enemy_has_commander is True
+    assert com_context.bot_has_commander is True
+    com_header = scenario._scenario_summary_header(with_enemy_com, [{"ok": True}], com_context)
+    assert "enemy: 43 metal fighters + commander)" in com_header
+
+    no_bot_com = parse_scenario(
+        "no-bot-com",
+        TEXT.replace('["armcom", 1000, 2000], ', ""),
+    )
+    assert scenario._start_context(no_bot_com, UNIT_DEFS).bot_has_commander is False
+
+
+def test_installed_default_general_selects_8v8_and_marks_general_requested(
+    scenario_args, monkeypatch, capsys
+):
+    args = scenario_args
+    ai_dir = Path(args.data_dir) / "engine" / "recoil_test" / "AI" / "Skirmish" / "Reason8" / "0.1"
+    (ai_dir / "AIOptions.lua").write_text(
+        "return {\n"
+        "  { key = 'army_control', type = 'list', def = 'general',\n"
+        "    items = { { key = 'barb' }, { key = 'general' } } },\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    one_v_one = parse_scenario("legacy_one", TEXT)
+    eight_v_eight = parse_scenario("drill_eight", TEXT.replace('layout = "1v1"\n', ""))
+    by_name = {"legacy_one": one_v_one, "drill_eight": eight_v_eight}
+    played_names: list[str] = []
+    with monkeypatch.context() as scoped:
+        scoped.setattr(scenario, "game_unit_defs", lambda *_: UNIT_DEFS)
+        scoped.setattr(scenario, "scenario_names", lambda: sorted(by_name))
+        scoped.setattr(scenario, "load_scenario", lambda name: by_name[name])
+        scoped.setattr(scenario_layout, "team_game_layout", lambda *_: _fake_8v8_layout())
+        scoped.setattr(
+            scenario,
+            "play_scenario",
+            lambda sc, out_dir, args, defs: played_names.append(sc.name) or [],
+        )
+        args.scenario = scenario.ALL
+        args.layout = None
+        args.ai_option = []
+        assert scenario.run(args) == 0
+        assert played_names == ["drill_eight"]
+
+        # Explicit --ai-option army_control=barb overrides the installed default.
+        played_names.clear()
+        args.ai_option = ["army_control=barb"]
+        assert scenario.run(args) == 0
+        assert played_names == ["drill_eight", "legacy_one"]
+
+    # play_scenario uses the installed default so incomplete general_decisions stays visible.
+    args.ai_option = []
+    args.out = Path(args.data_dir) / "default-general-out"
+
+    def launch_general_without_counts(launch_args):
+        played = launch_game(launch_args)
+        run_dir = Path(launch_args.run_dir)
+        events.write_file(
+            run_dir / events.DIRECTORY / "2026-12-29_00-00-00_1_Reason8.jsonl",
+            [
+                events.make("file", frame=-1, team=-1, ai=-1, short_name="Reason8"),
+                events.make(
+                    "start", frame=0, team=BOT_TEAM, ai=0, options={"army_control": "general"}
+                ),
+                events.make("army_control", frame=0, team=BOT_TEAM, ai=0, mode="general"),
+            ],
+        )
+        return played
+
+    monkeypatch.setattr(headless_run, "play", launch_general_without_counts)
+    capsys.readouterr()
+    assert scenario.play_scenario(one_v_one, args.out, args, UNIT_DEFS) == []
+    printed = capsys.readouterr().out
+    assert "general_decisions" in printed
+    assert "(event data incomplete)" in printed

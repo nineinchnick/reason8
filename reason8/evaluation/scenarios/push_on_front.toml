@@ -9,6 +9,7 @@
 description = "A push on the bot's front at a mid-game army size"
 map = "Supreme Isthmus v2.1"
 minutes = 5
+layout = "1v1"
 
 [bot]
 side = "Armada"
