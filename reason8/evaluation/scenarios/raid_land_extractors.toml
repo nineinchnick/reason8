@@ -1,0 +1,109 @@
+# Flank raid on Rosetta front outlying extractors.
+#
+# Extracted from minute 10 of a parity game on Rosetta 1.4.4, Team 3 (P4 Front).
+# Ten fast Cortex raiders (6 corak, 4 corgator) enter from the east flank at 30 s
+# and fight across four forward/outlying extractors.
+
+description = "Flank raid on Rosetta front outlying extractors at 10:00"
+map = "Rosetta 1.4.4"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 3
+side = "Armada"
+start = [2079, 3753]
+units = [
+    ["armbeamer", 2304, 3760],
+    ["armbeamer", 2576, 3744],
+    ["armbeamer", 3728, 3376],
+    ["armbeamer", 3888, 3760],
+    ["armbeamer", 3984, 3456],
+    ["armbeamer", 4064, 3600],
+    ["armbeamer", 4144, 3680],
+    ["armbeamer", 4240, 3504],
+    ["armbeamer", 4560, 3632],
+    ["armbeamer", 4640, 3712],
+    ["armbeamer", 4656, 3824],
+    ["armlab", 2752, 3552],
+    ["armlab", 3632, 3600],
+    ["armllt", 2720, 4064],
+    ["armllt", 2832, 4112],
+    ["armllt", 4448, 3024],
+    ["armllt", 4528, 3104],
+    ["armllt", 4832, 3568],
+    ["armllt", 4848, 3680],
+    ["armllt", 4912, 3472],
+    ["armllt", 4960, 3712],
+    ["armllt", 5040, 3616],
+    ["armmex", 1792, 4160],
+    ["armmex", 2176, 3760],
+    ["armmex", 2592, 4176],
+    ["armmex", 2624, 3136],
+    ["armmex", 3600, 3808],
+    ["armmex", 4352, 3136],
+    ["armnanotc", 3624, 3464],
+    ["armrad", 2704, 4160],
+    ["armrad", 2800, 3968],
+    ["armsolar", 2456, 4040],
+    ["armsolar", 2456, 4120],
+    ["armsolar", 2536, 4024],
+    ["armsolar", 2552, 3944],
+    ["armsolar", 2568, 3864],
+    ["armsolar", 3448, 3816],
+    ["armck", 2897, 3513],
+    ["armck", 3674, 3618],
+    ["armck", 3993, 3509],
+    ["armck", 4098, 3541],
+    ["armck", 4176, 3698],
+    ["armck", 4354, 3615],
+    ["armcom", 4859, 3608],
+    ["armflea", 2792, 3474],
+    ["armflea", 2841, 3562],
+    ["armflea", 2862, 3548],
+    ["armflea", 3567, 2607],
+    ["armflea", 4576, 3607],
+    ["armflea", 4579, 3583],
+    ["armflea", 4581, 2586],
+    ["armflea", 4603, 2572],
+    ["armflea", 4607, 3607],
+    ["armflea", 4620, 2589],
+    ["armham", 3656, 3412],
+    ["armham", 3678, 3670],
+    ["armham", 4094, 4095],
+    ["armpw", 3630, 3381],
+    ["armrectr", 3322, 1797],
+    ["armrock", 3656, 3445],
+    ["armrock", 3707, 3570],
+    ["armrock", 3907, 3883],
+    ["armrock", 4514, 2946],
+    ["armrock", 4576, 3559],
+    ["armrock", 4593, 3627],
+    ["armrock", 4603, 3581],
+    ["armwar", 3622, 2626],
+    ["corgator", 3302, 1704],
+]
+
+[enemy]
+seat = 11
+side = "Cortex"
+start = [8157, 4352]
+units = [
+    ["corak", 5628, 3102],
+    ["corak", 5676, 3102],
+    ["corak", 5724, 3102],
+    ["corak", 5772, 3102],
+    ["corak", 5628, 3150],
+    ["corak", 5676, 3150],
+    ["corgator", 5724, 3150],
+    ["corgator", 5772, 3150],
+    ["corgator", 5628, 3198],
+    ["corgator", 5676, 3198],
+]
+
+[[enemy.orders]]
+second = 30
+order = "fight"
+path = [[4352, 3136], [3600, 3808], [2624, 3136], [2592, 4176]]

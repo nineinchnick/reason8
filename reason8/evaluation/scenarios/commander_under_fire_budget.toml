@@ -1,0 +1,57 @@
+# Commander under fire on Supreme Isthmus (8v8 drill).
+#
+# 8v8 version of `commander_in_danger.toml` so `army_control=general` runs
+# unmodified. Three minutes into a game at Supreme Isthmus P5 Front (seat 4),
+# ten Cortex units (6 corthud, 4 corak) walk straight onto the commander's work
+# site at 20 s.
+
+description = "Early enemy group walks onto the commander in an 8v8 Supreme Isthmus drill"
+map = "Supreme Isthmus v2.1"
+minutes = 4
+
+[ai_options]
+command_budget = "defer"
+share_builders = "off"
+
+[bot]
+seat = 4
+side = "Armada"
+start = [4595, 7440]
+units = [
+    ["armcom", 4595, 7440],
+    ["armlab", 4368, 7408],
+    ["armmex", 4520, 7208],
+    ["armmex", 4504, 7592],
+    ["armmex", 4872, 7400],
+    ["armsolar", 4704, 7616],
+    ["armsolar", 4800, 7616],
+    ["armwin", 4224, 7248],
+    ["armwin", 4288, 7248],
+    ["armwin", 4224, 7312],
+    ["armck", 4300, 7560],
+    ["armpw", 4760, 7240],
+    ["armpw", 4800, 7240],
+    ["armpw", 4840, 7240],
+]
+
+[enemy]
+seat = 12
+side = "Cortex"
+start = [7729, 4835]
+units = [
+    ["corthud", 6060, 5880],
+    ["corthud", 6108, 5880],
+    ["corthud", 6156, 5880],
+    ["corthud", 6060, 5928],
+    ["corthud", 6108, 5928],
+    ["corthud", 6156, 5928],
+    ["corak", 6060, 5976],
+    ["corak", 6108, 5976],
+    ["corak", 6156, 5976],
+    ["corak", 6204, 5976],
+]
+
+[[enemy.orders]]
+second = 20
+order = "fight"
+path = [[4595, 7440], [4368, 7408], [4504, 7592], [4872, 7400], [4520, 7208], [4595, 7440]]
