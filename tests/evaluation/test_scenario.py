@@ -57,15 +57,23 @@ order = "move"
 path = [[5000, 6000]]
 """
 
+WEAPON = {"weapons": [{"name": "laser"}]}
 UNIT_DEFS = {
     "armcom": UnitDef(
-        "armcom", {"metalcost": 2700, "energycost": 26000, "customparams": {"iscommander": True}}
+        "armcom",
+        {
+            "speed": 40,
+            "metalcost": 2700,
+            "energycost": 26000,
+            "customparams": {"iscommander": True},
+            **WEAPON,
+        },
     ),
     "armmex": UnitDef("armmex", {"metalcost": 50, "energycost": 500, "extractsmetal": 0.001}),
     "armrad": UnitDef("armrad", {"metalcost": 60, "energycost": 630}),
-    "armck": UnitDef("armck", {"metalcost": 110, "energycost": 1600}),
-    "armpw": UnitDef("armpw", {"metalcost": 54, "energycost": 900}),
-    "corak": UnitDef("corak", {"metalcost": 43, "energycost": 820}),
+    "armck": UnitDef("armck", {"speed": 40, "builder": True, "metalcost": 110, "energycost": 1600}),
+    "armpw": UnitDef("armpw", {"speed": 80, "metalcost": 54, "energycost": 900, **WEAPON}),
+    "corak": UnitDef("corak", {"speed": 80, "metalcost": 43, "energycost": 820, **WEAPON}),
 }
 #: The state header's unit types: 1 and 2 cannot move, 0 and 3 build.
 UNIT_NAMES = {"0": "armcom", "1": "armmex", "2": "armrad", "3": "armck", "4": "armpw", "5": "corak"}
@@ -292,12 +300,20 @@ def test_measure(tmp_path):
         "builders_lost": 1,
         "commander_lost": 0,
         "commander_health": 62.5,
+        "enemy_commander_lost": 0.0,
         "lost_value": round(50 + 500 / 60 + 60 + 630 / 60 + 110 + 1600 / 60 + 54 + 900 / 60, 1),
         "enemy_killed": 2,
         "killed_value": round(2 * (43 + 820 / 60), 1),
+        "fighter_exchange_pct": round(100.0 * (2 * 43) / (2 * 43 + 54), 1),
+        "army_arrived_30s": 0.0,
         "damage_dealt": 65.5,
         "damage_taken": 100.0,
         "metal_income": 4.25,
+        "fighting_army_metal_end": 0.0,
+        "build_power_per_metal_s": 0.0,
+        "governor_ok": None,
+        "max_decision_ms": None,
+        "general_decisions": None,
         "seen_s": 15.0,
         "first_hurt_s": 22.0,
         "first_loss_s": 23.3,
@@ -359,6 +375,15 @@ def launch_game(args):
     run.mkdir()
     (run / "infolog.txt").write_text(
         "[GodModeAction] god-mode enabled (all teams)\n" + "[R8] scenario order: given\n" * 3
+    )
+    event_dir = run / events.DIRECTORY
+    event_dir.mkdir(parents=True, exist_ok=True)
+    events.write_file(
+        event_dir / "2026-12-29_00-00-00_1_Reason8.jsonl",
+        [
+            events.make("file", frame=-1, team=-1, ai=-1, short_name="Reason8"),
+            events.make("start", frame=0, team=BOT_TEAM, ai=0, options={"army_control": "barb"}),
+        ],
     )
     Path(args.out).write_bytes(gzip.decompress(state(run, []).read_bytes()))
     return {"exit_code": 0, "timed_out": False, "frames": 3600}
@@ -480,32 +505,65 @@ EVENTS_WRITTEN = events.make("notice", team=0, code="event_file", text="events t
 
 
 @pytest.mark.parametrize(
-    ("source", "options", "found", "problem"),
+    ("ai", "source", "options", "found", "problem"),
     [
-        ("events", {}, [started("general"), GENERAL_PLAYS], None),
-        ("events", {"army_control": "threats"}, [started("threats"), MODEL_ANSWERS], None),
-        ("events", {}, [started("barb")], None),
-        ("events", {}, [started("")], None),
-        ("events", {}, [started("general")], "army_control=general was asked for"),
-        ("events", {"army_control": "threats"}, [started("threats")], "the records show barb"),
-        ("events", {"army_control": "barb"}, [GENERAL_PLAYS], "the records show general"),
+        ("Reason8", "events", {}, [started("general"), GENERAL_PLAYS], None),
+        (
+            "Reason8",
+            "events",
+            {"army_control": "threats"},
+            [started("threats"), MODEL_ANSWERS],
+            None,
+        ),
+        ("Reason8", "events", {}, [started("barb")], None),
+        ("Reason8", "events", {}, [started("")], None),
+        ("Reason8", "events", {}, [started("general")], "army_control=general was asked for"),
+        (
+            "Reason8",
+            "events",
+            {"army_control": "threats"},
+            [started("threats")],
+            "the records show barb",
+        ),
+        (
+            "Reason8",
+            "events",
+            {"army_control": "barb"},
+            [GENERAL_PLAYS],
+            "the records show general",
+        ),
+        # Reason8 with zero records and omitted army_control must fail instead of passing as BARb
+        ("Reason8", "engine log", {}, [], "no records"),
+        ("Reason8", "engine log", {"army_control": "general"}, [], "no records"),
         # stock BARb has no such option and writes no records
-        ("engine log", {}, [], None),
-        ("engine log", {"army_control": "general"}, [], "the records show barb"),
+        ("BARb", "engine log", {}, [], None),
+        ("BARb", "engine log", {"army_control": "general"}, [], "the records show barb"),
         # event_file=off: the engine log names the army model and nothing else that has the army
-        ("engine log", {"army_control": "threats"}, [NO_EVENT_FILE, MODEL_ANSWERS], None),
-        ("engine log", {"army_control": "barb"}, [NO_EVENT_FILE], None),
-        ("engine log", {"army_control": "general"}, [NO_EVENT_FILE], "has no event file"),
-        ("engine log", {}, [NO_EVENT_FILE], "has no event file"),
+        (
+            "Reason8",
+            "engine log",
+            {"army_control": "threats"},
+            [NO_EVENT_FILE, MODEL_ANSWERS],
+            None,
+        ),
+        ("Reason8", "engine log", {"army_control": "barb"}, [NO_EVENT_FILE], None),
+        (
+            "Reason8",
+            "engine log",
+            {"army_control": "general"},
+            [NO_EVENT_FILE],
+            "has no event file",
+        ),
+        ("Reason8", "engine log", {}, [NO_EVENT_FILE], "has no event file"),
         # the file was written and is gone
-        ("engine log", {}, [EVENTS_WRITTEN], "has no event file"),
+        ("Reason8", "engine log", {}, [EVENTS_WRITTEN], "has no event file"),
     ],
 )
 def test_the_records_must_show_that_the_controller_asked_for_had_the_army(
-    source, options, found, problem
+    ai, source, options, found, problem
 ):
     records = events.GameEvents(source=source, paths=[], events=found)
-    problems = scenario.army_problems(records, options)
+    problems = scenario.army_problems(records, options, ai=ai)
     assert len(problems) == (problem is not None)
     assert problem is None or problem in problems[0]
 
@@ -550,6 +608,7 @@ def test_the_first_results_are_checked_without_the_ai_and_options_they_lack(tmp_
 
 def launch_game_without_event_file(args):
     played = launch_game(args)
+    shutil.rmtree(Path(args.run_dir) / events.DIRECTORY, ignore_errors=True)
     with (Path(args.run_dir) / "infolog.txt").open("a") as log:
         log.write(
             "[f=-000001] Skirmish AI <Reason8-0.1>: Reason8 library: team 0: "
@@ -623,9 +682,15 @@ def test_spread_leaves_out_failed_games_and_missing_values():
     table = spread([result(True, 4, 30.0), result(True, 2, None), result(False, 0, 1.0)])
     assert table["extractors_lost"] == {"games": 2, "mean": 3.0, "sd": 1.41, "min": 2, "max": 4}
     assert table["first_send_s"] == {"games": 1, "mean": 30.0, "sd": None, "min": 30.0, "max": 30.0}
-    assert "extractors_lost      2         3     1.41        2        4" in scenario.spread_text(
-        table
-    )
+    rendered = scenario.spread_text(table)
+    assert "Health checks:" in rendered
+    assert "Outcome:" in rendered
+    assert "unit" in rendered and "guide" in rendered and "meaning" in rendered
+    assert "extractors_lost" in rendered
+    assert "2        3    1.41        2        4" in rendered
+    assert MEASURES["extractors_lost"] in rendered
+    assert MEASURES["fighter_exchange_pct"] in rendered
+    assert "50 = even, >50 favorable" in rendered
 
 
 def test_play_scenario_parallel_jobs_and_memory_guard(scenario_args, monkeypatch):
