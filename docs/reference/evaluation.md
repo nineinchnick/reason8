@@ -672,8 +672,10 @@ Read the scoreboard as follows.
   totals. The benchmark floors ratio denominators at one.
 - Production counts completions. Gantries also show model choices, orders
   placed and construction starts. T2 economy metal includes fusions, advanced
-  fusions, advanced geothermal plants and advanced converters. Metal per game
-  after 20:00 includes zeros for early endings.
+  fusions, second-tier geothermal plants and advanced converters, with their
+  underwater versions and Armada's cloakable fusion. The geothermal plants
+  include the safe one (`armgmm`) and the armed ones (`corbhmth`,
+  `legrampart`). Metal per game after 20:00 includes zeros for early endings.
 - Latency shows the maximum, highest team 99th percentile and mean weighted by
   decisions or retreat checks. The logs do not give a pooled percentile. A
   dash (JSON `null`) marks unavailable measurements, including the retreat

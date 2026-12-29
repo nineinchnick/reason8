@@ -26,7 +26,14 @@ from reason8.bot import events, provenance
 from reason8.context import views_sql
 from reason8.evaluation import benchmark, games, report, team_settings
 from reason8.evaluation.unit_files import evaluation_unit_defs
-from reason8.evaluation.unit_roles import GANTRY_UNIT_DEFS, is_combat_fighter
+from reason8.evaluation.unit_roles import (
+    ADVANCED_CONVERTER_UNIT_DEFS,
+    ADVANCED_FUSION_UNIT_DEFS,
+    ADVANCED_GEOTHERMAL_UNIT_DEFS,
+    FUSION_UNIT_DEFS,
+    GANTRY_UNIT_DEFS,
+    is_combat_fighter,
+)
 from reason8.markdown import table as markdown_table
 from reason8.replays.parse import PARSER_VERSION
 
@@ -656,6 +663,10 @@ def game_scores(folder: Path, result: dict, types: pl.DataFrame) -> dict:
         "minute": games.FRAMES_PER_MINUTE,
         "last_frame": result["outcome"]["end_frame"],
         "gantries": sorted(GANTRY_UNIT_DEFS),
+        "fusions": sorted(FUSION_UNIT_DEFS),
+        "advanced_fusions": sorted(ADVANCED_FUSION_UNIT_DEFS),
+        "advanced_geothermals": sorted(ADVANCED_GEOTHERMAL_UNIT_DEFS),
+        "advanced_converters": sorted(ADVANCED_CONVERTER_UNIT_DEFS),
         **{
             f"{name}_file": str(folder / f"state.{name}.parquet")
             for name in ("events", "units", "positions", "unit_damage")
