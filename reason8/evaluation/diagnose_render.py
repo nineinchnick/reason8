@@ -123,8 +123,9 @@ def _render_header(
         "(for example Flea, Rover, and drones); excludes commanders, mobile builders, "
         "unarmed transports, mobile radar/jammers, spies, interceptor-only antinukes, and "
         "unarmed scout planes.",
-        "  - Build Power per Metal/s: total standing builder workerTime / per-frame mean "
-        "side metal income/s within +/- 30 s of the checkpoint (healthy Human and "
+        "  - Build Power per Metal/s: workerTime of standing units that can build or assist "
+        "(factories and resurrection units excluded) / per-frame mean side metal income/s "
+        "within +/- 30 s of the checkpoint (healthy Human and "
         f"Stock BARb band: {HEALTHY_BUILD_POWER_PER_METAL_S_LOW:.0f}-"
         f"{HEALTHY_BUILD_POWER_PER_METAL_S_HIGH:.0f}).",
         "  - Empty factory time (`%`): share of standing factory-minutes with zero units "

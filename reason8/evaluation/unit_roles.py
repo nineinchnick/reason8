@@ -79,7 +79,8 @@ def is_crawling_bomb(unit: UnitDef) -> bool:
 
 
 def builder_build_power(unit: UnitDef) -> float:
-    """Eligible non-factory builder build power from static UnitDef fields."""
+    """The work rate a unit can put into building, and 0 for factories and for units that only
+    repair, reclaim or resurrect: their work rate spends no metal."""
     has_build_options = bool(unit.build_options)
     if unit.is_static and has_build_options:
         return 0.0

@@ -22,6 +22,7 @@ from reason8.evaluation.unit_roles import (
     FUSION_UNIT_DEFS,
     GANTRY_UNIT_DEFS,
     TIER2_EXTRACTOR_UNIT_DEFS,
+    builder_build_power,
     evaluation_kind,
     is_combat_fighter,
 )
@@ -226,7 +227,7 @@ def build_unit_meta(unit_defs: Mapping[str, UnitDef]) -> pl.DataFrame:
                 "is_fus": unit_name in FUSION_UNIT_DEFS,
                 "is_afus": unit_name in ADVANCED_FUSION_UNIT_DEFS,
                 "is_extractor": kind == "extractor",
-                "is_builder_bp": kind in ("turret", "builder", "commander"),
+                "is_builder_bp": builder_build_power(unit_def) > 0,
             }
         )
     return pl.DataFrame(rows)
