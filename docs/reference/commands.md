@@ -354,6 +354,25 @@ these to use when.
   (keeping Human combat commander losses as reference). `--json` writes
   structured JSON.
 
+`eval screen-eco`
+: Run the fast authentic-clock 8v8 economy and builder screen from frame 0 in
+  three fail-fast stages (`5m`: 3 starts to 5.5 min, `10m`: 3 starts to 10.5
+  min, `20m`: 2 starts to 20.5 min). `--seed N` selects the match seed
+  (default `671`; use e.g. `--seed 672` to confirm borderline Stage 2 or Stage
+  3 failures). Enforces hard health gates (0 broken/crashed/wrong-clock
+  starts, complete release/governor accounting and defer windows under ADR
+  0004, `<= 50 ms` unrounded decision latency) and calibrated v4/BARb
+  regression ceilings on army, factory utilization, Build Power per Metal/s,
+  and tech timing. Stops after the first failing stage unless `--no-fail-fast`
+  is set. `--dry-run` prints planned starts, resolved or unresolved AI
+  options, and thresholds without launching engines; `--resume` preflights all
+  selected stages and reuses matching saved starts; `--score-only` (alias
+  `--measure-again`) re-scores saved stage folders; `--baseline DIR` adds
+  matched baseline values (pre-validated before live launch; isolated from
+  candidate verdict during scoring); `--json` writes strict JSON to stdout
+  (with progress sent to stderr) or a file. Exits 0 only on full ADR 0004
+  `PASS` (non-default limits report `PASS (limits off)` and exit 1).
+
 `eval fights RUN [OTHER]`
 : Measure the fights at every threat, and tell whether two runs differ
   ([how](evaluation.md#telling-runs-apart)).
