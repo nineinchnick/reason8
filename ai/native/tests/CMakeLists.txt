@@ -9,6 +9,7 @@ set(RECOIL_DIR "" CACHE PATH "Optional Recoil tree with the generated BARb build
 set(ORT_INCLUDE "" CACHE PATH "ONNX Runtime include directory")
 set(OUTPUT_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "Directory for test executables")
 set(FIXTURE_ROOT "" CACHE STRING "Model fixture directory as seen by the test executables")
+set(UNIFIED_NETWORK "" CACHE STRING "Optional second player network for test_unified_player, a path without its ending")
 set(TEST_POLICY_ASAN_OPTIONS "detect_leaks=0" CACHE STRING "ASAN_OPTIONS for test_policy")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -91,6 +92,21 @@ add_native_test(test_army_state USES_JSON ARGS "${FIXTURE_ROOT}/army_losses.json
 add_native_test(test_enemy_sightings USES_JSON)
 add_native_test(test_team_pings)
 add_native_test(test_script_starts USES_JSON)
+add_native_test(
+	test_unified_player
+	USES_JSON
+	SOURCES "${NATIVE_DIR}/OnnxPolicy.cpp"
+	ARGS "${FIXTURE_ROOT}/unified_player/small"
+)
+set(TESTS_WITH_ONNX_RUNTIME test_unified_player)
+if(UNIFIED_NETWORK)
+	add_test(
+		NAME test_unified_player_on_another_network
+		COMMAND test_unified_player "${UNIFIED_NETWORK}"
+		WORKING_DIRECTORY "${OUTPUT_DIR}"
+	)
+	list(APPEND TESTS_WITH_ONNX_RUNTIME test_unified_player_on_another_network)
+endif()
 
 if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	function(add_engine_test target)
@@ -154,13 +170,13 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_barb_test(test_ai_export USES_JSON SOURCES "${PATCHED_DIR}/src/AIExport.cpp")
 	target_include_directories(test_ai_export PRIVATE "${PATCHED_DIR}/src")
 	target_compile_definitions(test_ai_export PRIVATE BUILDING_AI BUILDING_SKIRMISH_AI)
-	set(ENGINE_TESTS_WITH_ONNX_RUNTIME test_army_control)
+	list(APPEND TESTS_WITH_ONNX_RUNTIME test_army_control)
 endif()
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
 set_tests_properties(
 	test_policy test_onnx_model test_onnx_model_on_another_graph test_army_general
-	${ENGINE_TESTS_WITH_ONNX_RUNTIME}
+	${TESTS_WITH_ONNX_RUNTIME}
 	PROPERTIES ENVIRONMENT "ASAN_OPTIONS=${TEST_POLICY_ASAN_OPTIONS}"
 )
