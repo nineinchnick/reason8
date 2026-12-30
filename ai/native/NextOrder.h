@@ -755,11 +755,20 @@ inline bool StopsBuilder(const OwnOrder& order, End end)
 
 /* Ends what an order's commands do to its builder: `withdraw` takes back the
  * orders the governor holds for it, `stop` gives it a stop. A held stop would
- * be withdrawn as well, so it comes second. */
+ * be withdrawn as well, so it comes second.
+ *
+ * Every end withdraws what the order gave. What comes next may give no command
+ * for seconds (BARb's retreat looks for a path first, a wait has none), and
+ * until then nothing replaces a held order: it would go out and send the
+ * builder back to work.
+ *
+ * An order that gave no command, neither its own (`commandsSent`) nor a shot,
+ * replaced nothing: what is held is the stop of an order before it, which the
+ * builder still needs. */
 template <typename Withdraw, typename Stop>
-void EndCommands(const OwnOrder& order, const DGunShot& shot, End end, Withdraw withdraw, Stop stop)
+void EndCommands(const OwnOrder& order, bool commandsSent, const DGunShot& shot, End end, Withdraw withdraw, Stop stop)
 {
-	if (shot.OnItsWay()) {
+	if (commandsSent || shot.OnItsWay()) {
 		withdraw();
 	}
 	if (StopsBuilder(order, end)) {
