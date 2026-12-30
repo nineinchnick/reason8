@@ -126,6 +126,8 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	# AngelScript casts each method it binds to one common type.
 	target_compile_options(test_live_state PRIVATE -Wno-cast-function-type)
 
+	add_engine_test(test_unified_ground)
+
 	# These run our files that use BARb's own on small stand-ins for them
 	# (BarbFakes.h), so BARb's sources are not among their include folders.
 	set(FAKES_DIR "${CMAKE_BINARY_DIR}/fakes")

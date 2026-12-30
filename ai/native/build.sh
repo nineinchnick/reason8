@@ -244,6 +244,8 @@ native_sources=(
 	"$here/UnifiedState.h"
 	"$here/UnifiedDecision.h"
 	"$here/UnifiedOrders.h"
+	"$here/UnifiedGround.h"
+	"$here/UnifiedMetal.h"
 	"$ort_dir/include/onnxruntime_c_api.h"
 	"$ort_dir/include/onnxruntime_error_code.h"
 	"$ort_dir/include/onnxruntime_ep_c_api.h"
