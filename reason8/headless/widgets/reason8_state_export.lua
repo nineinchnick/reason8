@@ -253,11 +253,25 @@ for unitDefID, unitDef in pairs(UnitDefs) do
 	end
 end
 
+local function abortExport(message)
+	finished = true
+	local file = outputFile
+	outputFile = nil
+	if file then
+		file:close()
+	end
+	Spring.Echo(message)
+	Spring.SendCommands("quitforce")
+	error(message)
+end
+
 local function write(line)
-	if outputFile then
-		outputFile:write(line, "\n")
-	else
-		Spring.Echo("[R8] " .. line) -- no file access: fall back to the engine log
+	if not outputFile then
+		abortExport("[R8] ERROR: state export output file is not open")
+	end
+	local ok, writeErr = outputFile:write(line, "\n")
+	if not ok then
+		abortExport(format("[R8] ERROR: failed to write %s: %s", OUT_PATH, tostring(writeErr or "unknown error")))
 	end
 end
 
@@ -1334,7 +1348,7 @@ local function writeDamageSums(frame)
 end
 
 local function finish(reason, winners)
-	if finished then
+	if finished or not outputFile then
 		return
 	end
 	local frame = spGetGameFrame()
@@ -1419,14 +1433,22 @@ local function finish(reason, winners)
 		Spring.Echo(format("[R8] widget time %.3f s", widgetSeconds))
 	end
 	if outputFile then
-		outputFile:close()
+		local file = outputFile
 		outputFile = nil
+		local closed, closeErr = file:close()
+		if not closed then
+			abortExport(format("[R8] ERROR: failed to close %s: %s", OUT_PATH, tostring(closeErr or "unknown error")))
+		end
 	end
 end
 
 function widget:Initialize()
 	Spring.CreateDir("LuaUI/Config")
-	outputFile = io.open(OUT_PATH, "w")
+	local openErr
+	outputFile, openErr = io.open(OUT_PATH, "w")
+	if not outputFile then
+		abortExport(format("[R8] ERROR: failed to open %s: %s", OUT_PATH, tostring(openErr or "unknown error")))
+	end
 	writeHeader()
 	Spring.SendCommands("specfullview 1")
 	if writeEvents then

@@ -150,3 +150,61 @@ def test_batch_streams_completed_games_while_fetching_the_next(tmp_path, monkeyp
     ]
     assert batch.run(parser.parse_args(arguments)) == 0
     assert targets == [first.name, second.name]
+
+
+def test_batch_handles_empty_existing_state_file_without_aborting(tmp_path, monkeypatch, capsys):
+    import gzip
+
+    out = tmp_path / "state"
+    empty_state = out / "date=2026-11-01" / "2026-11-01_empty.jsonl.gz"
+    empty_state.parent.mkdir(parents=True)
+    with gzip.open(empty_state, "wt", encoding="utf-8"):
+        pass
+    first = tmp_path / "2026-11-01_empty.sdfz"
+    second = tmp_path / "2026-11-01_good.sdfz"
+    monkeypatch.setattr(
+        batch, "play", lambda replay, target, options: {"target": replay.name, "ok": True}
+    )
+    parser = argparse.ArgumentParser()
+    batch.add_arguments(parser)
+    arguments = [
+        "--data-dir",
+        str(tmp_path / "bar"),
+        "--out-dir",
+        str(out),
+        "--no-fetch",
+        "--jobs",
+        "1",
+        str(first),
+        str(second),
+    ]
+    assert batch.run(parser.parse_args(arguments)) == 1
+    results = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    by_target = {result["target"]: result for result in results}
+    assert by_target[first.name]["ok"] is False
+    assert "no 'header' record" in by_target[first.name]["error"]
+    assert by_target[second.name]["ok"] is True
+
+
+def test_batch_play_fails_on_export_errors(tmp_path, monkeypatch):
+    engine = tmp_path / "bar/engine/recoil_1"
+    engine.mkdir(parents=True)
+    (engine / "spring-headless").touch()
+    header = SimpleNamespace(engine_version="1 BAR", frames=42000)
+    monkeypatch.setattr(batch.headless_run.sdfz, "read_header", lambda path: header)
+
+    def fake_play(arguments):
+        Path(arguments.out).write_text('{"t":"header"}\n')
+        return {
+            "exit_code": 0,
+            "timed_out": False,
+            "desyncs": 0,
+            "export_errors": ["[R8] ERROR: failed to write"],
+        }
+
+    monkeypatch.setattr(batch.headless_run, "play", fake_play)
+    target = tmp_path / "date=2026-11-01" / "a.jsonl.gz"
+    target.parent.mkdir()
+    result = batch.play(tmp_path / "a.sdfz", target, batch.PlayOptions(data_dir=tmp_path / "bar"))
+    assert result["ok"] is False
+    assert not target.exists()
