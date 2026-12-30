@@ -1079,17 +1079,30 @@ def add_source_arguments(parser: argparse.ArgumentParser) -> None:
 def file_version(path: Path) -> str | None:
     try:
         return pl.read_parquet_metadata(path).get(VERSION_KEY)
-    except Exception:  # a missing, partial or foreign file: rebuild
+    except FileNotFoundError:
         return None
 
 
-def stored_replays(directory: Path, day: str) -> dict[str, int | None] | None:
+def stored_replays(
+    directory: Path, day: str, *, allow_corrupt: bool = False
+) -> dict[str, int | None] | None:
     """Replay -> size of its replay file, as the day's games table records them; None when a
-    table of the day is missing or holds another layout version."""
+    table of the day is missing or holds another layout version.
+
+    When `allow_corrupt` is True (the rebuild path), corrupt or partial Parquet files also
+    return None so the day is rebuilt; permission and other OS errors always propagate.
+    """
     paths = [directory / table_name(day, table) for table in TABLES]
-    if any(file_version(path) != VERSION for path in paths):
-        return None
-    games = pl.read_parquet(directory / table_name(day, GAMES), columns=["replay", "sdfz_bytes"])
+    try:
+        if any(file_version(path) != VERSION for path in paths):
+            return None
+        games = pl.read_parquet(
+            directory / table_name(day, GAMES), columns=["replay", "sdfz_bytes"]
+        )
+    except pl.exceptions.ComputeError:
+        if allow_corrupt:
+            return None
+        raise
     return dict(games.iter_rows())
 
 

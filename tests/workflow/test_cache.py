@@ -244,6 +244,18 @@ def test_the_cache_is_lent_only_while_the_plan_runs(tmp_path):
     )
 
 
+def test_cache_stored_replays_forwards_and_bypasses_on_allow_corrupt(tmp_path):
+    day = "2026-11-01"
+    day_dir = tmp_path / f"date={day}"
+    day_dir.mkdir()
+    (day_dir / f"{day}.{replay_tables.TABLES[0]}.parquet").write_bytes(b"corrupt")
+    kept = cache.PlanCache(tmp_path / "kept", cache.Progress(io.StringIO()))
+    with pytest.raises(pl.exceptions.ComputeError):
+        kept.stored_replays(day_dir, day)
+    assert kept.stored_replays(day_dir, day, allow_corrupt=True) is None
+    assert str(day_dir) not in kept._days
+
+
 def test_a_cache_that_cannot_be_written_leaves_the_plan_alone(built, capsys):
     args, _, _ = built
     blocked = data_dir() / cache.AREA
