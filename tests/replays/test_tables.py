@@ -384,6 +384,45 @@ def test_open_source_reads_the_days_of_the_current_layout(tmp_path, monkeypatch)
     assert len(messages) == 3 and "date=2026-11-02" in messages[0]
 
 
+def test_file_version_and_open_source_fail_loudly_on_corrupt_or_unreadable_parquet(
+    tmp_path, monkeypatch
+):
+    out = tmp_path / "tables"
+    synthetic.write_tables(out, {NAME: synthetic.command_replay()})
+    day_dir = out / f"date={DAY}"
+    chat_file = day_dir / f"{DAY}.chat.parquet"
+
+    assert tables.file_version(day_dir / "missing.parquet") is None
+
+    chat_file.write_bytes(b"corrupt")
+    with pytest.raises(pl.exceptions.ComputeError):
+        tables.file_version(chat_file)
+    with pytest.raises(pl.exceptions.ComputeError):
+        tables.open_source(out)
+    # rebuild path refuses corrupt parquet by default (including directory runs) so partial
+    # inputs cannot silently overwrite a day; explicit allow_corrupt=True opts in to rebuild
+    assert tables.stored_replays(day_dir, DAY, allow_corrupt=True) is None
+    replays_dir = tmp_path / "replays" / f"date={DAY}"
+    replays_dir.mkdir(parents=True)
+    replay_file = replays_dir / f"{NAME}.sdfz"
+    replay_file.write_bytes(b"1234")
+    with pytest.raises(parse.ParseError, match="corrupt Parquet table"):
+        parse.plan_days([replay_file], out, tmp_path / "parser")
+    with pytest.raises(parse.ParseError, match="corrupt Parquet table"):
+        run_parse(tmp_path)
+    plans = parse.plan_days([replay_file], out, tmp_path / "parser", allow_corrupt=True)
+    assert len(plans) == 1 and len(plans[0].tasks) == 1
+
+    def raise_permission(_path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(pl, "read_parquet_metadata", raise_permission)
+    with pytest.raises(PermissionError):
+        tables.file_version(chat_file)
+    with pytest.raises(PermissionError):
+        tables.stored_replays(day_dir, DAY, allow_corrupt=True)
+
+
 def test_sync_copies_the_day_files_and_merges_the_index():
     from reason8.data import sync
 

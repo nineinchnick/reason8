@@ -169,9 +169,13 @@ class PlanCache:
             report["outcome"] = "read, now in the cache"
             return digest
 
-    def stored_replays(self, directory: Path, day: str) -> dict[str, int | None] | None:
+    def stored_replays(
+        self, directory: Path, day: str, *, allow_corrupt: bool = False
+    ) -> dict[str, int | None] | None:
         """`replays.tables.stored_replays`, read again only for a day whose tables are new
         or have another key."""
+        if allow_corrupt:
+            return _ORIGINALS["stored_replays"](directory, day, allow_corrupt=True)
         key = [
             [table, *(_file_key(directory / replay_tables.table_name(day, table)) or ())]
             for table in replay_tables.TABLES

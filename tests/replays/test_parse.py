@@ -314,6 +314,66 @@ def test_compact_detects_misaligned_commands():
         compact(parsed_doc(), raw_packets, {})
 
 
+def test_compact_rejects_unhandled_packets_and_build_without_unitdefs():
+    unhandled = parsed_doc()
+    unhandled["packets"].append(packet("MYSTERY_PACKET", 7.0, {}))
+    with pytest.raises(ParseError, match="unhandled packet"):
+        compact(unhandled, raw_for_doc(), {})
+
+    no_unitdefs = parsed_doc()
+    no_unitdefs["packets"] = [p for p in no_unitdefs["packets"] if p["name"] != "LUAMSG"]
+    with pytest.raises(ParseError, match="BUILD command without UNITDEFS"):
+        compact(no_unitdefs, raw_for_doc(), {})
+
+    # Isolated nested INSERT->BUILD without any preceding direct BUILD
+    nested_only = parsed_doc()
+    nested_only["packets"] = [
+        packet(
+            "COMMAND",
+            5.0,
+            {
+                "playerNum": 0,
+                "command": {
+                    "cmdName": "INSERT",
+                    "options": option_flags(128),
+                    "params": [0, -4, 0],
+                },
+            },
+        )
+    ]
+    with pytest.raises(ParseError, match="BUILD command without UNITDEFS"):
+        compact(nested_only, [RawCommandPacket(11, (RawCommand(1, 128, (0.0, -4.0, 0.0)),))], {})
+
+
+@pytest.mark.parametrize(
+    ("unit_ids", "commands", "expected_units", "expected_cmds"),
+    [
+        ([11], [RawCommand(10, 0, ()), RawCommand(0, 0, ())], [[11]], [10]),
+        ([11, 12, 13], [RawCommand(10, 0, ()), RawCommand(0, 0, ())], [[11], [12]], [10, 0]),
+    ],
+)
+def test_compact_pairwise_aicommands_uses_min_of_units_and_commands(
+    unit_ids, commands, expected_units, expected_cmds
+):
+    parsed = parsed_doc()
+    parsed["packets"] = [
+        packet(
+            "AICOMMANDS",
+            1.0,
+            {
+                "playerNum": 0,
+                "aiId": 255,
+                "pairwise": 1,
+                "unitIds": unit_ids,
+                "commands": [{"params": list(cmd.params)} for cmd in commands],
+            },
+        )
+    ]
+    events = compact(parsed, [RawCommandPacket(15, tuple(commands))], {})["events"]
+    assert [event["units"] for event in events] == expected_units
+    assert [event["cmd_id"] for event in events] == expected_cmds
+
+
 def test_failures_by_version_and_engine():
     entries = [
         {

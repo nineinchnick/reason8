@@ -35,6 +35,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import polars as pl
+
 from reason8.paths import PARTITION_PREFIX, data_dir, find_files, partition, require_partitioned
 from reason8.replays import tables
 from reason8.replays.codes import (
@@ -274,6 +276,10 @@ def compact(parsed: dict[str, Any], raw: list[RawCommandPacket], source: dict[st
             )
         elif name == "QUIT":
             events.append({"frame": frame, "type": "quit"})
+        elif name == "LUAMSG":
+            pass
+        else:
+            raise ParseError(f"unhandled packet: {name!r}")
 
     gameover_frame = next((event["frame"] for event in events if event["type"] == "gameover"), None)
     meta = dict(info["meta"])
@@ -365,16 +371,24 @@ def _command_events(
     base["team"] = team
 
     recipients = _command_recipients(name, data, len(parsed_commands))
-    for raw_command, units in zip(raw_packet.commands, recipients, strict=True):
+    for raw_command, units in zip(raw_packet.commands[: len(recipients)], recipients, strict=True):
         event = dict(base)
         if units is not None:
             event["units"] = units
-        event.update(
-            command_record(
-                raw_command.cmd_id, raw_command.options, list(raw_command.params), unitdefs
-            )
+        record = command_record(
+            raw_command.cmd_id, raw_command.options, list(raw_command.params), unitdefs
         )
+        if not unitdefs and _has_build_command(record):
+            raise ParseError("BUILD command without UNITDEFS")
+        event.update(record)
         yield event
+
+
+def _has_build_command(record: dict[str, Any]) -> bool:
+    if record.get("cmd") == "BUILD":
+        return True
+    inner = record.get("inner")
+    return isinstance(inner, dict) and _has_build_command(inner)
 
 
 def _command_recipients(
@@ -386,7 +400,9 @@ def _command_recipients(
         return [[data["command"]["unitId"]]]
     unit_ids = data["unitIds"]
     if data["pairwise"]:
-        return [unit_ids[index : index + 1] for index in range(command_count)]
+        # Recoil applies min(unitCount, commandCount) pairs (rts/Net/NetCommands.cpp).
+        pair_count = min(len(unit_ids), command_count)
+        return [unit_ids[index : index + 1] for index in range(pair_count)]
     return [unit_ids] * command_count
 
 
@@ -576,17 +592,30 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def plan_days(
-    replays: list[Path], out_dir: Path, parser: Path, force: bool = False
+    replays: list[Path],
+    out_dir: Path,
+    parser: Path,
+    force: bool = False,
+    *,
+    allow_corrupt: bool = False,
 ) -> list[tables.DayPlan]:
     """The replays to parse, per day: those the day's tables lack or hold for a replay file
     of another size, or all of them with ``force``. A day whose tables are missing a table
-    or of another layout is rebuilt from the replays parsed now."""
+    or of another layout is rebuilt from the replays parsed now; corrupt Parquet tables are
+    rebuilt only when `allow_corrupt` is True (complete day inputs)."""
     by_day: dict[str, list[Path]] = defaultdict(list)
     for replay in replays:
         by_day[partition(replay.name).removeprefix(PARTITION_PREFIX)].append(replay)
     plans = []
     for day, day_replays in sorted(by_day.items()):
-        stored = tables.stored_replays(out_dir / tables.partition_of(day), day) or {}
+        partition_dir = out_dir / tables.partition_of(day)
+        try:
+            stored = tables.stored_replays(partition_dir, day, allow_corrupt=allow_corrupt) or {}
+        except pl.exceptions.ComputeError as error:
+            raise ParseError(
+                f"{day}: corrupt Parquet table in {partition_dir}; remove the corrupt day "
+                f"partition before rebuilding ({error})"
+            ) from error
         to_parse = [
             replay
             for replay in sorted(day_replays)
@@ -602,7 +631,8 @@ def run(args: argparse.Namespace) -> int:
             f"parser not found at {args.parser}; run tools/fetch-parser.sh first", file=sys.stderr
         )
         return 2
-    replays = find_replays(args.inputs or [data_dir() / "replays"], args.since, args.until)
+    input_paths = args.inputs or [data_dir() / "replays"]
+    replays = find_replays(input_paths, args.since, args.until)
     args.out.mkdir(parents=True, exist_ok=True)
     require_partitioned(args.out, "*" + tables.SUFFIX)
     plans = plan_days(replays, args.out, args.parser, args.force)
