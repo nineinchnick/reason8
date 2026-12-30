@@ -194,12 +194,13 @@ The file and the AIs:
   `general_unreadable`, `general_no_spots`, `general_no_start`,
   `general_no_start_spots`, `general_no_front`, `general_no_ground`,
   `general_ground_mismatch`, `general_failed`, `general_retreat_unreadable`,
-  `general_retreat_unknown` and `general_explore_unknown` (all but
-  `general_no_spots`, `general_no_front` and `general_no_ground` fail
-  `reason8 bot check`). For `construction_interrupted`, the text gives the
-  builder, the source of the move (`player` or `unknown`) and how many queued
-  sites it replaced. Older runs can also report `barb_recovery` when a
-  movement failure cleared a construction queue.
+  `general_retreat_unknown`, `worker_retreat_invalid` and
+  `general_explore_unknown` (all but `general_no_spots`, `general_no_front`
+  and `general_no_ground` fail `reason8 bot check`). For
+  `construction_interrupted`, the text gives the builder, the source of the
+  move (`player` or `unknown`) and how many queued sites it replaced. Older
+  runs can also report `barb_recovery` when a movement failure cleared a
+  construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
@@ -653,13 +654,36 @@ The bot's own control of the whole army, with the AI option
   checks with no eligible unit. When the general gave the army back to BARb,
   the counts are those of that moment.
 
+`worker_retreat_mode`
+: With learned retreat and `log_inputs=on`, a valid worker bundle reports
+  `mode=shadow` and the enabled roles' `cuts`. The army option
+  `general_retreat_cut` has no effect on these cuts. An invalid extension
+  produces a `worker_retreat_invalid` notice. BARb keeps control of retreats
+  in every case.
+
+`worker_retreat_inputs`, `worker_retreat_score`
+: Each pair identifies the `unit`, its `role`, its finish or transfer frame
+  (`life`) and the state frame (`moment`, one before the event frame). Every
+  15 frames the general scores eligible workers hit in the past second. The
+  first record gives the 20 `inputs`. The second gives `risk`, `cut` and
+  `would_retreat` (risk at or above the cut). No command follows from a score.
+  The commander model reads class 7. The builder model reads ground, rezbot
+  and air classes 8, 9 and 10. Only roles with a cut produce rows.
+
+`worker_retreat_totals`
+: The final `rated` count includes both half and whole seconds. Army counts
+  exclude workers. For a worker extract, run
+  `uv run python -m tools.learned_retreat_parity EXTRACT --workers --trees MODEL/retreat_trees.json`.
+  Only whole seconds have exported states to compare.
+
 `slow_retreat`
 : A retreat check that took more than 50 ms, by part: reading the task's units
   (`units_ms`), gathering the army and defences around them (`neighbours_ms`),
   rating the hit units (`rate_ms`), writing their inputs with `log_inputs=on`
   (`log_ms`) and sending those that go back (`orders_ms`), with the counts of
-  each part. A stall of the host shows in a part that is cheap in every other
-  check; more work shows in the part whose count grew.
+  each part. `workers` counts the additional shadow scores. A stall of the
+  host shows in a part that is cheap in every other check; more work shows in
+  the part whose count grew.
 
 `general_inputs`, `general_retreat_inputs`
 : With `log_inputs=on`, the placement grid in base64 half precision and each

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from reason8 import paths
+from reason8.army.general_export import RETREAT_KEYS, verify_retreat_bundle
 from reason8.bot import build, installed_ais
 from reason8.evaluation import games
 from reason8.jobs import add, queue, stage
@@ -159,10 +160,17 @@ def installed_general(engine: Path) -> dict:
     _, folder = installed_ais.played_installation(engine, "Reason8")
     manifest = folder / build.ARMY_GENERAL / build.ARMY_GENERAL_MANIFEST
     held = json.loads(manifest.read_bytes())
-    return {
-        "retreat_cut": held.get("retreat", {}).get("cut"),
+    retreat = held.get("retreat", {})
+    settings = {
+        "retreat_cut": retreat.get("cut"),
         "last_frame": held.get("settings", {}).get("last_frame"),
     }
+    files = (retreat.get(key, {}).get("file", f"retreat_{key}.json") for key in RETREAT_KEYS)
+    if "workers" in retreat or any((manifest.parent / name).is_file() for name in files):
+        retreat = verify_retreat_bundle(manifest.parent)
+    if "workers" in retreat:
+        settings["worker_retreat_cuts"] = retreat["workers"]["cuts"]
+    return settings
 
 
 def write_plan(path: Path, plan: dict) -> None:

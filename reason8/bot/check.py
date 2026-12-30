@@ -407,7 +407,7 @@ RECORD_CHECKS = (
 CONTROL_TOTALS = events.KINDS["control_totals"]
 #: Notices that leave the army without its controller (or without its answers) for the
 #: rest of the game, or for one decision (``general_failed``, until the third in a row), or
-#: the general without a part of the map or without its pings.
+#: the general without a part of the map, its pings or its worker retreat scores.
 FAILED_ARMY_NOTICES = frozenset(
     {
         "army_control_unknown",
@@ -426,6 +426,7 @@ FAILED_ARMY_NOTICES = frozenset(
         "general_failed",
         "general_retreat_unreadable",
         "general_retreat_unknown",
+        "worker_retreat_invalid",
         "general_explore_unknown",
     }
 )

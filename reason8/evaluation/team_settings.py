@@ -82,6 +82,8 @@ KINDS = (
     "control_totals",
     "general_times",
     "general_retreats",
+    "worker_retreat_mode",
+    "worker_retreat_totals",
     "decision_times",
 )
 
@@ -255,6 +257,7 @@ def _general_settings(lines: Sequence[dict], options: Mapping, manifest: Mapping
     shifted = any("explore_block" in record for record in _records(lines, "general_decision"))
     if shifted and not exploring:
         raise ValueError("a decision was shifted by exploration that was not asked for")
+    workers = _worker_settings(lines, options, manifest)
     if not general:
         return {}
     records = _records(lines, "general_models")
@@ -263,9 +266,39 @@ def _general_settings(lines: Sequence[dict], options: Mapping, manifest: Mapping
     record = records[0]
     if record.get("log_inputs") is not (options["log_inputs"] == "on"):
         raise ValueError(f"logged log_inputs={record.get('log_inputs')!r}")
-    return _clock_settings(record, options, manifest) | _retreat_settings(
-        record, options, manifest.get("retreat_cut")
+    return (
+        workers
+        | _clock_settings(record, options, manifest)
+        | _retreat_settings(record, options, manifest.get("retreat_cut"))
     )
+
+
+def _worker_settings(lines: Sequence[dict], options: Mapping, manifest: Mapping) -> dict:
+    modes = _records(lines, "worker_retreat_mode")
+    totals = _records(lines, "worker_retreat_totals")
+    if "worker_retreat_invalid" in _notices(lines):
+        raise ValueError("invalid worker retreat bundle")
+    if (
+        options["army_control"] != "general"
+        or _played(options, "general_retreat") != "learned"
+        or options["log_inputs"] != "on"
+        or "worker_retreat_cuts" not in manifest
+    ):
+        if modes or totals:
+            raise ValueError("unexpected worker retreat records")
+        return {}
+    if (
+        len(modes) != 1
+        or len(totals) != 1
+        or not events.is_whole(totals[0].get("rated"))
+        or totals[0]["rated"] < 0
+    ):
+        raise ValueError("missing or invalid worker retreat mode or totals")
+    cuts = manifest["worker_retreat_cuts"]
+    if not general_retreat.valid_cuts(cuts):
+        raise ValueError("invalid worker retreat cuts in benchmark plan")
+    actual = general_retreat.worker_cuts(modes[0].get("mode"), modes[0].get("cuts"), cuts)
+    return {"worker_retreat_mode": "shadow", "worker_retreat_cuts": actual}
 
 
 def _clock_settings(record: Mapping, options: Mapping, manifest: Mapping) -> dict:

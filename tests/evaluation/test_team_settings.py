@@ -416,3 +416,20 @@ def test_the_reaction_bands_are_the_ones_of_the_reaction_table():
     for bands in table["reactions"].values():
         assert list(bands) == list(budget.BANDS)
         assert tuple(band["low"] for band in bands.values())[1:] == team_settings.BAND_STARTS
+
+
+def test_every_team_must_log_the_installed_worker_cuts_only_in_shadow():
+    cuts = {"ground": 0.4}
+    general = WHOLE_GAMES | {"worker_retreat_cuts": cuts}
+    mode = {"kind": "worker_retreat_mode", "mode": "shadow", "cuts": cuts}
+    total = {"kind": "worker_retreat_totals", "rated": 0}
+    logs = {team: [*team_log(team, log_inputs="on"), mode, total] for team in (0, 1)}
+    asked = expected(log_inputs="on")
+    settings = check(logs, asked, general=general)
+    assert settings["worker_retreat_cuts"] == cuts and settings["general_retreat_cut"] == 0.5
+    for bad in ([], [mode], [mode | {"cuts": {"ground": True}}, total], [mode, mode, total]):
+        with pytest.raises(ValueError, match="team 1"):
+            check(logs | {1: [*team_log(1, log_inputs="on"), *bad]}, asked, general=general)
+    assert "worker_retreat_mode" not in check({0: team_log()}, general=general)
+    with pytest.raises(ValueError, match="unexpected worker"):
+        check({0: [*team_log(), mode]}, general=general)

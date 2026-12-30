@@ -1176,3 +1176,36 @@ def test_a_report_promotes_the_general_that_played_and_no_other_bundle(
 def test_latency_uses_decision_counts_and_preserves_missing_quantiles():
     samples = [{"checks": 1, "mean_ms": 4, "max_ms": 4}, {"checks": 3, "mean_ms": 2, "max_ms": 5}]
     assert score.latency(samples) == {"max": 5, "mean": 2.5, "worst_team_p99": None}
+
+
+def test_plan_uses_verified_worker_cuts(tmp_path):
+    from tests.bot.test_general_retreat import worker_bundle
+
+    folder = install_fake_ai(tmp_path, "Reason8").parent / build.ARMY_GENERAL
+    folder.mkdir(parents=True, exist_ok=True)
+    workers = worker_bundle(folder)
+    assert benchmark.installed_general(tmp_path)["worker_retreat_cuts"] == workers.worker_cuts
+    (folder / "units.json").write_text("{}")
+    with pytest.raises(ValueError, match="SHA-256 differs"):
+        benchmark.installed_general(tmp_path)
+
+
+@pytest.mark.parametrize("army_only", ["trees", "units"])
+def test_plan_refuses_worker_data_in_just_one_retreat_file(tmp_path, army_only):
+    from tests.bot.test_general_retreat import worker_bundle
+
+    folder = install_fake_ai(tmp_path, "Reason8").parent / build.ARMY_GENERAL
+    folder.mkdir(parents=True, exist_ok=True)
+    worker_bundle(folder)
+    manifest = folder / build.ARMY_GENERAL_MANIFEST
+    held = json.loads(manifest.read_text())
+    del held["retreat"]["workers"]
+    entry = held["retreat"][army_only]
+    path = folder / entry["file"]
+    document = json.loads(path.read_text())
+    del document["workers"]
+    path.write_text(json.dumps(document))
+    entry["sha256"] = games.file_sha256(path)
+    manifest.write_text(json.dumps(held))
+    with pytest.raises(ValueError, match="Missing or unknown worker retreat format"):
+        benchmark.installed_general(tmp_path)

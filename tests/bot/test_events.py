@@ -542,3 +542,11 @@ def test_a_game_with_army_control_but_no_totals_is_invalid():
     ]
     found = check.check_events(events.GameEvents("events", [], records))
     assert found["errors"] == ["army control of team 2: no totals: the AI did not end cleanly"]
+
+
+def test_worker_scores_keep_the_life_and_the_shadow_decision():
+    line = events.parse_line(
+        '{"v":1,"frame":46,"team":1,"ai":3,"kind":"worker_retreat_score",'
+        '"moment":45,"unit":11,"role":"ground","life":12,"risk":0.4,"cut":0.4,"would_retreat":true}'
+    )
+    assert (line.role, line.life, line.moment, line.would_retreat) == ("ground", 12, 45, True)

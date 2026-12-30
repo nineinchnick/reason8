@@ -331,6 +331,12 @@ def test_a_general_without_a_part_of_the_map_or_its_pings_fails(code):
     assert check.check_events(game)["errors"] == ["army of team 3: lost"]
 
 
+def test_invalid_worker_retreat_fails_even_without_general_models():
+    notice = events.make("notice", 0, 3, code="worker_retreat_invalid", text="invalid bundle")
+    game = events.GameEvents("events", [], [notice])
+    assert check.check_events(game)["errors"] == ["army of team 3: invalid bundle"]
+
+
 def test_a_game_with_an_unknown_army_control_fails():
     # BARb commands the army then, whatever the game was to test
     text = "unknown value of the AI option army_control: player"

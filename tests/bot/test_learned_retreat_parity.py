@@ -219,3 +219,49 @@ def test_a_cut_the_library_would_refuse_is_no_argument(cut, capsys):
     with pytest.raises(SystemExit):
         parity.main(["extract", "--trees", "trees.json", f"--cut={cut}"])
     assert "--cut" in capsys.readouterr().err
+
+
+def test_worker_parity_checks_the_manifest_instead_of_the_default_army_cut(tmp_path):
+    from tests.bot.test_general_retreat import TEAM, changed, shadow, worker_bundle
+
+    (path,) = write_extract(tmp_path, (0, TEAM))
+    folder = worker_bundle(tmp_path)
+    lines = [
+        events.make("file", short_name="Reason8"),
+        *shadow(folder, asked="", retreat_cut=0.8, retreat_cut_source="manifest"),
+    ]
+    events.write_file(path, lines)
+    assert parity.library_rows(tmp_path, workers=folder)["unit_id"].to_list() == [7, 8]
+
+    with pytest.raises(SystemExit, match="manifest's 0.7"):
+        parity.library_rows(tmp_path, workers=replace(folder, cut=0.7))
+    events.write_file(path, changed(lines, "general_models", manifest_sha256="wrong"))
+    with pytest.raises(SystemExit, match="manifest differs"):
+        parity.library_rows(tmp_path, workers=folder)
+
+
+def test_worker_parity_reports_each_cadence_missing_lives_and_cut_flips(tmp_path):
+    from tests.bot.test_general_retreat import TEAM, shadow, worker_bundle
+
+    (path,) = write_extract(tmp_path, (0, TEAM))
+    folder = worker_bundle(tmp_path)
+    lines = [events.make("file", short_name="Reason8"), *shadow(folder)]
+    events.write_file(path, lines)
+    logged_rows = parity.library_rows(tmp_path, workers=folder)
+    whole = logged_rows.filter(pl.col("frame") == 60)
+    queried = pl.concat([whole, whole.with_columns(from_frame=pl.lit(20, pl.Int64))])
+    report = parity.compare_workers(logged_rows, queried, folder)
+    assert report["commander"]["half_second_only_starts"] == [[0, 7, 10, 45]]
+    assert report["commander"]["evaluator"]["whole_seconds"]["cut_disagreements"] == []
+    assert report["commander"]["evaluator"]["half_seconds"]["worst_risk_difference"] < 1e-6
+    ground = report["ground"]
+    assert (ground["matched"], ground["queried_only"], ground["library_only"]) == (1, 1, 0)
+    assert ground["evaluator"]["whole_seconds"]["worst_risk_difference"] < 1e-6
+    assert ground["inputs"]["health_pct_5s_before"]["differ"] == 0
+    wrong = whole.with_columns(risk=0.5, would_retreat=True)
+    flipped = parity.compare_workers(wrong, queried, folder)["ground"]
+    for result in (flipped["evaluator"]["whole_seconds"], flipped["risk_from_queried_inputs"]):
+        assert [x["unit_id"] for x in result["cut_disagreements"]] == [8]
+    events.write_file(path, lines[:-2] + lines[-1:])
+    with pytest.raises(SystemExit, match="2 inputs, 1 scores"):
+        parity.library_rows(tmp_path, workers=folder)

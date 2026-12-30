@@ -266,3 +266,94 @@ def test_a_folder_with_a_damaged_manifest_fails(tmp_path, manifest):
 def test_a_damaged_record_never_stops_the_check(bundle, kind, junk):
     for name in events.KINDS[kind]:
         errors_of(changed(game(), kind, **{name: junk}), bundle)
+
+
+def worker_bundle(folder):
+    from reason8.army.retreat_trees import WORKER_MODELS, WORKERS_FORMAT
+
+    def write(name, data):
+        content = json.dumps(data).encode()
+        (folder / name).write_bytes(content)
+        return {"file": name, "sha256": hashlib.sha256(content).hexdigest()}
+
+    cuts = {"commander": 0.9, "ground": 0.4}
+    settings = {"format": WORKERS_FORMAT, "models": WORKER_MODELS, "cuts": cuts}
+    worker = {"metal": 50, "range": 0, "health": 100, "speed": 50}
+    units = {role: worker | {"role": role} for role in cuts}
+    classes = {
+        "commander": worker | {"class": "commander"},
+        "ground": worker | {"class": "builder"},
+    }
+    models = {
+        "commander": TREES | {"name": "commander"},
+        "builders": TREES | {"name": "builders", "base_margin": -2 * MARGIN},
+    }
+    entry = {
+        "inputs": list(INPUTS),
+        "cut": 0.8,
+        "workers": settings,
+        "units": write("units.json", {"units": {}, "workers": units}),
+        "trees": write("trees.json", TREES | {"workers": models}),
+    }
+    write("manifest.json", {"retreat": entry, "unit_classes": write("classes.json", classes)})
+    return retreat.load_folder(folder)
+
+
+def shadow(folder, **played):
+    lines = game(manifest_sha256=folder.manifest_sha256, **played)
+    lines.append(
+        events.make("worker_retreat_mode", 0, TEAM, mode="shadow", cuts=folder.worker_cuts)
+    )
+    for role, index, moment, risk in [("commander", 7, 45, 0.9), ("ground", 8, 60, 0.1)]:
+        key = dict(moment=moment, unit=index, role=role, life=10)
+        values = [20, None, *([1.0] * 17), index]
+        lines.append(events.make("worker_retreat_inputs", moment + 1, TEAM, **key, inputs=values))
+        lines.append(
+            events.make(
+                "worker_retreat_score",
+                moment + 1,
+                TEAM,
+                **key,
+                risk=risk,
+                cut=folder.worker_cuts[role],
+                would_retreat=role == "commander",
+            )
+        )
+    return [*lines, events.make("worker_retreat_totals", 9010, TEAM, rated=2)]
+
+
+def test_workers_use_their_own_models_and_leave_army_counts_alone(tmp_path):
+    folder = worker_bundle(tmp_path)
+    assert not folder.problem
+    lines = shadow(folder)
+    report = retreat.compare_game({TEAM: lines}, tmp_path)[TEAM]
+    assert not report["problems"]
+    assert report["rated"] == report["evaluated"] == 3
+    for role in ("commander", "ground"):
+        assert report["workers"][role]["evaluated"] == 1
+        assert report["workers"][role]["worst_risk"] < 1e-6
+    flipped = changed(lines, "worker_retreat_score", risk=0.89999, would_retreat=False)
+    assert "cut disagreement" in errors_of(flipped, tmp_path)[0]
+    assert "worker_retreat_mode" in errors_of(game(), tmp_path)[0]
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        ("general_models", {"manifest_sha256": "wrong"}),
+        ("start", {"options": {"general_retreat_cut": "0.5", "log_inputs": "off"}}),
+        ("worker_retreat_mode", {"mode": "live"}),
+        ("worker_retreat_mode", {"cuts": {"ground": 0.5}}),
+        ("worker_retreat_inputs", {"life": True}),
+        ("worker_retreat_inputs", {"inputs": [1.0] * 20}),
+        ("worker_retreat_score", {"life": 11}),
+        ("worker_retreat_score", {"role": "ground"}),
+        ("worker_retreat_score", {"risk": True}),
+        ("worker_retreat_score", {"would_retreat": 1}),
+        ("worker_retreat_score", {"moment": 44}),
+        ("worker_retreat_totals", {"rated": True}),
+    ],
+)
+def test_bad_worker_records_fail_the_check(tmp_path, kind, fields):
+    lines = shadow(worker_bundle(tmp_path))
+    assert errors_of(changed(lines, kind, **fields), tmp_path)

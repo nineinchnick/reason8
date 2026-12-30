@@ -423,6 +423,10 @@ KINDS: dict[str, tuple[str, ...]] = {
         "max_ms",
     ),
     "general_retreat_inputs": ("moment", "unit", "risk", "inputs"),
+    "worker_retreat_mode": ("mode", "cuts"),
+    "worker_retreat_inputs": ("moment", "unit", "role", "life", "inputs"),
+    "worker_retreat_score": ("moment", "unit", "role", "life", "risk", "cut", "would_retreat"),
+    "worker_retreat_totals": ("rated",),
     "general_threat": ("moment", "threat_frame", "own", "x", "z", "metal", "enemies"),
     "structure_forgotten": (
         "moment",
@@ -449,6 +453,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "rated",
         "neighbours",
         "sent",
+        "workers",
     ),
     "pings_state": ("on", "text"),
     "ping": ("ping", "label", "x", "z"),
@@ -618,7 +623,13 @@ def once_key(kind: str, fields: Mapping) -> tuple | None:
     match kind:
         case "start" | "governor_mode" | "governor_total":
             return (kind,)
-        case "control_totals" | "general_times" | "general_retreats":
+        case (
+            "control_totals"
+            | "general_times"
+            | "general_retreats"
+            | "worker_retreat_mode"
+            | "worker_retreat_totals"
+        ):
             return (kind,)
         case "decision_times" if fields.get("final"):
             return (kind,)

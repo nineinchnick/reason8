@@ -4,7 +4,8 @@ goes back when its risk of dying is at or above the cut.
 The cut in force has to follow from the AI options and, with the general's folder, from its
 manifest. A team that rated hit units has to say at the end how many, and with log_inputs on
 to have logged each of them. With the folder, its trees are evaluated again on every logged
-row, and the risk has to be the library's.
+row, and the risk has to be the library's. Worker shadow scores have their own models,
+cuts and totals and never count as orders.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ from typing import Any
 
 import numpy as np
 
-from reason8.army.retreat_trees import INPUTS, risks
+from reason8.army.general_export import verify_retreat_bundle
+from reason8.army.retreat_trees import INPUTS, WORKER_MODELS, WORKER_ROLES, risks
 from reason8.bot.events import Event, same_value
 from reason8.bot.general_decisions import is_frame, is_number, is_whole
 
@@ -37,13 +39,15 @@ class Folder:
     problem: str | None = None  # why it cannot be used
     cut: float | None = None
     trees: Mapping[str, Any] | None = None
+    worker_cuts: dict | None = None
+    manifest_sha256: str | None = None
 
 
 def compare_game(
     lines_by_team: Mapping[int, Sequence[Event]], bundle: Path | None = None
 ) -> dict[int, dict[str, Any]]:
     """`compare_team` for every team whose general knows the learned retreat."""
-    folder = _load(bundle) if bundle else None
+    folder = load_folder(bundle) if bundle else None
     return {
         team: compare_team(lines, folder)
         for team, lines in lines_by_team.items()
@@ -61,6 +65,13 @@ def errors(reports: Mapping[int, dict[str, Any]]) -> list[str]:
 
 
 def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[str, Any]:
+    report, _ = compare_team_with_worker_rows(lines, folder)
+    return report
+
+
+def compare_team_with_worker_rows(
+    lines: Sequence[Event], folder: Folder | None = None
+) -> tuple[dict[str, Any], list[tuple[Event, Event]]]:
     models = [line for line in lines if line.kind == "general_models"]
     rated = [line for line in lines if line.kind == "general_retreat_inputs"]
     totals = [line for line in lines if line.kind == "general_retreats"]
@@ -76,15 +87,22 @@ def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[s
     problems = report["problems"]
     if len(models) != 1:
         problems.append(f"{len(models)} general_models records, not one: which cut was played?")
-        return report
+        return report, []
     played = models[0]
     report["cut"], report["cut_source"] = played.retreat_cut, played.retreat_cut_source
     if problem := _cut_in_force(lines, played, folder):
         problems.append(problem)
+    try:
+        workers = worker_rows(lines, played, folder)
+    except ValueError as error:
+        problems.append(str(error))
+        workers = []
+    if workers:
+        report["workers"] = _compare_workers(workers, folder, problems)
     if played.retreat_cut_source == "off":
         if rated or totals:
             problems.append("units were rated for a retreat that is off")
-        return report
+        return report, workers
     if folder is not None and folder.problem is not None:
         problems.append(f"the general's folder cannot be used: {folder.problem}")
     if unusable := [problem for line in rated if (problem := _row_problem(line))]:
@@ -98,7 +116,7 @@ def compare_team(lines: Sequence[Event], folder: Folder | None = None) -> dict[s
     problems.extend(_total_problems(totals, played, report))
     if rated and not unusable and folder is not None and folder.trees is not None:
         problems.extend(_compare_risks(rated, folder.trees, report))
-    return report
+    return report, workers
 
 
 def _knows_the_retreat(lines: Sequence[Event], folder: Folder | None) -> bool:
@@ -106,7 +124,11 @@ def _knows_the_retreat(lines: Sequence[Event], folder: Folder | None) -> bool:
     cut missing from its log is an error. One from before knows no such option, rates no
     unit and has no trees in its folder."""
     models = [line for line in lines if line.kind == "general_models"]
-    rated = any(line.kind in ("general_retreat_inputs", "general_retreats") for line in lines)
+    rated = any(
+        line.kind in ("general_retreat_inputs", "general_retreats")
+        or line.kind.startswith("worker_retreat_")
+        for line in lines
+    )
     options = [line.options for line in lines if line.kind == "start"]
     asked = any(isinstance(known, Mapping) and "general_retreat" in known for known in options)
     has_trees = folder is not None and folder.problem != NO_RETREAT
@@ -117,9 +139,10 @@ def _names_a_cut(played: Event) -> bool:
     return played.retreat_cut is not None or played.retreat_cut_source is not None
 
 
-def _load(bundle: Path) -> Folder:
+def load_folder(bundle: Path) -> Folder:
     try:
-        entry = json.loads((bundle / "manifest.json").read_text(encoding="utf-8")).get("retreat")
+        manifest = (bundle / "manifest.json").read_bytes()
+        entry = json.loads(manifest).get("retreat")
         if entry is None:
             return Folder(problem=NO_RETREAT)
         if entry["inputs"] != list(INPUTS):
@@ -131,9 +154,133 @@ def _load(bundle: Path) -> Folder:
             return Folder(problem="its trees are not the ones its manifest names")
         trees = json.loads(content)
         risks(trees, np.zeros((1, len(INPUTS))))
+        if "workers" in entry or "workers" in trees or "units" in entry:
+            verify_retreat_bundle(bundle)
     except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as error:
         return Folder(problem=f"{type(error).__name__}: {error}")
-    return Folder(cut=entry["cut"], trees=trees)
+    return Folder(
+        cut=entry["cut"],
+        trees=trees,
+        worker_cuts=entry.get("workers", {}).get("cuts"),
+        manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+    )
+
+
+def worker_cuts(mode: object, cuts: object, expected: dict | None) -> dict:
+    if mode != "shadow" or not valid_cuts(cuts):
+        raise ValueError(f"invalid worker retreat mode {mode!r} or cuts {cuts!r}")
+    if expected is not None and (
+        not valid_cuts(expected)
+        or cuts.keys() != expected.keys()
+        or any(np.float32(value) != np.float32(expected[role]) for role, value in cuts.items())
+    ):
+        raise ValueError(f"worker retreat cuts {cuts!r} differ from manifest {expected!r}")
+    return cuts
+
+
+def valid_cuts(cuts: object) -> bool:
+    return (
+        isinstance(cuts, dict)
+        and cuts.keys() <= WORKER_MODELS.keys()
+        and all(is_cut(value) and np.float32(value) > 0 for value in cuts.values())
+    )
+
+
+def worker_rows(
+    lines: Sequence[Event], played: Event, folder: Folder | None
+) -> list[tuple[Event, Event]]:
+    if any(line.kind == "notice" and line.code == "worker_retreat_invalid" for line in lines):
+        raise ValueError("invalid worker retreat bundle")
+    records = [line for line in lines if line.kind.startswith("worker_retreat_")]
+    if records or (folder and folder.worker_cuts is not None):
+        options = next((line.options for line in lines if line.kind == "start"), None)
+        if isinstance(options, Mapping) and "log_inputs" in options:
+            if played.log_inputs is not (options["log_inputs"] == "on"):
+                raise ValueError("worker retreat input logging differs from the start")
+    active = played.log_inputs is True and played.retreat_cut_source != "off"
+    expected = folder.worker_cuts if folder and active else None
+    if not records and expected is None:
+        return []
+    if not active or (folder and expected is None):
+        raise ValueError("unexpected worker retreat scores or settings")
+    modes = [line for line in records if line.kind == "worker_retreat_mode"]
+    if len(modes) != 1:
+        raise ValueError(f"{len(modes)} worker_retreat_mode records, expected one")
+    cuts = worker_cuts(modes[0].mode, modes[0].cuts, expected)
+    if folder and played.manifest_sha256 != folder.manifest_sha256:
+        raise ValueError("worker retreat manifest differs from the general played")
+    totals = [line.rated for line in records if line.kind == "worker_retreat_totals"]
+    inputs, scores = {}, {}
+    for line in records:
+        if line.kind not in ("worker_retreat_inputs", "worker_retreat_score"):
+            continue
+        if not (
+            is_frame(line.moment)
+            and line.moment % 15 == 0
+            and line.frame == line.moment + 1
+            and is_frame(line.life)
+            and line.life <= line.moment
+            and is_frame(line.unit)
+            and isinstance(line.role, str)
+            and line.role in cuts
+        ):
+            raise ValueError(f"invalid {line.kind} at frame {line.frame}")
+        key = line.unit, line.moment
+        target = inputs if line.kind == "worker_retreat_inputs" else scores
+        if key in target:
+            raise ValueError(f"duplicate {line.kind} for {key}")
+        target[key] = line
+    if (
+        len(totals) != 1
+        or not is_whole(totals[0])
+        or totals[0] != len(scores)
+        or scores.keys() != inputs.keys()
+    ):
+        raise ValueError(
+            f"worker retreat logged {len(inputs)} inputs, {len(scores)} scores, totals {totals}"
+        )
+    pairs = []
+    for key, row in inputs.items():
+        score = scores[key]
+        if (row.life, row.role) != (score.life, score.role) or not (
+            isinstance(row.inputs, list)
+            and len(row.inputs) == len(INPUTS)
+            and all(value is None or is_number(value) for value in row.inputs)
+            and row.inputs[-1] == 7 + WORKER_ROLES.index(row.role)
+            and is_number(score.risk)
+            and 0 <= score.risk <= 1
+            and is_cut(score.cut)
+            and np.float32(score.cut) == np.float32(cuts[row.role])
+            and score.would_retreat is bool(np.float32(score.risk) >= np.float32(score.cut))
+        ):
+            raise ValueError(f"inconsistent worker retreat inputs or score for {key}")
+        pairs.append((row, score))
+    return pairs
+
+
+def _compare_workers(pairs, folder: Folder | None, problems: list[str]) -> dict:
+    report = {}
+    for role, model in WORKER_MODELS.items():
+        selected = [(row, score) for row, score in pairs if row.role == role]
+        if not selected:
+            continue
+        report[role] = {"rated": len(selected), "evaluated": 0}
+        if not folder or not folder.trees:
+            continue
+        rows, scores = zip(*selected, strict=True)
+        evaluated = risks(
+            folder.trees["workers"][model], np.array([row.inputs for row in rows], dtype=np.float32)
+        )
+        worst = float(np.max(np.abs(evaluated - [score.risk for score in scores])))
+        report[role].update(evaluated=len(rows), worst_risk=worst)
+        if not worst <= TOLERANCE:
+            problems.append(f"{role} worker risk differs from {model} by {worst}")
+        for score, risk in zip(scores, evaluated, strict=True):
+            if score.would_retreat != (np.float32(risk) >= np.float32(score.cut)):
+                problems.append(
+                    f"{role} cut disagreement unit {score.unit} life {score.life} at {score.moment}"
+                )
+    return report
 
 
 def _cut_in_force(lines: Sequence[Event], played: Event, folder: Folder | None) -> str | None:
