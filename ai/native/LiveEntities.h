@@ -101,14 +101,6 @@ inline bool IsAliveFriendly(int unitId, int frame, float health, const DyingUnit
 	return !dying.IsDying(unitId, frame) && health > 0.f;
 }
 
-/* Whether an enemy unit listed by the engine is still alive: not marked
- * destroyed, and if in sight (health >= 0) with positive health. A radar-only
- * enemy has negative health (-1) and stays alive unless marked destroyed. */
-inline bool IsAliveEnemy(int unitId, int frame, float health, const DyingUnits& dying)
-{
-	return !dying.IsDying(unitId, frame) && health != 0.f;
-}
-
 /* Recoil returns an owner for allies and units in sight. A crashing plane
  * can have negative health before UnitDestroyed, so health does not tell
  * a neutral radar contact from a visible aircraft. */

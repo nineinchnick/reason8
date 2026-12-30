@@ -130,6 +130,13 @@ inline bool InSightDestroyed(const SSkirmishAICallback* engine, int ai, int unit
 	});
 }
 
+/* Whether an enemy the engine lists is still alive for the builders' decisions:
+ * the team was not told that it was destroyed, and does not see it destroyed. */
+inline bool IsAliveEnemy(const SSkirmishAICallback* engine, int ai, int unitId, int frame, const DyingUnits& dying)
+{
+	return !dying.IsDying(unitId, frame) && !InSightDestroyed(engine, ai, unitId);
+}
+
 /* The enemy in the team's sight or on its radar, as the general and the army's
  * memory take it: what the engine lists (ListedInRadarAndLos) without the
  * units in sight it shows destroyed (InSightDestroyed). */

@@ -148,6 +148,34 @@ void AOneWayAllianceBringsInNoNeutralUnit()
 	EXPECT(Listed(engine) == (std::vector<int>{30}));
 }
 
+void AnEnemyInItsDeathSequenceIsNoBlip()
+{
+	constexpr int NOW = 120;
+	constexpr int TANK = 1, PLANE = 2;
+	enum Enemy { OVERKILLED = 50, AT_NO_HEALTH, FALLING, WHOLE, BLIP, LOST_BLIP };
+	Reset();
+	const SSkirmishAICallback engine = Engine();
+	for (const int inSight : {OVERKILLED, AT_NO_HEALTH, FALLING, WHOLE}) {
+		owners[inSight] = {2, 1};
+		defs[inSight] = inSight == FALLING ? PLANE : TANK;
+	}
+	flyingDefs = {PLANE};
+	neutralUnits = {FALLING};
+	// the engine gives a blip a health of -1, and an overkilled unit in sight what is left of it
+	healths = {{OVERKILLED, -35.f}, {AT_NO_HEALTH, 0.f}, {FALLING, -35.f}, {BLIP, -1.f}, {LOST_BLIP, -1.f}};
+	reason8::DyingUnits dying;
+	dying.Destroyed(LOST_BLIP, NOW - 20);
+	const auto isAlive = [&](int unitId) { return reason8::IsAliveEnemy(&engine, AI, unitId, NOW, dying); };
+	EXPECT(!isAlive(OVERKILLED));
+	EXPECT(!isAlive(AT_NO_HEALTH));
+	EXPECT(isAlive(FALLING));
+	EXPECT(isAlive(WHOLE));
+	EXPECT(isAlive(BLIP));
+	EXPECT(!isAlive(LOST_BLIP));
+	dying.Destroyed(WHOLE, NOW);  // by itself or by a script: it keeps its health
+	EXPECT(!isAlive(WHOLE));
+}
+
 void SightComesFromTheOwnerNotTheHealth()
 {
 	Reset();
@@ -235,6 +263,7 @@ int main()
 	NeutralEnemiesComeInWithoutAlliesOrGaia();
 	AnAllyOfAnotherNumberIsNoEnemy();
 	AOneWayAllianceBringsInNoNeutralUnit();
+	AnEnemyInItsDeathSequenceIsNoBlip();
 	SightComesFromTheOwnerNotTheHealth();
 	AFallingAircraftCountsAndADeadUnitDoesNot();
 	OnlyAFallingAircraftLivesAtNoHealth();
