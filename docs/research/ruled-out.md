@@ -48,17 +48,46 @@ Camera-away filter to replace the 1,500-metal factory pause cap
 : *Reopen if:* Selection or cursor-distance filtering is shown to separate
   unintentional stalls from deliberate pauses on a larger replay sample.
 
+BAR default build-priority widget (low-priority factories)
+: *Tested:* Set factories to low build priority on completion in two variants
+  on the authentic economy screen: Variant 1 kept mobile constructors high,
+  and Variant 2 matched BAR's default widget by setting only commanders high.
+: *Result:* Variant 1 failed Stage 2 at 13.01k fighting army and 15.94% share
+  at 10:00 (vs 14.77k and 18.52% for shipped `v4`). Variant 2 passed Stage 2
+  (14.99k army) and cut 10–20 min metal stall from 59.2% to 40.0%, but doubled
+  construction turrets by 20:00 (97 vs 48.5; 72.4 build power per metal/s) and
+  failed Stage 3 at 37.78k army and 17.07% share (vs 44.07k and 23.37%).
+: *Reopen if:* A builder policy that controls turret count still stalls tier-2
+  extractors behind factory queues.
+
 ## Policy training and weights
 
-Boosting `stay_idle` (2.3x) in `v5.2` Stage 2 factory weights
-: *Tested:* Trained `v52_s2w_seed0` with higher tier-1 army weights alongside
-  a 2.3x boost on early factory `stay_idle` pauses, then ran the authentic
-  economy screen.
-: *Result:* Passed offline gates (75.9% tier-1 army, 34.3% strict tier-2
-  constructors) and Stage 1, but failed Stage 2 at 11.7k fighting army at
-  10:00 (floor 13.5k, shipped `v4` 15.4k). Tier-1 factories issued fewer total
-  army orders (147 vs 174) and picked `stay_idle` 32 of 117 times.
-: *Reopen if:* Tested without the `stay_idle` boost (tracked separately).
+Boosting `stay_idle` (2.3x) and repeating queues in `v5.2` factories
+: *Tested:* Trained `v52_s2w_seed0` (2.3x boost on early factory `stay_idle`)
+  and `v52_s2w_lowpause_seed0` (without the boost, plus repeating factory
+  queues and strike-aircraft proximity inputs) on the authentic economy
+  screen.
+: *Result:* `v52_s2w_seed0` failed Stage 2 at 11.7k army at 10:00 (floor
+  13.5k). `v52_s2w_lowpause_seed0` restored 10:00 army (13.61k, 18.59% share)
+  and cut 5–10 min empty tier-1 factory time (20.58% to 11.91%), but never
+  started a tier-2 factory on Glitters or Isthmus. Factory orders are only
+  6.2% of commands and strike-aircraft proximity reacts too late for anti-air.
+: *Reopen if:* Factory queue lengths and proactive anti-air are learned inside
+  a unified player action loop rather than bolted onto `v4`.
+
+Stage 2 tier-2 weight boosts on legacy `v4` (with and without equal map weights)
+: *Tested:* Evaluated `v4_s2w_seed0` (restored tier-2 factory weights) and
+  `v4_s2w_on_s1_mapbal_seed1` (same weights on an equal-map Stage 1 model)
+  across 24 full 45-minute games each on Orb against stock BARb.
+: *Result:* Both went 29.2% wins (7–2–15 and 7–1–16) against shipped `v4`'s
+  41.7% (10–0–14), cut 20:00 fighting army by ~20% (40.1k and 39.2k vs 49.3k),
+  and more than doubled total commander deaths (63 and 60 vs 28). Equal map
+  weights raised Rosetta air-seat openings to 7/8 (vs 0/8 shipped on those
+  starts), but that seat fielded only 1.3k army at 20:00 vs 8.4k shipped.
+  Global Stage 2 multipliers also broke 0–10 min role specialization across
+  tech, air, front and sea seats.
+: *Reopen if:* Role-preserving training objectives replace global Stage 2
+  class multipliers.
 
 Own-game reinforcement learning to pick army units over resurrection bots
 : *Tested:* Offline causal check using the bot's own logged random draws at
@@ -105,6 +134,34 @@ Changing `unit_classes.json` for mobile antinukes to fix combat drills
   instead.)
 : *Reopen if:* A live army-general failure traces directly to a unit's class
   in `unit_classes.json`.
+
+Standalone per-unit-class models (fighter control and worker retreat trees)
+: *Tested:* Offline fighter-control confirmation across 60 unseen human
+  matches (two seeds) and live screening of commander, ground-builder and
+  resurrection-bot retreat trees (11 games on Fractal).
+: *Result:* Offline fighter control removed 96–100% of excess zero-air
+  attack-moves, but fighters are ~5% of late army spend and an earlier BARb
+  handoff won 3/12 vs 4/12. Live worker retreat trees passed health checks
+  (11/11 games, peak 23.54 ms) but failed Stage 2 on both seeds (13.49k and
+  13.11k army at 10:00), trailed shipped `v4` in 20:00 builder survival (70.5%
+  vs 75.1%), and lost 68/126 retreating resurrection bots. Both were rejected
+  in favor of one unified player action loop covering all unit types.
+: *Reopen if:* A unified player action loop proves unable to learn retreats or
+  fighter patrols without separate per-class controllers.
+
+## Command governor and action counting
+
+Coarse 1,024-unit destination cells for movement action keys in ADR 0004
+: *Tested:* Added `(floor(x / 1024), floor(z / 1024))` to `MOVE`, `PATROL` and
+  `FIGHT` action keys and recounted 180 human games (1 s cap 8 to 9, 60 s cap
+  68 to 69, 5 min cap 318 to 321) plus one 10:30 live game.
+: *Result:* Rejected before merge. Fixed grid boundaries split nearby per-unit
+  offsets across edges while merging unrelated destinations inside one
+  1,024-unit square, left `REPAIR`, `ATTACK` and `BUILD` uncovered, created a
+  live-vs-replay mismatch on formation drags, and risked choking multi-cell
+  army bursts before unified unit selection exists.
+: *Reopen if:* Explicit group selection fails to keep one emitted command
+  aligned with one player click.
 
 ## Evaluation false alarms
 
