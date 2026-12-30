@@ -614,6 +614,20 @@ bool EmptyWaitCleanup(Governor& governor, int toId, int commandId, const UnitCom
 		&& engine->UnitDef_getSpeed && engine->UnitDef_getSpeed(id, def) > 0.f && SoleController(governor);
 }
 
+/* Who and what a unit command counts for in the minute records. */
+struct Accounted {
+	Recipient recipient;
+	bool highPriority;
+};
+
+Accounted AccountFor(Governor& governor, const UnitCommand& command, int frame)
+{
+	CloseMinutes(governor, frame);
+	++governor.topics[command.topic];
+	return {.recipient = RecipientOfUnit(governor, command.unitId),
+		.highPriority = command.topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, command.unitId)};
+}
+
 int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId, int topic, void* data)
 {
 	Governor& governor = *governors.at(skirmishAIId);
@@ -641,10 +655,7 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 		return 0;
 	}
 	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
-	CloseMinutes(governor, frame);
-	++governor.topics[topic];
-	const bool highPriority = topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, command.unitId);
-	const Recipient recipient = RecipientOfUnit(governor, command.unitId);
+	const auto [recipient, highPriority] = AccountFor(governor, command, frame);
 	if (governor.lostUnits.contains(command.unitId)) {
 		governor.throttle->WithdrawSubmission(recipient, highPriority);
 		return 0;
@@ -660,6 +671,25 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	const int deadline = directArmyMove ? static_cast<const SMoveUnitCommand*>(data)->timeOut : NO_DEADLINE;
 	return governor.throttle->Submit(
 		frame, command.unitId, KindOf(command, data), supersedes, collapsible, std::move(held), highPriority, deadline, recipient);
+}
+
+/* Sends a unit command to the engine and tells the observer. */
+int Send(Governor& governor, HeldCommand& held)
+{
+	void* data = held.Data();
+	const int result = governor.inner->Engine_handleCommand(
+		governor.skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.command.topic, data);
+	Observe(governor, held.command, data, held.marked, result);
+	return result;
+}
+
+/* The throttle of a governor that counts or defers: only one that defers has windows. */
+std::unique_ptr<Throttle<HeldCommand>> MakeThrottle(Governor& governor, const std::vector<Window>& windows)
+{
+	return std::make_unique<Throttle<HeldCommand>>(
+		ActionCounter(governor.mode == Mode::DEFER ? windows : std::vector<Window>(),
+			[&governor](int unitId) { return IsBeingBuilt(governor, unitId); }),
+		[&governor](HeldCommand& held) { return Send(governor, held); });
 }
 
 /* The unit was just finished: gives it the settings kept for this frame, in
@@ -853,19 +883,7 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	if (governor->mode == Mode::OFF) {
 		return &governor->governed;  // every command passes at once, seen by the observer
 	}
-	std::vector<Window> windows;
-	if (governor->mode == Mode::DEFER) {
-		windows = Band30To40();
-	}
-	governor->throttle = std::make_unique<Throttle<HeldCommand>>(
-		ActionCounter(windows, [governor](int unitId) { return IsBeingBuilt(*governor, unitId); }),
-		[governor](HeldCommand& held) {
-			void* data = held.Data();
-			const int result = governor->inner->Engine_handleCommand(
-				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.command.topic, data);
-			Observe(*governor, held.command, data, held.marked, result);
-			return result;
-		});
+	governor->throttle = MakeThrottle(*governor, Band30To40());
 	return &governor->governed;
 }
 
