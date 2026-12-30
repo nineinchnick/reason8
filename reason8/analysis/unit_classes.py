@@ -18,7 +18,8 @@ unit files say enough to tell them apart (`unit_class`):
     A unit that flies; ``detail`` is ``transport`` (it carries units), ``scout`` (no
     weapon), ``fighter`` (anti-air), ``bomber`` (drops bombs or torpedoes) or ``gunship``.
 ``naval``
-    A unit whose movement class is a boat or a submarine (hovercraft are not).
+    A unit whose movement class is a boat or a submarine (hovercraft are not); ``detail`` is
+    ``aa`` for armed ships whose unit group is anti-air.
 ``scout``
     A ground unit of the ``SCOUT`` categories.
 ``support``
@@ -162,8 +163,13 @@ def _range(weapons: Iterable[Mapping]) -> float:
     return max((float(r) for r in ranges if isinstance(r, int | float)), default=0.0)
 
 
+def is_antiair(kind: str, detail: str | None) -> bool:
+    """Whether a classified unit is anti-air: ground AA, fighters, AA ships or AA defences."""
+    return kind == ANTIAIR or detail in ("aa", "fighter")
+
+
 def unit_class(unit: UnitDef) -> tuple[str, str | None]:
-    """The class of a unit type and, for defences and aircraft, its detail (module docs)."""
+    """The class of a unit type and, for defences, aircraft and ships, its detail."""
     weapons = _weapons(unit)
     group = str(unit.custom.get("unitgroup") or "")
     if unit.custom.get("iscommander"):
@@ -186,7 +192,7 @@ def unit_class(unit: UnitDef) -> tuple[str, str | None]:
         return AIR, "gunship"
     movement = str(unit.fields.get("movementclass") or "").upper()
     if movement.startswith(("BOAT", "UBOAT")):
-        return NAVAL, None
+        return NAVAL, ("aa" if weapons and group in _AA_GROUPS else None)
     if "SCOUT" in str(unit.fields.get("category") or "").upper():
         return SCOUT, None
     if not weapons:

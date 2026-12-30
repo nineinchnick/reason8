@@ -1,9 +1,26 @@
 """Tests for the classes of unit types (`reason8.analysis.unit_classes`)."""
 
+from pathlib import Path
+
 import pytest
 
-from reason8.analysis.unit_classes import class_rows, reaches_whole_map, unit_class
-from reason8.game.unitdefs import UnitDef
+from reason8.analysis.unit_classes import class_rows, is_antiair, reaches_whole_map, unit_class
+from reason8.game.package import game_packages
+from reason8.game.unitdefs import UnitDef, game_unit_defs
+from reason8.paths import data_dir, main_checkout
+
+BENCHMARK_GAME = "Beyond All Reason test-32018-ad135b9"
+
+
+def _cached_bar_dir() -> Path | None:
+    candidates = [data_dir() / "bar"]
+    checkout = main_checkout()
+    if checkout is not None:
+        candidates.append(checkout / "data" / "bar")
+    for candidate in candidates:
+        if candidate.is_dir() and game_packages(candidate, {BENCHMARK_GAME}):
+            return candidate
+    return None
 
 
 def unit(**fields) -> UnitDef:
@@ -104,6 +121,48 @@ def test_aircraft(fields, detail):
 def test_anti_air_defence():
     found = unit_class(unit(customparams={"unitgroup": "aa"}, weapondefs=weapon(765)))
     assert found == ("defence", "aa")
+    assert is_antiair(*found)
+
+
+@pytest.mark.parametrize("name", ("armaas", "corarch", "legnavyaaship", "leganavyaaship"))
+def test_anti_air_ships_keep_naval_class_with_aa_detail(name):
+    ship = UnitDef(
+        name,
+        {
+            "speed": 60,
+            "movementclass": "BOAT4",
+            "customparams": {"unitgroup": "aa"},
+            "weapondefs": weapon(850, "MissileLauncher"),
+        },
+    )
+    found = unit_class(ship)
+    assert found == ("naval", "aa")
+    assert is_antiair(*found)
+
+
+def test_regular_and_unarmed_ships_are_not_anti_air():
+    destroyer = unit(speed=60, movementclass="BOAT4", weapondefs=weapon(550))
+    jammer_ship = unit(speed=55, movementclass="BOAT4", customparams={"unitgroup": "aa"})
+    assert unit_class(destroyer) == ("naval", None)
+    assert not is_antiair(*unit_class(destroyer))
+    assert unit_class(jammer_ship) == ("naval", None)
+    assert not is_antiair(*unit_class(jammer_ship))
+
+
+def test_cached_bar_roster_classifies_all_four_aa_ships():
+    bar_dir = _cached_bar_dir()
+    if bar_dir is None:
+        pytest.skip(f"{BENCHMARK_GAME} not installed locally")
+    defs = game_unit_defs(bar_dir, BENCHMARK_GAME)
+    assert len(defs) == 933
+    naval_aa = {
+        name for name, definition in defs.items() if unit_class(definition) == ("naval", "aa")
+    }
+    assert naval_aa == {"armaas", "corarch", "legnavyaaship", "leganavyaaship"}
+    assert all(is_antiair(*unit_class(defs[name])) for name in naval_aa)
+    for name in ("legvp", "legavp"):
+        assert unit_class(defs[name]) == ("factory", None)
+    assert unit_class(defs["legeconv"]) == ("structure", None)
 
 
 def test_reuse_requires_the_same_rules_versions_and_unit_names(tmp_path, monkeypatch):
