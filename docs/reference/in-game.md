@@ -143,7 +143,7 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    `models/`, by default the [shipped choice](shipped-models.md). It is built
    from players' data and never committed. `reason8_build.json` records its
    name, size and SHA-256. Without it the build stops, unless `--limits-only`
-   builds BARbLimited;
+   builds BARbLimited or `--unified-player` is given;
 6. an optional experimental army model (`--army-model`), copied to
    `reason8/army.r8army`. The AI option `army_control=threats` enables it in a
    game;
@@ -151,7 +151,10 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    `reason8/army_general/` with its manifest, unit-class and map tables, and
    optional learned retreat trees. In a build that holds one, `general` is the
    default of the AI option `army_control`. Any other build keeps `barb`.
-   Learned retreat is on by default only when the general has the trees.
+   Learned retreat is on by default only when the general has the trees;
+8. the [unified player](#the-unified-player) (`--unified-player MANIFEST`),
+   its manifest copied to `reason8/unified_player.json` and its graph beside
+   it. The models of steps 5 to 7 then go in only when they are named.
 
 The generated tables are rows of strings that the scripts split on read.
 
@@ -1838,6 +1841,15 @@ command of its own.
   works as before. `army_control` has no effect, and `eval scenario` refuses a
   game that asked for one. `eval scoreboard` and `eval screen-eco` cannot
   score its games yet.
+
+To build an AI with it, give the network's manifest. The build checks the
+graph's hash and installs no other model unless one is named:
+
+```sh
+uv run reason8 bot build --data-dir data/bar --game "$GAME" \
+    --unified-player data/models/unified_player_v1/unified_player_v1.json \
+    --engine-copy data/bar/engine-variants/unified
+```
 
 Where the code is, in `ai/native`: `UnifiedManifest.h` and `UnifiedModel.h`
 read the manifest and run the graph, `UnifiedState.h` makes its inputs,
