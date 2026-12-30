@@ -362,18 +362,19 @@ def test_general_times_from_engine_log():
     assert (summary.team, summary.decisions, summary.gestures, summary.max_ms) == (2, 12, 6, 1.2)
 
 
-#: What the replay of `run_check`'s game holds of each team's actions.
-REPLAYED_ACTIONS = {0: 100, 1: 100}
-
-
 @pytest.fixture
 def run_check(monkeypatch, capsys):
     """`check.run` on a game's records, its replay and engine log in order."""
-    ais = [{"teamId": team, "shortName": "Reason8"} for team in REPLAYED_ACTIONS]
-    replay = SimpleNamespace(ais=ais, meta={}, events=[])
+    ais = [{"teamId": team, "shortName": "Reason8"} for team in (0, 1)]
+    commands = [
+        {"team": team, "type": "cmd", "frame": frame, "units": [team]}
+        for frame in range(0, 9000, 90)
+        for team in (0, 1)
+    ]
+    replay = SimpleNamespace(ais=ais, meta={}, events=commands)
     teams = [
-        {"team": team, "matches": True, "replay_budget": {"actions": actions}}
-        for team, actions in REPLAYED_ACTIONS.items()
+        {"team": team, "matches": True, "replay_budget": check.replay_budget(replay, team)}
+        for team in (0, 1)
     ]
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)
@@ -655,11 +656,30 @@ def test_a_game_that_kept_its_budget_passes(run_check):
 
 
 def test_commands_that_went_around_the_governor_fail(run_check):
-    code, log = run_check(played(governed(0), governed(1, 70)))
+    code, log = run_check(played(governed(0), governed(1, 99)))
     assert (code, log["errors"]) == (
         1,
-        ["governor of team 1: 70 actions sent, the replay has 100"],
+        ["governor of team 1: 99 commands sent, the replay has 100"],
     )
+
+
+def test_matching_commands_do_not_excuse_a_live_budget_violation(run_check):
+    records = governed(0)
+    records[1] = replace(records[1], action_frames=[12] * 20)
+    code, log = run_check(played(records, governed(1)), "--governor", "defer")
+    assert (code, log["errors"]) == (1, ["governor of team 0: over the budget"])
+
+
+@pytest.mark.parametrize(("frame", "expected"), [(9899, None), (9900, 9900)])
+def test_only_a_quit_at_the_scheduled_frame_can_cut_the_replay_short(tmp_path, frame, expected):
+    log = write_log(
+        tmp_path,
+        [
+            "Adding debug command, 9900, quitforce",
+            f"[f={frame:07d}] Executing debugcommand, quitforce",
+        ],
+    )
+    assert check.check_loading(log, "Reason8")["forced_quit_frame"] == expected
 
 
 def test_a_game_without_the_budget_fails_only_when_one_was_expected(run_check):

@@ -1,6 +1,7 @@
 """Tests for the action budget of ADR 0004 and the governor's log."""
 
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -389,26 +390,197 @@ def test_governor_log_without_an_end():
     assert "no total line" in budget.governor_log(lines)[0]["problems"][0]
 
 
-def governor_of(actions: int, **fields) -> dict:
-    found = {"mode": "defer", "revision": budget.REVISION, "total": {"actions": actions}}
-    return found | fields
+def compare_replay(records, commands, *, quit_frame=None, state=()):
+    return budget.check_replay(
+        budget.governor_events(records), commands, {3: records}, quit_frame=quit_frame, state=state
+    )
 
 
-@pytest.mark.parametrize(
-    ("sent", "seen", "fails"),
-    [
-        pytest.param(1000, 1092, False, id="the most seen in saved games"),
-        pytest.param(1000, 1151, True, id="over 15% more"),
-        pytest.param(1000, 849, True, id="over 15% fewer"),
-        pytest.param(30, 50, False, id="20 apart in a short game"),
-        pytest.param(30, 51, True, id="21 apart in a short game"),
-        pytest.param(100, 0, True, id="nothing arrived"),
-    ],
-)
-def test_the_replay_has_to_hold_about_the_actions_the_governor_sent(sent, seen, fails):
-    problems = budget.replay_problems({3: governor_of(sent)}, {3: seen})
-    expected = f"governor of team 3: {sent} actions sent, the replay has {seen}"
-    assert problems == [expected] * fails
+def move(frame, *, queued=False):
+    return {
+        "type": "cmd",
+        "team": 3,
+        "frame": frame,
+        "cmd_id": 10,
+        "units": [5],
+        "opts": ["right", "shift"] if queued else ["right"],
+    }
+
+
+def test_replay_grouping_cannot_change_which_commands_arrived():
+    records = game_events(24, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], seen=49, sent_at_once=25, sent_later=24)
+    commands = [move(1)]
+    for frame in range(50, 1250, 50):
+        commands.extend([move(frame), move(frame, queued=True)])
+    counter = apm.ActionCounter()
+    for command in commands:
+        counter.event(command)
+    assert len(counter.frames) == 48
+    assert compare_replay(records, commands) == ([], [])
+
+    # Neither a duplicate in the same frame nor a missing queued command is free
+    # to disappear from the packet count.
+    extra = [*commands, commands[-1]]
+    assert not counter.event(extra[-1])
+    assert compare_replay(records, extra)[0] == [
+        "governor of team 3: 49 commands sent, the replay has 50"
+    ]
+    assert compare_replay(records, commands[:-1])[0] == [
+        "governor of team 3: 49 commands sent, the replay has 48"
+    ]
+
+
+def test_a_refused_delayed_send_does_not_reach_the_replay():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], seen=3, sent_later=2, failed=1)
+    assert compare_replay(records, [move(5), move(10)]) == ([], [])
+    assert compare_replay(records, [move(5), move(10), move(15)])[0]
+
+
+@pytest.mark.parametrize("failed", [None, False, -1, 1])
+def test_failure_count_has_to_be_a_whole_subset_of_delayed_sends(failed):
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], failed=failed)
+    assert not budget.governor_events(records)[3]["ok"]
+
+
+def test_an_ungoverned_command_fails_even_when_the_totals_match():
+    records = game_events(1, budget.REVISION)
+    records[-1] = replace(records[-1], not_governed=1)
+    assert budget.governor_events(records)[3]["problems"] == ["commands outside the governor: 1"]
+
+
+def test_a_forced_stop_explains_only_sends_still_in_transit():
+    records = two_minutes([1, 2], [[5], [1900, 2095]])
+    records[3] = replace(records[3], frame=2100, part=True, action_frames=[1900, 2095])
+    records.pop(4)
+    records[-1] = replace(records[-1], frame=2100)
+    commands = [move(30), move(1930)]
+    assert compare_replay(records, commands, quit_frame=2100) == (
+        [],
+        ["governor of team 3: 3 commands sent, the replay has 2 at forced shutdown (frame 2100)"],
+    )
+    assert compare_replay(records, commands)[0]
+    assert compare_replay(records, commands, quit_frame=2099)[0]
+    assert compare_replay(records, [move(1930), move(2099)], quit_frame=2100)[0]
+    assert compare_replay(records, [move(30)], quit_frame=2100)[0]
+    records[3] = replace(records[3], action_frames=[1900, 2000])
+    assert compare_replay(records, commands, quit_frame=2100)[0]
+
+
+@pytest.mark.parametrize("frame", [1800, 3600])
+def test_a_quit_on_the_minute_can_cut_off_the_just_closed_minute(frame):
+    records = game_events(2, budget.REVISION)
+    if frame == 1800:
+        records[1] = replace(records[1], part=False, action_frames=[5, frame - 59])
+    else:
+        records = two_minutes([1, 1], [[5], [frame - 59]])
+    records.insert(
+        -1,
+        make(
+            "governor_minute",
+            frame,
+            3,
+            minute=frame // 1800 + 1,
+            part=True,
+            action_frames=[],
+            **dict.fromkeys(GOVERNOR_COUNTERS, 0),
+        ),
+    )
+    assert compare_replay(records, [move(30)], quit_frame=frame)[1]
+    if frame == 3600:
+        assert compare_replay(records, [move(3500)], quit_frame=frame)[0]
+
+
+def test_replay_prefixes_follow_minute_numbers_even_when_logged_out_of_order():
+    records = two_minutes([1, 2], [[5], [1900, 2000]])
+    records[1:5] = records[3:5] + records[1:3]
+    records.insert(-1, replace(records[3], frame=3900, minute=3, part=True, action_frames=[3890]))
+    records[-1] = replace(records[-1], frame=3900, seen=4, sent_at_once=4, actions=4)
+    commands = [move(30), move(1930), move(2030)]
+    assert compare_replay(records, commands, quit_frame=3900)[1]
+    assert compare_replay(records, [move(30), move(40), move(2030)], quit_frame=3900)[0]
+
+
+def test_a_charge_alone_cannot_excuse_an_unlogged_group_of_orders():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], frame=900, seen=4, sent_at_once=4)
+    records[1] = replace(records[1], part=True, action_frames=[855])
+    assert compare_replay(records, [move(25)], quit_frame=900)[0]
+    records.extend(
+        [
+            make("control_gesture", 855, 3, given=2),
+            make("control_gesture", 856, 3, given=-1),
+        ]
+    )
+    assert compare_replay(records, [move(25)], quit_frame=900)[1]
+    records[1] = replace(records[1], action_frames=[840])
+    assert compare_replay(records, [move(25)], quit_frame=900)[0]
+
+
+@pytest.mark.parametrize("outcome", ["withdrawn", "held", "failed"])
+@pytest.mark.parametrize("missing", [1, 2, 3, 4])
+def test_unsent_settings_neither_hide_a_silent_loss_nor_disprove_late_sends(outcome, missing):
+    late = [] if missing == 4 else [2090] * missing
+    records = two_minutes([1, len(late)], [[5], late])
+    unsent = {outcome: 4}
+    if outcome == "failed":
+        unsent["sent_later"] = 4
+    records[1] = replace(records[1], seen=5, **unsent)
+    records[3] = replace(records[3], frame=2100, part=True, seen=missing, sent_at_once=missing)
+    records[-1] = replace(
+        records[-1],
+        frame=2100,
+        seen=5 + missing,
+        sent_at_once=1 + missing,
+        by_topic={"52": 1, "53": 1, "62": 1, "76": 1, "42": 1 + missing},
+        **unsent,
+    )
+    assert budget.governor_events(records)[3]["ok"]
+    errors, notes = compare_replay(records, [move(30)], quit_frame=2100)
+    assert bool(errors) == (missing == 4)
+    assert bool(notes) == (missing < 4)
+
+
+def test_ambiguous_settings_need_a_late_finish_without_delivered_settings():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], frame=900, seen=6, sent_at_once=5, withdrawn=1)
+    records[1] = replace(records[1], part=True)
+    records[2] = replace(records[2], by_topic={"52": 2, "53": 1, "62": 1, "76": 1, "42": 1})
+    finish = {"t": "finished", "f": 855, "team": 3, "u": 5}
+    assert compare_replay(records, [move(25)], quit_frame=900, state=[finish])[1]
+    for wrong in ({"f": 840}, {"f": 901}, {"team": 4}):
+        assert compare_replay(records, [move(25)], quit_frame=900, state=[finish | wrong])[0]
+    delivered = move(860) | {"cmd_id": 45}
+    assert compare_replay(records, [delivered], quit_frame=900, state=[finish])[0]
+
+
+def test_an_unrelated_governor_error_preserves_the_replay_diagnostic():
+    records = game_events(2, budget.REVISION)
+    records[-1] = replace(records[-1], not_governed=1)
+    governor = budget.governor_events(records)
+    assert not governor[3]["ok"]
+    errors, _ = budget.check_replay(governor, [{}, move(30)], {}, quit_frame=1800)
+    assert errors == ["governor of team 3: 2 commands sent, the replay has 1"]
+    records[-1] = replace(records[-1], failed=True)
+    assert compare_replay(records, [move(30)]) == ([], [])
+
+
+def test_only_a_whole_set_of_initial_settings_explains_a_gap_without_late_actions():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], frame=900, seen=5, sent_at_once=5)
+    records[1] = replace(records[1], part=True)
+    records[2] = replace(records[2], by_topic={"52": 1, "53": 1, "62": 1, "76": 1, "42": 1})
+    assert compare_replay(records, [move(25)], quit_frame=900)[1]
+    assert compare_replay(records, [move(25), move(35)], quit_frame=900)[0]
+    assert compare_replay(records, [move(25) | {"cmd_id": 50}], quit_frame=900)[0]
 
 
 @pytest.mark.parametrize(
@@ -416,9 +588,9 @@ def test_the_replay_has_to_hold_about_the_actions_the_governor_sent(sent, seen, 
     [
         {"mode": "off", "revision": budget.REVISION},
         {"mode": "defer", "revision": budget.REVISION},
-        governor_of(100, revision=budget.LEGACY_REVISION),
+        {"mode": "defer", "revision": budget.LEGACY_REVISION, "total": {}},
     ],
-    ids=["switched off", "no total", "counted by an earlier rule"],
+    ids=["switched off", "no total", "earlier budget"],
 )
 def test_a_governor_without_a_like_count_is_not_compared_with_the_replay(governor):
-    assert budget.replay_problems({3: governor}, {3: 900}) == []
+    assert budget.check_replay({3: governor}, [move(100)], {}, quit_frame=None) == ([], [])

@@ -216,7 +216,7 @@ def test_a_start_line_the_check_cannot_use_is_an_error(starts, problem):
 @pytest.fixture
 def checked(monkeypatch, tmp_path, capsys):
     """`check.run` on a game's records, its replay and engine log in order."""
-    replay = SimpleNamespace(ais=[{"teamId": TEAM, "shortName": "Reason8"}], meta={})
+    replay = SimpleNamespace(ais=[{"teamId": TEAM, "shortName": "Reason8"}], meta={}, events=[])
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)
     monkeypatch.setattr(check, "check_replay", lambda *_, **__: [REPLAYED])

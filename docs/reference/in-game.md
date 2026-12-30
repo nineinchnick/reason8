@@ -2105,16 +2105,29 @@ the `log`. Per team it reports:
   army model, the notice `no_reaction_delays` has to agree with the option.
 
 `replay_budget`
-: The team's commands in the replay counted as actions, and the most in each
-  window. It counts orders to units still being built, which the replay cannot
-  tell. The windows are a
-  [cross-check](../research/command-governor.md#the-replay-as-a-check) and not
-  part of the verdict.
-: The number of actions is. Commands that go around the governor show nowhere
-  else. The check fails when the replay's number is more than 15%, and more
-  than 20 actions, from the governor's own. In 784 saved team-games it was
-  3.6% lower to 9.2% higher. Games of an earlier budget are not compared,
-  since that one counted other commands.
+: The replay counts commands and groups them into actions. Its action count
+  and windows are diagnostic. The server can record a batch in several frames
+  or join commands that the governor sent in different frames. Only the live
+  action frames decide whether the player kept the budget.
+: For the current budget the check compares every replay command, including
+  free settings, with immediate and delayed sends less recorded refusals.
+  Extra commands and commands outside the governor fail the check.
+: A scheduled forced quit can leave commands in transit. The check allows two
+  seconds for delivery across each minute boundary. If the game ends on a
+  boundary, the last two seconds include the minute that just closed. The
+  check reports a shortfall in `log.notes` only when earlier minutes reconcile
+  and the final sends can account for it.
+: A late action can explain one missing command. Logged builder orders and the
+  number of orders given in a group can explain more. For BARbLimited and
+  fallback orders without those records, a group that exceeds the action count
+  can still fail the check.
+: A complete set of initial settings can explain four missing commands without
+  an action. The governor counts submissions by topic. If it withdrew, held,
+  dropped or failed to send any commands, the check also needs `--state` to
+  show a unit that finished in the last two seconds with none of its settings
+  in the replay. Other shortfalls fail. The log lacks individual send times,
+  so this [cross-check](../research/command-governor.md#the-replay-as-a-check)
+  cannot prove which packets the shutdown cut off.
 
 `live_state_by_team`, `model_inputs_by_team`, `policy_inputs_by_team`
 : With `--state`: the live state, the model's inputs and its entities compared
@@ -2243,8 +2256,8 @@ What holds for both:
   All That Glitters and Rosetta
   ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
 - The command budget in a game played in real time: in headless games the
-  replay records the bot's commands up to a second late, so only the
-  governor's own log shows the budget exactly
+  replay can record a command over a second late, so only the governor's own
+  log shows the budget exactly
   ([`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
 - Saving and loading a game in the middle.
 - Human command rates come from a separate replay study
