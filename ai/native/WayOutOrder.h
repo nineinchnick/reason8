@@ -124,7 +124,22 @@ inline bool CarriesAsKnown(const Ground& now, const Ground& atStart, const Sight
 	const float middleX = static_cast<float>(square.x / 2 * 2 + 1) * EXIT_SQUARE_SIZE;
 	const float middleZ = static_cast<float>(square.z / 2 * 2 + 1) * EXIT_SQUARE_SIZE;
 	const Ground& known = sight.AllInSight(middleX, middleZ, INSIDE_BLOCK) ? now : atStart;
-	return known.Carries(move, square.x, square.z);
+	return known.Complete() && known.Carries(move, square.x, square.z);
+}
+
+inline std::optional<float> RetreatHeight(const Ground& now, const Ground& atStart, const SightMap& sight,
+	const MoveClass* move, const MapPoint& place)
+{
+	if (!(place.x >= 0.f && place.x <= now.width * EXIT_SQUARE_SIZE
+		&& place.z >= 0.f && place.z <= now.height * EXIT_SQUARE_SIZE)) {
+		return std::nullopt;
+	}
+	const Square square{static_cast<int>(place.x / EXIT_SQUARE_SIZE), static_cast<int>(place.z / EXIT_SQUARE_SIZE)};
+	const Ground& known = sight.AllInSight(place.x, place.z, EXIT_SQUARE_SIZE) ? now : atStart;
+	if (!known.Complete() || (move && !CarriesAsKnown(now, atStart, sight, *move, square))) {
+		return std::nullopt;
+	}
+	return known.cornerHeight(square.x, square.z);
 }
 
 /* `ways` with the one at `index` moved to the front, the others in the order

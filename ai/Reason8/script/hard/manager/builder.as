@@ -14,7 +14,11 @@ CCircuitUnit@ energizer2 = null;
 
 IUnitTask@ AiMakeTask(CCircuitUnit@ unit)
 {
-	// Reason8: a damaged mobile builder retreats immediately instead of waiting
+	// Reason8: the retreat task may have interrupted a pending reaction before its wait began
+	if (Reason8::ReturningWorker(unit.id))
+		Reason8::CancelReactionWait(unit.id);
+
+	// Reason8: a damaged mobile builder on legacy retreat retreats immediately instead of waiting
 	if (Reason8::ShouldRetreat(unit)) {
 		Reason8::CancelReactionWait(unit.id);
 		IUnitTask@ retreat = aiBuilderMgr.EnqueueRetreat();

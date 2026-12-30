@@ -49,8 +49,8 @@ constexpr int AI = 7;
 constexpr int TEAM = 0, ALLY = 1, ENEMY = 2, GAIA = 4;
 constexpr int TICK = 900;  // the general decides every 30 s
 
-enum Def { RAIDER = 1, BUILDER, COMMANDER, DEFS = COMMANDER };
-const std::array<const char*, DEFS + 1> DEF_NAMES = {"", "armpw", "armck", "armcom"};
+enum Def { RAIDER = 1, BUILDER, COMMANDER, AIR, REZBOT, DEFS = REZBOT };
+const std::array<const char*, DEFS + 1> DEF_NAMES = {"", "armpw", "armck", "armcom", "armca", "armrectr"};
 
 struct EngineUnit {
 	int team = TEAM;
@@ -59,6 +59,20 @@ struct EngineUnit {
 	bool beingBuilt = false;
 	int commands = 0;  // in its queue: none is idle
 	float health = 100.f;
+	int command = 16;
+	int tag = 0;
+	int moveDelay = 0;
+	int delivery = -1;
+	std::array<float, 3> pending{}, destination{};
+
+	void DeliverMove()
+	{
+		delivery = -1;
+		commands = 1;
+		command = reason8::MOVE_COMMAND_ID;
+		destination = pending;
+		++tag;
+	}
 };
 
 constexpr int COMMAND_FIGHT_ID = 16;  // the engine's CMD_FIGHT
@@ -104,6 +118,31 @@ const EngineUnit* UnitOf(int id)
 }
 
 bool learned = false, logInputs = false;
+bool rejectMoves = false;
+std::unique_ptr<reason8::retreat::WorkerMoves> workerMoves;
+
+struct Work final : reason8::retreat::WorkerOrders {
+	circuit::IUnitTask* owned = nullptr;
+	bool reachable = true;
+	int ended = 0;
+	bool OwnsTask(int, const circuit::IUnitTask* task) const override { return owned == task; }
+	void LeaveWork(circuit::CCircuitUnit* unit) override
+	{
+		EXPECT(owned && unit->GetTask() == owned);
+		EXPECT(!AnyMove(unit->GetId()));
+		owned->RemoveAssignee(unit);
+		owned = nullptr;
+		++ended;
+	}
+	bool CanStand(circuit::CCircuitUnit*, springai::AIFloat3&) override { return reachable; }
+
+	static bool AnyMove(int id)
+	{
+		return std::ranges::any_of(sent, [&](const Sent& order) {
+			return order.unit == id && order.topic == COMMAND_UNIT_MOVE;
+		});
+	}
+};
 
 const char* Option(const char* key)
 {
@@ -126,7 +165,23 @@ SSkirmishAICallback Engine()
 	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
 		int unit = -1;
 		if (topic == COMMAND_UNIT_MOVE) {
-			unit = static_cast<SMoveUnitCommand*>(data)->unitId;
+			const auto* move = static_cast<SMoveUnitCommand*>(data);
+			unit = move->unitId;
+			if (workerMoves) {
+				EXPECT(move->options == 0);
+				if (rejectMoves) {
+					return -1;
+				}
+				auto& worker = engineUnits[unit];
+				std::copy_n(move->toPos_posF3, 3, worker.pending.begin());
+				worker.delivery = frame + worker.moveDelay;
+				if (!worker.moveDelay) {
+					worker.DeliverMove();
+				}
+			}
+		} else if (topic == COMMAND_UNIT_STOP) {
+			unit = static_cast<SStopUnitCommand*>(data)->unitId;
+			engineUnits[unit].commands = 0;
 		} else if (topic == COMMAND_UNIT_FIGHT) {
 			unit = static_cast<SFightUnitCommand*>(data)->unitId;
 		} else if (topic == COMMAND_UNIT_SET_FIRE_STATE) {
@@ -198,9 +253,11 @@ SSkirmishAICallback Engine()
 	engine.Unit_isBeingBuilt = [](int, int id) { return UnitOf(id) != nullptr && UnitOf(id)->beingBuilt; };
 	engine.Unit_isNeutral = [](int, int) { return false; };
 	engine.Unit_getCurrentCommands = [](int, int id) { return UnitOf(id) == nullptr ? 0 : UnitOf(id)->commands; };
-	engine.Unit_CurrentCommand_getId = [](int, int, int) { return COMMAND_FIGHT_ID; };
-	engine.Unit_CurrentCommand_getParams = [](int, int, int, float* parameters, int) {
-		std::ranges::copy(FAR_CORNER, parameters);
+	engine.Unit_CurrentCommand_getId = [](int, int id, int) { return UnitOf(id) ? UnitOf(id)->command : COMMAND_FIGHT_ID; };
+	engine.Unit_CurrentCommand_getTag = [](int, int id, int) { return engineUnits.at(id).tag; };
+	engine.Unit_CurrentCommand_getParams = [](int, int id, int, float* parameters, int) {
+		const auto& unit = engineUnits.at(id);
+		std::ranges::copy(unit.command == reason8::MOVE_COMMAND_ID ? unit.destination : FAR_CORNER, parameters);
 		return static_cast<int>(FAR_CORNER.size());
 	};
 	engine.Unit_getPos = [](int, int id, float* position) {
@@ -217,7 +274,7 @@ circuit::CCircuitDef raiderDef("armpw", true);
 /* One game of the AI, from the general's start to the release of the governor. */
 class Game {
 public:
-	Game()
+	explicit Game(Work* work = nullptr)
 	{
 		std::filesystem::remove_all(eventFolder);
 		frame = 0;
@@ -229,6 +286,9 @@ public:
 		callback = springai::OOAICallback{reason8::InstallGovernor(AI, &engine), AI};
 		ai = std::make_unique<circuit::CCircuitAI>(&callback);
 		ai->Init();
+		if (work) {
+			workerMoves = std::make_unique<reason8::retreat::WorkerMoves>(ai.get(), *work);
+		}
 		reason8::StartArmyControl(ai.get());
 		EXPECT(reason8::OwnControllerHasArmy(AI));
 	}
@@ -237,6 +297,7 @@ public:
 	{
 		reason8::ReleaseArmyControl(AI);
 		ai.reset();
+		workerMoves.reset();
 		reason8::ReleaseGovernor(AI);
 		EXPECT(circuit::IUnitTask::alive == 0);
 	}
@@ -253,7 +314,15 @@ public:
 	{
 		while (frame < end) {
 			++frame;
+			for (auto& [id, unit] : engineUnits) {
+				if (unit.delivery == frame) {
+					unit.DeliverMove();
+				}
+			}
 			reason8::UpdateGovernor(AI, frame);
+			if (workerMoves) {
+				workerMoves->Update(frame);
+			}
 			reason8::ArmyControlUpdate(AI, frame);
 		}
 	}
@@ -538,6 +607,370 @@ void CheckANewUnitIsUnfinishedWhateverHadItsId()
 	}
 }
 
+circuit::CCircuitUnit* AddWorker(Game& game, int id, Def def, circuit::CCircuitDef& type)
+{
+	engineUnits[id].def = def;
+	auto* unit = game.Ai().AddUnit(id, &type, game.Ai().GetBuilderManager());
+	reason8::ArmyControlUnitCreated(AI, id);
+	reason8::ArmyControlUnitChanged(AI, id, UnitChange::FINISHED);
+	return unit;
+}
+
+void HitWorker(int id)
+{
+	reason8::ArmyControlUnitDamaged(AI, {.unitId = id, .damage = 20.f, .weaponDefId = 1});
+}
+
+void CheckRetreatFire()
+{
+	for (const bool commander : {false, true}) {
+		circuit::CCircuitDef armed(commander ? "armcom" : "decoy", true);
+		Work work;
+		Game game(&work);
+		const auto def = commander ? COMMANDER : BUILDER;
+		auto* unit = AddWorker(game, 11, def, armed);
+		unit->armed = true;
+		circuit::CDGunAction::attempts = 0;
+		game.Ai().GetInflMap()->enemy = 1.f;
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(30);
+		EXPECT(circuit::CDGunAction::attempts == int(commander));
+		if (!commander) {
+			continue;
+		}
+		EXPECT(circuit::CDGunAction::range == unit->GetDGunRange());
+		engineUnits[11].command = reason8::MANUAL_FIRE_COMMAND_ID;
+		game.AdvanceTo(31);
+		EXPECT(sent.size() == 1);
+		unit->ready = false;
+		engineUnits[11].moveDelay = 30;
+		workerMoves->ShotFinished(11, 31);
+		engineUnits[11].commands = 0;
+		game.AdvanceTo(32);
+		EXPECT(sent.size() == 2 && sent.back().topic == COMMAND_UNIT_MOVE);
+		game.AdvanceTo(61);
+		EXPECT(engineUnits[11].commands == 0 && sent.size() == 2);
+		EXPECT(unit->GetTask()->GetType() == circuit::IUnitTask::Type::PLAYER);
+		unit->ready = true;
+		game.AdvanceTo(90);
+		EXPECT(circuit::CDGunAction::attempts == 2);
+		engineUnits[11].command = reason8::MANUAL_FIRE_COMMAND_ID;
+		game.AdvanceTo(90 + reason8::D_GUN_EXPIRES_FRAMES);
+		engineUnits[11].commands = 0;
+		game.AdvanceTo(frame + 1);
+		EXPECT(sent.size() == 3 && sent.back().topic == COMMAND_UNIT_MOVE);
+		game.AdvanceTo(245);
+		reason8::ArmyControlUnitChanged(AI, 11, UnitChange::DESTROYED);
+		game.Ai().RemoveUnit(11);
+		workerMoves->ShotFinished(11, 245);
+		game.AdvanceTo(246);
+		EXPECT(sent.size() == 3);
+	}
+	{
+		circuit::CCircuitDef commander("armcom", true);
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, COMMANDER, commander);
+		unit->armed = true;
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(30);
+		workerMoves->ShotFinished(11, 30);
+		engineUnits[11].commands = 0;
+		rejectMoves = true;
+		game.AdvanceTo(31);
+		rejectMoves = false;
+		EXPECT(unit->GetTask() == unit->GetManager()->GetIdleTask());
+		EXPECT(sent.size() == 2 && sent.back().topic == COMMAND_UNIT_STOP);
+	}
+	EXPECT(EventsWith("worker_retreat", "rejected") == 1);
+}
+
+void CheckDelayedWorkerMoves()
+{
+	using Task = circuit::IUnitTask;
+	circuit::CCircuitDef builder("armck", true);
+	for (const int outgoing : {0, COMMAND_FIGHT_ID, reason8::MOVE_COMMAND_ID}) {
+		{
+			Work work;
+			Game game(&work);
+			auto* unit = AddWorker(game, 11, BUILDER, builder);
+			auto& queue = engineUnits[11];
+			queue.moveDelay = 30;
+			queue.commands = outgoing != 0;
+			queue.command = outgoing;
+			game.AdvanceTo(10);
+			HitWorker(11);
+			game.AdvanceTo(16);
+			auto* retreat = unit->GetTask();
+			EXPECT(retreat->GetType() == Task::Type::PLAYER);
+			retreat->OnUnitMoveFailed(unit);
+			EXPECT(retreat->moveFailures == 0);
+			unit->position.x = 30.f;
+			EXPECT(reason8::WorkerMoveFailed(AI, 11));
+			game.AdvanceTo(31);
+			workerMoves->Check(unit, 0, {}, 30);  // the threat has cleared before delivery
+			EXPECT(sent.size() == 1 && unit->GetTask() == retreat);
+			game.AdvanceTo(46);
+			EXPECT(queue.command == reason8::MOVE_COMMAND_ID);
+			EXPECT(unit->GetTask() == unit->GetManager()->GetIdleTask());
+			EXPECT(sent.size() == 2 && sent.back().topic == COMMAND_UNIT_STOP);
+		}
+		EXPECT(EventsWith("worker_retreat", "moved") == 0);
+		EXPECT(EventsWith("worker_retreat", "arrival") == 0);
+		EXPECT(EventsWith("worker_retreat", "failed") == 0);
+		EXPECT(EventsWith("worker_retreat", "clear") == 1);
+	}
+	for (const bool finished : {false, true}) {
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		engineUnits[11].moveDelay = 30;
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(16);
+		engineUnits[11].delivery = -1;
+		game.AdvanceTo(45);
+		if (finished) {
+			workerMoves->MoveFinished(11);
+		}
+		game.AdvanceTo(46);
+		if (!finished) {
+			EXPECT(unit->GetTask()->GetType() == Task::Type::PLAYER);
+			game.AdvanceTo(106);
+		}
+		EXPECT(unit->GetTask() == unit->GetManager()->GetIdleTask());
+		EXPECT(sent.size() == 1);
+	}
+	{
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		game.Ai().GetInflMap()->enemy = 1.f;
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(17);
+		engineUnits[11].commands = 0;
+		engineUnits[11].moveDelay = 30;
+		EXPECT(reason8::WorkerMoveFailed(AI, 11));
+		game.AdvanceTo(46);
+		EXPECT(sent.size() == 2 && unit->GetTask()->GetType() == Task::Type::PLAYER);
+		game.AdvanceTo(48);
+		EXPECT(engineUnits[11].commands == 1);
+	}
+	EXPECT(EventsWith("worker_retreat", "retry") == 1);
+	EXPECT(EventsWith("worker_retreat", "arrival") == 0);
+}
+
+void CheckWorkerTaskChanges()
+{
+	circuit::CCircuitDef builder("armck", true);
+	{
+		Work work;
+		work.reachable = false;
+		Game game(&work);
+		AddWorker(game, 11, BUILDER, builder)->disarmed = true;
+		game.AdvanceTo(17);
+		HitWorker(11);
+		game.AdvanceTo(61);
+	}
+	EXPECT(EventsWith("worker_retreat", "disarmed") == 1);
+	EXPECT(EventsWith("worker_retreat", "trigger") == 1);
+	{
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		game.AdvanceTo(10);
+		SpendTheBudget(game.Commands(), 200);
+		HitWorker(11);
+		game.AdvanceTo(16);
+		EXPECT(reason8::GovernorHolds(AI, 11));
+		unit->GetManager()->GetIdleTask()->AssignTo(unit);  // no RemoveAssignee callback
+		game.AdvanceTo(17);
+		EXPECT(!reason8::GovernorHolds(AI, 11) && !Work::AnyMove(11));
+	}
+	{
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(16);
+		EXPECT(reason8::WorkerMoveFailed(AI, 11));
+		rejectMoves = true;
+		game.AdvanceTo(17);
+		rejectMoves = false;
+		EXPECT(unit->GetTask() == unit->GetManager()->GetIdleTask());
+		EXPECT(sent.size() == 2 && sent.back().topic == COMMAND_UNIT_STOP);
+	}
+	EXPECT(EventsWith("worker_retreat", "rejected") == 1);
+	{
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		unit->throwOnMove = true;
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(16);
+		EXPECT(game.Ai().garbage == unit && sent.empty());
+	}
+	EXPECT(EventsWith("worker_retreat", "rejected") == 1);
+	{
+		Work work;
+		Game game(&work);
+		AddWorker(game, 11, BUILDER, builder);
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(46);
+		work.reachable = false;
+		HitWorker(11);
+		game.AdvanceTo(61);
+		workerMoves->Working(11);
+	}
+	EXPECT(EventsWith("worker_retreat", "clear") == 1);
+	EXPECT(EventsWith("worker_retreat", "unreachable") == 1);
+	EXPECT(EventsWith("worker_retreat", R"("stage":"work")") == 0);
+}
+
+void CheckLiveWorkers()
+{
+	using Task = circuit::IUnitTask;
+	circuit::CCircuitDef builder("armck", true), commander("armcom", true), air("armca", true), rezbot("armrectr", true);
+	{
+		Work work;
+		Game game(&work);
+		auto* manager = game.Ai().GetBuilderManager();
+		auto* worker = AddWorker(game, 11, BUILDER, builder);
+		auto* gadget = AddWorker(game, 12, BUILDER, builder);
+		auto* below = AddWorker(game, 13, COMMANDER, commander);
+		auto* disabled = AddWorker(game, 14, AIR, air);
+		auto* disarmed = AddWorker(game, 15, REZBOT, rezbot);
+		disarmed->disarmed = true;
+		EXPECT(reason8::LearnedWorkerRetreat(AI, worker));
+		EXPECT(reason8::LearnedWorkerRetreat(AI, below));
+		EXPECT(reason8::LearnedWorkerRetreat(AI, disarmed));
+		EXPECT(!reason8::LearnedWorkerRetreat(AI, disabled));
+		auto* owned = new Task(manager, Task::Priority::NORMAL, Task::Type::PLAYER, -1);
+		work.owned = owned;
+		manager->AssignTask(worker, owned);
+		auto* player = new Task(manager, Task::Priority::NORMAL, Task::Type::PLAYER, -1);
+		manager->AssignTask(gadget, player);
+		game.AdvanceTo(10);
+		for (int id : {11, 12, 13, 14}) {
+			HitWorker(id);
+		}
+		game.AdvanceTo(16);
+		EXPECT(game.Units().empty() && work.ended == 1 && owned->GetAssignees().empty());
+		EXPECT(worker->GetTask()->GetType() == Task::Type::PLAYER && worker->GetManager() == manager);
+		EXPECT(gadget->GetTask() == player && below->GetTask() == manager->GetIdleTask());
+		EXPECT(sent.size() == 1 && sent.front().unit == 11 && sent.front().topic == COMMAND_UNIT_MOVE);
+		EXPECT(manager->repairs == 1);
+		game.AdvanceTo(17);
+		worker->position.x = 100.f;
+		engineUnits[11].health = 10.f;
+		game.AdvanceTo(31);
+		EXPECT(sent.size() == 1);
+		game.AdvanceTo(46);
+		EXPECT(worker->GetTask() == manager->GetIdleTask() && manager->GetIdleTask()->GetAssignees().contains(worker));
+		EXPECT(sent.size() == 2 && sent.back().topic == COMMAND_UNIT_STOP);
+		EXPECT(workerMoves->Returning(11) && !workerMoves->Returning(11));
+		workerMoves->Working(11);
+		workerMoves->Working(11);
+		manager->AssignTask(gadget, manager->GetIdleTask());
+		player->Release();
+		owned->Release();
+	}
+	EXPECT(EventsWith("worker_retreat_mode", R"("mode":"live")") == 1);
+	for (const auto* stage : {"trigger", "sent", "moved", "clear", "work", "disarmed"}) {
+		EXPECT(EventsWith("worker_retreat", std::string("\"stage\":\"") + stage + "\"") == 1);
+	}
+	{
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, REZBOT, rezbot);
+		auto* manager = game.Ai().GetBuilderManager();
+		auto* shared = new Task(manager, Task::Priority::NORMAL, Task::Type::BUILDER, -1);
+		manager->AssignTask(unit, shared);
+		manager->AssignTask(AddWorker(game, 12, BUILDER, builder), shared);
+		game.Ai().GetFactoryManager()->haven = {100.f, 0.f, 100.f};
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(16);
+		EXPECT(shared->GetAssignees().size() == 1 && !shared->GetAssignees().contains(unit));
+		EXPECT(reason8::WorkerMoveFailed(AI, 11));
+		game.AdvanceTo(17);
+		EXPECT(sent.size() == 2 && sent.back().topic == COMMAND_UNIT_MOVE);
+		EXPECT(reason8::WorkerMoveFailed(AI, 11));
+		game.AdvanceTo(31);
+		EXPECT(!reason8::WorkerMoveFailed(AI, 11));
+		EXPECT(unit->GetTask() == manager->GetIdleTask());
+		EXPECT(sent.size() == 3 && sent.back().topic == COMMAND_UNIT_STOP);
+		shared->RemoveAssignee(game.Ai().GetTeamUnit(12));
+		shared->Release();
+	}
+	EXPECT(EventsWith("worker_retreat", "retry") == 1 && EventsWith("worker_retreat", "failed") == 1);
+	for (const bool reachable : {false, true}) {
+		Work work;
+		work.reachable = reachable;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		game.AdvanceTo(10);
+		rejectMoves = true;
+		HitWorker(11);
+		game.AdvanceTo(31);
+		rejectMoves = false;
+		EXPECT(unit->GetTask() == unit->GetManager()->GetIdleTask());
+		EXPECT(reachable ? sent.size() == 1 && sent.front().topic == COMMAND_UNIT_STOP : sent.empty());
+		EXPECT(game.Ai().GetBuilderManager()->repairs == 0);
+	}
+	{
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		game.AdvanceTo(10);
+		SpendTheBudget(game.Commands(), 200);
+		HitWorker(11);
+		game.AdvanceTo(16);
+		EXPECT(reason8::GovernorHolds(AI, 11) && reason8::WorkerMoveFailed(AI, 11));
+		game.AdvanceTo(17);
+		EXPECT(unit->GetTask()->GetType() == Task::Type::PLAYER && !Work::AnyMove(11));
+		reason8::ArmyControlUnitChanged(AI, 11, UnitChange::GIVEN_AWAY);
+		EXPECT(!reason8::GovernorHolds(AI, 11) && !workerMoves->Returning(11));
+		reason8::ArmyControlUnitChanged(AI, 11, UnitChange::RECEIVED);
+		game.AdvanceTo(61);
+		EXPECT(unit->GetTask() == unit->GetManager()->GetIdleTask());
+	}
+	{
+		Work work;
+		Game game(&work);
+		auto* unit = AddWorker(game, 11, BUILDER, builder);
+		game.Ai().GetInflMap()->enemy = 1.f;
+		game.AdvanceTo(10);
+		game.Add(10);
+		HitWorker(11);
+		game.AdvanceTo(46);
+		EXPECT(Work::AnyMove(11) && unit->GetTask()->GetType() == Task::Type::PLAYER);
+		FailDecisions(game, 3);
+		EXPECT(!reason8::LearnedWorkerRetreat(AI, unit));
+		EXPECT(unit->GetTask() == unit->GetManager()->GetIdleTask());
+		EXPECT(!sent.empty() && sent.back().topic == COMMAND_UNIT_STOP);
+	}
+	EXPECT(EventsWith("worker_retreat", "hand_back") == 1);
+	logInputs = false;
+	{
+		Work work;
+		Game game(&work);
+		AddWorker(game, 11, BUILDER, builder);
+		game.AdvanceTo(10);
+		HitWorker(11);
+		game.AdvanceTo(16);
+		EXPECT(Work::AnyMove(11));
+	}
+	EXPECT(Events("worker_retreat_inputs").empty() && EventsWith("worker_retreat_totals", R"("rated":1)") == 1);
+	logInputs = true;
+}
+
 void CheckShadow(std::filesystem::path folder)
 {
 	// HashOf caches every path for the process, as installations stay fixed during a game.
@@ -580,6 +1013,7 @@ void CheckShadow(std::filesystem::path folder)
 		general["metal"] = 100;
 		general["range"] = 0;
 	}
+	settings["cuts"].removeMember("air");
 	const auto base = trees;
 	for (const char* model : {"builders", "commander"}) {
 		auto& document = trees["workers"][model];
@@ -678,6 +1112,13 @@ void CheckShadow(std::filesystem::path folder)
 	EXPECT(EventsWith("worker_retreat_inputs", ",0,0,0,0,0,0,0,0,1,8]") == 3);
 	EXPECT(EventsWith("worker_retreat_totals", R"("rated":3)") == 1);
 	EXPECT(EventsWith("general_retreats", R"("rated":0)") == 1);
+	CheckLiveWorkers();
+	CheckDelayedWorkerMoves();
+	CheckWorkerTaskChanges();
+	install("fire");
+	settings["cuts"]["commander"] = 0.1;
+	std::ofstream(folder / "manifest.json") << manifest;
+	CheckRetreatFire();
 	for (const char* model : {"builders", "commander"}) {
 		install(model);
 		trees["workers"][model]["inputs"][0] = "wrong";
@@ -688,7 +1129,23 @@ void CheckShadow(std::filesystem::path folder)
 		EXPECT(EventsWith("general_retreats", R"("cut":0.8)") == 1);
 		trees["workers"][model]["inputs"][0] = INPUT_NAMES.front();
 	}
+	install("army-only");
+	auto army = manifest;
+	army["retreat"].removeMember("workers");
+	Json::Value armyUnits = units;
+	armyUnits.removeMember("workers");
+	save(army["retreat"]["units"], "retreat_units.json", armyUnits);
+	save(army["retreat"]["trees"], "retreat_trees.json", base);
+	std::ofstream(folder / "manifest.json") << army;
+	{
+		Work work;
+		Game game(&work);
+		circuit::CCircuitDef builder("armck", true);
+		EXPECT(!reason8::LearnedWorkerRetreat(AI, AddWorker(game, 11, BUILDER, builder)));
+	}
+	EXPECT(Events("worker_retreat_mode").empty() && EventsWith("notice", "worker_retreat_invalid") == 0);
 	install("partial");
+	save(entry["units"], "retreat_units.json", units);
 	trees.removeMember("workers");
 	save(entry["trees"], "retreat_trees.json", trees);
 	std::ofstream(folder / "manifest.json") << manifest;
@@ -706,7 +1163,7 @@ namespace reason8 {
 
 std::vector<EnemyMemory::Remembered> ArmyRemembered(int, int, int, std::span<const int>) { return {}; }
 
-bool NextOrderOwnsTask(int, int, const circuit::IUnitTask*) { return false; }
+retreat::WorkerMoves* NextOrderWorkers(int) { return workerMoves.get(); }
 
 void ArmyForgetEnemy(int, int unitId) { forgotten.push_back(unitId); }
 

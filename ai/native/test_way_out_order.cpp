@@ -527,6 +527,25 @@ void AStartNeverReadIsNotComplete()
 	EXPECT(!StartGround().In(terrain.Now()).Complete());
 }
 
+void RetreatUsesOnlyKnownGroundInsideTheMap()
+{
+	const Terrain terrain;
+	const Ground now = terrain.Now();
+	const Ground missing = StartGround().In(now);
+	const auto visible = SightEverywhere(true);
+	const auto hidden = SightEverywhere(false);
+	constexpr float edge = Terrain::SIDE * EXIT_SQUARE_SIZE;
+	for (const float outside : {-1.f, edge + 1.f, std::numeric_limits<float>::infinity()}) {
+		EXPECT(!reason8::RetreatHeight(now, now, hidden, nullptr, {outside, 0.f}));
+		EXPECT(!reason8::RetreatHeight(now, now, hidden, nullptr, {0.f, outside}));
+	}
+	EXPECT(reason8::RetreatHeight(now, now, hidden, nullptr, {edge, edge}) == 100.f);
+	EXPECT(reason8::RetreatHeight(now, missing, visible, nullptr, {80.f, 80.f}) == 100.f);
+	EXPECT(reason8::RetreatHeight(now, missing, visible, &BOT, {80.f, 80.f}) == 100.f);
+	EXPECT(!reason8::RetreatHeight(now, missing, hidden, &BOT, {80.f, 80.f}));
+	EXPECT(!reason8::RetreatHeight(now, missing, hidden, nullptr, {80.f, 80.f}));
+}
+
 /* With more ways asked for in vain than a frame has paths, the rest used to
  * wait for a later one. */
 void TheAnswerCanComeInAnEarlierFrame()
@@ -647,6 +666,7 @@ int main()
 	GroundThatChangedOutOfSightChangesNoGuess();
 	ABlockPartlyInSightIsJudgedAsAtTheStart();
 	AStartNeverReadIsNotComplete();
+	RetreatUsesOnlyKnownGroundInsideTheMap();
 	TheAnswerCanComeInAnEarlierFrame();
 	TheWalkStaysOnTheMap();
 	ALateGameGivesTheSameWorkForLess();

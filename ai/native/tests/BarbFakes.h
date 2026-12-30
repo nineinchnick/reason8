@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -77,6 +78,7 @@ struct UnitDef {
 class CCircuitDef {
 public:
 	CCircuitDef(std::string name, bool mobile) : def{std::move(name)}, mobile(mobile) {}
+	bool IsRoleComm() const { return def.name == "armcom"; }
 	bool IsMobile() const { return mobile; }
 	bool IsAbleToFly() const { return false; }
 	UnitDef* GetDef() { return &def; }
@@ -120,6 +122,8 @@ public:
 	virtual void Start(CCircuitUnit*) {}
 	virtual void Update() {}
 	virtual void OnUnitIdle(CCircuitUnit*) {}
+	virtual void OnUnitMoveFailed(CCircuitUnit*) { ++moveFailures; }
+	int moveFailures = 0;
 	virtual void OnUnitDamaged(CCircuitUnit*, CEnemyInfo*) {}
 	virtual void OnUnitDestroyed(CCircuitUnit*, CEnemyInfo*) {}
 	const std::set<CCircuitUnit*>& GetAssignees() const { return units; }
@@ -159,6 +163,16 @@ public:
 	void SetTask(IUnitTask* next) { task = next; }
 	terrain::SArea* GetArea() const { return nullptr; }
 	float GetHealthPercent() const { return 1.f; }
+	bool IsDisarmed(int) const { return disarmed; }
+	bool HasDGun() const { return armed; }
+	bool IsDGunReady(int, float) const { return ready; }
+	float GetDGunRange() const { return 240.f; }
+	CCircuitUnit* GetUnit() { return this; }
+	void Stop(short options, int timeout);
+	springai::AIFloat3 GetPos(int) const { return position; }
+	springai::AIFloat3 position{};
+	bool disarmed = false, armed = false, ready = true;
+	bool throwOnMove = false;
 	bool IsAttrNoRepair() const { return false; }
 	void CmdMoveTo(const springai::AIFloat3& place, short options, int timeOut);
 	void CmdFightTo(const springai::AIFloat3& place, short options, int timeOut);
@@ -169,6 +183,31 @@ private:
 	CCircuitDef* def;
 	ITaskModule* manager;
 	IUnitTask* task = nullptr;
+};
+
+class CDGunAction {
+public:
+	CDGunAction(CCircuitUnit* unit, float reach) : unit(unit) { range = reach; }
+	void SetBlocking(bool value) { blocking = value; }
+	bool IsBlocking() const { return blocking; }
+	void Update(CCircuitAI*)
+	{
+		++attempts;
+		blocking = unit->ready;
+	}
+
+	inline static float range = 0.f;
+	inline static int attempts = 0;
+
+private:
+	CCircuitUnit* unit;
+	bool blocking = false;
+};
+
+#define INFL_EPS 0.01f
+struct CInfluenceMap {
+	float enemy = 0.f;
+	float GetEnemyInflAt(const springai::AIFloat3&) const { return enemy; }
 };
 
 class CMilitaryManager final : public ITaskModule {
@@ -185,11 +224,14 @@ struct TaskB {
 
 struct CBuilderManager : ITaskModule {
 	using ITaskModule::ITaskModule;
-	void Enqueue(const TaskB&) {}
+	int repairs = 0;
+	IUnitTask* GetRepairTask(int) const { return repairs ? GetIdleTask() : nullptr; }
+	void Enqueue(const TaskB&) { ++repairs; }
 };
 
 struct CFactoryManager {
-	springai::AIFloat3 GetClosestHaven(CCircuitUnit*) const { return {-1.f, 0.f, 0.f}; }
+	springai::AIFloat3 haven{-1.f, 0.f, 0.f};
+	springai::AIFloat3 GetClosestHaven(CCircuitUnit*) const { return haven; }
 };
 
 struct CSetupManager {
@@ -271,6 +313,7 @@ public:
 	CFactoryManager* GetFactoryManager() { return &factories; }
 	CSetupManager* GetSetupManager() { return &setup; }
 	CTerrainManager* GetTerrainManager() { return &terrain; }
+	CInfluenceMap* GetInflMap() { return &influence; }
 	CMap* GetMap() { return &map; }
 	const std::map<int, CCircuitUnit*>& GetTeamUnits() const { return units; }
 	CCircuitUnit* GetTeamUnit(int unitId) const
@@ -278,7 +321,8 @@ public:
 		const auto found = units.find(unitId);
 		return found == units.end() ? nullptr : found->second;
 	}
-	void Garbage(CCircuitUnit*, const char*) {}
+	void Garbage(CCircuitUnit* unit, const char*) { garbage = unit; }
+	CCircuitUnit* garbage = nullptr;
 
 	inline static std::function<int(CCircuitAI&, int, const void*)> onEvent;
 	inline static int alive = 0;  // AIs not deleted yet
@@ -294,6 +338,7 @@ private:
 	CSetupManager setup;
 	CTerrainManager terrain;
 	CMap map;
+	CInfluenceMap influence;
 	std::map<int, CCircuitUnit*> units;
 	std::map<int, std::unique_ptr<CCircuitUnit>> owned;
 };
@@ -327,8 +372,17 @@ inline void CIdleTask::AssignTo(CCircuitUnit* unit)
 	units.insert(unit);
 }
 
+inline void CCircuitUnit::Stop(short options, int timeout)
+{
+	SStopUnitCommand command{id, -1, options, timeout};
+	circuit->Engine()->Engine_handleCommand(circuit->GetSkirmishAIId(), COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &command);
+}
+
 inline void CCircuitUnit::CmdMoveTo(const springai::AIFloat3& place, short options, int timeOut)
 {
+	if (throwOnMove) {
+		throw std::runtime_error("unit no longer available");
+	}
 	float position[3] = {place.x, place.y, place.z};
 	SMoveUnitCommand command{id, -1, options, timeOut, position};
 	circuit->Engine()->Engine_handleCommand(circuit->GetSkirmishAIId(), COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &command);

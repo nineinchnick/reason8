@@ -54,7 +54,8 @@ and the `pings` manifest key.
 ### Optional worker retreat predictions
 
 The worker extension adds no files. The army keeps its original trees, unit
-classes, and cut. The current controller ignores worker predictions. The
+classes, and cut. With a builder policy, the general uses worker predictions
+for [live retreats](in-game.md#commander-and-mobile-builder-retreats). The
 exporter and promotion checks require all three additions together.
 
 - In `retreat_trees.json`, `workers.commander` and `workers.builders` each

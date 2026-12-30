@@ -22,6 +22,7 @@
 class asIScriptEngine;
 namespace circuit {
 class CCircuitAI;
+class CCircuitUnit;
 class IUnitTask;
 }
 
@@ -971,8 +972,12 @@ void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId);
 void NextOrderEnemyEnterLOS(int skirmishAIId, int enemyId);
 void NextOrderEnemyLeaveLOS(int skirmishAIId, int enemyId);
 
-/* BARb uses PLAYER for both the policy's orders and units taken by game gadgets. */
-bool NextOrderOwnsTask(int skirmishAIId, int unitId, const circuit::IUnitTask* task);
+namespace retreat {
+class WorkerMoves;
+}
+retreat::WorkerMoves* NextOrderWorkers(int skirmishAIId);
+bool LearnedWorkerRetreat(int skirmishAIId, circuit::CCircuitUnit* unit);
+bool WorkerMoveFailed(int skirmishAIId, int unitId);
 
 /* The frames of the team and its allies that the engine's friendly list leaves
  * out (FriendlyFrames.h), for BARb's own list of friendly units; valid until

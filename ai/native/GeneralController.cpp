@@ -217,7 +217,11 @@ public:
 			LogModels();
 			if (learnedOn && workers) {
 				auto line = Event(events::Kind::worker_retreat_mode);
-				line.Str("mode", "shadow").Object("cuts");
+				workerMoves = NextOrderWorkers(Id());
+				if (workerMoves) {
+					workerMoves->Enable(workerTypes);
+				}
+				line.Str("mode", workerMoves ? "live" : "shadow").Object("cuts");
 				for (const auto& [role, cut] : workers->cuts) {
 					line.Num(role.c_str(), cut);
 				}
@@ -275,6 +279,9 @@ public:
 
 	void UnitChanged(int unitId, UnitChange change, int frame) override
 	{
+		if (workerMoves && change != UnitChange::ALLY_RECEIVED && change != UnitChange::FINISHED) {
+			workerMoves->Forget(unitId);
+		}
 		if (!ready) {
 			return;
 		}
@@ -1790,6 +1797,9 @@ private:
 			retreats.Stop(frame);
 			hits.clear();
 			workerHits.clear();
+			if (workerMoves) {
+				workerMoves->HandBack();
+			}
 		}
 	}
 
@@ -1925,7 +1935,7 @@ private:
 		} catch (const std::exception& exception) {
 			Notice("worker_retreat_invalid", std::string("cannot score workers: ") + exception.what());
 		}
-		if (!logInputs) {
+		if (!logInputs && !NextOrderWorkers(Id())) {
 			workers.reset();
 		}
 		ReadRetreatTypes(units);
@@ -2074,6 +2084,12 @@ private:
 			const float cut = workers->cuts.at(role);
 			const int life = finishedAt.at(hit.unitId);
 			++workersRated;
+			if (workerMoves && risk >= cut) {
+				workerMoves->Trigger(hit.unit, life, stateFrame, workerHits.at(hit.unitId));
+			}
+			if (!logInputs) {
+				continue;
+			}
 			const auto writing = std::chrono::steady_clock::now();
 			Event(events::Kind::worker_retreat_inputs, frame)
 				.Int("moment", stateFrame).Int("unit", hit.unitId).Str("role", role).Int("life", life)
@@ -2120,8 +2136,14 @@ private:
 			auto& history = workerHits[id];
 			history.Observe(stateFrame, percent);
 			const auto* task = unit->GetTask();
-			if (!history.Hit(stateFrame) || !task || task->GetManager() != unit->GetManager()
-				|| task->GetType() == Type::NIL || (task->GetType() == Type::PLAYER && !NextOrderOwnsTask(Id(), id, task))) {
+			if (!task || task->GetManager() != unit->GetManager() || task->GetType() == Type::NIL
+				|| (task->GetType() == Type::PLAYER && !(workerMoves && workerMoves->Owns(id, task)))) {
+				continue;
+			}
+			if (workerMoves) {
+				workerMoves->Check(unit, life->second, history, stateFrame);
+			}
+			if (!history.Hit(stateFrame)) {
 				continue;
 			}
 			rated.push_back({id, type->second, percent, unit});
@@ -2582,6 +2604,7 @@ private:
 	std::optional<retreat::WorkerRetreat> workers;
 	std::unordered_map<int, retreat::UnitType> workerTypes;
 	std::unordered_map<int, retreat::UnitHits> workerHits;
+	retreat::WorkerMoves* workerMoves = nullptr;
 	long workersRated = 0;
 	retreat::Homes homes;
 	long ratedHits = 0;

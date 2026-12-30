@@ -1,0 +1,66 @@
+diff --git a/src/circuit/task/IdleTask.cpp b/src/circuit/task/IdleTask.cpp
+--- a/src/circuit/task/IdleTask.cpp
++++ b/src/circuit/task/IdleTask.cpp
+@@ -8 +8,2 @@
+ #include "task/IdleTask.h"
++#include "../../NextOrder.h"  // Reason8
+@@ -97 +98,4 @@
+-		CRetreatTask* task = manager->EnqueueRetreat();
++		if (reason8::LearnedWorkerRetreat(manager->GetCircuit()->GetSkirmishAIId(), unit)) {
++			return;
++		}
++		CRetreatTask* task = manager->EnqueueRetreat();
+diff --git a/src/circuit/task/builder/WaitTask.cpp b/src/circuit/task/builder/WaitTask.cpp
+--- a/src/circuit/task/builder/WaitTask.cpp
++++ b/src/circuit/task/builder/WaitTask.cpp
+@@ -8 +8,2 @@
+ #include "task/builder/WaitTask.h"
++#include "../../../NextOrder.h"  // Reason8
+@@ -40 +41,4 @@
+-	CRetreatTask* task = manager->EnqueueRetreat();
++	if (reason8::LearnedWorkerRetreat(circuit->GetSkirmishAIId(), unit)) {
++		return;
++	}
++	CRetreatTask* task = manager->EnqueueRetreat();
+diff --git a/src/circuit/task/builder/BuilderTask.cpp b/src/circuit/task/builder/BuilderTask.cpp
+--- a/src/circuit/task/builder/BuilderTask.cpp
++++ b/src/circuit/task/builder/BuilderTask.cpp
+@@ -8 +8,2 @@
+ #include "task/builder/BuilderTask.h"
++#include "../../../NextOrder.h"  // Reason8
+@@ -338 +339,4 @@
+-	CRetreatTask* task = manager->EnqueueRetreat();
++	if (reason8::LearnedWorkerRetreat(circuit->GetSkirmishAIId(), unit)) {
++		return;
++	}
++	CRetreatTask* task = manager->EnqueueRetreat();
+diff --git a/src/circuit/task/builder/RepairTask.cpp b/src/circuit/task/builder/RepairTask.cpp
+--- a/src/circuit/task/builder/RepairTask.cpp
++++ b/src/circuit/task/builder/RepairTask.cpp
+@@ -8 +8,2 @@
+ #include "task/builder/RepairTask.h"
++#include "../../../NextOrder.h"  // Reason8
+@@ -76 +77,4 @@
+-	CRetreatTask* task = manager->EnqueueRetreat();
++	if (reason8::LearnedWorkerRetreat(circuit->GetSkirmishAIId(), unit)) {
++		return;
++	}
++	CRetreatTask* task = manager->EnqueueRetreat();
+diff --git a/src/circuit/module/TaskModule.cpp b/src/circuit/module/TaskModule.cpp
+--- a/src/circuit/module/TaskModule.cpp
++++ b/src/circuit/module/TaskModule.cpp
+@@ -8 +8,2 @@
+ #include "module/TaskModule.h"
++#include "../../NextOrder.h"  // Reason8
+@@ -107 +108,4 @@
+-	CRetreatTask* task = EnqueueRetreat();
++	if (reason8::LearnedWorkerRetreat(circuit->GetSkirmishAIId(), unit)) {
++		return;
++	}
++	CRetreatTask* task = EnqueueRetreat();
+diff --git a/src/circuit/task/UnitTask.h b/src/circuit/task/UnitTask.h
+--- a/src/circuit/task/UnitTask.h
++++ b/src/circuit/task/UnitTask.h
+@@ -65 +65 @@
+-	void OnUnitMoveFailed(CCircuitUnit* unit);
++	virtual void OnUnitMoveFailed(CCircuitUnit* unit);

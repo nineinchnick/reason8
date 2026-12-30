@@ -5,6 +5,8 @@
 #include "Events.h"
 #include "GeneralController.h"
 #include "Governor.h"
+#include "NextOrder.h"
+#include "WorkerRetreat.h"
 
 #include "CircuitAI.h"
 #include "map/MapManager.h"
@@ -90,6 +92,10 @@ public:
 			[this](int frame, const UnitCommand& command, const void*, bool marked) { CommandSent(frame, command, marked); },
 			[this](int frame, const UnitCommand& command) {
 				if (!IsQueuedOrder(command.topic)) {
+					return;
+				}
+				auto* workers = NextOrderWorkers(Id());
+				if (command.topic == COMMAND_UNIT_MOVE && workers && workers->Dispatched(command.unitId, frame, false)) {
 					return;
 				}
 				rejectedUnit = command.unitId;
@@ -395,6 +401,12 @@ private:
 	void CommandSent(int frame, const UnitCommand& command, bool marked)
 	{
 		const int unitId = command.unitId;
+		if (marked && command.topic == COMMAND_UNIT_MOVE) {
+			auto* workers = NextOrderWorkers(Id());
+			if (workers && workers->Dispatched(unitId, frame, true)) {
+				return;
+			}
+		}
 		if (!owned.contains(unitId)) {
 			return;
 		}

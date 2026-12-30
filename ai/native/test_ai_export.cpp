@@ -40,6 +40,7 @@ constexpr int UNIT = 11, OTHER = 12;
 
 SSkirmishAICallback engine{};
 Calls calls;  // of the hooks and of BARb's handler, in their order
+bool retreatingWorker = false;
 bool ownArmyUnit = false;  // the unit that failed to move is one of our army control
 
 struct Event {
@@ -83,7 +84,7 @@ const std::vector<Event> EVENTS = {
 	{"unit given", EVENT_UNIT_GIVEN, &GIVEN, {"NextOrderUnitGiven own", "ArmyControlUnitChanged RECEIVED"}},
 	{"unit given to an ally", EVENT_UNIT_GIVEN, &GIVEN_TO_ALLY,
 		{"NextOrderUnitGiven ally's", "ArmyControlUnitChanged ALLY_RECEIVED"}},
-	{"unit move failed", EVENT_UNIT_MOVE_FAILED, &MOVE_FAILED, {"ArmyControlMoveFailed"}},
+	{"unit move failed", EVENT_UNIT_MOVE_FAILED, &MOVE_FAILED, {"WorkerMoveFailed", "ArmyControlMoveFailed"}},
 	{"enemy enters sight", EVENT_ENEMY_ENTER_LOS, &ENTER_LOS,
 		{"NextOrderEnemyEnterLOS", "ArmyEnemySeen", "ArmyControlEnemySight"}},
 	{"enemy leaves sight", EVENT_ENEMY_LEAVE_LOS, &LEAVE_LOS,
@@ -175,8 +176,12 @@ void CheckBarbIsNotToldOfAnArmyUnitThatFailedToMove()
 	EXPECT(init(AI, &engine) == 0);
 	const SInitEvent start{};
 	CallsOf(EVENT_INIT, &start);
+	retreatingWorker = true;
+	EXPECT((CallsOf(EVENT_UNIT_MOVE_FAILED, &MOVE_FAILED) == Calls{"GovernorUnitEvent", "WorkerMoveFailed"}));
+	retreatingWorker = false;
 	ownArmyUnit = true;
-	EXPECT((CallsOf(EVENT_UNIT_MOVE_FAILED, &MOVE_FAILED) == Calls{"GovernorUnitEvent", "ArmyControlMoveFailed"}));
+	EXPECT((CallsOf(EVENT_UNIT_MOVE_FAILED, &MOVE_FAILED)
+		== Calls{"GovernorUnitEvent", "WorkerMoveFailed", "ArmyControlMoveFailed"}));
 	ownArmyUnit = false;
 	EXPECT(release(AI) == 0);
 }
@@ -263,6 +268,12 @@ void ArmyControlUnitChanged(int, int, UnitChange change)
 }
 
 void ArmyControlEnemySight(int, int, bool) { calls.push_back("ArmyControlEnemySight"); }
+
+bool WorkerMoveFailed(int, int)
+{
+	calls.push_back("WorkerMoveFailed");
+	return retreatingWorker;
+}
 
 bool ArmyControlMoveFailed(int, int)
 {

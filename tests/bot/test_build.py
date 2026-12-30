@@ -134,6 +134,7 @@ def test_assemble(tmp_path):
     assert facts["library"] == {"source": "stock"}
     assert facts["engine_files"] == ["libSkirmishAI.so"]
     live_state = files["script/hard/reason8/live_state.as"].decode()
+    assert "bool ReturningWorker(int) { return false; }" in live_state
     assert "const bool LIVE_STATE = false;" in live_state
     assert "Reason8FirstContactFrame" not in live_state  # the stock library has no such binding
     assert facts["replaced"] == ["script/hard/manager/factory.as"]
@@ -376,7 +377,12 @@ def test_assemble_with_our_library(tmp_path):
     assert facts["library"]["source"] == "build"
     live_state = files["script/hard/reason8/live_state.as"].decode()
     assert "const bool LIVE_STATE = true;" in live_state
-    for binding in ("Reason8FirstContactFrame", "Reason8ReactionDelays", "Reason8LogState"):
+    for binding in (
+        "Reason8FirstContactFrame",
+        "Reason8ReactionDelays",
+        "Reason8LogState",
+        "Reason8ReturningWorker",
+    ):
         assert binding + "(" in live_state
 
 
@@ -409,7 +415,7 @@ def test_live_state_scripts_declare_the_same_functions():
     ours = build.live_state_script(True)
     stock = build.live_state_script(False)
     assert ours.count("{") == ours.count("}") and stock.count("{") == stock.count("}")
-    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 14
+    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 15
 
 
 def test_library_bindings_are_those_the_scripts_call():
@@ -787,3 +793,23 @@ def test_assemble_with_onnx_runtime_library(tmp_path):
     assert files["reason8/policy.r8onnx"] == b"R8ONNX01"
     assert files["libonnxruntime.so.1"] == b"ort"
     assert facts["policy"]["name"] == "neural_policy_v9"
+
+
+def test_barb_checks_worker_ownership_before_each_legacy_retreat():
+    native_dir = REPO_ROOT / "ai" / "native"
+    patch = (native_dir / "WorkerRetreat.patch").read_text()
+    for path in (
+        "task/IdleTask",
+        "task/builder/WaitTask",
+        "task/builder/BuilderTask",
+        "task/builder/RepairTask",
+        "module/TaskModule",
+    ):
+        change = patch.split(f"+++ b/src/circuit/{path}.cpp\n")[1].split("diff --git")[0]
+        added = "".join(line for line in change.splitlines() if line.startswith("+"))
+        assert added.index("reason8::LearnedWorkerRetreat(") < added.index("EnqueueRetreat()")
+    assert "+\tvirtual void OnUnitMoveFailed(CCircuitUnit* unit);" in patch
+    assert (
+        '"$here/patch_barb.sh" "$barb" "$barb_commit" "$here/WorkerRetreat.patch"'
+        in (native_dir / "build.sh").read_text()
+    )

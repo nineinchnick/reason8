@@ -115,7 +115,7 @@ enum class End {
 	NOT_NEEDED,       // a guard of a factory that is no longer the bottleneck (FactoryHelp.h)
 	DESTROYED,        // the builder is gone
 	GIVEN,            // the builder is another team's: given away (or captured)
-	RETREATED,        // damaged under fire: handed off to BARb's retreat task
+	RETREATED,        // under fire: BARb retreats or the learned move replaces work
 };
 
 /* Whether the builder of an order that ended so is no longer the AI's. */

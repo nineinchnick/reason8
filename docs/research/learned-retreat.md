@@ -61,9 +61,9 @@ prediction cannot tell us which units retreat saves.*
 
 ## Checking worker retreats in replays
 
-**Worker predictions have no effect on orders yet.** To add them to a general
-that already has army retreat trees, use fresh directories and the same policy
-table throughout.
+**Worker predictions can now trigger retreats in play.** To add them to a
+general that already has army retreat trees, use fresh directories and the
+same policy table throughout.
 
 ```sh
 uv run python -m tools.learned_retreat_data players "$RUN/workers" --workers

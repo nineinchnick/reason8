@@ -1484,19 +1484,45 @@ controller leaves units already in place and units still following their order
 to the same cell alone. The rest get one group of attack-moves to cell centres
 through the command governor.
 
-Every half second the retreat trees rate ground and naval units hit in the
-last second. With the default `general_retreat=learned`, a risk of at least
-`general_retreat_cut=0.50` sends the unit to BARb's closest haven or the base.
-The option's default wins over the cut in the general's manifest. An empty
-value takes the manifest's. A retreating unit rejoins above 98% health. Use
-`general_retreat=off` to play without retreat, including with a general-only
-export. See the
+Every half second the army retreat trees rate ground and naval units hit in
+the last second. With the default `general_retreat=learned`, a risk of at
+least `general_retreat_cut=0.50` sends the unit to BARb's closest haven or the
+base. The option's default wins over the cut in the general's manifest. An
+empty value takes the manifest's. A retreating unit rejoins above 98% health.
+Use `general_retreat=off` to disable learned retreat, including with a
+general-only export. See the
 [training commands and evidence](../research/learned-retreat.md).
 
 Only accepted orders take units out of matching. If the move fails after
 dispatch, the controller retries once at base. If the engine rejects a
 deferred order or the retry fails, the unit rejoins matching immediately. It
 stays eligible for placement for 30 seconds before another retreat can start.
+
+#### Commander and mobile builder retreats
+
+With a builder policy and a
+[worker bundle](army-general-file.md#optional-worker-retreat-predictions), the
+general rates workers that took enemy damage in the past second. It checks
+every half second, even with input logging off. Each enabled role uses its own
+cut in place of BARb's health and disarm rules. Roles without a cut keep
+BARb's rules. So do all workers without a policy, a working general or a valid
+bundle, and with `general_retreat=off`.
+
+At or above the cut, the player checks for a reachable factory haven, then the
+base. If neither works, the worker keeps its task. Otherwise the player ends
+the old task for that worker and orders a move through the command budget. The
+old order can still run after dispatch. The player waits for the move to reach
+the unit before judging progress or reacting to a move failure. The player
+requests repair for eligible ground units and can use the commander's D-gun
+within weapon range. After a shot replaces the move, only the move resumes.
+
+Once the worker is outside enemy influence with no current hit or pending move
+or shot, the player releases it for fresh work. A failed move or an unsafe
+haven allows one retry at base. A rejection or exhausted route also releases
+the worker. The builder manager resumes its usual reaction bookkeeping.
+Neither the old batch nor a pending reaction wait resumes. The
+[event file](event-file.md) separates warnings, dispatches and returns to
+work.
 
 #### Pushing at an enemy start
 

@@ -26,6 +26,7 @@
 #include "Timing.h"
 #include "WayOutOrder.h"
 #include "WorkTask.h"
+#include "WorkerRetreat.h"
 
 #include "CircuitAI.h"
 #include "map/InfluenceMap.h"
@@ -376,7 +377,7 @@ struct FeatureFacts {
 /* A place for a structure and its facing; the place is invalid when there is none. */
 using Site = FacedSite<springai::AIFloat3>;
 
-class NextOrders final : public ArmyWorld {
+class NextOrders final : public ArmyWorld, public retreat::WorkerOrders {
 public:
 	explicit NextOrders(CCircuitAI* circuit) : circuit(circuit), random(std::random_device()())
 	{
@@ -426,6 +427,7 @@ public:
 			return;
 		}
 		InvalidateEntityCaches();
+		workerMoves.Update(frame);
 		FollowCommands(frame);
 		Watch(frame);
 		if (sharer != nullptr) {
@@ -476,6 +478,11 @@ public:
 	 * is the order's. */
 	void CommandFinished(int unitId, int topic)
 	{
+		if (topic == COMMAND_UNIT_MOVE) {
+			workerMoves.MoveFinished(unitId);
+		} else if (topic == COMMAND_UNIT_D_GUN || topic == COMMAND_UNIT_D_GUN_POS) {
+			workerMoves.ShotFinished(unitId, Engine()->Game_getCurrentFrame(Id()));
+		}
 		const auto found = orders.find(unitId);
 		if (found != orders.end()) {
 			Given& given = found->second;
@@ -524,7 +531,38 @@ public:
 
 	bool IsOn() { return on; }
 
-	bool OwnsTask(int unitId, const IUnitTask* task) const
+	retreat::WorkerMoves* Workers() { return on ? &workerMoves : nullptr; }
+	bool ReturningWorker(int id) { return workerMoves.Returning(id); }
+
+	void LeaveWork(CCircuitUnit* unit) override
+	{
+		placeRetries.erase(unit->GetId());
+		EndOrder(unit, End::RETREATED);
+	}
+
+	bool CanStand(CCircuitUnit* unit, springai::AIFloat3& place) override
+	{
+		const auto* def = unit->GetCircuitDef();
+		const std::unique_ptr<springai::MoveData> data(def->GetDef()->GetMoveData());
+		if (!data && !def->IsAbleToFly()) {
+			return false;
+		}
+		const auto move = data ? MoveClassOf(*data) : MoveClass{};
+		if (data) {
+			ReadBars(move.travel);
+		}
+		const Ground now = GroundNow();
+		const Ground initial = startGround.In(now);
+		ReadSightMap(Engine(), Id(), sightMap);
+		const auto height = RetreatHeight(now, initial, sightMap, data ? &move : nullptr, {place.x, place.z});
+		if (!height) {
+			return false;
+		}
+		place.y = *height;
+		return true;
+	}
+
+	bool OwnsTask(int unitId, const IUnitTask* task) const override
 	{
 		const auto found = orders.find(unitId);
 		return found != orders.end() && found->second.task == task;
@@ -648,6 +686,7 @@ public:
 			return;
 		}
 		const int frame = circuit->GetLastFrame();
+		workerMoves.Working(unit->GetId());
 		history.Record(unit->GetId(), answer, frame);
 		Busy(unit->GetId(), frame);
 		IdleBuilder builder;
@@ -1119,6 +1158,9 @@ public:
 			return;
 		}
 		found->second.commandsSent = order.command != Command::WAIT;
+		if (found->second.commandsSent) {
+			workerMoves.Working(order.unitId);
+		}
 		RecordGiven(order);
 		SendBatch(unit, found->second.batch, priority - 1);
 		CommandsOnTheirWay(order, found->second.batch, QueuedCommands(unit->GetId()));
@@ -1247,7 +1289,7 @@ public:
 			return false;
 		}
 		circuit::CCircuitDef* def = unit->GetCircuitDef();
-		if (def == nullptr) {
+		if (def == nullptr || workerMoves.Enabled(unit)) {
 			return false;
 		}
 		const int frame = circuit->GetLastFrame();
@@ -1274,7 +1316,7 @@ public:
 	/* End `unit`'s own order cleanly and hand it off to BARb's retreat task. */
 	void TryRetreat(CCircuitUnit* unit, IUnitTask* task)
 	{
-		if (unit == nullptr || task == nullptr) {
+		if (unit == nullptr || task == nullptr || workerMoves.Enabled(unit)) {
 			return;
 		}
 		circuit::ITaskModule* manager = task->GetManager();
@@ -1303,7 +1345,7 @@ public:
 			return;
 		}
 		circuit::CCircuitDef* def = unit->GetCircuitDef();
-		if (def == nullptr) {
+		if (def == nullptr || workerMoves.Enabled(unit)) {
 			return;
 		}
 		if (!ShouldRetreatOnDamage(def->IsMobile(), unit->GetHealthPercent(), def->GetRetreat(),
@@ -5205,6 +5247,8 @@ private:
 	};
 	Decision last;  // the last decision's builder and the model's answers, to draw again
 
+	retreat::WorkerMoves workerMoves{circuit, *this};
+
 	// what the inputs need to remember
 	OrderHistory history;
 	OrderBook book;  // the model's orders until carried out, and the answers held back
@@ -5384,10 +5428,10 @@ void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic)
 	}
 }
 
-bool NextOrderOwnsTask(int skirmishAIId, int unitId, const circuit::IUnitTask* task)
+retreat::WorkerMoves* NextOrderWorkers(int skirmishAIId)
 {
 	const auto found = nextOrders.find(skirmishAIId);
-	return found != nextOrders.end() && found->second->OwnsTask(unitId, task);
+	return found == nextOrders.end() ? nullptr : found->second->Workers();
 }
 
 std::span<const int> NextOrderFriendlyFrames(int skirmishAIId)
@@ -5434,8 +5478,16 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 		asMETHOD(NextOrders, ShouldRetreat));
 	registerBinding("void Reason8LogStart(float, float, int, int, int)",
 		asMETHOD(NextOrders, LogStart));
-	StartArmy(circuit, object);
-	nextOrders[circuit->GetSkirmishAIId()] = std::move(orders);
+	registerBinding("bool Reason8ReturningWorker(int)",
+		asMETHOD(NextOrders, ReturningWorker));
+	const int ai = circuit->GetSkirmishAIId();
+	nextOrders[ai] = std::move(orders);
+	try {
+		StartArmy(circuit, object);
+	} catch (...) {
+		nextOrders.erase(ai);
+		throw;
+	}
 }
 
 void ReleaseNextOrder(int skirmishAIId)

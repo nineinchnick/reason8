@@ -1,4 +1,4 @@
-/* Optional worker death-risk models. No orders. GPL-2.0-or-later. */
+/* Optional worker death-risk models and builder task handoff. GPL-2.0-or-later. */
 #pragma once
 
 #include "ArmyTrees.h"
@@ -11,9 +11,21 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace circuit {
+class CCircuitAI;
+class CCircuitUnit;
+class IUnitTask;
+}
+namespace springai {
+class AIFloat3;
+}
 
 namespace reason8::retreat {
 
@@ -116,6 +128,65 @@ private:
 			throw std::invalid_argument(std::string("invalid worker model ") + name + ": " + error);
 		}
 	}
+};
+
+class WorkerOrders {
+public:
+	virtual ~WorkerOrders() = default;
+	virtual bool OwnsTask(int unitId, const circuit::IUnitTask* task) const = 0;
+	virtual void LeaveWork(circuit::CCircuitUnit* unit) = 0;
+	virtual bool CanStand(circuit::CCircuitUnit* unit, springai::AIFloat3& place) = 0;
+};
+
+class WorkerMoves {
+public:
+	WorkerMoves(circuit::CCircuitAI* circuit, WorkerOrders& orders);
+	~WorkerMoves();
+	WorkerMoves(const WorkerMoves&) = delete;
+	WorkerMoves& operator=(const WorkerMoves&) = delete;
+
+	void Enable(const std::unordered_map<int, UnitType>& types);
+	bool Enabled(circuit::CCircuitUnit* unit) const;
+	bool Owns(int id, const circuit::IUnitTask* task) const;
+	void Check(circuit::CCircuitUnit* unit, int life, const UnitHits& history, int moment);
+	void Trigger(circuit::CCircuitUnit* unit, int life, int moment, const UnitHits& history);
+	void Update(int frame);
+	bool Dispatched(int id, int frame, bool accepted);
+	bool MoveFailed(int id);
+	void MoveFinished(int id);
+	void ShotFinished(int id, int frame);
+	bool Returning(int id) { return cancelWait.erase(id) != 0; }
+	void Working(int id);
+	void Forget(int id);
+	void HandBack();
+
+private:
+	class Task;
+	struct Worker {
+		int id;
+		int life;
+		const char* role;
+		int handledThrough = -1;  // overlapping hit windows must not start a second move for the same damage
+		bool disarmed = false;
+		bool returning = false;
+	};
+	bool Reachable(circuit::CCircuitUnit* unit, springai::AIFloat3& destination);
+	void Send(Task& task, circuit::CCircuitUnit* unit);
+	bool Delivered(Task& task, circuit::CCircuitUnit* unit, int frame);
+	void FollowShot(Task& task, circuit::CCircuitUnit* unit, int frame);
+	void Retry(Task& task, circuit::CCircuitUnit* unit);
+	void End(int id, const char* outcome, bool stop);
+	void Log(const Worker& worker, const char* stage) const;
+	bool Current(circuit::CCircuitUnit* unit) const;
+
+	circuit::CCircuitAI* circuit;
+	WorkerOrders& orders;
+	int ai;
+	std::unordered_map<int, const char*> enabled;
+	std::map<int, Worker> workers;
+	std::map<int, Task*> active;
+	std::vector<Task*> released;
+	std::set<int> cancelWait;
 };
 
 }  // namespace reason8::retreat

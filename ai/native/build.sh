@@ -234,6 +234,7 @@ native_sources=(
 	"$here/RetreatInputs.h"
 	"$here/RetreatOrders.h"
 	"$here/WorkerRetreat.h"
+	"$here/WorkerRetreat.cpp"
 	"$here/GeneralController.h"
 	"$here/GeneralController.cpp"
 	"$ort_dir/include/onnxruntime_c_api.h"
@@ -267,6 +268,7 @@ if ! grep -q 'reason8::NextOrderRecoverBuild' "$barb/src/circuit/task/UnitTask.c
 	patch -s -d "$barb" -p1 <"$here/OrderEvents.patch"
 	patch -s -d "$barb" -p1 <"$here/Cheating.patch"
 fi
+"$here/patch_barb.sh" "$barb" "$barb_commit" "$here/WorkerRetreat.patch"
 "$here/patch_barb.sh" "$barb" "$barb_commit" "$here/AIExport.patch"
 "$here/patch_barb.sh" "$barb" "$barb_commit" "$here/FriendlyFrames.patch"
 

@@ -1227,6 +1227,19 @@ void AHeldShotOfAWaitIsWithdrawnWithIt()
 	EXPECT((commander.SentInTheEnd() == std::vector<Sent>{Sent::OTHER_UNITS_ORDER, Sent::FIRE_STATE}));
 }
 
+void RetreatReplacesWorkAndHeldFireWithoutAStop()
+{
+	CommanderWithHeldOrders commander;
+	commander.EndOrder(Structure(100.f, 200.f), End::DONE);
+	commander.Shoot();
+	DGunShot shot;
+	shot.Fired(0, 0);
+	commander.EndCommandlessOrder(Job(Command::WAIT, -1), End::RETREATED, shot);
+	commander.Retreat();
+	EXPECT((commander.SentInTheEnd()
+		== std::vector<Sent>{Sent::OTHER_UNITS_ORDER, Sent::FIRE_STATE, Sent::RETREAT_MOVE}));
+}
+
 void JobsWhoseTargetNeedsNothingAreLeftOut()
 {
 	const JobTarget gone{};
@@ -2187,6 +2200,7 @@ int main()
 	TheStopOfAnEndedOrderIsNotWithdrawnWithIt();
 	AHeldStopOutlastsOrdersThatGaveNoCommand();
 	AHeldShotOfAWaitIsWithdrawnWithIt();
+	RetreatReplacesWorkAndHeldFireWithoutAStop();
 	JobsWhoseTargetNeedsNothingAreLeftOut();
 	AnOrderGivenAgainIsNotIdle();
 	ACommanderGivenItsOrderAgainIsBusy();

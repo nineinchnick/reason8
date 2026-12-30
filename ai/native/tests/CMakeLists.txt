@@ -114,6 +114,7 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	set(FAKES_DIR "${CMAKE_BINARY_DIR}/fakes")
 	foreach(
 		header
+		Unit.h unit/action/DGunAction.h map/InfluenceMap.h util/Utils.h
 		CircuitAI.h OOAICallback.h WrappOOAICallback.h circuit/CircuitAI.h map/MapManager.h module/BuilderManager.h module/FactoryManager.h
 		module/MilitaryManager.h setup/SetupManager.h spring/SpringMap.h task/IdleTask.h
 		task/UnitTask.h terrain/TerrainData.h terrain/TerrainManager.h unit/CircuitDef.h
@@ -134,6 +135,7 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		SOURCES
 			"${NATIVE_DIR}/Events.cpp"
 			"${NATIVE_DIR}/GeneralController.cpp"
+			"${NATIVE_DIR}/WorkerRetreat.cpp"
 			"${NATIVE_DIR}/Governor.cpp"
 			"${NATIVE_DIR}/OnnxPolicy.cpp"
 		ARGS "${FIXTURE_ROOT}/army_general"

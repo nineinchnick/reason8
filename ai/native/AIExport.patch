@@ -34,7 +34,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +87,75 @@
+@@ -77,6 +87,77 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -104,9 +104,11 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +			reason8::NextOrderEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +			reason8::ArmyEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +		}
-+		if (topic == EVENT_UNIT_MOVE_FAILED  // Reason8: the bot's own army control, not BARb, unsticks its units
-+			&& reason8::ArmyControlMoveFailed(skirmishAIId, static_cast<const SUnitMoveFailedEvent*>(data)->unit))
-+			return 0;
++		if (topic == EVENT_UNIT_MOVE_FAILED) {  // Reason8: our tasks handle their own failures before BARb
++			const int unit = static_cast<const SUnitMoveFailedEvent*>(data)->unit;
++			if (reason8::WorkerMoveFailed(skirmishAIId, unit) || reason8::ArmyControlMoveFailed(skirmishAIId, unit))
++				return 0;
++		}
  		ret = myAIs[skirmishAIId]->HandleEvent(topic, data);
  	} CATCH_CPP_AI_EXCEPTION(ret);
  

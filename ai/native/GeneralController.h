@@ -29,10 +29,10 @@
  * governor sends or replaces an order it held, `general_minute`,
  * `general_times`, and with the AI option log_inputs the inputs
  * (`general_inputs`) that `reason8 bot check --state` compares with the ones
- * its training builds from the replay and the state export. With log_inputs
- * and a worker bundle the general also scores hit workers in shadow mode.
- * Only army units can receive orders from the general. Lines go to the
- * engine log with the prefix "Reason8 army general: team <id>: ". */
+ * its training builds from the replay and the state export. With a worker bundle
+ * and a builder policy the general also triggers builder-manager moves.
+ * Without that policy, log_inputs records only the worker warnings.
+ * Lines go to the engine log with the prefix "Reason8 army general: team <id>: ". */
 
 #ifndef REASON8_GENERAL_CONTROLLER_H
 #define REASON8_GENERAL_CONTROLLER_H
