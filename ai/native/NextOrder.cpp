@@ -2628,7 +2628,8 @@ private:
 			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius);
 			for (springai::Unit* candidate : units) {
 				auto [ally, isTeam] = circuit->GetTeamOrAllyUnit(candidate);
-				if (ally == nullptr || !isTeam || ally->GetId() == unit->GetId()) {
+				if (ally == nullptr || !isTeam
+					|| !CanBeSentTo(ally->GetId(), unit->GetId(), frame, candidate->GetHealth(), dyingUnits)) {
 					continue;
 				}
 				CCircuitDef* targetDef = ally->GetCircuitDef();
@@ -2656,7 +2657,8 @@ private:
 			}
 			for (springai::Unit* candidate : units) {
 				auto [ally, isTeam] = circuit->GetTeamOrAllyUnit(candidate);
-				if (ally == nullptr || ally->GetId() == unit->GetId()) {
+				if (ally == nullptr
+					|| !CanBeSentTo(ally->GetId(), unit->GetId(), frame, candidate->GetHealth(), dyingUnits)) {
 					continue;
 				}
 				springai::AIFloat3 at = candidate->GetPos();

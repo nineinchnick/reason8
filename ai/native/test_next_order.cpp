@@ -467,6 +467,22 @@ void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 	EXPECT(dying.Size() == 0);
 }
 
+void ABuilderIsSentToNoDyingUnitAndNotToItself()
+{
+	constexpr int BUILDER = 1;
+	constexpr int FRAME = 120;
+	reason8::DyingUnits dying;
+	dying.Destroyed(3, FRAME - 1);
+	const auto canBeSentTo = [&](int target, float health) {
+		return reason8::CanBeSentTo(target, BUILDER, FRAME, health, dying);
+	};
+	EXPECT(canBeSentTo(2, 50.f));
+	EXPECT(canBeSentTo(2, 0.1f));  // a frame just started
+	EXPECT(!canBeSentTo(2, 0.f) && !canBeSentTo(2, -5.f));  // its health would pass for damage to repair
+	EXPECT(!canBeSentTo(3, 50.f));  // it destroyed itself, and kept its health
+	EXPECT(!canBeSentTo(BUILDER, 50.f));
+}
+
 void EnemyExtractorsAreRememberedOnMetalSpots()
 {
 	namespace policy = reason8::policy;
@@ -1950,6 +1966,7 @@ int main()
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	BudgetRefusalStopsDecisionWithoutHoldingBack();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
+	ABuilderIsSentToNoDyingUnitAndNotToItself();
 	EnemyExtractorsAreRememberedOnMetalSpots();
 	AUnitTheTeamGotIsAFriendInTheSameFrame();
 	AnExtractorAnAllyLostIsTheEnemysInTheSameFrame();
