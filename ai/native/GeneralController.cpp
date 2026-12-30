@@ -193,7 +193,8 @@ public:
 		depth = static_cast<float>(engine->Map_getHeight(Id()) * 8);
 		const char* map = engine->Map_getName(Id());
 		mapName = map == nullptr ? "" : map;
-		starts = ScriptStarts(script == nullptr ? "" : script, [this](int team) { return AllyTeamOf(team); });
+		starts = ScriptStarts(
+			script == nullptr ? "" : script, [this](int team) { return AllyTeamOf(team); }, &startsError);
 		neutralListed = AlliancesAreMutual(engine, Id());
 		if (!neutralListed) {
 			Log("an alliance goes one way: the general sees no neutral enemy units");
@@ -668,6 +669,12 @@ private:
 	 * for a general that learned them, the map's start spots. */
 	bool SetUpMap()
 	{
+		if (!startsError.empty()) {
+			Notice("general_no_start",
+				"the start script has an invalid start position (" + startsError
+					+ "): the general cannot place the map");
+			return false;
+		}
 		const Start* own = nullptr;
 		for (const Start& start : starts) {
 			own = start.team == Team() ? &start : own;
@@ -2432,6 +2439,7 @@ private:
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
 	std::vector<Start> starts;
+	std::string startsError;
 	bool startsFromSpots = false;  // the enemy starts are the map's spots, not the enemy teams' script starts
 	std::vector<StartLayout> startLayouts;
 	int acrossTeam = -1;  // with the script's starts

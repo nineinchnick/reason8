@@ -9,9 +9,10 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
+#include <charconv>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace reason8 {
@@ -144,6 +145,46 @@ inline std::vector<int> Numbered(const ScriptSections& sections, const std::stri
 	return found;
 }
 
+inline std::string_view TrimAsciiSpace(std::string_view text)
+{
+	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+		text.remove_prefix(1);
+	}
+	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+		text.remove_suffix(1);
+	}
+	return text;
+}
+
+/* Parses a non-negative base-10 integer after trimming ASCII whitespace,
+ * permitting one optional leading '+' to match Recoil's integer parsing.
+ * Rejects empty strings, negative values, double signs, overflow, and trailing
+ * characters. */
+inline bool ParseNonNegativeInt(std::string_view raw, int& value)
+{
+	std::string_view text = TrimAsciiSpace(raw);
+	if (text.empty()) {
+		return false;
+	}
+	if (text.front() == '+') {
+		text.remove_prefix(1);
+		if (text.empty()) {
+			return false;
+		}
+	}
+	if (text.front() == '-' || text.front() == '+') {
+		return false;
+	}
+	int parsed = -1;
+	const char* end = text.data() + text.size();
+	const auto [next, error] = std::from_chars(text.data(), end, parsed);
+	if (error != std::errc{} || next != end || parsed < 0) {
+		return false;
+	}
+	value = parsed;
+	return true;
+}
+
 /* Who sees the markers of the AI of team `team` (the engine's number) in ally
  * team `allyTeam`, by the start script; `allyTeamOf` gives a team's ally team,
  * or -1 for a team the engine does not have. The host is named by the AI's
@@ -154,8 +195,12 @@ Seen Of(const std::string& script, int team, int allyTeam, AllyTeamOf allyTeamOf
 {
 	const auto sections = Sections(script);
 	const std::vector<int> teams = Numbered(sections, "team", SCRIPT_TEAMS);
-	const auto engineTeam = [&teams](const std::string& raw) {
-		const auto at = std::ranges::find(teams, std::atoi(raw.c_str()));
+	const auto engineTeam = [&teams](std::string_view raw) {
+		int scriptTeam = -1;
+		if (!ParseNonNegativeInt(raw, scriptTeam)) {
+			return -1;
+		}
+		const auto at = std::ranges::find(teams, scriptTeam);
 		return at == teams.end() ? -1 : static_cast<int>(at - teams.begin());
 	};
 	for (const int number : Numbered(sections, "ai", SCRIPT_PLAYERS)) {
@@ -165,16 +210,24 @@ Seen Of(const std::string& script, int team, int allyTeam, AllyTeamOf allyTeamOf
 		if (teamKey == keys.end() || engineTeam(teamKey->second) != team) {
 			continue;
 		}
-		if (hostKey == keys.end()) {
+		int hostPlayer = -1;
+		if (hostKey == keys.end() || !ParseNonNegativeInt(hostKey->second, hostPlayer)
+			|| hostPlayer >= SCRIPT_PLAYERS) {
 			return UNKNOWN;
 		}
-		const auto player = sections.find({"game", "player" + std::to_string(std::atoi(hostKey->second.c_str()))});
+		const auto player = sections.find({"game", "player" + std::to_string(hostPlayer)});
 		if (player == sections.end()) {
 			return UNKNOWN;
 		}
 		const auto spectator = player->second.find("spectator");
-		if (spectator != player->second.end() && std::atoi(spectator->second.c_str()) != 0) {
-			return SPECTATORS;
+		if (spectator != player->second.end()) {
+			int isSpectator = 0;
+			if (!ParseNonNegativeInt(spectator->second, isSpectator)) {
+				return UNKNOWN;
+			}
+			if (isSpectator != 0) {
+				return SPECTATORS;
+			}
 		}
 		const auto playerTeam = player->second.find("team");
 		if (playerTeam == player->second.end()) {
