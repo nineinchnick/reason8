@@ -567,10 +567,13 @@ def test_features_reclaim_and_work(tmp_path):
 
 @pytest.mark.parametrize("made_frame", [10, 20])
 def test_resurrection_only_ends_the_matching_feature_life(made_frame):
+    wreck = {"t": "fdef", "d": WRECK, "name": "armpw_dead", "metal": 30, "energy": 0}
+    wreck["reclaim_time"] = 900
     created = {"t": "fcreated", "id": 6, "d": WRECK, "x": 1, "z": 2, "metal": 30, "energy": 10}
     destroyed = {"t": "fdestroyed", "id": 6, "metal": 15, "energy": 5, "reclaim_left": 0.5}
     records = [
         header(6),
+        wreck,
         {**created, "f": 0},
         {**destroyed, "f": 5},
         {**created, "f": 10},
@@ -829,3 +832,97 @@ def test_check_of_format_8(tmp_path):
     other = tables.check_file(write_state(tmp_path / "other.jsonl.gz", lines))["army"]
     coverage = other["coverage"]
     assert (coverage["units_in_sight"], coverage["in_a_square_in_sight"]) == (1, 1)
+
+
+def test_to_tables_rejects_unknown_kinds_missing_header_and_unknown_unit_defs():
+    from reason8.headless.state import EndRecordError, StateFormatError
+
+    assert issubclass(EndRecordError, StateFormatError)
+    with pytest.raises(StateFormatError, match="no 'header' record"):
+        tables.to_tables([], "empty")
+    with pytest.raises(StateFormatError, match="no string 't' kind"):
+        tables.to_tables([{"f": 0}], "missing-t")
+    with pytest.raises(StateFormatError, match="expected 'header' as first"):
+        tables.to_tables([LIFE[0]], "no-header")
+    with pytest.raises(StateFormatError, match="duplicate 'header'"):
+        tables.to_tables([header(5), header(5)], "dup-header")
+    with pytest.raises(StateFormatError, match="invalid state format version True"):
+        tables.to_tables([{**header(5), "v": True}], "bool-version")
+    with pytest.raises(StateFormatError, match="non-integer frame True"):
+        tables.to_tables([header(5), event("created", True, 1, COMMANDER, 0, 10, 20)], "bool-frame")
+    with pytest.raises(StateFormatError, match="unknown state record kind 'mystery'"):
+        tables.to_tables([header(5), {"t": "mystery", "f": 10}], "bad-kind")
+    with pytest.raises(StateFormatError, match="unknown unit_def_id 999"):
+        tables.to_tables([header(5), event("created", 0, 1, 999, 0, 10, 20)], "bad-def")
+    with pytest.raises(StateFormatError, match="invalid unit_def_id True"):
+        tables.to_tables([header(5), event("created", 0, 1, True, 0, 10, 20)], "bool-def")
+    with pytest.raises(StateFormatError, match="unknown feature_def_id 999"):
+        tables.to_tables(
+            [
+                header(6),
+                {
+                    "t": "fcreated",
+                    "f": 0,
+                    "id": 1,
+                    "d": 999,
+                    "x": 0,
+                    "z": 0,
+                    "metal": 1,
+                    "energy": 0,
+                },
+            ],
+            "bad-fdef",
+        )
+    with pytest.raises(StateFormatError, match="unknown builder unit_def_id 999"):
+        tables.to_tables([{**header(6), "builders": [999]}], "bad-builder")
+
+    # Known measuring-run records are explicitly skipped without raising.
+    with_measuring = [
+        header(8),
+        {"t": "pall", "f": 30, "units": [[1, 10, 20, 100]]},
+        {"t": "dev", "f": 30, "rows": []},
+        event("created", 0, 1, -1, 0, 10, 20),
+    ]
+    converted = tables.to_tables(with_measuring, "measuring")
+    assert converted["events"].height == 1
+    assert converted["events"].row(0, named=True)["unit_def"] is None
+
+
+def test_read_game_requires_game_and_version_mandated_tables(tmp_path):
+    with pytest.raises(FileNotFoundError, match="game.parquet"):
+        tables.read_game(tmp_path / "missing")
+
+    v5 = write_state(tmp_path / "v5.jsonl.gz", lines_v5())
+    tables.convert(v5)
+    tables.table_path(v5, "events").unlink()
+    with pytest.raises(FileNotFoundError, match="v5.events.parquet"):
+        tables.read_game(v5)
+
+    v6 = write_state(tmp_path / "v6.jsonl.gz", lines_v6())
+    tables.convert(v6)
+    tables.table_path(v6, "work").unlink()
+    with pytest.raises(FileNotFoundError, match="v6.work.parquet"):
+        tables.read_game(v6)
+
+    v7 = write_state(tmp_path / "v7.jsonl.gz", lines_v7())
+    tables.convert(v7)
+    tables.table_path(v7, "visibility").unlink()
+    with pytest.raises(FileNotFoundError, match="v7.visibility.parquet"):
+        tables.read_game(v7)
+
+    v8 = write_state(tmp_path / "v8.jsonl.gz", lines_v8())
+    tables.convert(v8)
+    tables.table_path(v8, "army_queues").unlink()
+    with pytest.raises(FileNotFoundError, match="v8.army_queues.parquet"):
+        tables.read_game(v8)
+
+    # Early format-8 trial exports wrote no extended header columns or their 5 tables.
+    game_path = tables.table_path(v8, "game")
+    pl.read_parquet(game_path).drop(
+        "army_queues", "unit_state_frames", "target_frames", "coverage_frames", "stockpile_frames"
+    ).write_parquet(game_path)
+    early = tables.read_game(v8)
+    assert early["army_queues"].height == 0
+    tables.table_path(v8, "queues").unlink()
+    with pytest.raises(FileNotFoundError, match="v8.queues.parquet"):
+        tables.read_game(v8)

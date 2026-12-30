@@ -84,7 +84,11 @@ RESOURCE_LINES_FORMAT = 5
 BULK_PREFIXES = ('{"t":"s"', '{"t":"r"', '{"t":"p"', '{"t":"pall"', '{"t":"dev"')
 
 
-class EndRecordError(ValueError):
+class StateFormatError(ValueError):
+    """A state file whose header, record kinds, IDs, or format are invalid."""
+
+
+class EndRecordError(StateFormatError):
     """A state file whose end records cannot say how the game ended."""
 
 

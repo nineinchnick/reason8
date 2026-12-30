@@ -120,7 +120,12 @@ from pathlib import Path
 
 import polars as pl
 
-from reason8.headless.state import EndRecordError, check_end_records, read_lines
+from reason8.headless.state import (
+    EndRecordError,
+    StateFormatError,
+    check_end_records,
+    read_lines,
+)
 from reason8.paths import find_files
 
 STATE_SUFFIXES = (".jsonl.gz", ".jsonl")
@@ -132,6 +137,8 @@ UNIT_EVENT_KINDS = ("created", "finished", "destroyed", "given", "idle")
 WORK_TASKS = ("none", "build", "repair", "reclaim", "resurrect", "capture", "restore")
 FEATURE_ENDS = ("reclaimed", "resurrected", "destroyed")
 SENSES = ("los", "radar")
+#: Measuring-run record kinds skipped when building tables (matching `state.BULK_PREFIXES`).
+MEASURING_KINDS = ("pall", "dev")
 #: The format that added features, reclaim and builders' work.
 FEATURES_FORMAT = 6
 #: The format that added the unit types as loaded, and sight and radar.
@@ -139,6 +146,18 @@ LOADED_FORMAT = 7
 #: The format that added damage per unit pair, the health of structures, the positions of
 #: engaged units, builders' queues, resources sent and received, and the team statistics.
 ARMY_FORMAT = 8
+CORE_TABLES = frozenset({"game", "resources", "events", "units", "hits", "damage"})
+FEATURES_TABLES = frozenset({"features", "reclaim", "work"})
+LOADED_TABLES = frozenset({"visibility"})
+ARMY_CORE_TABLES = frozenset({"unit_damage", "health", "positions", "queues", "team_stats"})
+#: Format 8 tables added after the initial format 8 trials, paired with their `game` header column.
+ARMY_EXTENDED_TABLE_HEADERS = (
+    ("army_queues", "army_queues"),
+    ("unit_states", "unit_state_frames"),
+    ("targets", "target_frames"),
+    ("coverage", "coverage_frames"),
+    ("stockpiles", "stockpile_frames"),
+)
 #: The newest format the tables are written from. A state file of a newer one is rejected:
 #: its lines would be read with a meaning they may no longer have.
 NEWEST_FORMAT = ARMY_FORMAT
@@ -538,6 +557,16 @@ def _game_row(
     version = header.get("v", 1)
     unit_defs = header.get("unitdefs", {})
     loaded = header.get("loaded", {})
+    builder_types = None
+    if "builders" in header:
+        builder_types = []
+        for unit_def_id in header["builders"]:
+            if type(unit_def_id) is bool or not isinstance(unit_def_id, int):
+                raise StateFormatError(f"{replay}: invalid builder unit_def_id {unit_def_id!r}")
+            key = str(unit_def_id)
+            if key not in unit_defs:
+                raise StateFormatError(f"{replay}: unknown builder unit_def_id {unit_def_id}")
+            builder_types.append(unit_defs[key])
     return {
         "replay": replay,
         "version": version,
@@ -574,13 +603,7 @@ def _game_row(
             )
         ],
         "work_frames": header.get("work_frames"),
-        "builder_types": [
-            unit_defs[str(unit_def_id)]
-            for unit_def_id in header["builders"]
-            if str(unit_def_id) in unit_defs
-        ]
-        if "builders" in header
-        else None,
+        "builder_types": builder_types,
         "feature_defs": feature_defs if version >= FEATURES_FORMAT else None,
         "last_frame": end["f"] if end else last_frame,
         "complete": end is not None,
@@ -633,7 +656,7 @@ def _loaded_unit_def(loaded: dict | None, names: dict[str, str]) -> dict:
 def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
     """The tables of one game from the lines of its state file (`reason8.headless.state`)."""
     rows: dict[str, list[tuple]] = {table: [] for table in TABLES if table != "game"}
-    header: dict = {}
+    header: dict | None = None
     ends: list[dict] = []
     names: dict[str, str] = {}
     last_frame = 0
@@ -645,19 +668,43 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
     resurrected: set[tuple[int, int]] = set()  # (feature id, frame its unit was made)
 
     def name(unit_def_id: int | None) -> str | None:
-        return names.get(str(unit_def_id)) if unit_def_id is not None else None
+        if unit_def_id is None:
+            return None
+        if type(unit_def_id) is not int:
+            raise StateFormatError(f"{replay}: invalid unit_def_id {unit_def_id!r}")
+        if unit_def_id < 0:
+            return None
+        key = str(unit_def_id)
+        if key not in names:
+            raise StateFormatError(f"{replay}: unknown unit_def_id {unit_def_id}")
+        return names[key]
 
     for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("t"), str):
+            raise StateFormatError(f"{replay}: state record has no string 't' kind: {record!r}")
         kind = record["t"]
+        if header is None:
+            if kind != "header":
+                raise StateFormatError(
+                    f"{replay}: expected 'header' as first state record, got {kind!r}"
+                )
+        elif kind == "header":
+            raise StateFormatError(f"{replay}: duplicate 'header' record")
         frame = record.get("f")
-        # an end record's frame is only checked after the loop, and counts by itself
         if frame is not None and kind != "end":
+            if type(frame) is not int:
+                raise StateFormatError(
+                    f"{replay}: state record {kind!r} has non-integer frame {frame!r}"
+                )
             last_frame = max(last_frame, frame)
         if kind == "header":
             header = record
-            if header.get("v", 1) > NEWEST_FORMAT:
-                raise ValueError(
-                    f"state format {header['v']} is newer than this code reads "
+            version = header.get("v", 1)
+            if type(version) is not int or version < 1:
+                raise StateFormatError(f"{replay}: invalid state format version {version!r}")
+            if version > NEWEST_FORMAT:
+                raise StateFormatError(
+                    f"state format {version} is newer than this code reads "
                     f"({NEWEST_FORMAT}): update reason8"
                 )
             names = record.get("unitdefs", {})
@@ -714,10 +761,13 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
                 "reclaim_time": record["reclaim_time"],
             }
         elif kind == "fcreated":
-            feature_def = feature_defs.get(record["d"])
+            feature_def_id = record["d"]
+            feature_def = feature_defs.get(feature_def_id)
+            if feature_def is None:
+                raise StateFormatError(f"{replay}: unknown feature_def_id {feature_def_id!r}")
             feature = _FeatureLife(
                 feature_id=record["id"],
-                feature_def=feature_def["name"] if feature_def else None,
+                feature_def=feature_def["name"],
                 x=record["x"],
                 z=record["z"],
                 created_frame=frame,
@@ -824,7 +874,13 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
             ]
         elif kind == "end":
             ends.append(record)
+        elif kind in MEASURING_KINDS:
+            continue
+        else:
+            raise StateFormatError(f"{replay}: unknown state record kind {kind!r}")
 
+    if header is None:
+        raise StateFormatError(f"{replay}: state file has no 'header' record")
     # here, since the game table keeps one end, with its values cast
     try:
         check_end_records(ends)
@@ -1003,16 +1059,47 @@ def scan_files(paths: list[Path], table: str) -> pl.LazyFrame:
 def read_game(path: str | Path) -> dict[str, pl.DataFrame]:
     """Every table of one game (`path`: its state file, one of its tables or their stem).
 
-    A table its format did not have is empty, and so are the columns it did not have."""
-    game = {}
+    Requires ``game.parquet`` and every table mandated by that game's format version;
+    tables genuinely absent from older formats are returned empty."""
+    game_file = table_path(path, LAST_TABLE)
+    if not game_file.is_file():
+        raise FileNotFoundError(f"missing state table {game_file}")
+    game_frame = scan_files([game_file], LAST_TABLE).collect()
+    if game_frame.height != 1:
+        raise ValueError(f"{game_file}: expected 1 game row, got {game_frame.height}")
+    game_row = game_frame.row(0, named=True)
+    required = _required_tables(game_row)
+    loaded = {LAST_TABLE: game_frame}
     for table in TABLES:
+        if table == LAST_TABLE:
+            continue
         file = table_path(path, table)
-        game[table] = (
-            scan_files([file], table).collect()
-            if file.is_file()
-            else pl.DataFrame(schema=TABLE_SCHEMAS[table])
-        )
-    return game
+        if file.is_file():
+            loaded[table] = scan_files([file], table).collect()
+            continue
+        if table in required:
+            raise FileNotFoundError(
+                f"missing required state table {file} for format {game_row['version']}"
+            )
+        loaded[table] = pl.DataFrame(schema=TABLE_SCHEMAS[table])
+    return {table: loaded[table] for table in TABLES}
+
+
+def _required_tables(game_row: dict) -> set[str]:
+    version = game_row["version"]
+    if version is None:
+        raise ValueError("game table row has no format version")
+    required = set(CORE_TABLES)
+    if version >= FEATURES_FORMAT:
+        required |= FEATURES_TABLES
+    if version >= LOADED_FORMAT:
+        required |= LOADED_TABLES
+    if version >= ARMY_FORMAT:
+        required |= ARMY_CORE_TABLES
+        for table, header_column in ARMY_EXTENDED_TABLE_HEADERS:
+            if game_row.get(header_column) is not None:
+                required.add(table)
+    return required
 
 
 def read_table_records(path: str | Path, snapshots: bool = False) -> Iterator[dict]:
