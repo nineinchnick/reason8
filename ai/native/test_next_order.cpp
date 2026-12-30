@@ -1451,15 +1451,15 @@ struct Paths {
 	bool walled = false;
 	int count = 0;
 
-	std::optional<reason8::MapPoint> operator()(const reason8::MapPoint& from, const reason8::WayOut& way)
+	std::vector<reason8::MapPoint> operator()(const reason8::MapPoint& from, const reason8::WayOut& way)
 	{
 		++count;
 		if (!walled) {
-			return way.goal;
+			return {way.goal};
 		}
 		const float distance = std::hypot(way.goal.x - from.x, way.goal.z - from.z);
-		return reason8::MapPoint{from.x + 100.f * (way.goal.x - from.x) / distance,
-			from.z + 100.f * (way.goal.z - from.z) / distance};
+		return {{from.x + 100.f * (way.goal.x - from.x) / distance,
+			from.z + 100.f * (way.goal.z - from.z) / distance}};
 	}
 };
 
@@ -1657,12 +1657,12 @@ void ASearchKeepsTheWaysItBeganWith()
 	};
 	std::set<std::pair<float, float>> goals;
 	Paths walled{.walled = true};
-	const auto endOfWay = [&](const reason8::MapPoint& from, const reason8::WayOut& way) {
+	const auto pathAlong = [&](const reason8::MapPoint& from, const reason8::WayOut& way) {
 		goals.emplace(way.goal.x, way.goal.z);
 		return walled(from, way);
 	};
 	const auto areaIn = [&](int frame) {
-		return builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), frame, turnedFurtherEachTime, endOfWay);
+		return builders.AreaOf(BuilderAt(BUILDER, STUCK_AT), frame, turnedFurtherEachTime, pathAlong);
 	};
 	EXPECT(!areaIn(1000).isKnown);
 	EXPECT(areaIn(1030).IsWalledIn());
@@ -1714,6 +1714,202 @@ void AStuckBuilderGetsWorkItCanGetTo()
 	EXPECT(!pocket.Allows({1120.f, 1000.f}, 24.f));  // in reach, but it got stuck on it
 }
 
+/* The ground of a radar, 4 by 4 engine squares: 32 map units a side, its middle
+ * on the build grid of 16. */
+reason8::Footprint RadarAt(float x, float z) { return reason8::FootprintAt(x, z, 4, 4, 0); }
+constexpr float RADAR_RADIUS = 20.f;
+
+/* That of a radar ordered at (x, z), where the engine snaps it to for a
+ * structure of its size (CGameHelper::Pos2BuildPos). */
+reason8::Footprint SnappedRadarAt(float x, float z)
+{
+	const auto snapped = [](float place) { return 16.f * std::floor((place + 8.f) / 16.f); };
+	return RadarAt(snapped(x), snapped(z));
+}
+
+/* Whether the area lets a radar start that is ordered at (x, z), on the grid. */
+bool AllowsRadar(const reason8::WorkArea& area, float x, float z)
+{
+	return area.AllowsStart({x, z}, RadarAt(x, z), RADAR_RADIUS);
+}
+
+/* A builder of 32 map units a side: at (1012, 1010) it takes up the ground from
+ * 992 to 1024 both ways. */
+constexpr int BOXED_BUILDER = 7;
+constexpr reason8::StuckBuilders::Builder BOXED{.unitId = BOXED_BUILDER, .at = {1012.f, 1010.f}, .buildDistance = 128.f,
+	.ground = {.xSquares = 4, .zSquares = 4, .mapXSquares = 1024, .mapZSquares = 1024}};
+
+/* What is known of the builder once every way out was tried and each path went
+ * through the places of `path`. */
+reason8::WorkArea AreaWithPath(const reason8::StuckBuilders::Builder& builder, const std::vector<reason8::MapPoint>& path)
+{
+	reason8::StuckBuilders builders(REFUSED_RADIUS);
+	const auto pathAlong = [&](const reason8::MapPoint&, const reason8::WayOut&) { return path; };
+	builders.GotStuck(builder.unitId, builder.at, {1400.f, 1000.f}, false, 0);
+	EXPECT(!builders.AreaOf(builder, 1000, AllWays, pathAlong).isKnown);
+	const reason8::WorkArea area = builders.AreaOf(builder, 1001, AllWays, pathAlong);
+	EXPECT(area.isKnown && area.IsWalledIn());
+	return area;
+}
+
+void AWalledInBuilderIsNotToldToBuildOnTheOnlyGroundItHas()
+{
+	const reason8::WorkArea area = AreaWithPath(BOXED, {});
+	EXPECT(area.standing.size() == 1);
+	EXPECT(area.Allows({1008.f, 1008.f}, RADAR_RADIUS));  // within its reach, but it stands on it
+	EXPECT(!AllowsRadar(area, 1008.f, 1008.f));
+	EXPECT(!AllowsRadar(area, 1024.f, 1008.f));  // half of it
+	EXPECT(AllowsRadar(area, 1040.f, 1008.f));   // side by side
+	EXPECT(AllowsRadar(area, 976.f, 1008.f));
+	EXPECT(AllowsRadar(area, 1024.f, 1040.f));
+	EXPECT(!AllowsRadar(area, 1200.f, 1008.f));  // out of reach
+
+	const OwnOrder order;
+	EXPECT(!reason8::AllowsSite(order, area, {1008.f, 1008.f}, RadarAt(1008.f, 1008.f), RADAR_RADIUS));
+	EXPECT(reason8::AllowsSite(order, area, {1040.f, 1008.f}, RadarAt(1040.f, 1008.f), RADAR_RADIUS));
+}
+
+void AStructureTurnedOnItsSideTakesOtherGround()
+{
+	const reason8::WorkArea area = AreaWithPath(BOXED, {});
+	const auto allows = [&](float x, float z, int facing) {  // a structure of 96 by 32 map units
+		return area.AllowsStart({x, z}, reason8::FootprintAt(x, z, 12, 4, facing), 50.f);
+	};
+	for (const int lengthwise : {0, 2}) {
+		EXPECT(!allows(1056.f, 1008.f, lengthwise));
+		EXPECT(allows(1008.f, 1056.f, lengthwise));
+	}
+	for (const int sideways : {1, 3}) {
+		EXPECT(allows(1056.f, 1008.f, sideways));
+		EXPECT(!allows(1008.f, 1056.f, sideways));
+	}
+}
+
+void ABuilderThatCanStepAsideMayBuildWhereItStands()
+{
+	// the end is out of reach of the site, but the path to it is not
+	const reason8::WorkArea corridor = AreaWithPath(BOXED, {{1312.f, 1010.f}});
+	EXPECT(corridor.standing.back().x == 1312.f);
+	EXPECT(AllowsRadar(corridor, 1008.f, 1008.f));
+	// around a corner: at first it only goes along the site
+	EXPECT(AllowsRadar(AreaWithPath(BOXED, {{1020.f, 1010.f}, {1020.f, 1300.f}}), 1008.f, 1008.f));
+
+	EXPECT(!AllowsRadar(AreaWithPath(BOXED, {{1030.f, 1010.f}}), 1008.f, 1008.f));  // still on it at the end
+	// off a site this large it is too far away to build it
+	const reason8::Footprint large = reason8::FootprintAt(1008.f, 1008.f, 36, 36, 0);
+	EXPECT(corridor.Allows({1008.f, 1008.f}, RADAR_RADIUS));
+	EXPECT(!corridor.AllowsStart({1008.f, 1008.f}, large, RADAR_RADIUS));
+
+	const reason8::WorkArea anywhere;
+	EXPECT(AllowsRadar(anywhere, 1008.f, 1008.f));
+	const reason8::WorkArea open{.refused = {{1400.f, 1000.f}}, .refusedRadius = REFUSED_RADIUS, .buildDistance = 128.f};
+	EXPECT(AllowsRadar(open, 1008.f, 1008.f));  // it got stuck, but there is a way out
+	EXPECT(!AllowsRadar(open, 1408.f, 1008.f));
+}
+
+void AWalledInBuilderBuildsFromAnyPlaceOnItsWay()
+{
+	constexpr reason8::MapPoint BESIDE_THE_WAY{1168.f, 1152.f};  // 142 from the middle of the way, over 200 from its ends
+	const reason8::WorkArea corridor = AreaWithPath(BOXED, {{1312.f, 1010.f}});
+	EXPECT(!corridor.Reaches(BESIDE_THE_WAY, RADAR_RADIUS));
+	EXPECT(AllowsRadar(corridor, BESIDE_THE_WAY.x, BESIDE_THE_WAY.z));
+	EXPECT(!AllowsRadar(corridor, 1168.f, 1168.f));  // 158 from the way
+
+	const auto isSearched = [&](const reason8::MapPoint& cell) {
+		OwnOrder order;
+		order.ranked.resize(1);
+		order.ranked[0].x = cell.x;
+		order.ranked[0].z = cell.z;
+		constexpr int LIMIT = 1;
+		return reason8::SearchRankedCells(order, corridor, RADAR_RADIUS, LIMIT, [](const reason8::RankedPlace&) {
+			return true;
+		}).found.has_value();
+	};
+	EXPECT(isSearched(BESIDE_THE_WAY));
+	EXPECT(!isSearched({1168.f, 1216.f}));  // no site in it is in reach
+
+	reason8::WorkArea stuckOnIt = corridor;
+	stuckOnIt.refused.push_back(BESIDE_THE_WAY);
+	EXPECT(!AllowsRadar(stuckOnIt, BESIDE_THE_WAY.x, BESIDE_THE_WAY.z));
+}
+
+/* A builder that got stuck twice is taken for walled in for a while without a
+ * look at the engine's paths: nothing says that it cannot step aside. */
+void ABuilderNoPathWasLookedForMayBuildWhereItStands()
+{
+	reason8::StuckBuilders builders(REFUSED_RADIUS);
+	int paths = 0;
+	const auto noPath = [&](const reason8::MapPoint&, const reason8::WayOut&) {
+		++paths;
+		return std::vector<reason8::MapPoint>();
+	};
+	const auto areaIn = [&](int frame) { return builders.AreaOf(BOXED, frame, AllWays, noPath); };
+	builders.GotStuck(BOXED_BUILDER, BOXED.at, {1400.f, 1000.f}, false, 1000);
+	builders.GotStuck(BOXED_BUILDER, BOXED.at, {1400.f, 1000.f}, false, 1600);
+	const reason8::WorkArea assumed = areaIn(1600);
+	EXPECT(assumed.IsWalledIn() && paths == 0);
+	EXPECT(AllowsRadar(assumed, 1008.f, 1008.f));
+	EXPECT(!AllowsRadar(assumed, 1200.f, 1008.f));  // out of reach
+
+	const int over = 1600 + reason8::REFUSED_FRAMES;
+	EXPECT(!areaIn(over).isKnown);
+	const reason8::WorkArea searched = areaIn(over + 1);
+	EXPECT(searched.IsWalledIn() && paths == reason8::WAYS_OUT_TRIED);
+	EXPECT(!AllowsRadar(searched, 1008.f, 1008.f));
+}
+
+void ThePathOfABuilderWithAWayOutKeepsItFromNoSite()
+{
+	reason8::StuckBuilders builders(REFUSED_RADIUS);
+	builders.GotStuck(BOXED_BUILDER, BOXED.at, {1400.f, 1000.f}, false, 1000);
+	int paths = 0;
+	const auto secondLeadsOut = [&](const reason8::MapPoint& from, const reason8::WayOut& way) {
+		return std::vector<reason8::MapPoint>{++paths == 1 ? from : way.goal};
+	};
+	const reason8::WorkArea area = builders.AreaOf(BOXED, 1000, AllWays, secondLeadsOut);
+	EXPECT(area.isKnown && !area.IsWalledIn() && area.steps.empty());
+	EXPECT(AllowsRadar(area, 1008.f, 1008.f));
+}
+
+/* As CSolidObject::GetMapPosStatic: the engine moves the ground of a unit at the
+ * edge onto the map. */
+void AUnitAtTheEdgeTakesGroundOnTheMap()
+{
+	constexpr reason8::UnitGround ground{.xSquares = 6, .zSquares = 6, .mapXSquares = 1024, .mapZSquares = 512};
+	const auto isAround = [&](const reason8::MapPoint& at, float x, float z) {
+		const reason8::Footprint taken = ground.At(at);
+		return taken.x == x && taken.z == z && taken.halfX == 24.f && taken.halfZ == 24.f;
+	};
+	EXPECT(isAround({1004.f, 1000.f}, 1000.f, 1000.f));
+	EXPECT(isAround({8.f, 1000.f}, 24.f, 1000.f));
+	EXPECT(isAround({1000.f, 8.f}, 1000.f, 24.f));
+	EXPECT(isAround({8190.f, 4090.f}, 8168.f, 4072.f));
+
+	const reason8::WorkArea area = AreaWithPath(
+		{.unitId = BOXED_BUILDER, .at = {8.f, 1000.f}, .buildDistance = 128.f, .ground = ground}, {});
+	EXPECT(!AllowsRadar(area, 48.f, 1008.f));  // clear of it only if its ground reached off the map
+	EXPECT(AllowsRadar(area, 64.f, 1008.f));
+}
+
+/* The places refused are those of orders. The engine snaps the site to its grid,
+ * up to 8 map units from there, and only the ground is judged by that. */
+void APlaceIsRefusedByWhereItIsOrderedNotByWhereItSnapsTo()
+{
+	constexpr float Z = 1008.f;
+	const auto isAllowed = [&](float refusedX, float orderedX) {
+		const reason8::Footprint site = SnappedRadarAt(orderedX, Z);
+		const reason8::WorkArea stuck{.refused = {{refusedX, Z}}, .refusedRadius = REFUSED_RADIUS, .buildDistance = 128.f};
+		OwnOrder order;
+		order.refused = {{refusedX, Z}};
+		const bool allowed = stuck.AllowsStart({orderedX, Z}, site, RADAR_RADIUS);
+		EXPECT(reason8::AllowsSite(order, reason8::WorkArea{}, {orderedX, Z}, site, RADAR_RADIUS) == allowed);
+		return allowed;
+	};
+	EXPECT(SnappedRadarAt(1445.f, Z).x == 1440.f && SnappedRadarAt(1451.f, Z).x == 1456.f);
+	EXPECT(isAllowed(1396.f, 1445.f));   // ordered 49 away, snapped to 44
+	EXPECT(!isAllowed(1404.f, 1451.f));  // ordered 47 away, snapped to 52
+}
+
 void OnlyTheSiteItselfIsRefusedNotTheCellAroundIt()
 {
 	const reason8::WorkArea open{.refused = {WORK}, .refusedRadius = REFUSED_RADIUS, .buildDistance = 128.f};
@@ -1741,7 +1937,7 @@ void ACellNearARefusedPlaceIsSearchedForASiteFarEnoughAway()
 	const auto findSite = [&](const reason8::RankedPlace& cell) {
 		searched.push_back(cell.x);
 		for (const float x : {cell.x, cell.x + 20.f}) {
-			if (reason8::AllowsSite(order, anywhere, {x, cell.z}, RADIUS)) {
+			if (reason8::AllowsSite(order, anywhere, {x, cell.z}, SnappedRadarAt(x, cell.z), RADIUS)) {
 				siteX = x;
 				return true;
 			}
@@ -2023,6 +2219,14 @@ int main()
 	AWayOutMayEndOnceItIsFarEnough();
 	WaysThatCannotLeadOutAreTriedLast();
 	AStuckBuilderGetsWorkItCanGetTo();
+	AWalledInBuilderIsNotToldToBuildOnTheOnlyGroundItHas();
+	AStructureTurnedOnItsSideTakesOtherGround();
+	ABuilderThatCanStepAsideMayBuildWhereItStands();
+	AWalledInBuilderBuildsFromAnyPlaceOnItsWay();
+	ABuilderNoPathWasLookedForMayBuildWhereItStands();
+	ThePathOfABuilderWithAWayOutKeepsItFromNoSite();
+	AUnitAtTheEdgeTakesGroundOnTheMap();
+	APlaceIsRefusedByWhereItIsOrderedNotByWhereItSnapsTo();
 	OnlyTheSiteItselfIsRefusedNotTheCellAroundIt();
 	ACellNearARefusedPlaceIsSearchedForASiteFarEnoughAway();
 	AWalledInBuilderDoesNotHelpBuildBehindTheWall();

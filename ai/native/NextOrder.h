@@ -322,6 +322,31 @@ WaysOut WaysOutFrom(const MapPoint& from, OnMap&& onMap, GroundLeadsTo&& groundL
 	return ways;
 }
 
+/* The size of a unit that moves, and of the map it is on, in engine squares. */
+struct UnitGround {
+	int xSquares = 0;
+	int zSquares = 0;
+	int mapXSquares = 0;
+	int mapZSquares = 0;
+
+	/* The squares the engine marks as taken by the unit at `place`: around the
+	 * corner of the square it is in, moved to lie on the map at its edges
+	 * (CSolidObject::GetMapPosStatic). */
+	Footprint At(const MapPoint& place) const
+	{
+		return FootprintAt(Middle(place.x, xSquares, mapXSquares), Middle(place.z, zSquares, mapZSquares), xSquares,
+			zSquares, 0);
+	}
+
+private:
+	static float Middle(float place, int squares, int mapSquares)
+	{
+		const int square = static_cast<int>(place / EXIT_SQUARE_SIZE);
+		const int first = std::clamp(square - squares / 2, 0, std::max(mapSquares - squares, 0));
+		return EXIT_SQUARE_SIZE * (static_cast<float>(first) + 0.5f * static_cast<float>(squares));
+	}
+};
+
 /* Where a builder can be given work: anywhere, unless it got stuck. */
 struct WorkArea {
 	std::vector<MapPoint> refused{};   // it got stuck on orders there
@@ -331,6 +356,11 @@ struct WorkArea {
 	/* False when the paths of the frame ran out before it was clear whether the
 	 * builder is walled in: not to be given work until it is. */
 	bool isKnown = true;
+	UnitGround ground{};  // what the builder itself takes up
+	/* Every place on the engine's paths from a builder that they show to be
+	 * walled in, one square apart, its own first. Empty when there is a way out,
+	 * and when no path was looked for: then nothing is known of where it can go. */
+	std::vector<MapPoint> steps{};
 
 	bool IsLimited() const { return !refused.empty(); }
 	bool IsWalledIn() const { return !standing.empty(); }
@@ -338,19 +368,67 @@ struct WorkArea {
 	/* Whether it gets near enough to `place` to work on something of `radius`. */
 	bool Reaches(const MapPoint& place, float radius) const
 	{
-		return !IsWalledIn() || std::ranges::any_of(standing, [&](const MapPoint& from) {
-			return WithinWorkReach(from.x, from.z, place.x, place.z, buildDistance, radius, 0.f);
-		});
+		return !IsWalledIn() || AnyReaches(standing, place, radius);
+	}
+
+	/* Likewise to start a structure there, which it can do from any place on
+	 * its way. */
+	bool ReachesToStart(const MapPoint& place, float radius) const
+	{
+		return steps.empty() ? Reaches(place, radius) : AnyReaches(steps, place, radius);
 	}
 
 	/* Whether it can be given work on something of `radius` at `place`. */
 	bool Allows(const MapPoint& place, float radius) const
 	{
-		return Reaches(place, radius) && std::ranges::none_of(refused, [&](const MapPoint& stuckOn) {
+		return !IsRefused(place) && Reaches(place, radius);
+	}
+
+	/* Whether it can be told to start a structure of `radius`, ordered at `place`,
+	 * that will stand on `site`. The engine starts none while a unit stands on
+	 * the site, its builder too: it asks the builder to step aside and tries
+	 * again (CBuilderCAI::ExecuteBuildCmd). One that is walled in needs a place
+	 * to step to that is off the site and still in reach of it. */
+	bool AllowsStart(const MapPoint& place, const Footprint& site, float radius) const
+	{
+		if (steps.empty()) {
+			return Allows(place, radius);
+		}
+		return !IsRefused(place) && std::ranges::any_of(steps, [&](const MapPoint& step) {
+			return ReachesFrom(step, {site.x, site.z}, radius) && !Overlap(ground.At(step), site);
+		});
+	}
+
+private:
+	bool IsRefused(const MapPoint& place) const
+	{
+		return std::ranges::any_of(refused, [&](const MapPoint& stuckOn) {
 			return place.IsWithin(refusedRadius, stuckOn);
 		});
 	}
+
+	bool AnyReaches(const std::vector<MapPoint>& places, const MapPoint& work, float radius) const
+	{
+		return std::ranges::any_of(places, [&](const MapPoint& from) { return ReachesFrom(from, work, radius); });
+	}
+
+	bool ReachesFrom(const MapPoint& from, const MapPoint& work, float radius) const
+	{
+		return WithinWorkReach(from.x, from.z, work.x, work.z, buildDistance, radius, 0.f);
+	}
 };
+
+/* Adds the places on the straight line from `from` to `to`, no more than one
+ * engine square apart: `to` among them, `from` not. */
+inline void AddSteps(const MapPoint& from, const MapPoint& to, std::vector<MapPoint>& steps)
+{
+	const float distance = std::hypot(to.x - from.x, to.z - from.z);
+	const int count = std::max(static_cast<int>(std::ceil(distance / EXIT_SQUARE_SIZE)), 1);
+	for (int step = 1; step <= count; ++step) {
+		const float share = static_cast<float>(step) / static_cast<float>(count);
+		steps.push_back({std::lerp(from.x, to.x, share), std::lerp(from.z, to.z, share)});
+	}
+}
 
 /* Whether a builder at `at` helps build the structure of `radius` under
  * construction at `frame`, which it does from up to `helpDistance` away. */
@@ -368,11 +446,12 @@ constexpr float REFUSED_PLACE_RADIUS = 48.f;
  * in, along each axis. */
 constexpr float CELL_SITE_EXTENT = 2.f * 16.f * 1.4142135f;
 
-/* Whether `order` for a structure of `radius` can be given at `site`: not near
- * a place refused for it, and where its builder can be given work. */
-inline bool AllowsSite(const OwnOrder& order, const WorkArea& area, const MapPoint& site, float radius)
+/* Whether `order` for a structure of `radius` can be given at `place`, to stand
+ * on `site`: not near a place refused for it, and where its builder can start it. */
+inline bool AllowsSite(const OwnOrder& order, const WorkArea& area, const MapPoint& place, const Footprint& site,
+	float radius)
 {
-	return !RefusedNear(order, site.x, site.z, REFUSED_PLACE_RADIUS) && area.Allows(site, radius);
+	return !RefusedNear(order, place.x, place.z, REFUSED_PLACE_RADIUS) && area.AllowsStart(place, site, radius);
 }
 
 /* How a search of an order's ranked cells went. */
@@ -392,7 +471,7 @@ CellSearch SearchRankedCells(const OwnOrder& order, const WorkArea& area, float 
 	CellSearch search;
 	for (std::size_t rank = 0; rank < order.ranked.size() && search.failed < limit; ++rank) {
 		const RankedPlace& cell = order.ranked[rank];
-		if (!area.Reaches({cell.x, cell.z}, radius + CELL_SITE_EXTENT)) {
+		if (!area.ReachesToStart({cell.x, cell.z}, radius + CELL_SITE_EXTENT)) {
 			continue;
 		}
 		if (findSite(cell)) {
@@ -415,6 +494,7 @@ public:
 		MapPoint at;
 		float buildDistance = 0.f;
 		bool flies = false;  // nothing walls it in
+		UnitGround ground{};
 	};
 
 	explicit StuckBuilders(float refusedRadius) : refusedRadius(refusedRadius) {}
@@ -460,11 +540,11 @@ public:
 
 	/* Where the builder can be given work. `waysFrom(from)` gives the ways out
 	 * of `from` in the order to try them, asked for once a search, and
-	 * `endOfWay(from, way)` the end of the engine's path along one of them, none
-	 * when there is no path. Valid until the builder is forgotten or gets stuck
+	 * `pathAlong(from, way)` the places the engine's path along one of them goes
+	 * through, up to its end, none when there is no path. Valid until the builder is forgotten or gets stuck
 	 * again, or the next frame. */
-	template <typename WaysFrom, typename EndOfWay>
-	const WorkArea& AreaOf(const Builder& builder, int frame, WaysFrom&& waysFrom, EndOfWay&& endOfWay)
+	template <typename WaysFrom, typename PathAlong>
+	const WorkArea& AreaOf(const Builder& builder, int frame, WaysFrom&& waysFrom, PathAlong&& pathAlong)
 	{
 		Stay* stay = Find(builder.unitId, builder.at, frame);
 		if (stay == nullptr) {
@@ -475,7 +555,7 @@ public:
 			return area;
 		}
 		stay->areaFrame = frame;
-		area = {.refusedRadius = refusedRadius, .buildDistance = builder.buildDistance};
+		area = {.refusedRadius = refusedRadius, .buildDistance = builder.buildDistance, .ground = builder.ground};
 		std::ranges::transform(stay->failures, std::back_inserter(area.refused), &Failure::work);
 		if (builder.flies) {
 			return area;
@@ -484,9 +564,10 @@ public:
 			area.standing.assign(1, builder.at);
 			return area;
 		}
-		area.isKnown = SearchWayOut(stay->search, builder.at, frame, waysFrom, endOfWay);
+		area.isKnown = SearchWayOut(stay->search, builder.at, frame, waysFrom, pathAlong);
 		if (area.isKnown) {
 			area.standing = std::move(stay->search.places);
+			area.steps = std::move(stay->search.steps);
 			stay->search = {};
 		}
 		return area;
@@ -505,6 +586,7 @@ private:
 		WaysOut ways{};
 		int tried = 0;
 		std::vector<MapPoint> places{};  // it gets to these; none left once there is a way out
+		std::vector<MapPoint> steps{};   // on the way to them, likewise
 	};
 
 	struct Stay {
@@ -541,11 +623,11 @@ private:
 	/* Goes on with the search; false when the paths of this frame run out before
 	 * it is over. A search that is over leaves in `places` those a walled in
 	 * builder gets to, its own among them, and none when there is a way out. */
-	template <typename WaysFrom, typename EndOfWay>
-	bool SearchWayOut(WayOutSearch& search, const MapPoint& at, int frame, WaysFrom&& waysFrom, EndOfWay&& endOfWay)
+	template <typename WaysFrom, typename PathAlong>
+	bool SearchWayOut(WayOutSearch& search, const MapPoint& at, int frame, WaysFrom&& waysFrom, PathAlong&& pathAlong)
 	{
 		if (search.tried == 0 || !at.IsWithin(STUCK_DISTANCE, search.from) || frame - search.began > WAY_OUT_SEARCH_FRAMES) {
-			search = {.from = at, .began = frame, .places = {at}};
+			search = {.from = at, .began = frame, .places = {at}, .steps = {at}};
 		}
 		while (search.tried < WAYS_OUT_TRIED) {
 			if (!TakePath(frame)) {
@@ -554,16 +636,22 @@ private:
 			if (search.tried == 0) {
 				search.ways = waysFrom(search.from);
 			}
-			const std::optional<MapPoint> end = endOfWay(search.from, search.ways[search.tried]);
+			const std::vector<MapPoint> path = pathAlong(search.from, search.ways[search.tried]);
 			++search.tried;
-			if (!end.has_value()) {
+			if (path.empty()) {
 				continue;
 			}
-			if (!end->IsWithin(OUT_DISTANCE, search.from)) {
+			if (!path.back().IsWithin(OUT_DISTANCE, search.from)) {
 				search.places.clear();
+				search.steps.clear();
 				return true;
 			}
-			search.places.push_back(*end);
+			search.places.push_back(path.back());
+			MapPoint before = search.from;
+			for (const MapPoint& waypoint : path) {
+				AddSteps(before, waypoint, search.steps);
+				before = waypoint;
+			}
 		}
 		return true;
 	}

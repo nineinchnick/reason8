@@ -1994,16 +1994,17 @@ private:
 		const int unitId = unit->GetId();
 		const int mobileId = unit->GetCircuitDef()->GetMobileId();
 		const WorkArea& area = WorkAreaOf(unit);
+		const Facings facings = FacingsFrom(Facing(center));
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
-				&& area.Allows({position.x, position.z}, radius);
+				&& area.AllowsStart({position.x, position.z}, SiteFootprint(built, position, facings.front()), radius);
 		};
 		// its predicate is the same for every builder of this mobility class near here: remembered,
 		// unless the builder got stuck
 		const bool shared = !area.IsLimited();
 		std::string what = "a free site";
-		const Site site = SiteWhereItCanStand(built, mobileId, center, FacingsFrom(Facing(center)), predicate, what, shared);
+		const Site site = SiteWhereItCanStand(built, mobileId, center, facings, predicate, what, shared);
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site.position)) {
 			Candidate candidate;
@@ -2020,6 +2021,15 @@ private:
 		return true;
 	}
 
+	/* The ground of a structure `built` ordered at `position`, where the engine
+	 * snaps it to. A site search turns only factories, which are as wide as deep,
+	 * so the facing it starts with gives the ground of the others too. */
+	static Footprint SiteFootprint(CCircuitDef* built, const springai::AIFloat3& position, int facing)
+	{
+		const springai::AIFloat3 site = circuit::CTerrainManager::Pos2BuildPos(built, position, facing);
+		return FootprintAt(site.x, site.z, built->GetDef()->GetXSize(), built->GetDef()->GetZSize(), facing);
+	}
+
 	/* Where a structure `built` facing the first of `facings` (SiteSearch)
 	 * goes in the cell around `place` for the builder: the site BARb's site
 	 * finder gives within CELL_SITE_RADIUS of it, inside the map, free for BARb
@@ -2027,7 +2037,7 @@ private:
 	 * planned by the bot's orders included),
 	 * not overlapping a site another order of the bot or an earlier order of the
 	 * batch plans, not refused lately for this order, reachable safely, and
-	 * where the builder can be given work if it got stuck (WorkAreaOf).
+	 * where the builder can start it if it got stuck (WorkAreaOf).
 	 * Invalid when there is none. */
 	Site SiteInCell(CCircuitUnit* unit, CCircuitDef* built, const OwnOrder& order,
 		const springai::AIFloat3& place, const Facings& facings)
@@ -2038,7 +2048,8 @@ private:
 		const int mobileId = unit->GetCircuitDef()->GetMobileId();
 		const WorkArea& area = WorkAreaOf(unit);
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
-			return AllowsSite(order, area, {position.x, position.z}, radius)
+			const Footprint site = SiteFootprint(built, position, facings.front());
+			return AllowsSite(order, area, {position.x, position.z}, site, radius)
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
 				&& terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance());
@@ -2114,7 +2125,8 @@ private:
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
-				&& AllowsSite(order, area, {position.x, position.z}, radius);
+				&& AllowsSite(order, area, {position.x, position.z},
+					SiteFootprint(built, position, order.facings.front()), radius);
 		};
 		// places refused for this order or its builder and sites its batch took make the result its own
 		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty()
@@ -2490,7 +2502,8 @@ private:
 				position.x = upgraded->x;
 				position.z = upgraded->z;
 			}
-			if (!area.Allows({position.x, position.z}, built->GetRadius())
+			const Footprint site = SiteFootprint(built, position, UNIT_FACING_SOUTH);
+			if (!area.AllowsStart({position.x, position.z}, site, built->GetRadius())
 				|| !terrain->CanBeBuiltAt(built, position)
 				|| !map->IsPossibleToBuildAt(built->GetDef(), position, UNIT_NO_FACING)
 				|| !terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())) {
@@ -2535,7 +2548,8 @@ private:
 			const springai::AIFloat3& position = vents[index];
 			if (claims.TakenByOther(Pick::SITE, index, unit->GetId()) || claims.IsRefused(Pick::SITE, index, frame)
 				|| batchTaken.Has(Pick::SITE, index)
-				|| !area.Allows({position.x, position.z}, built->GetRadius())
+				|| !area.AllowsStart({position.x, position.z}, SiteFootprint(built, position, UNIT_FACING_SOUTH),
+					built->GetRadius())
 				|| !map->IsPossibleToBuildAt(built->GetDef(), position, UNIT_NO_FACING)
 				|| !terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())) {
 				continue;
@@ -2752,6 +2766,12 @@ private:
 			.at = {position.x, position.z},
 			.buildDistance = unit->GetCircuitDef()->GetBuildDistance(),
 			.flies = move == nullptr,
+			.ground = {
+				.xSquares = unit->GetCircuitDef()->GetDef()->GetXSize(),
+				.zSquares = unit->GetCircuitDef()->GetDef()->GetZSize(),
+				.mapXSquares = circuit::CTerrainManager::GetTerrainWidth() / SQUARE_SIZE,
+				.mapZSquares = circuit::CTerrainManager::GetTerrainHeight() / SQUARE_SIZE,
+			},
 		};
 		const int pathType = move == nullptr ? -1 : move->GetPathType();
 		const auto onMap = [](const MapPoint& point) {
@@ -2765,7 +2785,7 @@ private:
 		return stuckBuilders.AreaOf(
 			builder, frame,
 			[&](const MapPoint& from) { return CheapestFirst(WaysOutFrom(from, onMap, groundLeadsTo), from, MoveClassOf(*move)); },
-			[&](const MapPoint& from, const WayOut& way) { return FarthestOnPath(from, way, position.y, pathType); });
+			[&](const MapPoint& from, const WayOut& way) { return PathAlong(from, way, position.y, pathType); });
 	}
 
 	/* `ways` with the one first whose path is likely the shortest, and so the
@@ -2813,34 +2833,37 @@ private:
 		}
 	}
 
-	/* The last place of the engine's path from `start` along `way`, or the first
-	 * that is OUT_DISTANCE away. Where structures or the ground bar the way, the
-	 * path ends at the place nearest to the goal. None when there is no path at
-	 * all, the goal when the engine does not tell its waypoints. */
-	std::optional<MapPoint> FarthestOnPath(const MapPoint& start, const WayOut& way, float y, int pathType) const
+	/* The places the engine's path from `start` along `way` goes through, up to
+	 * the first that is OUT_DISTANCE away. Where structures or the ground bar the
+	 * way, the path ends at the place nearest to the goal. None when there is no
+	 * path at all, the goal when the engine does not tell its waypoints. */
+	std::vector<MapPoint> PathAlong(const MapPoint& start, const WayOut& way, float y, int pathType) const
 	{
 		springai::Pathing* pathing = circuit->GetPathing();
 		const int path = pathing->InitPath(springai::AIFloat3(start.x, y, start.z),
 			springai::AIFloat3(way.goal.x, y, way.goal.z), pathType, way.radius);
 		if (path == 0) {
-			return std::nullopt;
+			return {};
 		}
-		std::optional<MapPoint> last;
+		std::vector<MapPoint> places;
 		for (int read = 0; read < WAYPOINTS_READ; ++read) {
 			const springai::AIFloat3 waypoint = pathing->GetNextWaypoint(path);
 			if (waypoint.x < 0.f || waypoint.z < 0.f) {
 				break;  // the engine's answer for no waypoint
 			}
-			if (last.has_value() && last->x == waypoint.x && last->z == waypoint.z) {
+			if (!places.empty() && places.back().x == waypoint.x && places.back().z == waypoint.z) {
 				break;
 			}
-			last = MapPoint{waypoint.x, waypoint.z};
-			if (!last->IsWithin(OUT_DISTANCE, start)) {
+			places.push_back({waypoint.x, waypoint.z});
+			if (!places.back().IsWithin(OUT_DISTANCE, start)) {
 				break;
 			}
 		}
 		pathing->FreePath(path);
-		return last.value_or(way.goal);
+		if (places.empty()) {
+			places.push_back(way.goal);
+		}
+		return places;
 	}
 
 	/* The order becomes ours, with the orders of its batch queued after it: its
