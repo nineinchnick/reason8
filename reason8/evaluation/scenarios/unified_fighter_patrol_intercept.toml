@@ -1,0 +1,96 @@
+# Air seat fighter patrol and bomber interception on All That Glitters.
+#
+# Single-seat 8v8 drill on All That Glitters v2.2.3, Team 1 (P2 Air, Armada).
+# The air player holds both Tier 1 and Tier 2 aircraft plants, a backline wind
+# farm, an early-warning forward radar, and a wing of 14 interceptors (10
+# armfig, 4 armhawk). Twelve Cortex bombers (8 corshad, 4 corhurc) with four
+# escort fighters launch from the south at 15 s toward the backline eco and air
+# plants, testing fighter patrol screens and interception.
+
+description = "Air seat with fighters defending against an incoming Cortex bomber strike on All That Glitters"
+map = "All That Glitters v2.2.3"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 1
+side = "Armada"
+start = [2801, 775]
+units = [
+    # Air base at P2
+    ["armcom", 2824, 784],
+    ["armap", 3032, 656],
+    ["armaap", 3032, 856],
+    ["armnanotc", 2984, 744],
+    ["armnanotc", 3032, 744],
+    ["armnanotc", 3080, 744],
+    ["armmoho", 2912, 656],
+    ["armmoho", 2688, 704],
+    ["armmoho", 3344, 432],
+    ["armmex", 2896, 880],
+    ["armmex", 2768, 1328],
+    ["armestor", 3224, 664],
+    ["armsolar", 3224, 760],
+    ["armsolar", 3320, 760],
+    ["armwin", 3176, 888],
+    ["armwin", 3224, 888],
+    ["armwin", 3272, 888],
+    ["armwin", 3320, 888],
+    ["armwin", 3176, 936],
+    ["armwin", 3224, 936],
+    ["armwin", 3272, 936],
+    ["armwin", 3320, 936],
+    ["armwin", 3176, 984],
+    ["armwin", 3224, 984],
+    ["armwin", 3272, 984],
+    ["armwin", 3320, 984],
+    ["armca", 2976, 560],
+    ["armca", 3120, 560],
+    # Forward early-warning radar
+    ["armrad", 3056, 2800],
+    # Ready fighter screen over the northern lane
+    ["armfig", 2768, 1488],
+    ["armfig", 2832, 1488],
+    ["armfig", 2896, 1488],
+    ["armfig", 2960, 1488],
+    ["armfig", 3024, 1488],
+    ["armfig", 3088, 1488],
+    ["armfig", 3152, 1488],
+    ["armfig", 3216, 1488],
+    ["armfig", 3280, 1488],
+    ["armfig", 3344, 1488],
+    ["armhawk", 2896, 1568],
+    ["armhawk", 3008, 1568],
+    ["armhawk", 3120, 1568],
+    ["armhawk", 3232, 1568],
+]
+
+[enemy]
+seat = 9
+side = "Cortex"
+start = [3452, 9689]
+units = [
+    ["corshad", 2960, 7600],
+    ["corshad", 3040, 7600],
+    ["corshad", 3120, 7600],
+    ["corshad", 3200, 7600],
+    ["corshad", 2960, 7680],
+    ["corshad", 3040, 7680],
+    ["corshad", 3120, 7680],
+    ["corshad", 3200, 7680],
+    ["corhurc", 3296, 7600],
+    ["corhurc", 3392, 7600],
+    ["corhurc", 3296, 7696],
+    ["corhurc", 3392, 7696],
+    ["corveng", 2960, 7760],
+    ["corveng", 3040, 7760],
+    ["corveng", 3120, 7760],
+    ["corveng", 3200, 7760],
+]
+
+[[enemy.orders]]
+second = 15
+order = "fight"
+path = [[3248, 936], [3032, 856], [3032, 656], [2824, 784]]

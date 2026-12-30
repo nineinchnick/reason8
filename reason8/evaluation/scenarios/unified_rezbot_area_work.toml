@@ -1,0 +1,82 @@
+# Rezbot pack staged behind a live isthmus skirmish for area repair and reclaim.
+#
+# Single-seat 8v8 drill on Supreme Isthmus v2.1, Team 4 (P5 Front, Armada). A
+# pack of eight resurrection bots (armrectr) sits immediately behind a forward
+# combat line on the central isthmus. An early Cortex skirmish wave attacks the
+# outpost at 5 s to create damaged friendly units and battle wrecks right next
+# to the rezbots, testing area repair, reclaim, and resurrection control.
+
+description = "Pack of rezbots behind a forward isthmus skirmish line for area repair and reclaim"
+map = "Supreme Isthmus v2.1"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 4
+side = "Armada"
+start = [4595, 7440]
+units = [
+    # Front base at P5
+    ["armcom", 4595, 7440],
+    ["armlab", 4368, 7408],
+    ["armmex", 4520, 7208],
+    ["armmex", 4504, 7592],
+    ["armmex", 4872, 7400],
+    ["armmex", 5208, 6704],
+    ["armnanotc", 4440, 7304],
+    ["armsolar", 4216, 7400],
+    ["armsolar", 4216, 7496],
+    ["armwin", 4216, 7240],
+    ["armwin", 4280, 7240],
+    ["armwin", 4216, 7304],
+    ["armwin", 4280, 7304],
+    ["armck", 4320, 7536],
+    # Rezbot pack staged right behind the forward skirmish line
+    ["armrectr", 5504, 6368],
+    ["armrectr", 5552, 6368],
+    ["armrectr", 5600, 6368],
+    ["armrectr", 5648, 6368],
+    ["armrectr", 5504, 6416],
+    ["armrectr", 5552, 6416],
+    ["armrectr", 5600, 6416],
+    ["armrectr", 5648, 6416],
+    # Forward combat line that engages the early enemy probe
+    ["armbeamer", 5696, 6224],
+    ["armbeamer", 5840, 6224],
+    ["armwar", 5696, 6160],
+    ["armwar", 5760, 6160],
+    ["armwar", 5824, 6160],
+    ["armrock", 5664, 6288],
+    ["armrock", 5712, 6288],
+    ["armrock", 5760, 6288],
+    ["armrock", 5808, 6288],
+    ["armham", 5648, 6208],
+    ["armham", 5744, 6208],
+    ["armham", 5888, 6208],
+]
+
+[enemy]
+seat = 12
+side = "Cortex"
+start = [7729, 4835]
+units = [
+    ["corak", 6352, 5504],
+    ["corak", 6400, 5504],
+    ["corak", 6448, 5504],
+    ["corak", 6496, 5504],
+    ["corak", 6352, 5552],
+    ["corak", 6400, 5552],
+    ["corthud", 6448, 5552],
+    ["corthud", 6496, 5552],
+    ["corthud", 6352, 5600],
+    ["corthud", 6400, 5600],
+    ["corstorm", 6448, 5600],
+    ["corstorm", 6496, 5600],
+]
+
+[[enemy.orders]]
+second = 5
+order = "fight"
+path = [[5760, 6208], [5568, 6384]]

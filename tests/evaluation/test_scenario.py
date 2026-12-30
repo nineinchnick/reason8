@@ -156,7 +156,7 @@ def test_no_8v8_scenario_starts_with_enemy_in_bot_sight_or_radar():
                         f"{name}: {enemy_name} starts inside {bot_name} radar "
                         f"({distance:.1f} <= {radar:.1f})"
                     )
-    assert eight_v_eight_count == 6
+    assert eight_v_eight_count == 13
 
 
 def test_parse_scenario():
