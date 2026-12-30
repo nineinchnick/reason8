@@ -553,6 +553,38 @@ void CheckUnknownOnOffOptions()
 	EXPECT(EventsWith("notice", "unknown value of the AI option reaction_delays: nope; playing as on") == 1);
 }
 
+/* A malformed start coordinate in the start script makes the general refuse to
+ * start and write a general_no_start notice rather than play on corrupted geometry. */
+void CheckMalformedStartScriptRefusesGeneral()
+{
+	std::filesystem::remove_all(eventFolder);
+	frame = 0;
+	engineUnits.clear();
+	sent.clear();
+	logged.clear();
+	forgotten.clear();
+	scriptText = "[GAME]\n{\n"
+		"[TEAM0] { AllyTeam=0; StartPosX=500; StartPosZ=600; }\n"
+		"[TEAM1] { AllyTeam=0; StartPosX=900; StartPosZ=700; }\n"
+		"[TEAM2] { AllyTeam=1; StartPosX=abc; StartPosZ=3400; }\n"
+		"[TEAM3] { AllyTeam=1; StartPosX=2100; StartPosZ=3300; }\n}\n";
+	{
+		const SSkirmishAICallback engine = Engine();
+		springai::OOAICallback callback{reason8::InstallGovernor(AI, &engine), AI};
+		auto ai = std::make_unique<circuit::CCircuitAI>(&callback);
+		ai->Init();
+		reason8::StartArmyControl(ai.get());
+		EXPECT(!reason8::OwnControllerHasArmy(AI));
+		reason8::ReleaseArmyControl(AI);
+		ai.reset();
+		reason8::ReleaseGovernor(AI);
+	}
+	scriptText = DEFAULT_SCRIPT;
+	EXPECT(EventsWith("notice", R"("code":"general_no_start")") == 1);
+	EXPECT(EventsWith("notice", "invalid start position") == 1);
+	EXPECT(EventsWith("notice", "team2 has invalid startposx") == 1);
+}
+
 }  // namespace
 
 /* The army's memory of the enemy (ArmyAnswers.cpp), which the general reads and corrects. */
@@ -586,6 +618,7 @@ int main(int argc, char** argv)
 	CheckAUnitCapturedFromAnAllyIsAnEnemyAtOnce();
 	CheckANewUnitIsUnfinishedWhateverHadItsId();
 	CheckUnknownOnOffOptions();
+	CheckMalformedStartScriptRefusesGeneral();
 
 	std::filesystem::remove_all(aiFolder);
 	std::filesystem::remove_all(eventFolder);

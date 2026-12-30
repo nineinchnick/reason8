@@ -164,6 +164,58 @@ void CheckBracesInAPlayersNameEndNoSection()
 	}
 }
 
+void CheckMalformedStartPositionsAreRejected()
+{
+	// Recoil's TeamBase reads StartPosX/StartPosZ as decimal integers (atoi), so
+	// fractional and exponent forms must be rejected alongside non-numeric text.
+	for (const std::string badPlace : {
+			 "StartPosX=abc; StartPosZ=200;",
+			 "StartPosX=; StartPosZ=200;",
+			 "StartPosX=100.5; StartPosZ=200;",
+			 "StartPosX=1e3; StartPosZ=200;",
+			 "StartPosX=100; StartPosZ=nan;",
+			 "StartPosX=inf; StartPosZ=200;",
+			 "StartPosX=100; StartPosZ=-inf;",
+			 "StartPosX=100px; StartPosZ=200;",
+			 "StartPosX=100 200; StartPosZ=200;",
+			 "StartPosX=++500; StartPosZ=200;",
+			 "StartPosX=+-10; StartPosZ=200;",
+			 "StartPosX=+; StartPosZ=200;",
+			 "StartPosX=-; StartPosZ=200;",
+			 "StartPosX=99999999999999999999; StartPosZ=200;",
+		 }) {
+		Teams teams{{0, 1, 2}};
+		std::string error;
+		const std::vector<Start> starts = ScriptStarts(
+			Script({{"team0", 0, badPlace}, {"team1", 1, At(300, 400)}}), std::ref(teams), &error);
+		EXPECT(Same(starts, {{1, 1, 300.f, 400.f}}));
+		EXPECT(!error.empty() && error.find("team0") != std::string::npos);
+	}
+
+	// Non-UTF-8 bytes in a start coordinate produce a pure ASCII error without echoing raw bytes.
+	{
+		Teams teams{{0, 1, 2}};
+		std::string error;
+		const std::string rawInvalid = "StartPosX=\xFF\xFE\x80; StartPosZ=200;";
+		const std::vector<Start> starts = ScriptStarts(
+			Script({{"team0", 0, rawInvalid}, {"team1", 1, At(300, 400)}}), std::ref(teams), &error);
+		EXPECT(Same(starts, {{1, 1, 300.f, 400.f}}));
+		EXPECT(error == "team0 has invalid startposx");
+		for (unsigned char byte : error) {
+			EXPECT(byte >= 0x20 && byte <= 0x7E);
+		}
+	}
+
+	// Whitespace-padded and signed decimal integer coordinates parse with no error.
+	Teams teams{{0, 1, 2}};
+	std::string error = "stale error";
+	const std::vector<Start> valid = ScriptStarts(
+		Script({{"team0", 0, "StartPosX =  +500 ; StartPosZ = -10 ;"}, {"team1", 1, At(300, 400)}}),
+		std::ref(teams), &error);
+	EXPECT(error.empty());
+	EXPECT(Same(valid, {{0, 0, 500.f, -10.f}, {1, 1, 300.f, 400.f}}));
+}
+
 }  // namespace
 
 int main()
@@ -174,6 +226,7 @@ int main()
 	CheckOnlySectionsTheEngineReadsCount();
 	CheckOnlyTheGamesOwnTeamsCount();
 	CheckBracesInAPlayersNameEndNoSection();
+	CheckMalformedStartPositionsAreRejected();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_script_starts: %d checks failed\n", failures);
 		return 1;

@@ -113,12 +113,69 @@ void TestSections()
 	}
 }
 
+/* Malformed Host, Team, or Spectator values never collapse to 0 (player0/team0/non-spectator). */
+void TestMalformedNumbers()
+{
+	const auto allyOf = [](int team) { return team == 0 ? 0 : 1; };
+	// player0 is an allied non-spectator so an unchecked atoi fallback to 0 would falsely return ALLIES or SPECTATORS.
+	const std::string base =
+		"[GAME]\n{\n"
+		"\t[PLAYER0] { Spectator=0; Team=0; }\n"
+		"\t[PLAYER1] { Spectator=true; Team=0; }\n"
+		"\t[PLAYER2] { Spectator=; Team=0; }\n"
+		"\t[PLAYER3] { Spectator=abc; Team=0; }\n"
+		"\t[PLAYER4] { Spectator=0; Team=abc; }\n"
+		"\t[PLAYER5] { Spectator=0; Team=; }\n"
+		"\t[PLAYER6] { Spectator= 1 ; Team=0; }\n"
+		"\t[PLAYER7] { Spectator= 0 ; Team= 0 ; }\n"
+		"\t[PLAYER8] { Spectator=+1; Team=+0; }\n"
+		"\t[PLAYER9] { Spectator=-1; Team=0; }\n"
+		"\t[TEAM0] { AllyTeam=0; }\n"
+		"\t[TEAM1] { AllyTeam=1; }\n";
+
+	// Malformed Host= must return UNKNOWN instead of matching player0.
+	for (const char* badHost : {"Host=abc;", "Host=;", "Host=-1;", "Host=0abc;", "Host=99999999999999999999;",
+			 "Host=++0;", "Host=+-0;", "Host=+;"}) {
+		const std::string script = base + "\t[AI0] { " + badHost + " Team=0; }\n}\n";
+		EXPECT(PingHost::Of(script, 0, 0, allyOf) == PingHost::UNKNOWN);
+	}
+
+	// Malformed Team= on an AI must not match team0.
+	for (const char* badTeam : {"Team=abc;", "Team=;", "Team=-1;", "Team=0abc;", "Team=++0;", "Team=+;"}) {
+		const std::string script = base + "\t[AI0] { Host=0; " + badTeam + " }\n}\n";
+		EXPECT(PingHost::Of(script, 0, 0, allyOf) == PingHost::UNKNOWN);
+	}
+
+	// Malformed Spectator= on the host player must return UNKNOWN rather than assuming non-spectator.
+	for (const int player : {1, 2, 3, 9}) {
+		const std::string script = base + "\t[AI0] { Host=" + std::to_string(player) + "; Team=0; }\n}\n";
+		EXPECT(PingHost::Of(script, 0, 0, allyOf) == PingHost::UNKNOWN);
+	}
+
+	// Malformed Team= on the host player must return UNKNOWN rather than matching team0.
+	for (const int player : {4, 5}) {
+		const std::string script = base + "\t[AI0] { Host=" + std::to_string(player) + "; Team=0; }\n}\n";
+		EXPECT(PingHost::Of(script, 0, 0, allyOf) == PingHost::UNKNOWN);
+	}
+
+	// Valid integers with surrounding whitespace or a single leading '+' still parse cleanly.
+	const std::string paddedSpec = base + "\t[AI0] { Host= 6 ; Team= 0 ; }\n}\n";
+	EXPECT(PingHost::Of(paddedSpec, 0, 0, allyOf) == PingHost::SPECTATORS);
+	const std::string paddedAlly = base + "\t[AI0] { Host= 7 ; Team= 0 ; }\n}\n";
+	EXPECT(PingHost::Of(paddedAlly, 0, 0, allyOf) == PingHost::ALLIES);
+	const std::string plusSigned = base + "\t[AI0] { Host=+8; Team=+0; }\n}\n";
+	EXPECT(PingHost::Of(plusSigned, 0, 0, allyOf) == PingHost::SPECTATORS);
+	const std::string plusAlly = base + "\t[AI0] { Host=+0; Team=+0; }\n}\n";
+	EXPECT(PingHost::Of(plusAlly, 0, 0, allyOf) == PingHost::ALLIES);
+}
+
 }  // namespace
 
 int main()
 {
 	TestSections();
 	TestHost();
+	TestMalformedNumbers();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_team_pings: %d failed\n", failures);
 		return 1;
