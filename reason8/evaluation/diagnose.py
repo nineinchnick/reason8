@@ -7,10 +7,10 @@ Usage::
     uv run reason8 eval diagnose data/eval/candidate --baseline data/eval/baseline \\
         --candidate-label "v5.2 Stage 2" --baseline-label "Shipped v4" --json report.json
 
-Replaces opaque aggregate scoreboard metrics with six diagnostic views over saved
+Replaces opaque aggregate scoreboard metrics with seven diagnostic views over saved
 evaluation games (`state.*.parquet`): match results, broken-down standing metal,
 economy health and factory utilization, BAR-style tech milestones, per-seat player role
-breakdowns, and single-raid / skirmish fight outcomes by domain and engagement type.
+breakdowns, single-raid / skirmish fight outcomes, and governor health.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ from reason8.evaluation.diagnose_flags import (
     list_skipped_checks,
     summarize_check_outcomes,
 )
+from reason8.evaluation.diagnose_governor import GovernorHealth
 from reason8.evaluation.diagnose_render import build_header, render_markdown
 from reason8.evaluation.diagnose_sql import (
     CALCULATION_VERSION,
@@ -258,6 +259,7 @@ def diagnose_runs(
             candidate_arm,
             label=candidate_label or _default_label(candidate_dir),
             role_lookup=roles,
+            include_governor=True,
             general=candidate_general,
             role_lookup_missing=role_lookup_missing,
         )
@@ -271,6 +273,7 @@ def diagnose_runs(
                 baseline_arm,
                 label=baseline_label or _default_label(baseline_dir),
                 role_lookup=roles,
+                include_governor=True,
                 general=planned_general_for(
                     baseline_dir, baseline_arm, fallback_plan=candidate_plan
                 ),
@@ -415,6 +418,7 @@ def analyze_validated_entries(
     role_lookup: Mapping[tuple[str, str], str],
     general: Mapping[str, Any] | None = None,
     role_lookup_missing: bool = False,
+    include_governor: bool = False,
     checkpoint_minutes: Sequence[int] = CHECKPOINT_MINUTES,
     on_game_analyzed: Callable[
         [duckdb.DuckDBPyConnection, Any, ValidatedGameEntry, dict[str, Any]], None
@@ -428,12 +432,19 @@ def analyze_validated_entries(
     arm_settings: dict[str, Any] | None = None
     analyzed_games: list[dict[str, Any]] = []
     analyzed_by_key: dict[Any, dict[str, Any]] = {}
+    governor = GovernorHealth() if include_governor else None
     for match_key, entry in keyed_entries.items():
-        validation = _validate_and_read_events(entry.folder, entry.result, general=manifest_general)
-        if arm_settings is None:
+        validation = _validate_and_read_events(
+            entry.folder, entry.result, general=manifest_general, governor=governor
+        )
+        if validation.settings:
+            if arm_settings and (
+                differing := team_settings.differing(arm_settings, validation.settings)
+            ):
+                raise ValueError(
+                    f"{entry.folder}: games of one arm played with different {differing}"
+                )
             arm_settings = validation.settings
-        elif differing := team_settings.differing(arm_settings, validation.settings):
-            raise ValueError(f"{entry.folder}: games of one arm played with different {differing}")
         game_metrics = analyze_game(
             connection,
             entry.folder,
@@ -451,6 +462,8 @@ def analyze_validated_entries(
     summary, raw_metrics = aggregate_arm(
         analyzed_games, label=label, role_lookup_missing=role_lookup_missing
     )
+    if governor is not None:
+        summary["governor"] = governor.summary()
     return ArmAnalysis(
         summary=summary,
         raw=raw_metrics,
@@ -654,6 +667,7 @@ def _validate_and_read_events(
     result: Mapping[str, Any],
     *,
     general: Mapping[str, Any],
+    governor: GovernorHealth | None,
 ) -> _EventValidationResult:
     """Validate Reason8 event files identically to `scoreboard.read_events` and extract
     the earliest verified general push decision moment (`general_push.py` semantics)."""
@@ -671,6 +685,9 @@ def _validate_and_read_events(
         raise ValueError(f"{folder}: invalid benchmark identity options: {error}") from error
 
     event_paths = _event_files(folder)
+    if not event_paths and governor is not None:
+        governor.add_game({team: [] for team in teams}, {}, result["outcome"]["end_frame"])
+        return _EventValidationResult(settings={})
     if not event_paths:
         raise ValueError(f"{folder}: missing Reason8 event files")
 
@@ -682,7 +699,7 @@ def _validate_and_read_events(
         general_times_counts_by_team={team_id: [] for team_id in teams},
     )
     for event_path in event_paths:
-        _read_event_file(event_path, state)
+        _read_event_file(event_path, state, include_governor=governor is not None)
 
     required_roles = {**state.found_model_roles, "builder": state.builders_seen}
     for role_name, seen_teams in required_roles.items():
@@ -700,6 +717,10 @@ def _validate_and_read_events(
     except ValueError as error:
         raise ValueError(f"{folder}: {error}") from error
 
+    if governor is not None:
+        governor.add_game(
+            state.logged_settings_records, verified_settings, result["outcome"]["end_frame"]
+        )
     if expected_options["army_control"] != "general" or not state.push_cuts_by_team:
         return _EventValidationResult(settings=verified_settings)
     if set(state.push_cuts_by_team) != teams or len(set(state.push_cuts_by_team.values())) != 1:
@@ -718,7 +739,9 @@ def _validate_and_read_events(
     )
 
 
-def _read_event_file(event_path: Path, state: _EventCollectionState) -> None:
+def _read_event_file(
+    event_path: Path, state: _EventCollectionState, *, include_governor: bool
+) -> None:
     first_file_record: dict[str, Any] | None = None
     try:
         for line in bot_events.read_text_lines(event_path):
@@ -730,7 +753,12 @@ def _read_event_file(event_path: Path, state: _EventCollectionState) -> None:
             team_id = record["team"]
             if team_id not in state.teams:
                 continue
-            if record["kind"] in team_settings.KINDS:
+            kind = record["kind"]
+            if kind == "governor_minute" and not bot_events.is_whole(record.get("minute")):
+                raise ValueError(f"{event_path}: invalid governor_minute minute")
+            if kind in team_settings.KINDS or (
+                include_governor and kind in ("control_gesture", "general_retreat_inputs")
+            ):
                 state.logged_settings_records[team_id].append(record)
             match record:
                 case {"kind": "model", "role": "policy"}:

@@ -77,6 +77,11 @@ def render_markdown(diagnostic: Mapping[str, Any]) -> str:
     lines.extend(_render_section_milestones(candidate, baseline, reference))
     lines.extend(_render_section_roles(candidate, baseline, reference))
     lines.extend(_render_section_fights(candidate, baseline))
+    arms = [candidate] if baseline is None else [candidate, baseline]
+    if any(arm.get("governor", {}).get("phases") for arm in arms):
+        lines.extend(["## 7. Governor & APM Health", ""])
+        for arm in arms:
+            lines.extend(_render_governor(arm, comparison=baseline is not None))
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -155,6 +160,18 @@ def _render_header(
         f"{SEAT_COMMANDERS_LOST_UNKNOWN_ROLE_CEILING:.2f} for roles without human "
         f"reference data, or baseline + {SEAT_COMMANDERS_LOST_BASELINE_DELTA:.2f}).",
     ]
+    if any(arm and arm.get("governor", {}).get("phases") for arm in (candidate, baseline)):
+        reading_guide.extend(
+            [
+                "  - APM: charged actions per whole seat-minute, excluding setup. Human 30-40 "
+                "means come from 180 replays (20m+ reference ends at 45m).",
+                "  - Deferred: share of submitted commands held back. Wait columns count "
+                "seat-minutes with a sent command delayed that long, including partial rows. "
+                "Seen is each recipient's share of submissions.",
+                "  - Solo: share of nonempty army gestures ordering one unit. Retreat budget "
+                "uses the pacing balance before any charges on the decision frame.",
+            ]
+        )
     lines.extend(reading_guide)
     lines.append("")
     return lines
@@ -821,6 +838,98 @@ def _format_fight_comparison_metrics(
             strict=True,
         )
     ]
+
+
+def _render_governor(arm: Mapping[str, Any], *, comparison: bool) -> list[str]:
+    health = arm.get("governor") or {}
+    phases = health.get("phases")
+    if not phases:
+        return []
+    label = f" ({arm['label']})" if comparison else ""
+    lines = [f"### Governor & APM by Phase{label}", ""]
+    headers = [
+        "Phase",
+        "Whole / rows",
+        "APM",
+        "Human 30-40",
+        ">=60 APM",
+        "Deferred",
+        ">=1 s",
+        ">=3 s",
+        "Max (s)",
+        "Solo",
+    ]
+    rows = []
+    for name in ("0-10m", "10-20m", "20-30m", "30-45m", "20m+", "Overall"):
+        if name not in phases:
+            continue
+        phase = phases[name]
+        human = health["human_apm"].get("20-45m" if name == "20m+" else name)
+        rows.append(
+            [
+                name,
+                f"{phase['whole_minutes']} / {phase['rows']}",
+                _format_number(phase["apm"]),
+                _format_number(human) if name != "Overall" else "-",
+                _format_percent(phase["busy_pct"]),
+                _format_percent(phase["deferred_pct"]),
+                _format_percent(phase["wait_1s_pct"]),
+                _format_percent(phase["wait_3s_pct"]),
+                _format_number(phase["max_wait_s"], 2),
+                _format_percent(phase["single_gesture_pct"]),
+            ]
+        )
+    lines.extend(aligned_table(headers, rows, ["left"] + ["right"] * (len(headers) - 1)))
+    lines.append("")
+    if health["mean_seat_apm"] is not None:
+        lines.append(
+            f"- Whole-game APM (equal weight per seat): {health['mean_seat_apm']:.1f} "
+            f"vs Human 30-40 {health['human_apm']['Overall']:.1f}."
+        )
+    if checked := health["checked_seats"]:
+        lines.append(
+            f"- Rolling caps and governor accounting: {checked - health['violations']}/{checked} "
+            "seats passed."
+        )
+    if starts := health["late_retreats"]:
+        empty = health["empty_budget"]
+        lines.append(
+            f"- 20m+ retreats: {empty:,}/{starts:,} ({empty / starts:.1%}) started without "
+            f"budget for another action, {starts - empty:,} ({1 - empty / starts:.1%}) with it. "
+            "A shortage alone cannot prove a missed move."
+        )
+    elif health["retreat_seats"]:
+        lines.append("- No 20m+ retreats in verified seats.")
+    lines.append("")
+    periods = [p for p in ("Overall", "20m+") if phases.get(p, {}).get("by_recipient")]
+    if not periods:
+        return lines
+    lines.extend([f"### Commands and Deferrals by Recipient{label}", ""])
+    headers = ["Recipient"]
+    for period in periods:
+        headers.extend([f"{period} seen", "Deferred", "Mean wait (s)"])
+    rows = []
+    for name in phases[periods[0]]["by_recipient"]:
+        cells = [name]
+        for period in periods:
+            split = phases[period]["by_recipient"][name]
+            low = _format_number(split["mean_wait_min_s"], 2)
+            high = _format_number(split["mean_wait_max_s"], 2)
+            wait = low if low == high else f"{low}-{high}"
+            cells.extend(
+                [_format_percent(split["seen_pct"]), _format_percent(split["deferred_pct"]), wait]
+            )
+        rows.append(cells)
+    lines.extend(aligned_table(headers, rows, ["left"] + ["right"] * (len(headers) - 1)))
+    lines.extend(
+        [
+            "",
+            "Ranges bound the mean wait among delayed sends. Only the combined count of delayed "
+            "sends is logged.",
+            "",
+        ]
+    )
+    return lines
 
 
 # --- Private helpers: Table alignment and value formatting
