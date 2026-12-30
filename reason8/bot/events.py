@@ -1048,6 +1048,17 @@ def is_whole(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def is_finite_number(value: object) -> bool:
+    """True for finite ints and floats, excluding booleans and whole numbers no float holds.
+    JSON readers take NaN and infinity too."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def same_value(actual: object, wanted: str | float) -> bool:
     """Whether a logged value is the asked one: the library writes a number with decimals."""
     if actual == wanted:

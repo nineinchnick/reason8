@@ -209,8 +209,10 @@ def check_team(team: dict) -> dict:
         return result
     result["total"] = total
     outcomes = ("sent_at_once", "sent_later", "collapsed", "withdrawn", "expired", "dropped")
+    tally_fields = ("seen", *outcomes, "failed", "actions")
     for tally in [*team["minutes"], total]:
-        for name in ("sent_at_once", "sent_later", "failed"):
+        required = (*tally_fields, "held") if tally is total else tally_fields
+        for name in required:
             count = tally.get(name)
             if not is_whole(count) or count < 0:
                 problems.append(f"invalid governor count {name}={count!r}")
@@ -218,10 +220,7 @@ def check_team(team: dict) -> dict:
                 return result
         if tally["failed"] > tally["sent_later"]:
             problems.append(f"{tally['failed']} failures among {tally['sent_later']} delayed sends")
-    sums = {
-        name: sum(minute.get(name, 0) for minute in team["minutes"])
-        for name in ("seen", *outcomes, "failed", "actions")
-    }
+    sums = {name: sum(minute[name] for minute in team["minutes"]) for name in tally_fields}
     accounted = sum(total[name] for name in outcomes) + total["held"]
     if accounted != total["seen"]:
         problems.append(f"{total['seen']} commands seen, {accounted} accounted for")
@@ -230,6 +229,7 @@ def check_team(team: dict) -> dict:
     if total["dropped"]:
         problems.append(f"{total['dropped']} commands dropped")
     action_frames = [frame for _, frames in team["frame_lists"] for frame in frames]
+    result["action_frames"] = action_frames
     if len(action_frames) != total["actions"]:
         problems.append(f"{len(action_frames)} action frames logged for {total['actions']} actions")
     problems += minute_problems(team["minutes"], team["frame_lists"])

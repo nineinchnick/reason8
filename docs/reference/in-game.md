@@ -1835,7 +1835,9 @@ command of its own.
 - **Construction turrets.** One with nothing to do gets a standing order to
   work on what is around it, as BAR players' turrets do. It costs no action.
 - **Its other options.** `team_pings=off` stops its pings and `command_budget`
-  works as before. `army_control` has no effect.
+  works as before. `army_control` has no effect, and `eval scenario` refuses a
+  game that asked for one. `eval scoreboard` and `eval screen-eco` cannot
+  score its games yet.
 
 Where the code is, in `ai/native`: `UnifiedManifest.h` and `UnifiedModel.h`
 read the manifest and run the graph, `UnifiedState.h` makes its inputs,
@@ -2199,6 +2201,14 @@ the `log`. Per team it reports:
   also compares the cut with the manifest's and evaluates the folder's trees
   on every logged row. A risk off by more than 0.0001 fails. The library and
   the file agree within 0.0000002 in saved games.
+
+`unified_player_by_team`, `unified_times_by_team`
+: The [unified player's](#the-unified-player) decisions by action, those that
+  gave no command and why, and the network's times. The check fails when a
+  command waited for the budget, when another model played too, when the
+  player went over the caps of its own manifest, when the network could not be
+  read or run, or when records of the player or the governor are missing or
+  damaged. With `--max-decision-ms` it also fails on a slower decision.
 
 `log_size_by_team`
 : Each team's lines in the engine log, their bytes and the bytes per game

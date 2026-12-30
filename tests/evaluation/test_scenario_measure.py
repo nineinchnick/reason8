@@ -1,5 +1,6 @@
 """Focused unit tests for `scenario_measure`, `scenario_events`, and `scenario_report`."""
 
+import dataclasses
 import gzip
 import json
 from collections import Counter
@@ -1143,6 +1144,80 @@ def test_multiseat_army_problems_army_commander_and_stock_ai_exemption():
     assert not reason8_result["ok"] and "no records" in reason8_result["army_problems"][0]
     barb_result = with_army_check({"ok": True, "ai": "BARb", "options": {}}, empty, teams={0})
     assert barb_result["ok"] and barb_result["army_problems"] == []
+
+
+def unified_records(
+    *extra: events.Event, options: dict[str, str] | None = None
+) -> events.GameEvents:
+    """The records of a seat whose build had the army's general too."""
+    start = {"army_control": "general", "unified_player": "auto"} if options is None else options
+    lines = [
+        events.make("start", team=1, options=start),
+        events.make("unified_model", team=1, tag="unified_player_v1"),
+        events.make("unified_decision", team=1, action="MOVE", decision_ms=4.25),
+        *extra,
+        events.make("unified_times", team=1, decisions=1, max_ms=7.5),
+    ]
+    return events.GameEvents(source="events", paths=[], events=lines)
+
+
+def test_the_unified_player_has_the_army_whatever_the_builds_default_is():
+    played = unified_records()
+    assert army_commander(played) == scenario_events.UNIFIED_CONTROL == "unified"
+    for options in ({}, {"unified_player": "auto"}):
+        assert army_problems(played, options, teams={1}) == []
+    explicit_on = unified_records(options={"army_control": "general", "unified_player": "on"})
+    assert army_problems(explicit_on, {"unified_player": "on"}, teams={1}) == []
+    assert general_decisions(played.events, frozenset({1})) == 0
+
+
+def test_a_game_of_another_controller_than_the_unified_player_is_refused():
+    (problem,) = army_problems(unified_records(), {"army_control": "general"}, teams={1})
+    assert "army_control=general was asked for, the records show unified" in problem
+    (problem,) = army_problems(
+        unified_records(options={"army_control": "barb", "unified_player": "off"}),
+        {"unified_player": "off"},
+        teams={1},
+    )
+    assert "unified_player=off was asked for, the records show unified" in problem
+    (problem,) = army_problems(
+        unified_records(options={"army_control": "barb", "unified_player": "off"}),
+        {},
+        teams={1},
+    )
+    assert "unified_player=off was asked for, the records show unified" in problem
+    (problem,) = army_problems(unified_records(), {"unified_player": "off"}, teams={1})
+    assert "unified_player=off was asked for, start record shows auto" in problem
+    general = events.make("army_control", team=1, mode="general")
+    (problem,) = army_problems(unified_records(general), {}, teams={1})
+    assert "conflicting army_control records ['general', 'unified']" in problem
+
+    options = {"army_control": "barb"}
+    start = events.make("start", team=1, options=options)
+    barb = events.GameEvents(source="events", paths=[], events=[start])
+    (problem,) = army_problems(barb, {"unified_player": "on"}, teams={1})
+    assert "unified_player=on was asked for, the records show barb" in problem
+    failed = events.make("notice", team=1, code="unified_player_failed", text="no such file")
+    barb.events.append(failed)
+    assert army_problems(barb, {}, teams={1}) == ["no such file"]
+
+
+def test_the_unified_players_times_count_among_the_slowest():
+    one = frozenset({1})
+    assert max_decision_ms(unified_records().events, one) == 7.5
+    slow = events.make("unified_decision", team=1, action="STOP", decision_ms=61.0)
+    assert max_decision_ms(unified_records(slow).events, one) == 61.0
+    for damaged in (True, float("nan"), "61", None):
+        record = events.make("unified_decision", team=1, action="STOP", decision_ms=damaged)
+        assert max_decision_ms(unified_records(record).events, one) == 7.5
+
+
+def test_the_governor_of_the_unified_player_writes_its_mode_twice():
+    start, mode, *tallies = _governor_ok_events(1)
+    barb, player = (dataclasses.replace(mode, control=who) for who in ("barb", "player"))
+    records = [start, barb, player, *tallies]
+    assert governor_ok(records, frozenset({1}), expected_mode="defer") == 1.0
+    assert governor_ok([player, *records], frozenset({1}), expected_mode="defer") == 0.0
 
 
 def test_state_problems_checks_missing_truncated_bulk_and_short_exports(tmp_path):
