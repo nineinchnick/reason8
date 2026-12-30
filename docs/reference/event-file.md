@@ -636,7 +636,8 @@ The bot's own control of the whole army, with the AI option
 
 `general_gesture_resolved`
 : How many orders the governor eventually sent, replaced or lost with their
-  units, by decision and gesture.
+  units, by decision and gesture. An order withdrawn because a later decision
+  keeps the unit where it stands counts as replaced.
 
 `general_minute`, `general_times`
 : The minute includes army positions by class, idle units and event counts.

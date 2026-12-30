@@ -124,7 +124,7 @@ struct Known {
 };
 
 /* An order of the matching that the governor held: it is sent later, or
- * replaced by a newer one before it is. */
+ * replaced by a newer decision before it is. */
 struct Held {
 	int decided = 0;
 	int gesture = 0;
@@ -2196,6 +2196,9 @@ private:
 				last == sentTo.end() ? nullptr : &last->second);
 			kept += placing == Placing::KEPT;
 			onTheWay += placing == Placing::ON_THE_WAY;
+			if (placing == Placing::KEPT && (last == sentTo.end() || last->second.cell != cell)) {
+				WithdrawHeld(unit.id);
+			}
 			if (placing != Placing::ORDER) {
 				continue;
 			}
@@ -2247,6 +2250,19 @@ private:
 			counts->sentElsewhere += elsewhere;
 			counts->sentAgain += again;
 		}
+	}
+
+	/* The unit stays where it stands, and gets no order to replace one to another
+	 * place that the governor still holds: that one would take it away. Orders to
+	 * the cell it is to hold are left alone. An order that never went out sent the
+	 * unit nowhere, so `sentTo` must not say that it is on its way there. */
+	void WithdrawHeld(int unitId)
+	{
+		if (GovernorWithdrawOrders(Id(), unitId) == 0) {
+			return;
+		}
+		sentTo.erase(unitId);
+		Resolve(unitId, &GestureState::replaced);
 	}
 
 	/* A held order to `unitId` is over: sent, replaced or its unit gone. */
