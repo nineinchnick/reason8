@@ -55,7 +55,11 @@ struct EngineUnit {
 	int def = RAIDER;
 	float x = 500.f, z = 600.f;
 	bool beingBuilt = false;
+	int commands = 0;  // in its queue: none is idle
 };
+
+constexpr int COMMAND_FIGHT_ID = 16;  // the engine's CMD_FIGHT
+constexpr std::array<float, 3> FAR_CORNER{2500.f, 0.f, 3500.f};  // where every queued command goes
 
 struct Sent {
 	int frame = 0;
@@ -114,6 +118,8 @@ SSkirmishAICallback Engine()
 			unit = static_cast<SMoveUnitCommand*>(data)->unitId;
 		} else if (topic == COMMAND_UNIT_FIGHT) {
 			unit = static_cast<SFightUnitCommand*>(data)->unitId;
+		} else if (topic == COMMAND_UNIT_SET_FIRE_STATE) {
+			unit = static_cast<SSetFireStateUnitCommand*>(data)->unitId;
 		}
 		sent.push_back({frame, unit, topic});
 		return 0;
@@ -180,7 +186,12 @@ SSkirmishAICallback Engine()
 	engine.Unit_getMaxHealth = [](int, int) { return 100.f; };
 	engine.Unit_isBeingBuilt = [](int, int id) { return UnitOf(id) != nullptr && UnitOf(id)->beingBuilt; };
 	engine.Unit_isNeutral = [](int, int) { return false; };
-	engine.Unit_getCurrentCommands = [](int, int) { return 0; };
+	engine.Unit_getCurrentCommands = [](int, int id) { return UnitOf(id) == nullptr ? 0 : UnitOf(id)->commands; };
+	engine.Unit_CurrentCommand_getId = [](int, int, int) { return COMMAND_FIGHT_ID; };
+	engine.Unit_CurrentCommand_getParams = [](int, int, int, float* parameters, int) {
+		std::ranges::copy(FAR_CORNER, parameters);
+		return static_cast<int>(FAR_CORNER.size());
+	};
 	engine.Unit_getPos = [](int, int id, float* position) {
 		const EngineUnit* unit = UnitOf(id);
 		position[0] = unit == nullptr ? 0.f : unit->x;
@@ -386,6 +397,52 @@ void CheckOrdersHeldAtTheFailureAreWithdrawn()
 	EXPECT(Withdrawn("control_minute") == 1);
 }
 
+/* The first decision sends unit 10 to the cell of (1500, 1500), and the governor
+ * holds that order behind `actions` others. */
+void HoldTheFirstOrder(Game& game, int actions)
+{
+	game.Add(10);
+	SpendTheBudget(game.Commands(), actions);
+	game.AdvanceTo(TICK + 1);
+	EXPECT(reason8::GovernorHolds(AI, 10));
+}
+
+void CheckAUnitToldToStayGetsNoHeldOrderToLeave()
+{
+	const auto wasSent = [](int topic) {
+		return std::ranges::any_of(sent, [&](const Sent& order) { return order.unit == 10 && order.topic == topic; });
+	};
+	{
+		Game game;
+		HoldTheFirstOrder(game, 100);
+		SSetFireStateUnitCommand holdFire{10, -1, 0, std::numeric_limits<int>::max(), 0};
+		game.Commands()->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_SET_FIRE_STATE, &holdFire);
+
+		// on this income the general wants the unit where it now stands idle
+		metalIncome = 1000.f;
+		engineUnits[10].z = 2500.f;
+		game.AdvanceTo(10 * TICK + 1);
+		EXPECT(!wasSent(COMMAND_UNIT_FIGHT));
+		EXPECT(wasSent(COMMAND_UNIT_SET_FIRE_STATE));  // a setting is no order to leave
+	}
+	EXPECT(EventsWith("general_decision", "\"kept\":1") == 9);  // all but the first
+	EXPECT(EventsWith("general_gesture_resolved", "\"replaced\":1") == 1);
+}
+
+/* The unit still walks to where an earlier order sent it, and the held one is what
+ * stops it here. */
+void CheckAHeldOrderToTheCellAUnitCrossesIsKept()
+{
+	{
+		Game game;
+		HoldTheFirstOrder(game, 100);
+		engineUnits[10] = {.x = 1500.f, .z = 1500.f, .commands = 1};
+		game.AdvanceTo(2 * TICK + 1);
+		EXPECT(reason8::GovernorHolds(AI, 10));
+	}
+	EXPECT(EventsWith("general_decision", "\"kept\":1") == 1);
+}
+
 /* How often the general noted an event of `kind` in the game that ended last. */
 int Happened(general::EventKind kind)
 {
@@ -497,6 +554,8 @@ int main(int argc, char** argv)
 	CheckAGeneralThatFailsForAMomentKeepsTheArmy();
 	CheckAnArmyWhoseGeneralKeepsFailingGoesBackToBarb();
 	CheckOrdersHeldAtTheFailureAreWithdrawn();
+	CheckAUnitToldToStayGetsNoHeldOrderToLeave();
+	CheckAHeldOrderToTheCellAUnitCrossesIsKept();
 	CheckAnEnemyGivenToTheTeamOrAnAllyIsForgottenAtOnce();
 	CheckAUnitCapturedFromAnAllyIsAnEnemyAtOnce();
 	CheckANewUnitIsUnfinishedWhateverHadItsId();
