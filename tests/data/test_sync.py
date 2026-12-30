@@ -398,7 +398,7 @@ def test_a_filtered_checkpoint_does_not_read_unrelated_manifests(
 
 def test_model_manifest_respects_match_and_file_exclusions(bucket, tmp_path):
     export = tmp_path / "models" / "run"
-    names = ["expected.onnx", "other.onnx", "half.checkpoint.pt", "x.tmp", ".hidden", "../outside"]
+    names = ["expected.onnx", "other.onnx", "half.checkpoint.pt", "x.tmp"]
     for name in names:
         write_file(export / name, b"data")
     manifest = {str(i): {"file": name, "sha256": "unused"} for i, name in enumerate(names)}
@@ -412,6 +412,26 @@ def test_model_manifest_respects_match_and_file_exclusions(bucket, tmp_path):
         "run/expected.onnx",
         "run/other.onnx",
     }
+
+
+@pytest.mark.parametrize(
+    ("raw_manifest", "match"),
+    [
+        (b"\xff\xfe", "cannot read model manifest"),
+        (b"{bad json", "cannot read model manifest"),
+        (b"[]", "must be a JSON object"),
+        (json.dumps({"a": {"file": ".hidden", "sha256": "x"}}).encode(), "unsafe file entry"),
+        (json.dumps({"a": {"file": "../outside", "sha256": "x"}}).encode(), "unsafe file entry"),
+        (json.dumps({"a": {"file": 123, "sha256": "x"}}).encode(), "unsafe file entry"),
+    ],
+)
+def test_corrupt_or_unsafe_model_manifest_fails_sync(bucket, tmp_path, raw_manifest, match):
+    export = tmp_path / "models" / "run"
+    write_file(export / "general.onnx", b"weights")
+    write_file(export / "manifest.json", raw_manifest)
+    with pytest.raises(LayoutError, match=match):
+        sync(bucket, tmp_path, "models", PUSH)
+    assert bucket.list_files("models") == {}
 
 
 def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
