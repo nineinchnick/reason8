@@ -86,7 +86,6 @@ import json
 import re
 import sys
 import threading
-import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
@@ -210,14 +209,14 @@ def model_payloads(paths: Iterable[str], read: Callable[[str], bytes]) -> set[st
         try:
             contents = json.loads(read(path))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            warnings.warn(f"cannot discover model files from {path}: {error}", stacklevel=2)
-            continue
+            raise LayoutError(f"cannot read model manifest {path}: {error}") from error
         if not isinstance(contents, dict):
-            continue
+            raise LayoutError(f"model manifest {path} must be a JSON object")
         for entry in model_files(contents):
             name = entry["file"]
-            if isinstance(name, str) and safe_file_name(name):
-                payloads.add((manifest.parent / name).as_posix())
+            if not isinstance(name, str) or not safe_file_name(name):
+                raise LayoutError(f"model manifest {path} has unsafe file entry {name!r}")
+            payloads.add((manifest.parent / name).as_posix())
     return payloads
 
 
