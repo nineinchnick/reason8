@@ -129,7 +129,7 @@ bring up what a specialist would check or question, without being asked.
   progress back, say so and propose the change. Do not keep working under it.
 - Every number, default, stop rule or scope the agent picks itself is stated
   with its reason when it is picked: how many games, which minute is judged,
-  what is parked. A choice that shapes weeks of work is asked, not picked.
+  what is dropped. A choice that shapes weeks of work is asked, not picked.
 - Report a measure together with what it can hide: a result at one game minute
   comes with the other minutes, a held-out score with how it has related to
   play so far.
@@ -185,10 +185,17 @@ evaluation funnel.
   it, and read this file and the roadmap from it. A checkout left behind shows
   an old phase and old rules.
 - One pinned issue, "Status", holds the short, trimmable milestone-level view:
-  active bets with their stop rules, what long jobs are running and where,
-  what waits on the maintainer, and what is temporarily parked and why. Update
-  it when a bet starts, changes priority or finishes — not on every minor
-  sub-task — so parallel agents do not overwrite each other.
+  active bets with their stop rules, what long jobs are running and where, and
+  what waits on the maintainer. Update it when a bet starts, changes priority
+  or finishes — not on every minor sub-task — so parallel agents do not
+  overwrite each other.
+- Finish or reject work — never park it. Parking half-done bets, draft PRs or
+  paused issues creates cognitive debt. Close dropped issues with the reason
+  and log negative experiments in `docs/research/ruled-out.md`. If a separate
+  thread was spawned with the wrong scope, send feedback to the coordinator
+  and settle it cleanly instead of keeping it open.
+- Name every PR, issue or bet by what it does in plain words first; do not
+  refer to work by bare issue or PR numbers alone.
 - Before commenting on an issue, check that the update directly serves its
   title and closing condition. Never reuse a broad or older issue as a log for
   a new bet or unrelated experiment; open a focused issue for each distinct
