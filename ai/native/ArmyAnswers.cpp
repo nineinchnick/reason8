@@ -1924,17 +1924,6 @@ void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 	armies[circuit->GetSkirmishAIId()] = std::make_unique<ArmyAnswers>(circuit, world);
 }
 
-void ArmyMarker(int skirmishAIId, const char* message)
-{
-	const auto* engine = EngineCallback(skirmishAIId);
-	if (!engine || !message) {
-		return;
-	}
-	if (auto* board = news::Subscribers(engine->Game_getMyAllyTeam(skirmishAIId))) {
-		board->Receive(*engine, skirmishAIId, message);
-	}
-}
-
 void ArmyUpdate(int skirmishAIId, int frame)
 {
 	// the snapshot posts the threats of the frame before; the controller reads them

@@ -2510,4 +2510,36 @@ std::unique_ptr<ArmyController> MakeGeneralController(CCircuitAI* circuit)
 	return general;
 }
 
+void ArmyMarker(int skirmishAIId, const char* message)
+{
+	const auto* engine = EngineCallback(skirmishAIId);
+	if (!engine || !message) {
+		return;
+	}
+	auto* board = news::Subscribers(engine->Game_getMyAllyTeam(skirmishAIId));
+	if (board == nullptr) {
+		return;
+	}
+	news::MalformedReason reason = news::MalformedReason::NONE;
+	switch (board->Receive(*engine, skirmishAIId, message, &reason)) {
+		case news::ReceiveStatus::IGNORED:
+		case news::ReceiveStatus::ACCEPTED:
+			break;
+		case news::ReceiveStatus::MALFORMED: {
+			bool suppressed = false;
+			if (board->TakeMalformedNotice(suppressed)) {
+				const int teamId = engine->SkirmishAI_getTeamId(skirmishAIId);
+				const int frame = engine->Game_getCurrentFrame(skirmishAIId);
+				const std::string text = news::DescribeMalformedRelay(message, reason, suppressed);
+				const std::string line = "Reason8 army: team " + std::to_string(teamId) + ": " + text;
+				engine->Log_log(skirmishAIId, line.c_str());
+				events::Event(skirmishAIId, teamId, frame, events::Kind::notice)
+					.Str("code", "marker_relay_malformed")
+					.Str("text", text);
+			}
+			break;
+		}
+	}
+}
+
 }  // namespace reason8

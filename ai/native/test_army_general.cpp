@@ -130,7 +130,8 @@ struct MarkerEngine {
 			case 0: return 8;
 			case 1: return 13;
 			case 2: return 15;
-			default: return -1;  // spectator or invalid
+			case 250: return 13;  // highest valid Recoil player slot (MAX_PLAYERS - 1)
+			default: return -1;   // spectator or invalid
 		}
 	}
 	int Game_getTeamAllyTeam(int, int team) const { return team == 15 ? 1 : 0; }
@@ -142,36 +143,92 @@ struct MarkerEngine {
 
 void TestMarkers()
 {
+	using reason8::news::MalformedReason;
+	using reason8::news::ReceiveStatus;
 	reason8::news::Board board;
 	const MarkerEngine engine;
-	for (const auto message : {"R8POINT1 2 1 2 help", "R8POINT1 3 1 2 help", "R8POINT1 1 nan 2 ",
-			 "R8POINT1 1 inf 0 ", "R8POINT1 1 0 -inf ", "R8POINT1 -1 0 0 ", "R8POINT1 256 0 0 ",
-			 "R8POINT1 1 6144 0 ", "R8POINT1 1 0 -1 ", "R8POINT1 1 20", "plan 1 2 3"}) {
-		board.Receive(engine, 0, message);
+	// Unrelated messages and non-allied/spectator points (even truncated or with malformed coords) are ignored.
+	for (const auto message : {"R8POINT1 2 1 2 help", "R8POINT1 3 1 2 help", "R8POINT1 2", "R8POINT1 3",
+			 "R8POINT1 2 nan 2 ", "R8POINT1 2 6144 0 ", "R8POINT1 3 nan 2 ", "R8POINT1 3 bad", "plan 1 2 3"}) {
+		MalformedReason reason = MalformedReason::INVALID_PLAYER;
+		EXPECT(board.Receive(engine, 0, message, &reason) == ReceiveStatus::IGNORED);
+		EXPECT(reason == MalformedReason::NONE);
+	}
+	for (const auto message : {"R8POINT1 1", "R8POINT1 1 nan 2 ", "R8POINT1 1 inf 0 ", "R8POINT1 1 0 -inf ",
+			 "R8POINT1 1 6144 0 ", "R8POINT1 1 0 -1 ", "R8POINT1 1 20"}) {
+		MalformedReason reason = MalformedReason::NONE;
+		EXPECT(board.Receive(engine, 0, message, &reason) == ReceiveStatus::MALFORMED);
+		EXPECT(reason == MalformedReason::INVALID_COORDINATES);
+	}
+	for (const auto message : {"R8POINT1 -1 0 0 ", "R8POINT1 251", "R8POINT1 251 0 0 ", "R8POINT1 255 0 0 ",
+			 "R8POINT1 256 0 0 ", "R8POINT1 2abc 0 0 ", "R8RELAY1 251", "R8RELAY1 255", "R8RELAY1 0 extra",
+			 "R8RELAY1 0 "}) {
+		MalformedReason reason = MalformedReason::NONE;
+		EXPECT(board.Receive(engine, 0, message, &reason) == ReceiveStatus::MALFORMED);
+		EXPECT(reason == MalformedReason::INVALID_PLAYER);
+	}
+	for (const auto message : {"R8POINT1", "R8RELAY1"}) {
+		MalformedReason reason = MalformedReason::NONE;
+		EXPECT(board.Receive(engine, 0, message, &reason) == ReceiveStatus::MALFORMED);
+		EXPECT(reason == MalformedReason::MISSING_ARGUMENTS);
 	}
 	EXPECT(board.Next() == 0);
-	for (const auto message : {"R8RELAY1 2", "R8RELAY1 3", "R8RELAY1 0 extra", "R8RELAY1 0 "}) {
+	for (const auto message : {"R8RELAY1 2", "R8RELAY1 3"}) {
 		reason8::news::Board direct;
-		direct.Receive(engine, 0, message);
+		EXPECT(direct.Receive(engine, 0, message) == ReceiveStatus::IGNORED);
 		direct.Sent({.team = 9, .frame = 2375, .x = 0, .z = 0, .label = ""});
 		EXPECT(direct.pings.size() == 1);
 	}
-	board.Receive(engine, 0, "R8RELAY1 0");
+	for (const auto message : {"R8RELAY1 0 extra", "R8RELAY1 0 "}) {
+		reason8::news::Board direct;
+		EXPECT(direct.Receive(engine, 0, message) == ReceiveStatus::MALFORMED);
+		direct.Sent({.team = 9, .frame = 2375, .x = 0, .z = 0, .label = ""});
+		EXPECT(direct.pings.size() == 1);
+	}
+	// Player 250 (MAX_RELAY_PLAYERS - 1) is valid for both R8RELAY1 and R8POINT1.
+	{
+		reason8::news::Board maxPlayerBoard;
+		EXPECT(maxPlayerBoard.Receive(engine, 0, "R8RELAY1 250") == ReceiveStatus::ACCEPTED);
+		EXPECT(maxPlayerBoard.Receive(engine, 0, "R8POINT1 250 1 2 help") == ReceiveStatus::ACCEPTED);
+		EXPECT(maxPlayerBoard.pings.size() == 1 && maxPlayerBoard.pings.back().team == 13);
+	}
+	// Malformed notice budget caps at MAX_MALFORMED_NOTICES, flags suppression on the 10th, and resets on Clear().
+	reason8::news::Clear();
+	auto& sharedBoard = reason8::news::Of(0);
+	for (int count = 1; count <= reason8::news::MAX_MALFORMED_NOTICES; ++count) {
+		bool suppressed = false;
+		EXPECT(sharedBoard.TakeMalformedNotice(suppressed));
+		EXPECT(suppressed == (count == reason8::news::MAX_MALFORMED_NOTICES));
+	}
+	{
+		bool suppressed = false;
+		EXPECT(!sharedBoard.TakeMalformedNotice(suppressed));
+		EXPECT(suppressed);
+	}
+	reason8::news::Clear();
+	{
+		bool suppressed = true;
+		EXPECT(reason8::news::Of(0).TakeMalformedNotice(suppressed));
+		EXPECT(!suppressed);
+	}
+	reason8::news::Clear();
+
+	EXPECT(board.Receive(engine, 0, "R8RELAY1 0") == ReceiveStatus::ACCEPTED);
 	board.Sent({.team = 9, .frame = 2376, .x = 3405.5f, .z = 8380.75f, .label = "Bot: Need help"});
 	EXPECT(board.pings.empty());
-	board.Receive(engine, 0, "R8POINT1 1 3405 8380 Bot: Need help");
-	board.Receive(engine, 0, "R8POINT1 0 3405 8380 Bot: Need help");
-	board.Receive(engine, 0, "R8POINT1 0 3405 8380 Bot: Need help");
+	EXPECT(board.Receive(engine, 0, "R8POINT1 1 3405 8380 Bot: Need help") == ReceiveStatus::ACCEPTED);
+	EXPECT(board.Receive(engine, 0, "R8POINT1 0 3405 8380 Bot: Need help") == ReceiveStatus::ACCEPTED);
+	EXPECT(board.Receive(engine, 0, "R8POINT1 0 3405 8380 Bot: Need help") == ReceiveStatus::ACCEPTED);
 	EXPECT(board.pings.size() == 3);
 	EXPECT(board.pings.at(0).team == 13 && board.pings.at(1).team == 9 && board.pings.at(2).team == 8);
 	EXPECT(board.pings.at(1).frame == 2378 && board.pings.at(1).help);
-	board.Receive(engine, 0, "R8POINT1 1 1.25 2.5 ");
+	EXPECT(board.Receive(engine, 0, "R8POINT1 1 1.25 2.5 ") == ReceiveStatus::ACCEPTED);
 	EXPECT(!board.pings.back().help && board.pings.back().x == 1.25f && board.pings.back().z == 2.5f);
-	board.Receive(engine, 0, "R8POINT1 1 1 2 unhelpful");
+	EXPECT(board.Receive(engine, 0, "R8POINT1 1 1 2 unhelpful") == ReceiveStatus::ACCEPTED);
 	EXPECT(!board.pings.back().help);
-	board.Receive(engine, 0, "R8POINT1 1 1 2 I NEED air");
+	EXPECT(board.Receive(engine, 0, "R8POINT1 1 1 2 I NEED air") == ReceiveStatus::ACCEPTED);
 	EXPECT(board.pings.back().help);
-	board.Receive(engine, 0, "R8RELAY1 off");
+	EXPECT(board.Receive(engine, 0, "R8RELAY1 off") == ReceiveStatus::ACCEPTED);
 	board.Sent({.team = 9, .frame = 2380, .x = 1.25f, .z = 2.5f, .label = ""});
 	EXPECT(board.pings.back().frame == 2380 && board.pings.back().x == 1.f && board.pings.back().z == 2.f);
 }
