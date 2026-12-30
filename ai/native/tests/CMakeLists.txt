@@ -107,6 +107,7 @@ if(UNIFIED_NETWORK)
 	)
 	list(APPEND TESTS_WITH_ONNX_RUNTIME test_unified_player_on_another_network)
 endif()
+add_native_test(test_unified_orders)
 
 if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	function(add_engine_test target)

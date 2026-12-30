@@ -1,0 +1,366 @@
+/* Tests of the unified player's gestures as orders to units (UnifiedOrders.h), for each of
+ * the network's 28 actions, without the engine. ai/native/test.sh compiles and runs it.
+ *
+ * GPL-2.0-or-later. */
+
+#include "UnifiedOrders.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace reason8::unified;
+
+int failures = 0;
+
+bool Expect(bool condition, const char* what, int line)
+{
+	if (!condition) {
+		std::fprintf(stderr, "test_unified_orders.cpp:%d: %s\n", line, what);
+		++failures;
+	}
+	return condition;
+}
+#define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+enum Type { COMMANDER = 101, BOT_LAB, SOLAR, PAWN, BUILDER, REZBOT, CORAK };
+const std::vector<std::string> VOCABULARY
+	= {"<UNK>", "armcom", "armlab", "armsolar", "armpw", "armck", "armrectr", "corak", "corlab"};  // no corlab in this game
+
+const MapInfo MAP = {.width = 8000.f, .height = 8000.f, .id = 0};
+constexpr int TEAM = 3;
+constexpr int NEAR_ALLY = 4;
+constexpr int FAR_ALLY = 5;
+
+UnitBook TestBook()
+{
+	const std::vector<UnitType> types = {
+		{COMMANDER, "armcom", false, 300.f, {BOT_LAB, SOLAR}},
+		{BOT_LAB, "armlab", true, 100.f, {PAWN, BUILDER}},
+		{SOLAR, "armsolar", true, 0.f, {}},
+		{PAWN, "armpw", false, 0.f, {}},
+		{BUILDER, "armck", false, 80.f, {SOLAR}},
+		{REZBOT, "armrectr", false, 200.f, {}},
+		{CORAK, "corak", false, 0.f, {}},
+	};
+	std::unordered_map<std::string, int> ids;
+	for (std::size_t id = 1; id < VOCABULARY.size(); ++id) {
+		ids[VOCABULARY[id]] = static_cast<int>(id);
+	}
+	return UnitBook(types, ids);
+}
+
+/* The rules of a flat map with a build grid of 16 and one place that is taken. */
+class FlatMap : public GameRules {
+public:
+	std::unordered_map<int, bool> repeating;  // by factory
+	std::vector<Point> taken;
+
+	bool IsAble(int type, Ability ability) const override
+	{
+		switch (ability) {
+			case Ability::MOVE:
+			case Ability::FIGHT:
+			case Ability::PATROL:
+			case Ability::GUARD: return type != SOLAR;
+			case Ability::ATTACK: return type == PAWN || type == COMMANDER;
+			case Ability::REPAIR:
+			case Ability::RECLAIM: return type == COMMANDER || type == BUILDER || type == REZBOT;
+			case Ability::RESURRECT: return type == REZBOT;
+			case Ability::REPEAT: return type == BOT_LAB;
+			case Ability::SELF_DESTRUCT: return true;
+		}
+		return false;
+	}
+
+	bool CanBuild(int type, int built) const override
+	{
+		return (type == COMMANDER && (built == BOT_LAB || built == SOLAR)) || (type == BUILDER && built == SOLAR)
+			|| (type == BOT_LAB && (built == PAWN || built == BUILDER));
+	}
+
+	std::optional<Point> SiteAt(int, Point wanted, Facing, const Board&) const override
+	{
+		const Point site = {16.f * std::round(wanted.x / 16.f), 16.f * std::round(wanted.z / 16.f)};
+		return std::ranges::find(taken, site) == taken.end() ? std::optional(site) : std::nullopt;
+	}
+
+	Point SidesOf(int, Facing) const override { return {80.f, 80.f}; }
+
+	std::optional<bool> Repeats(int unitId) const override
+	{
+		const auto found = repeating.find(unitId);
+		return found == repeating.end() ? std::nullopt : std::optional(found->second);
+	}
+};
+
+SeenUnit Unit(int id, int type, Point place, int team = TEAM) { return {.id = id, .type = type, .team = team, .place = place}; }
+
+// the units of the test, one of each kind
+enum Id { COM = 1, LAB, SECOND_LAB, SOLAR_NEAR, SOLAR_FAR, PAWN_LEFT, PAWN_RIGHT, CK, REZ, ALLY_PAWN = 20, ALLY_FAR, FOE = 30, DOT, WRECK = 40, ROCK };
+
+struct Table {
+	UnitBook book = TestBook();
+	FlatMap rules;
+	Board board;
+	Outputs outputs;
+	Decision decision;
+
+	Table()
+	{
+		board.own = {Unit(COM, COMMANDER, {4000.f, 4000.f}), Unit(LAB, BOT_LAB, {3000.f, 3000.f}),
+			Unit(SECOND_LAB, BOT_LAB, {3200.f, 3000.f}), Unit(SOLAR_FAR, SOLAR, {4300.f, 4000.f}),
+			Unit(SOLAR_NEAR, SOLAR, {4100.f, 4000.f}), Unit(PAWN_RIGHT, PAWN, {5000.f, 4000.f}),
+			Unit(PAWN_LEFT, PAWN, {3000.f, 4000.f}), Unit(CK, BUILDER, {4000.f, 4200.f}), Unit(REZ, REZBOT, {4000.f, 3800.f})};
+		board.allies = {Unit(ALLY_FAR, PAWN, {7000.f, 7000.f}, FAR_ALLY), Unit(ALLY_PAWN, PAWN, {4400.f, 4400.f}, NEAR_ALLY)};
+		board.enemies = {Unit(FOE, CORAK, {4600.f, 4000.f}, 9)};
+		board.blips.push_back({.id = DOT, .place = {4700.f, 4000.f}});
+		outputs.built.assign(VOCABULARY.size(), 0.f);
+		outputs.targetBuilding.assign(VOCABULARY.size(), 0.f);
+		decision.point = {4000.f, 4000.f};
+		decision.secondPoint = {4400.f, 4000.f};
+		decision.radius = 200.f;
+	}
+
+	Plan Make(ActionKind action, std::vector<int> units, bool shift = false)
+	{
+		decision.action = action;
+		decision.units = std::move(units);
+		decision.shift = shift;
+		return OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	}
+};
+
+const Target WRECK_TARGET = {.kind = TargetKind::FEATURE, .id = WRECK, .place = {4100.f, 4100.f}, .resurrectable = true};
+const Target ROCK_TARGET = {.kind = TargetKind::FEATURE, .id = ROCK, .place = {4100.f, 4100.f}};
+const Target FOE_TARGET = {.kind = TargetKind::ENEMY, .id = FOE, .type = CORAK, .place = {4600.f, 4000.f}};
+const Target DOT_TARGET = {.kind = TargetKind::BLIP, .id = DOT, .place = {4700.f, 4000.f}};
+const Target SOLAR_TARGET = {.kind = TargetKind::OWN, .id = SOLAR_NEAR, .type = SOLAR, .place = {4100.f, 4000.f}};
+const Target PAWN_TARGET = {.kind = TargetKind::OWN, .id = PAWN_LEFT, .type = PAWN, .place = {3000.f, 4000.f}};
+const Target ALLY_TARGET = {.kind = TargetKind::ALLY, .id = ALLY_PAWN, .type = PAWN, .place = {4400.f, 4400.f}};
+
+std::vector<int> UnitsOf(const Plan& plan)
+{
+	std::vector<int> units;
+	for (const Order& order : plan.orders) {
+		units.push_back(order.unitId);
+	}
+	return units;
+}
+
+bool AllAre(const Plan& plan, OrderKind kind)
+{
+	return !plan.orders.empty() && std::ranges::all_of(plan.orders, [kind](const Order& order) { return order.kind == kind; });
+}
+
+/* A click on the ground: every selected unit that has the command goes there. */
+void TestPlaces()
+{
+	const std::tuple<ActionKind, OrderKind, std::vector<int>> cases[] = {
+		{ActionKind::MOVE, OrderKind::MOVE, {COM, PAWN_LEFT, REZ}},
+		{ActionKind::FIGHT, OrderKind::FIGHT, {COM, PAWN_LEFT, REZ}},
+		{ActionKind::PATROL, OrderKind::PATROL, {COM, PAWN_LEFT, REZ}},
+		{ActionKind::ATTACK_GROUND, OrderKind::ATTACK_GROUND, {COM, PAWN_LEFT}},
+		{ActionKind::AREA_ATTACK, OrderKind::ATTACK_AREA, {COM, PAWN_LEFT}},
+		{ActionKind::AREA_REPAIR, OrderKind::REPAIR_AREA, {COM, REZ}},
+		{ActionKind::AREA_RECLAIM, OrderKind::RECLAIM_AREA, {COM, REZ}},
+		{ActionKind::AREA_RESURRECT, OrderKind::RESURRECT_AREA, {REZ}},
+	};
+	for (const auto& [action, kind, expected] : cases) {
+		for (const bool shift : {false, true}) {
+			Table table;
+			const Plan plan = table.Make(action, {COM, SOLAR_NEAR, PAWN_LEFT, REZ}, shift);
+			EXPECT(AllAre(plan, kind) && UnitsOf(plan) == expected);
+			for (const Order& order : plan.orders) {
+				EXPECT(order.queued == shift && order.place == table.decision.point);
+				EXPECT(order.radius == (HasRadius(action) ? 200.f : 0.f));
+			}
+		}
+	}
+	Table table;
+	const Plan nobody = table.Make(ActionKind::AREA_RESURRECT, {COM});
+	EXPECT(nobody.IsEmpty() && !nobody.nothing.empty());
+}
+
+/* The units take their places on the line in the order they stand along it. */
+void TestLines()
+{
+	for (const auto& [action, kind] : {std::pair(ActionKind::MOVE_FORMATION, OrderKind::MOVE),
+			 std::pair(ActionKind::FIGHT_FORMATION, OrderKind::FIGHT)}) {
+		Table table;
+		const Plan plan = table.Make(action, {PAWN_RIGHT, PAWN_LEFT, COM, SOLAR_NEAR});
+		EXPECT(AllAre(plan, kind));
+		EXPECT((UnitsOf(plan) == std::vector<int>{PAWN_LEFT, COM, PAWN_RIGHT}));
+		EXPECT((plan.orders[0].place == Point{3600.f, 4000.f} && plan.orders[1].place == Point{4000.f, 4000.f}
+			&& plan.orders[2].place == Point{4400.f, 4000.f}));
+		const Plan alone = table.Make(action, {COM});
+		EXPECT(alone.orders.size() == 1 && alone.orders[0].place == table.decision.point);
+	}
+}
+
+void TestBuildings()
+{
+	Table table;
+	table.outputs.built = {9.f, 0.f, 3.f, 2.f, 8.f, 0.f, 0.f, 0.f, 7.f};
+	// the likeliest a selected unit can build: no unit type, none the game lacks
+	Plan plan = table.Make(ActionKind::BUILD_STRUCTURE, {COM, CK, PAWN_LEFT});
+	EXPECT(AllAre(plan, OrderKind::BUILD) && plan.builtType == BOT_LAB && (UnitsOf(plan) == std::vector<int>{COM}));
+	plan = table.Make(ActionKind::BUILD_STRUCTURE, {CK});
+	EXPECT(plan.builtType == SOLAR && plan.orders[0].builtType == SOLAR && plan.orders[0].place == (Point{4000.f, 4000.f}));
+
+	// a taken place is no order: the building goes nowhere the player did not choose
+	table.rules.taken = {{4000.f, 4000.f}};
+	plan = table.Make(ActionKind::BUILD_STRUCTURE, {CK});
+	EXPECT(plan.IsEmpty() && plan.nothing == "the building cannot stand there");
+	EXPECT(table.Make(ActionKind::BUILD_STRUCTURE, {PAWN_LEFT}).nothing == "no selected unit can build it");
+
+	// it faces the middle of the map
+	Table edge;
+	edge.outputs.built[3] = 1.f;
+	for (const auto& [place, facing] : {std::pair(Point{100.f, 4000.f}, Facing::EAST), std::pair(Point{7900.f, 4000.f}, Facing::WEST),
+			 std::pair(Point{4000.f, 100.f}, Facing::SOUTH), std::pair(Point{4000.f, 7900.f}, Facing::NORTH)}) {
+		edge.decision.point = place;
+		EXPECT(edge.Make(ActionKind::BUILD_STRUCTURE, {CK}).orders[0].facing == facing);
+	}
+}
+
+/* A row of buildings: the first replaces the builder's orders, the rest queue up. */
+void TestRows()
+{
+	Table table;
+	table.outputs.built[3] = 1.f;
+	table.decision.secondPoint = {4160.f, 4000.f};
+	table.rules.taken = {{3920.f, 4000.f}};
+	Plan plan = table.Make(ActionKind::BUILD_DRAG, {CK});
+	EXPECT(AllAre(plan, OrderKind::BUILD));
+	std::vector<float> columns;
+	for (const Order& order : plan.orders) {
+		columns.push_back(order.place.x);
+		EXPECT(order.queued == (order.place.x != 3840.f));
+	}
+	EXPECT((columns == std::vector<float>{3840.f, 4000.f, 4080.f, 4160.f}));
+	plan = table.Make(ActionKind::BUILD_DRAG, {CK}, true);
+	EXPECT(std::ranges::all_of(plan.orders, &Order::queued));
+	table.rules.taken = {{3840.f, 4000.f}, {3920.f, 4000.f}, {4000.f, 4000.f}, {4080.f, 4000.f}, {4160.f, 4000.f}};
+	EXPECT(table.Make(ActionKind::BUILD_DRAG, {CK}).nothing == "the building cannot stand there");
+}
+
+void TestFactories()
+{
+	Table table;
+	table.outputs.built = {0.f, 0.f, 9.f, 9.f, 1.f, 2.f, 0.f, 0.f, 0.f};
+	Plan plan = table.Make(ActionKind::PRODUCE_UNIT, {LAB, SECOND_LAB, COM}, true);
+	EXPECT(AllAre(plan, OrderKind::PRODUCE) && plan.builtType == BUILDER);
+	EXPECT((UnitsOf(plan) == std::vector<int>{LAB, SECOND_LAB}) && plan.orders[0].queued);
+
+	// the button shows the first factory's state and turns it over for all
+	table.rules.repeating = {{LAB, false}, {SECOND_LAB, true}};
+	plan = table.Make(ActionKind::FACTORY_REPEAT, {PAWN_LEFT, SECOND_LAB, LAB});
+	EXPECT(AllAre(plan, OrderKind::SET_REPEAT) && (UnitsOf(plan) == std::vector<int>{LAB, SECOND_LAB}));
+	EXPECT(plan.orders[0].repeats && plan.orders[1].repeats);
+	table.rules.repeating[LAB] = true;
+	EXPECT(!table.Make(ActionKind::FACTORY_REPEAT, {LAB}).orders[0].repeats);
+	EXPECT(table.Make(ActionKind::FACTORY_REPEAT, {PAWN_LEFT}).IsEmpty());
+}
+
+/* A command at a target goes to the likeliest one it can be given for. */
+void TestTargets()
+{
+	const std::tuple<ActionKind, OrderKind, int, std::vector<Target>> cases[] = {
+		{ActionKind::ATTACK_TARGET, OrderKind::ATTACK_UNIT, FOE, {WRECK_TARGET, SOLAR_TARGET, ALLY_TARGET, FOE_TARGET, DOT_TARGET}},
+		{ActionKind::ATTACK_TARGET, OrderKind::ATTACK_UNIT, DOT, {DOT_TARGET, FOE_TARGET}},
+		{ActionKind::REPAIR_TARGET, OrderKind::REPAIR_UNIT, ALLY_PAWN, {FOE_TARGET, ROCK_TARGET, ALLY_TARGET}},
+		{ActionKind::GUARD_TARGET, OrderKind::GUARD, PAWN_LEFT, {FOE_TARGET, PAWN_TARGET}},
+		{ActionKind::RESURRECT_TARGET, OrderKind::RESURRECT_FEATURE, WRECK, {ROCK_TARGET, SOLAR_TARGET, WRECK_TARGET}},
+		{ActionKind::RECLAIM_TARGET, OrderKind::RECLAIM_FEATURE, ROCK, {ALLY_TARGET, DOT_TARGET, ROCK_TARGET}},
+		{ActionKind::RECLAIM_TARGET, OrderKind::RECLAIM_UNIT, FOE, {FOE_TARGET}},
+		{ActionKind::RECLAIM_OWN_BUILDING, OrderKind::RECLAIM_UNIT, SOLAR_NEAR, {PAWN_TARGET, WRECK_TARGET, SOLAR_TARGET}},
+	};
+	for (const auto& [action, kind, target, targets] : cases) {
+		Table table;
+		table.decision.targets = targets;
+		const Plan plan = table.Make(action, {COM, REZ});
+		EXPECT(AllAre(plan, kind) && plan.orders[0].target == target);
+		table.decision.targets.clear();
+		EXPECT(table.Make(action, {COM, REZ}).nothing == "no target for it");
+	}
+
+	// no unit is told to guard or repair itself
+	Table table;
+	table.decision.targets = {PAWN_TARGET};
+	EXPECT((UnitsOf(table.Make(ActionKind::GUARD_TARGET, {PAWN_LEFT, PAWN_RIGHT})) == std::vector<int>{PAWN_RIGHT}));
+	EXPECT(table.Make(ActionKind::GUARD_TARGET, {PAWN_LEFT}).IsEmpty());
+}
+
+/* The network names no circle, unit or teammate for these: the library adds none. */
+void TestWhatTheNetworkDoesNotSay()
+{
+	for (const ActionKind action : {ActionKind::AREA_RECLAIM_TYPE, ActionKind::AREA_GUARD, ActionKind::SHARE_UNITS,
+			 ActionKind::OTHER_SPECIAL}) {
+		Table table;
+		table.outputs.targetBuilding[3] = 1.f;
+		table.decision.targets = {ALLY_TARGET, SOLAR_TARGET};
+		const Plan plan = table.Make(action, {CK, COM});
+		EXPECT(plan.IsEmpty() && plan.nothing.starts_with("the network does not"));
+	}
+}
+
+void TestTheRest()
+{
+	Table table;
+	EXPECT(AllAre(table.Make(ActionKind::STOP, {PAWN_LEFT, LAB}, true), OrderKind::STOP));
+	EXPECT(!table.Make(ActionKind::STOP, {PAWN_LEFT}, true).orders[0].queued);  // a stop clears the queue
+	EXPECT(AllAre(table.Make(ActionKind::WAIT, {PAWN_LEFT, LAB}), OrderKind::WAIT));
+	const Plan end = table.Make(ActionKind::SELF_DESTRUCT, {LAB, PAWN_LEFT});
+	EXPECT(AllAre(end, OrderKind::SELF_DESTRUCT) && (UnitsOf(end) == std::vector<int>{LAB, PAWN_LEFT}));
+
+	const Plan ping = table.Make(ActionKind::PING, {});
+	EXPECT(ping.ping == table.decision.point && ping.orders.empty());
+}
+
+/* Whatever the network answers, the units ordered are among the player's selected ones,
+ * and a gesture that orders nothing says why. */
+void TestEveryActionStaysWithTheSelection()
+{
+	const std::vector<int> selected = {COM, LAB, PAWN_LEFT, REZ, 777};
+	for (int action = 0; action < ACTION_KINDS; ++action) {
+		Table table;
+		table.outputs.built[3] = table.outputs.targetBuilding[3] = 1.f;
+		table.rules.repeating[LAB] = false;
+		table.decision.targets = {FOE_TARGET, WRECK_TARGET, SOLAR_TARGET, ALLY_TARGET};
+		const Plan plan = table.Make(static_cast<ActionKind>(action), selected);
+		EXPECT(plan.IsEmpty() != plan.nothing.empty());
+		for (const Order& order : plan.orders) {
+			EXPECT(std::ranges::find(selected, order.unitId) != selected.end() && order.unitId != 777);
+		}
+	}
+}
+
+}  // namespace
+
+int main()
+{
+	TestPlaces();
+	TestLines();
+	TestBuildings();
+	TestRows();
+	TestFactories();
+	TestTargets();
+	TestWhatTheNetworkDoesNotSay();
+	TestTheRest();
+	TestEveryActionStaysWithTheSelection();
+	if (failures > 0) {
+		std::fprintf(stderr, "test_unified_orders: %d checks failed\n", failures);
+		return 1;
+	}
+	std::puts("test_unified_orders: ok");
+	return 0;
+}
