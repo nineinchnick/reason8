@@ -371,3 +371,28 @@ def test_game_breakdown_extends_past_20_minutes(tmp_path: Path):
     capped_summary = summary(out_dir, minute=20)
     assert capped_summary["Reason8"]["minute"] == 20.0
     assert capped_summary["Reason8"]["extractors_standing"] == 0.0
+
+
+def test_build_propagates_errors_instead_of_skipping_broken_games(tmp_path: Path):
+    import json
+
+    import pytest
+
+    from reason8.evaluation.breakdown import eval_games
+
+    missing_stem = tmp_path / "missing" / "state"
+    info = {"run": "broken", "game": "001-a", "seed": 1, "teams": {}}
+    with pytest.raises(FileNotFoundError):
+        build([(missing_stem, info)], _minimal_kinds(), tmp_path / "out", log=lambda _: None)
+
+    run_dir = tmp_path / "eval-run"
+    failed = run_dir / "001-a"
+    failed.mkdir(parents=True)
+    (failed / "result.json").write_text(json.dumps({"ok": False, "game": "001-a"}))
+    ok_missing = run_dir / "002-a"
+    ok_missing.mkdir(parents=True)
+    (ok_missing / "result.json").write_text(
+        json.dumps({"ok": True, "game": "002-a", "seed": 2, "teams": []})
+    )
+    with pytest.raises(FileNotFoundError, match=r"state\.events\.parquet"):
+        eval_games(run_dir)

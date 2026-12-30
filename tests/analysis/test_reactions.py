@@ -165,3 +165,23 @@ def test_unit_kinds_tell_commanders_from_builders():
     )
     # what is left out is a builder
     assert kinds == {"armcom": "commander", "armlab": "factory", "armnanotc": "turret"}
+
+
+def test_idle_records_and_day_reactions_fail_on_empty_or_headerless_files(tmp_path):
+    import pytest
+
+    from reason8.analysis.reactions import day_reactions
+
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="no header record"):
+        idle_records(empty)
+
+    headerless = write_state(
+        tmp_path / "headerless.jsonl",
+        [{"t": "idle", "f": 95, "u": 5, "d": 12, "team": 0}],
+    )
+    with pytest.raises(ValueError, match="no header record"):
+        idle_records(headerless)
+    with pytest.raises(ValueError, match="no header record"):
+        day_reactions(None, [headerless])

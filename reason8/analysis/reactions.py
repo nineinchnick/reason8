@@ -131,10 +131,12 @@ def reactions(
 def idle_records(state_path: Path) -> tuple[dict[str, str], list[dict]]:
     """Unit def id -> name, and the idle events of a state file, each with ``started``: how
     many units the idle unit started (a factory's units, a builder's structures) since its
-    previous idle event. None if the file's format has no idle events."""
+    previous idle event. Empty when the file's format predates idle events."""
     records = read_records(state_path)
     header = next(records, None)
-    if not header or header.get("t") != "header" or header.get("v", 1) < IDLE_FORMAT:
+    if header is None or header.get("t") != "header":
+        raise ValueError(f"{state_path}: state file has no header record")
+    if header.get("v", 1) < IDLE_FORMAT:
         return {}, []
     idle = []
     started: dict[int, int] = {}
@@ -197,11 +199,7 @@ def day_reactions(
     idle events were skipped because their replay is not in the source."""
     idle_of = {}
     for state_path in state_paths:
-        try:
-            names, idle = idle_records(state_path)
-        except (OSError, ValueError, KeyError) as error:
-            print(f"{state_path}: {error}", flush=True)
-            continue
+        names, idle = idle_records(state_path)
         if idle:
             idle_of[replay_name_of(state_path)] = names, idle
     if source is None or not idle_of:

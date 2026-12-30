@@ -668,8 +668,9 @@ def eval_games(run_dir: Path) -> list[tuple[Path, dict]]:
         if result.get("ok") is False:
             continue
         stem = result_path.parent / "state"
-        if not state_tables.table_path(stem, "events").is_file():
-            continue
+        events_path = state_tables.table_path(stem, "events")
+        if not events_path.is_file():
+            raise FileNotFoundError(f"{result_path.parent}: missing state table {events_path.name}")
         teams = {
             row["team"]: {
                 "ai": row["ai"],
@@ -708,9 +709,11 @@ def human_games(map_prefix: str, count: int, seed: int = 0) -> list[tuple[Path, 
         .sample(min(count, players["replay"].n_unique()), seed=seed)
     )
     found = []
+    missing = 0
     for (replay,) in replays.iter_rows():
         stem = state_stem(state_dir(), replay)
         if not state_tables.table_path(stem, "events").is_file():
+            missing += 1
             continue
         rows = players.filter(pl.col("replay") == replay)
         teams = {
@@ -725,6 +728,15 @@ def human_games(map_prefix: str, count: int, seed: int = 0) -> list[tuple[Path, 
             for row in rows.iter_rows(named=True)
         }
         found.append((stem, {"run": "humans", "game": replay, "seed": None, "teams": teams}))
+    if missing:
+        print(
+            f"skipped {missing} human replays missing state tables",
+            file=sys.stderr,
+        )
+    if not found and missing:
+        raise FileNotFoundError(
+            f"none of the {missing} sampled human replays have state tables in {state_dir()}"
+        )
     return found
 
 
@@ -737,11 +749,7 @@ def build(
 ) -> dict[str, Path]:
     parts: dict[str, list[pl.DataFrame]] = {"deaths": [], "minutes": [], "teams": []}
     for done, (stem, info) in enumerate(games, 1):
-        try:
-            tables = game_breakdown(stem, kinds, minutes=minutes)
-        except Exception as error:  # a broken game is reported and left out
-            log(f"{info['game']}: {error}")
-            continue
+        tables = game_breakdown(stem, kinds, minutes=minutes)
         key = [pl.lit(info["run"]).alias("run"), pl.lit(info["game"]).alias("game")]
         parts["deaths"].append(tables["deaths"].with_columns(*key))
         parts["minutes"].append(tables["minutes"].with_columns(*key))
