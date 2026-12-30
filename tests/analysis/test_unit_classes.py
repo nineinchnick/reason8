@@ -218,7 +218,7 @@ def test_only_selected_unit_files_invalidate_cached_prices_and_classes(tmp_path)
     assert army.prepare_classes(tmp_path, policy) == path
 
     (pooled,) = (content / "pool").glob("*/*.gz")
-    pooled.write_bytes(gzip.compress(b"return {mobile = {speed=0, metalcost=90}}"))
+    pooled.write_bytes(gzip.compress(b"return {mobile = {speed=0,  metalcost=90}}"))
     with pytest.raises(ValueError, match="classes-only"):
         army.prepare_classes(tmp_path, policy)
     with pytest.raises(ValueError, match="classes-only"):

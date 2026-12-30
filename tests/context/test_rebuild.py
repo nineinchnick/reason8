@@ -482,7 +482,7 @@ def installed_game(pipeline, tmp_path):
         [{"replay": "game", "game": "Selected"}], schema=rebuild.state_tables.TABLE_SCHEMAS["game"]
     ).write_parquet(path)
     content = tmp_path / "bar"
-    write_rapid_package(content, "Selected", {"units/armcom.lua": b"return {}"})
+    write_rapid_package(content, "Selected", {"units/armcom.lua": b"return {armcom = {a = 1}}"})
     rebuild.run(args)
     return content
 
@@ -492,7 +492,7 @@ def test_rebuild_rejects_changed_unit_files_even_with_unchanged_package_index(
 ):
     args, paths, _ = pipeline
     (pooled,) = (installed_game / "pool").glob("*/*.gz")
-    pooled.write_bytes(gzip.compress(b"return {armcom = {}}"))
+    pooled.write_bytes(gzip.compress(b"return {armcom = {a = 2}}"))
     with pytest.raises(ValueError, match=rf"{paths['decisions'].name}.*packages"):
         rebuild.run(args)
 

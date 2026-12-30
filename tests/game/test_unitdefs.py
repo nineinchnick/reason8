@@ -236,6 +236,16 @@ def unit(**fields) -> UnitDef:
     return UnitDef("unit", fields)
 
 
+def test_unit_def_number_rejects_non_numeric_values():
+    sample = unit(metalcost=100, empty=None, flag=True, text="50", bad=float("nan"))
+    assert sample.number("metalcost") == 100.0
+    assert sample.number("missing") == 0.0
+    assert sample.number("empty") == 0.0
+    for key in ("flag", "text", "bad"):
+        with pytest.raises(ValueError, match="not a finite number"):
+            sample.number(key)
+
+
 @pytest.mark.parametrize(
     ("fields", "task"),
     [

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,7 +107,15 @@ class UnitDef:
 
     def number(self, key: str) -> float:
         value = self.fields.get(key)
-        return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0
+        if value is None:
+            return 0.0
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+        ):
+            raise ValueError(f"{self.name}.{key} is not a finite number: {value!r}")
+        return float(value)
 
     @property
     def custom(self) -> Mapping[str, Any]:
