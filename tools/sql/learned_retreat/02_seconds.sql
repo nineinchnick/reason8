@@ -1,28 +1,29 @@
--- Every second in which an army unit took enemy damage, a moment a retreat could be
+-- Every second in which a selected unit took enemy damage, a moment a retreat could be
 -- decided ("a hit second"), with what its team could know then and what happened
 -- after. Follow-up columns read the full state and are
 -- for analysis and labels only, never inputs.
 --
 -- A fight of a unit ("an episode") starts at a hit second with no enemy damage to the
 -- unit in the 20 s before; it is the same fight while the gaps stay shorter.
--- Variables: `radius` (elmos around the unit for the local balance), `episode_gap`,
+-- Variables: `workers` selects commanders and mobile builders instead of army units,
+-- `radius` (elmos around the unit for the local balance), `episode_gap`,
 -- `order_away`, `order_home` (elmos, see below).
 
 create or replace temp table hits as
-with army_hits as (
+with selected_hits as (
     select hurt.game, hurt.frame, hurt.unit_id, hurt.damage, hurt.attacker, hurt.from_frame, unit.until_frame, unit.died,
-        unit.team, unit.ally_team, unit.unit_def, unit.class, unit.metal,
+        unit.team, unit.ally_team, unit.unit_def, unit.target_class as class, unit.metal,
         unit.max_health, unit.speed, unit.range, unit.x::double as x,
         unit.z::double as z, unit.health_pct
     from enemy_damage as hurt
     join track as unit using (game, frame, unit_id, from_frame)
-    where unit.is_army
+    where if(getvariable('workers'), unit.target_class is not null, unit.is_army)
 ),
 
 gaps as (
     select *,
         frame - lag(frame) over (partition by game, unit_id, from_frame order by frame) as gap
-    from army_hits
+    from selected_hits
 ),
 
 episodes as (
@@ -175,7 +176,7 @@ select
     hit.game, hit.frame, hit.unit_id, hit.team, hit.ally_team, hit.unit_def, hit.class,
     hit.metal, hit.max_health, hit.speed, hit.range,
     hit.health_pct, hit.x, hit.z,
-    hit.frames_into_episode,
+    hit.from_frame, hit.episode::bigint as episode, hit.frames_into_episode,
     hit.damage / nullif(hit.max_health, 0) as damage_1s_share,
     recent.damage_5s / nullif(hit.max_health, 0) as damage_5s_share,
     later.health_pct_5s_before,

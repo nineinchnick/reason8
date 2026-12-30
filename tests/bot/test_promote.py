@@ -7,6 +7,7 @@ import json
 import struct
 import subprocess
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 import boto3
@@ -590,6 +591,22 @@ def test_promote_army_general_carries_its_record(tmp_path, monkeypatch):
     assert not any("provenance" in name for name in army_general_files(result.destination)[0])
 
 
+def test_promote_retreat_export_does_not_inherit_the_base_manifest_record(tmp_path, monkeypatch):
+    from tools.learned_retreat_train import write_export
+
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    base = _make_army_general_dir(tmp_path / "base", with_retreat=False)
+    record = _write_provenance(base, command="reason8 army export-general run")
+    out = tmp_path / "candidate"
+    write_export(Namespace(general=base, out=out), {"cut": 0.8}, {"trees": []}, {"units": {}})
+
+    assert provenance.load(base / provenance.FILE_NAME) == record
+    assert not (out / provenance.FILE_NAME).exists()
+    result = promote.promote(kind=promote.ARMY_GENERAL_KIND, source=out)
+    assert result.action == "copied"
+    assert result.provenance is None
+
+
 def test_promote_takes_a_record_from_another_file(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
     policy = _make_policy_file(tmp_path / "v5.r8onnx")
@@ -938,3 +955,13 @@ def test_promote_sync_requires_configured_s3_uri(tmp_path, monkeypatch):
     policy = _make_policy_file(tmp_path / "ok.r8onnx")
     with pytest.raises(ValueError, match="REASON8_S3_URI"):
         promote.promote(kind=promote.POLICY_KIND, source=policy, sync_mode="dry-run")
+
+
+def test_promotion_rejects_worker_metadata_without_worker_trees(tmp_path):
+    source = _make_army_general_dir(tmp_path / "general")
+    path = source / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["retreat"]["workers"] = {}
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="worker retreat format"):
+        promote.validate_candidate(kind=promote.ARMY_GENERAL_KIND, source=source)

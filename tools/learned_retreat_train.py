@@ -34,8 +34,10 @@ import polars as pl
 import xgboost
 from sklearn.metrics import log_loss, roc_auc_score
 
+from reason8.army import general_export, retreat_trees
 from reason8.army.retreat_trees import INPUTS, TREES_FORMAT, tree_margins
-from tools import learned_retreat_data
+from reason8.bot import provenance
+from tools import learned_retreat_data, learned_retreat_fights
 
 CLASSES = ("raider", "assault", "artillery", "antiair", "support", "naval")
 RISK_SECONDS = 20
@@ -73,10 +75,20 @@ def main(argv=None):
     )
     parser.add_argument("--spill", type=Path, help="temporary directory for the query")
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--cut", type=float, default=DEFAULT_CUT)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--workers", action="store_true", help="extend an existing army retreat")
+    parser.add_argument("--bot", type=Path, help="also check a worker extract of bot games")
+    mode.add_argument("--cut", type=float, default=DEFAULT_CUT)
     args = parser.parse_args(argv)
 
-    kinds = learned_retreat_data.training_kinds(args.folder / args.players, policy=args.policy)
+    if args.bot and not args.workers:
+        parser.error("--bot requires --workers")
+    kinds = learned_retreat_data.training_kinds(
+        args.folder / args.players, policy=args.policy, workers=args.workers
+    )
+    if args.workers:
+        export_workers(args, kinds)
+        return
     units = unit_table(kinds)
     verify_general(args.general, units)
     players = moments(args.folder / args.players, spill=args.spill)
@@ -88,7 +100,68 @@ def main(argv=None):
     )
 
 
-def choose_model(players: pl.DataFrame, device: str):
+def export_workers(args, kinds: pl.DataFrame) -> None:
+    if args.out.exists():
+        raise FileExistsError(f"{args.out}: export directory already exists")
+    entry = general_export.verify_retreat_bundle(args.general)
+    document, units = (
+        json.loads((args.general / entry[key]["file"]).read_text()) for key in ("trees", "units")
+    )
+    if not isinstance(units, dict):
+        raise ValueError(f"{args.general}: invalid retreat unit table")
+    worker_kinds = kinds.drop_nulls("worker_role").sort("unit_def")
+    units["workers"] = {
+        row["unit_def"]: {
+            "role": row["worker_role"],
+            **{key: single(row[key] or 0) for key in ("metal", "health", "speed", "range")},
+        }
+        for row in worker_kinds.iter_rows(named=True)
+    }
+    classes = general_export.read_worker_classes(args.general)
+    retreat_trees.check_worker_inputs(entry, document, units, classes)
+    models = retreat_trees.WORKER_MODELS
+    cuts = {}
+    entry["workers"] = {"format": retreat_trees.WORKERS_FORMAT, "models": models, "cuts": cuts}
+    document["workers"] = {}
+    players = moments(args.folder / args.players, workers=True, alive_2s=False, spill=args.spill)
+    held = players.filter(pl.col("split").is_in(["validation", "test"]))
+    if args.bot:
+        learned_retreat_data.training_kinds(
+            args.bot, policy=args.policy, workers=True, source="bot"
+        )
+        bot = moments(args.bot, role="Reason8", workers=True, alive_2s=False, spill=args.spill)
+        if bot.is_empty():
+            raise ValueError(f"{args.bot}: no Reason8 worker hits")
+        held = pl.concat([held, bot.with_columns(split=pl.lit("bot"))], how="vertical_relaxed")
+    report = {}
+    for name in dict.fromkeys(models.values()):
+        selected = pl.col("class").is_in([role for role, model in models.items() if model == name])
+        model, _, summary = choose_model(
+            players.filter(selected & ~pl.col("died_2s")), args.device, workers=True
+        )
+        checks = held.filter(selected)
+        trees, worst = checked_document(model, checks)
+        trees["name"] = name
+        document["workers"][name] = trees
+        enabled, fights = learned_retreat_fights.evaluate(
+            trees, checks, risk_frames=RISK_SECONDS * 30
+        )
+        cuts.update(enabled)
+        report[name] = dict(
+            summary,
+            inputs=trees["inputs"],
+            trees=len(trees["trees"]),
+            worst_margin_difference=worst,
+            fights=fights,
+            cuts=enabled,
+        )
+    general_export.verify_workers(args.general, entry, document, units)
+    write_export(args, entry, document, units)
+    (args.out / "worker_retreat_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(entry["workers"], indent=1))
+
+
+def choose_model(players: pl.DataFrame, device: str, *, workers: bool = False):
     train = players.filter(pl.col("split") == "train")
     validation = players.filter(pl.col("split") == "validation")
     test = players.filter(pl.col("split") == "test")
@@ -106,7 +179,9 @@ def choose_model(players: pl.DataFrame, device: str):
     models = {}
     for depth in DEPTHS:
         started = time.time()
-        model, curve = fit(fit_train, fit_val, depth, device)
+        model, curve = fit(fit_train, fit_val, depth, device, rounds=300 if workers else 600)
+        if workers:
+            model = model[: int(np.argmin(curve["held_out"]["logloss"])) + 1]
         models[depth] = model
         report[f"depth {depth}"] = {
             "seconds": round(time.time() - started),
@@ -122,28 +197,41 @@ def choose_model(players: pl.DataFrame, device: str):
 
 
 def moments(
-    folder: Path, role: str | None = None, alive_2s: bool = True, *, spill: Path | None = None
+    folder: Path,
+    role: str | None = None,
+    alive_2s: bool = True,
+    *,
+    spill: Path | None = None,
+    workers: bool = False,
 ) -> pl.DataFrame:
-    """The ground and naval hit seconds the trees are fitted and read on, with only the
+    """The selected hit seconds the trees are fitted and read on, with only the
     columns they need: the full table does not fit in memory for every game. Units that
     die within 2 s are left out unless `alive_2s` is off."""
-    connection = duckdb.connect(config={"memory_limit": "6GB", "threads": 4})
-    if spill is not None:
-        connection.execute("set temp_directory = ?", [str(spill)])
-    connection.execute(
-        "set variable seconds_glob = $glob", {"glob": str(folder / "seconds-*.parquet")}
+    config = (
+        {"memory_limit": "1GB", "threads": 2} if workers else {"memory_limit": "6GB", "threads": 4}
     )
-    connection.execute("set variable games_file = $f", {"f": str(folder / "games.parquet")})
-    connection.execute("set variable teams_file = $f", {"f": str(folder / "teams.parquet")})
-    connection.execute("set variable classes = ?", [list(CLASSES)])
-    connection.execute("set variable risk_frames = ?", [RISK_SECONDS * 30])
-    connection.execute("set variable require_survival = ?", [alive_2s])
-    connection.execute("set variable team_role = ?", [role])
-    connection.execute((SQL / "03_moments.sql").read_text())
-    inputs = ", ".join(f"{name}::float as {name}" for name in INPUTS)
-    return pl.from_arrow(
-        connection.sql(f"select {', '.join(KEPT)}, {inputs} from moments").to_arrow_table()
-    )
+    with duckdb.connect(config=config) as connection:
+        if spill is not None:
+            connection.execute("set temp_directory = ?", [str(spill)])
+        connection.execute(
+            "set variable seconds_glob = $glob", {"glob": str(folder / "seconds-*.parquet")}
+        )
+        connection.execute("set variable games_file = $f", {"f": str(folder / "games.parquet")})
+        connection.execute("set variable teams_file = $f", {"f": str(folder / "teams.parquet")})
+        classes = retreat_trees.WORKER_ROLES if workers else CLASSES
+        connection.execute("set variable classes = ?", [list(classes)])
+        connection.execute("set variable class_offset = ?", [len(CLASSES) if workers else 0])
+        connection.execute("set variable risk_frames = ?", [RISK_SECONDS * 30])
+        connection.execute("set variable require_survival = ?", [alive_2s])
+        connection.execute("set variable team_role = ?", [role])
+        connection.execute((SQL / "03_moments.sql").read_text())
+        kept = (
+            (*KEPT, "class", "from_frame", "episode", "death_frame", "died_2s") if workers else KEPT
+        )
+        inputs = ", ".join(f"{name}::float as {name}" for name in INPUTS)
+        return pl.from_arrow(
+            connection.sql(f"select {', '.join(kept)}, {inputs} from moments").to_arrow_table()
+        )
 
 
 def games_by_map(frame: pl.DataFrame) -> list[dict]:
@@ -167,7 +255,7 @@ def matrix(frame: pl.DataFrame) -> xgboost.DMatrix:
     )
 
 
-def fit(train: pl.DataFrame, test: pl.DataFrame, depth: int, device: str):
+def fit(train: pl.DataFrame, test: pl.DataFrame, depth: int, device: str, *, rounds: int = 600):
     curve = {}
     training, held = matrix(train), matrix(test)
     model = xgboost.train(
@@ -182,7 +270,7 @@ def fit(train: pl.DataFrame, test: pl.DataFrame, depth: int, device: str):
             "device": device,
         },
         training,
-        num_boost_round=600,
+        num_boost_round=rounds,
         evals=[(training, "train"), (held, "held_out")],
         evals_result=curve,
         verbose_eval=False,
@@ -226,6 +314,7 @@ def export(model: xgboost.Booster, check_rows: pl.DataFrame, args, *, units: dic
 def checked_document(model: xgboost.Booster, check_rows: pl.DataFrame) -> tuple[dict, float]:
     document = tree_document(model)
     sample = check_rows.sample(min(len(check_rows), 20000), seed=378).select(INPUTS).to_numpy()
+    sample = np.vstack([sample, np.full((1, len(INPUTS)), np.nan, dtype=np.float32)])
     margins = tree_margins(document, sample)
     expected = model.inplace_predict(sample, predict_type="margin")
     worst = float(np.max(np.abs(margins - expected)))
@@ -238,7 +327,7 @@ def write_export(args, entry: dict, document: dict, units: dict) -> None:
     out = args.out
     if out.resolve() == args.general.resolve():
         raise ValueError("the export goes to a folder of its own")
-    shutil.copytree(args.general, out)
+    shutil.copytree(args.general, out, ignore=shutil.ignore_patterns(provenance.FILE_NAME))
     files = {
         "trees": ("retreat_trees.json", document),
         "units": ("retreat_units.json", units),
@@ -305,6 +394,8 @@ def tree_document(model: xgboost.Booster) -> dict:
         raise ValueError("Only single binary logistic tree ensembles are exported")
     if int(parameters["num_feature"]) != len(INPUTS):
         raise ValueError("Unexpected input width")
+    if model.feature_names != list(INPUTS):
+        raise ValueError("Unexpected retreat input names or order")
     trees = []
     for tree in learner["gradient_booster"]["model"]["trees"]:
         if any(tree["split_type"]) or tree["categories"]:

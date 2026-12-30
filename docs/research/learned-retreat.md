@@ -59,6 +59,39 @@ rounds and compared tree depths 3 and 6. We pooled the validation and test
 games to choose depth 6. *That leaves no independent replay test. A death
 prediction cannot tell us which units retreat saves.*
 
+## Checking worker retreats in replays
+
+**Worker predictions have no effect on orders yet.** To add them to a general
+that already has army retreat trees, use fresh directories and the same policy
+table throughout.
+
+```sh
+uv run python -m tools.learned_retreat_data players "$RUN/workers" --workers
+uv run python -m tools.learned_retreat_train "$RUN" --workers --players workers \
+    --general "$GENERAL" --out "$OUT"
+```
+
+Workers need `queues.parquet`. The policy identifies mobile commanders,
+constructors and resurrection units. Flight takes precedence over
+resurrection. Non-flying resurrection units without a build list include
+submarines. Other non-flying constructors include ships and decoys. The two
+models use the
+[existing inputs](../reference/army-general-file.md#optional-worker-retreat-predictions).
+Each keeps its best validation round out of 300 at depths 3 and 6.
+
+`worker_retreat_report.json` compares the first warning with 80% health on
+whole fights without a pullback, including the final two seconds. A fatal
+fight ends in death within 20 seconds of the last hit. For each role, keep the
+highest cut from 0.05 through 0.95 in steps of 0.05 that catches at least one
+fatal fight on validation. It must catch at least as many fatal fights as the
+health rule without more false alarms. Freeze it for test games. Air stays
+disabled. The report includes failed candidates and results by map.
+
+For a separate replay check, extract `bot` with `--workers --results RESULTS`
+and pass its directory to training with `--bot`. These comparisons measure
+warnings, not actual orders or lives saved. A live trial needs a log that
+confirms worker mode and the thresholds in force.
+
 ## Game results
 
 At 20.5 minutes, the 60 matched games per controller covered three maps, ten

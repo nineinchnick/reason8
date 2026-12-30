@@ -1,12 +1,14 @@
 -- A batch of games' state exports, read straight from their files: every finished
 -- mobile unit each second, the structures that stand, the deaths, the enemy damage
--- each unit took per second, the queues of army units and what each ally team saw.
+-- each unit took per second, the selected queues and what each ally team saw.
 -- The full state is read, what no team saw too; `02_seconds.sql` says which columns a
 -- team could know.
 --
 -- Variables: the lists `units_files`, `positions_files`, `unit_damage_files`,
--- `events_files`, `army_queues_files`, `visibility_files`; the tables `batch_games`
--- (prefix, game), batch_teams (game, team, ally_team) and kinds.
+-- `events_files`, `order_files`, `visibility_files` and the `queue_suffix`
+-- appended to each game prefix (`queues.parquet` for workers, `army_queues.parquet`
+-- for the army). Tables: `batch_games` (prefix, game), `batch_teams` (game, team,
+-- ally_team) and `kinds`.
 
 create or replace temp table lifecycle as
 select game.game, event.unit_id, event.unit_def, event.team, event.frame,
@@ -49,7 +51,7 @@ with every_second as (
     select game, frame, unit_id, x, z, health_pct from snapshots
 )
 select second.*, life.unit_def, life.team, life.from_frame, life.until_frame, life.died,
-    team.ally_team, kind.class, kind.metal, kind.health as max_health, kind.speed, kind.range,
+    team.ally_team, kind.class, kind.target_class, kind.metal, kind.health as max_health, kind.speed, kind.range,
     kind.class in ('raider', 'assault', 'artillery', 'antiair', 'support', 'air', 'naval')
         as is_army
 from every_second as second
@@ -79,7 +81,9 @@ where class = 'commander'
 group by game, team;
 
 -- Damage from enemies per damaged unit and second (frames are whole seconds), with the
--- attacker that did most of it.
+-- attacker that did most of it. Count unknown hits like the live controller's
+-- unseen weapon hits. The export separates paralysis but lacks the weapon id
+-- that lets the controller rule out terrain damage.
 create or replace temp table enemy_damage as
 select game.game, damage.frame, damage.unit_id, life.from_frame,
     sum(damage.damage) as damage,
@@ -90,12 +94,13 @@ join lives as life on life.game = game.game and life.unit_id = damage.unit_id
     and life.team = damage.team and life.unit_def = damage.unit_def
     and damage.frame >= life.from_frame and damage.frame < life.until_frame
 join batch_teams as hurt_team on hurt_team.game = game.game and hurt_team.team = damage.team
-join batch_teams as attacking_team
+left join batch_teams as attacking_team
     on attacking_team.game = game.game and attacking_team.team = damage.attacker_team
-where hurt_team.ally_team <> attacking_team.ally_team and damage.damage > 0
+where damage.damage > 0
+    and (damage.attacker_team = -1 or hurt_team.ally_team <> attacking_team.ally_team)
 group by all;
 
--- New orders to army units: a whole new queue (`set`), or orders added at the end of
+-- New orders to selected units: a whole new queue (`set`), or orders added at the end of
 -- one (`drop` with orders). The engine's own progress (`head`, plain `drop`) is not an
 -- order. The first new order's place, where it has one.
 create or replace temp table new_orders as
@@ -103,8 +108,8 @@ select game.game, queue.frame, queue.unit_id, queue.team, queue.change,
     queue.orders[1].command as command,
     if(len(queue.orders[1].params) >= 3, queue.orders[1].params[1], null)::double as x,
     if(len(queue.orders[1].params) >= 3, queue.orders[1].params[3], null)::double as z
-from read_parquet(getvariable('army_queues_files'), filename = true) as queue
-join batch_games as game on queue.filename = game.prefix || 'army_queues.parquet'
+from read_parquet(getvariable('order_files'), filename = true) as queue
+join batch_games as game on queue.filename = game.prefix || getvariable('queue_suffix')
 where queue.change = 'set' or (queue.change = 'drop' and len(queue.orders) > 0);
 
 -- Stretches in which an ally team had an enemy unit in sight (`los`).

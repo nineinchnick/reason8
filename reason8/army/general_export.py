@@ -199,6 +199,7 @@ def verify_retreat_bundle(folder: Path) -> dict[str, Any]:
     retreat = manifest.get("retreat")
     if not isinstance(retreat, Mapping):
         raise ValueError(f"{folder / ARMY_GENERAL_MANIFEST}: missing 'retreat' section")
+    documents = {}
     seen_files: set[str] = set()
     for key in RETREAT_KEYS:
         entry = retreat.get(key)
@@ -221,10 +222,29 @@ def verify_retreat_bundle(folder: Path) -> dict[str, Any]:
         if not _is_sha256(expected) or _sha256(content) != expected:
             raise ValueError(f"{target}: SHA-256 differs from manifest")
         try:
-            json.loads(content.decode("utf-8"))
+            documents[key] = json.loads(content.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError(f"{target}: invalid JSON ({error})") from error
+    if any("workers" in part for part in (retreat, *documents.values()) if isinstance(part, dict)):
+        verify_workers(folder, retreat, documents["trees"], documents["units"])
     return dict(retreat)
+
+
+def verify_workers(folder: Path, retreat: Mapping, trees: dict, units: dict) -> None:
+    from reason8.army.retreat_trees import check_workers
+
+    check_workers(retreat, trees, units, read_worker_classes(folder))
+
+
+def read_worker_classes(folder: Path) -> dict:
+    entry = _load_manifest(folder).get("unit_classes")
+    if not isinstance(entry, Mapping):
+        raise ValueError(f"{folder}: missing unit classes for worker retreat")
+    path = folder / _validate_entry_file(entry, folder, section="unit_classes")
+    content = path.read_bytes()
+    if _sha256(content) != entry.get("sha256"):
+        raise ValueError(f"{path}: SHA-256 differs from manifest")
+    return json.loads(content)
 
 
 def bundle_retreat(out: Path, retreat_from: Path) -> dict[str, Any]:

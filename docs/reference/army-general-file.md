@@ -51,6 +51,25 @@ listing `kinds`, `labels`, per-kind `thresholds` (each in `[0.5, 1.0)`),
 `team_refill_frames`. Models exported without `--pings` omit both the output
 and the `pings` manifest key.
 
+### Optional worker retreat predictions
+
+The worker extension adds no files. The army keeps its original trees, unit
+classes, and cut. The current controller ignores worker predictions. The
+exporter and promotion checks require all three additions together.
+
+- In `retreat_trees.json`, `workers.commander` and `workers.builders` each
+  hold a complete `reason8.army-trees/1` ensemble. Each has its own starting
+  score, its key as its name and the army's 20 inputs in the same order.
+- In `retreat_units.json`, `workers` maps each definition to `role`, `metal`,
+  `health`, `speed` and `range`. The roles `commander`, `ground`, `rezbot` and
+  `air` use class indices 7 through 10 respectively. Workers do not count as
+  nearby army units.
+- In `manifest.json`, `retreat.workers.format` is `reason8.worker-retreat/1`.
+  Its `models` object maps `commander` to `commander` and each other role to
+  `builders`. Its `cuts` object lists only enabled roles, each with a finite
+  probability above zero and at most one. The army option
+  `general_retreat_cut` does not override them.
+
 ### A general that decides pushes
 
 A format 3 general can also decide when the player pushes and at which enemy

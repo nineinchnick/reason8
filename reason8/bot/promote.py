@@ -687,6 +687,10 @@ def _validate_army_general(source: Path, *, allow_no_vectors: bool) -> Candidate
     for entry in _manifest_model_files(manifest):
         name, size, digest = _verify_manifest_file(source, manifest_path, entry, seen=verified)
         verified[name] = (size, digest)
+    if "retreat" in manifest:
+        from reason8.army.general_export import verify_retreat_bundle
+
+        verify_retreat_bundle(source)
     if "push" in manifest:
         from reason8.army import general_push
 
