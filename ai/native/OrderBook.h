@@ -137,6 +137,10 @@ public:
 		}
 	}
 
+	/* Nothing is held back for the builder any more: it is gone, or its id is
+	 * another unit's now. */
+	void ReleaseAll(int unitId) { heldBack.erase(unitId); }
+
 	/* Whether `answer` is held back for the builder at `frame`. */
 	bool HeldBack(int unitId, const std::string& answer, int frame) const
 	{

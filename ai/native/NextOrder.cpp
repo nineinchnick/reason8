@@ -1344,7 +1344,7 @@ public:
 		}
 		// its work so far was for others, or of a gone unit whose id it has
 		workedBuilders.Forget(unitId);
-		rezbotWaits.erase(unitId);
+		ForgetWaits(unitId);
 		stuckBuilders.Forget(unitId);
 		lastStarted.erase(unitId);
 		factoryRests.erase(unitId);
@@ -1372,6 +1372,7 @@ public:
 		idle.erase(unitId);
 		stuckBuilders.Forget(unitId);
 		workedBuilders.Forget(unitId);
+		ForgetWaits(unitId);
 	}
 
 	/* The engine destroyed an enemy in sight or on radar: it keeps listing it
@@ -1449,7 +1450,7 @@ public:
 		enemyExtractors.Forget(unitId);
 		seen.Forget(unitId);
 		workedBuilders.Forget(unitId);
-		rezbotWaits.erase(unitId);
+		ForgetWaits(unitId);
 		stuckBuilders.Forget(unitId);
 		lastStarted.erase(unitId);
 		for (auto& [builder, started] : lastStarted) {
@@ -4261,6 +4262,13 @@ private:
 			featureIdsBuffer.resize(MAX_FEATURES_SEEN);
 		}
 		return featureIdsBuffer.data();
+	}
+
+	/* What the unit waits for: the answers held back for it, and a rezbot's next target. */
+	void ForgetWaits(int unitId)
+	{
+		book.ReleaseAll(unitId);
+		rezbotWaits.erase(unitId);
 	}
 
 	void InvalidateEntityCaches()

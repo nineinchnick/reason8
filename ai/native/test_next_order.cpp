@@ -282,6 +282,20 @@ void AnOrderNotCarriedOutIsHeldBack()
 	EXPECT(book.Due(200 + reason8::CARRIED_OUT_FRAMES).size() == 1);
 }
 
+void AGoneBuildersHeldBackAnswersDoNotPassToTheNextUnitOfItsId()
+{
+	reason8::OrderBook book;
+	book.Failed(1, "assist", 100);
+	book.Failed(1, "armmex", 100);
+	book.Failed(2, "assist", 100);
+	book.Chosen(1, "armwin", 101);
+	book.ReleaseAll(1);
+	book.ReleaseAll(9);  // a unit with nothing held back
+	EXPECT(book.HeldBackAnswers(1, 102).empty());
+	EXPECT(book.HeldBack(2, "assist", 102));  // another builder's stay
+	EXPECT(book.TakePending(1).has_value());  // what became of its last order is still to be reported
+}
+
 void HeldBackAnswersAreNotChosen()
 {
 	reason8::OrderBook book;
@@ -1929,6 +1943,7 @@ int main()
 	AnOrderIsCarriedOutOnceItsTaskLasts();
 	TheHistoryHasAnOrderThatWasNotCarriedOut();
 	AnOrderNotCarriedOutIsHeldBack();
+	AGoneBuildersHeldBackAnswersDoNotPassToTheNextUnitOfItsId();
 	HeldBackAnswersAreNotChosen();
 	AnOrderNotGivenIsHeldBackUntilTheNextDecision();
 	AnAnswerNeverTriedIsNotHeldBack();
