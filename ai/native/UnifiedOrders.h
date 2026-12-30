@@ -37,6 +37,7 @@ public:
 
 	virtual bool IsAble(int type, Ability ability) const = 0;
 	virtual bool CanBuild(int type, int builtType) const = 0;
+	virtual bool IsExtractor(int builtType) const { (void)builtType; return false; }
 	/* The place on the build grid under `wanted`; nullopt when the building cannot stand
 	 * there as far as the team knows, with what is on the `board`. */
 	virtual std::optional<Point> SiteAt(int builtType, Point wanted, Facing facing, const Board& board) const = 0;
@@ -186,8 +187,14 @@ private:
 		if (builders.empty()) {
 			return;
 		}
-		const Facing facing = FacingAt(decision.point);
-		const std::optional<Point> site = rules.SiteAt(plan.builtType, decision.point, facing, board);
+		Point wanted = decision.point;
+		if (rules.IsExtractor(plan.builtType)) {
+			if (const std::optional<Point> spot = PointedMetalSite(decision)) {
+				wanted = *spot;
+			}
+		}
+		const Facing facing = FacingAt(wanted);
+		const std::optional<Point> site = rules.SiteAt(plan.builtType, wanted, facing, board);
 		if (!site) {
 			plan.nothing = "the building cannot stand there";
 			return;
@@ -199,7 +206,8 @@ private:
 	}
 
 	/* A row of buildings side by side, as the game's build menu lays them along a
-	 * dragged line: what cannot stand in it is left out. */
+	 * dragged line: what cannot stand in it is left out. For extractors, place only on
+	 * eligible metal spots strictly inside the dragged rectangle, ordered along the drag. */
 	void BuildRow(const Decision& decision, const Outputs& outputs)
 	{
 		const std::vector<const SeenUnit*> builders = ChooseBuilt(decision, outputs, true);
@@ -208,6 +216,49 @@ private:
 		}
 		const Point start = OtherEnd(decision);
 		const Point end = decision.secondPoint;
+		if (rules.IsExtractor(plan.builtType)) {
+			std::vector<Point> spots;
+			const float minX = std::min(start.x, end.x);
+			const float maxX = std::max(start.x, end.x);
+			const float minZ = std::min(start.z, end.z);
+			const float maxZ = std::max(start.z, end.z);
+			for (const Target& target : decision.targets) {
+				if (!IsEligibleMetalTarget(target)) {
+					continue;
+				}
+				if (target.place.x < minX || target.place.x > maxX || target.place.z < minZ || target.place.z > maxZ) {
+					continue;
+				}
+				if (std::ranges::none_of(spots, [&](Point seen) { return Distance(seen, target.place) < 16.f; })) {
+					spots.push_back(target.place);
+				}
+			}
+			const Point along = {end.x - start.x, end.z - start.z};
+			std::ranges::sort(spots, {}, [along](Point place) {
+				return std::tuple(place.x * along.x + place.z * along.z, place.x, place.z);
+			});
+			if (spots.empty()) {
+				plan.nothing = "no metal spot inside the drag";
+				return;
+			}
+			bool queued = decision.shift;
+			for (Point wanted : spots) {
+				const Facing facing = FacingAt(wanted);
+				const std::optional<Point> site = rules.SiteAt(plan.builtType, wanted, facing, board);
+				if (!site) {
+					continue;
+				}
+				for (const SeenUnit* builder : builders) {
+					plan.orders.push_back({.kind = OrderKind::BUILD, .unitId = builder->id, .queued = queued,
+						.place = *site, .builtType = plan.builtType, .facing = facing});
+				}
+				queued = true;
+			}
+			if (plan.orders.empty()) {
+				plan.nothing = "the building cannot stand there";
+			}
+			return;
+		}
 		const Facing facing = FacingAt(decision.point);
 		const Point sides = rules.SidesOf(plan.builtType, facing);
 		const float length = std::max(std::abs(end.x - start.x) / sides.x, std::abs(end.z - start.z) / sides.z);
@@ -345,6 +396,29 @@ private:
 		std::ranges::copy_if(units, std::back_inserter(builders),
 			[this](const SeenUnit* unit) { return rules.CanBuild(unit->type, plan.builtType); });
 		return builders;
+	}
+
+	bool IsEligibleMetalTarget(const Target& target) const
+	{
+		if (target.kind == TargetKind::METAL_SPOT) {
+			return true;
+		}
+		if (target.kind == TargetKind::OWN && target.type != plan.builtType) {
+			const UnitTraits& existing = book.Of(target.type);
+			return existing.isExtractor && book.Of(plan.builtType).extractsMetal > existing.extractsMetal;
+		}
+		return false;
+	}
+
+	/* The likeliest free metal spot (or lower-tier own extractor to upgrade) the network pointed at. */
+	std::optional<Point> PointedMetalSite(const Decision& decision) const
+	{
+		for (const Target& target : decision.targets) {
+			if (IsEligibleMetalTarget(target)) {
+				return target.place;
+			}
+		}
+		return std::nullopt;
 	}
 
 	/* Towards the middle of the map, along the longer way there, as the game's own

@@ -90,6 +90,7 @@ struct World {
 	int frame = 0;
 	float wind = 0.f;
 	float metal = 0.f;   // of a storage of 1000
+	float metalExcess = 0.f;
 	float energy = 0.f;
 	std::map<int, WorldUnit> units;
 	std::map<int, std::pair<float, float>> wrecks;
@@ -231,7 +232,8 @@ SSkirmishAICallback Engine()
 	engine.getResourceByName = [](int, const char* name) { return std::string(name) == "Metal" ? METAL : ENERGY; };
 	engine.Economy_getCurrent = [](int, int resource) { return resource == METAL ? world.metal : world.energy; };
 	engine.Economy_getStorage = [](int, int) { return 1000.f; };
-	engine.Economy_getIncome = engine.Economy_getUsage = engine.Economy_getExcess = [](int, int) { return 1.f; };
+	engine.Economy_getIncome = engine.Economy_getUsage = [](int, int) { return 1.f; };
+	engine.Economy_getExcess = [](int, int resource) { return resource == METAL ? world.metalExcess : 1.f; };
 
 	engine.Map_getName = [](int) { return "Rosetta 1.4.4"; };
 	engine.Map_getWidth = engine.Map_getHeight = [](int) { return 1000; };

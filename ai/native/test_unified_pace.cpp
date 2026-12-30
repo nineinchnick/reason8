@@ -116,8 +116,17 @@ void TestBlockedTries()
 		SetBase();
 		world.canBuild = false;
 		world.energy = 1000.f;  // over a half of the storage: the network keeps its last selection
+		world.wind = static_cast<float>(action);
+		world.commands.clear();
 		const int click = unified::FramesPerClick(unified::DEFAULT_DIFFICULTY);
-		const std::vector<Command> commands = game.FirstGesture(action);
+		// Let try 1 pick `action` sharply, then soften action logits so retries sample another action.
+		for (int frame = 0; frame < 200 && world.commands.empty(); ++frame) {
+			game.Play(1);
+			if (frame >= 2) {
+				world.metalExcess = 403.f;
+			}
+		}
+		const std::vector<Command> commands = world.commands;
 		EXPECT(!commands.empty() && game.Total().actions == 1 && game.Total().withdrawn == 0);
 		const std::vector<Json::Value> records = game.Release();
 		const std::vector<Json::Value> tries = OfKind(records, "unified_decision");
@@ -148,6 +157,9 @@ void TestAlertDoesNotExtendRetry()
 	for (int frame = 0; frame < 200 && world.commands.empty(); ++frame) {
 		game.Tell(EVENT_UNIT_DAMAGED, hit);
 		game.Play(1);
+		if (frame >= 2) {
+			world.metalExcess = 403.f;
+		}
 	}
 	EXPECT(!world.commands.empty());
 	const std::vector<Json::Value> records = game.Release();

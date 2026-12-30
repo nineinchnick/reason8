@@ -14,17 +14,17 @@
 
 namespace reason8::unified {
 
-constexpr int SCHEMA_VERSION = 1;
+constexpr int SCHEMA_VERSION = 2;
 
 constexpr int GLOBAL_FEATURES = 40;
 constexpr int GRID = 12;  // cells of the minimap and of the camera's places, each way
-constexpr int MINIMAP_CHANNELS = 14;
+constexpr int MINIMAP_CHANNELS = 15;
 constexpr int MEMORY_STEPS = 16;
 constexpr int MEMORY_FEATURES = 21;
 constexpr int OWN_SLOTS = 64;
 constexpr int OWN_FEATURES = 20;
-constexpr int TARGET_SLOTS = 48;
-constexpr int TARGET_FEATURES = 14;
+constexpr int TARGET_SLOTS = 64;
+constexpr int TARGET_FEATURES = 15;
 
 /* The commands of one gesture, in the order of the network's answers. */
 enum class ActionKind {
@@ -189,6 +189,7 @@ struct Inputs {
 	std::vector<std::int64_t> ownDefs = std::vector<std::int64_t>(OWN_SLOTS);
 	std::vector<float> targetFeatures = std::vector<float>(TARGET_SLOTS * TARGET_FEATURES);
 	std::vector<std::int64_t> targetDefs = std::vector<std::int64_t>(TARGET_SLOTS);
+	std::int64_t chosenAction = -1;  // -1: argmax action, 0..ACTION_KINDS-1: condition heads on this action
 
 	float& Minimap(int cell, int channel) { return minimap[cell * MINIMAP_CHANNELS + channel]; }
 	float Minimap(int cell, int channel) const { return minimap[cell * MINIMAP_CHANNELS + channel]; }

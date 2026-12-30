@@ -614,8 +614,8 @@ def test_the_library_finds_the_unified_player_where_the_build_puts_it():
 @pytest.mark.parametrize(
     ("changed", "message"),
     [
-        ({"schema_version": 2}, "schema_version 2, not 1"),
-        ({"schema_version": True}, "schema_version True, not 1"),
+        ({"schema_version": 3}, "schema_version 3, not 2"),
+        ({"schema_version": True}, "schema_version True, not 2"),
         ({"tag": ""}, "tag is no text"),
         ({"onnx_file": 3}, "onnx_file is no text"),
         ({"onnx_file": "../scripted.onnx"}, "is not a file beside it"),

@@ -73,6 +73,7 @@ public:
 	}
 
 	const std::vector<MetalSpot>& All() const { return spots; }
+	float ExtractorRadius() const { return extractorRadius; }
 
 private:
 	bool Reaches(Point site, const MetalSpot& spot) const

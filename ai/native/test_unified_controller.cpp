@@ -229,7 +229,10 @@ void TestExtractors()
 	};
 	EXPECT(isBuilt(firstTry({{4000.f, 4000.f}}, std::nullopt)));
 	EXPECT(isBuilt(firstTry({{4064.f, 4000.f}, {6000.f, 6000.f}}, std::nullopt)));
-	EXPECT(isRefused(firstTry({{4160.f, 4000.f}}, std::nullopt)));
+	// A visible free metal spot enters target slots so the network points right at it;
+	// a far spot outside target reach is never relocated to.
+	EXPECT(isBuilt(firstTry({{4160.f, 4000.f}}, std::nullopt)));
+	EXPECT(isRefused(firstTry({{7500.f, 4000.f}}, std::nullopt)));
 	EXPECT(isRefused(firstTry({}, std::nullopt)));
 	EXPECT(isBuilt(firstTry({{4000.f, 4000.f}}, 4000.f)));  // to upgrade it
 	EXPECT(isRefused(firstTry({{4000.f, 4000.f}}, 4016.f)));

@@ -17,17 +17,19 @@ GRAPH = FOLDER / "scripted.onnx"
 ACTIONS = 28
 WIND = 11  # its share of 25 names the action
 METAL_SHARE = 2  # of the storage: over a half the camera jumps
+METAL_EXCESS = 5  # 0: sharp action logits (deterministic); ~1.0: soft logits for retry sampling
 ENERGY_SHARE = 7  # over a half the last selection is kept
 PRESENT_OWN = 19
-PRESENT_TARGET = 13
+PRESENT_TARGET = 14
 INPUTS = {
     "global_x": (TensorProto.FLOAT, [1, 40]),
-    "minimap": (TensorProto.FLOAT, [1, 12, 12, 14]),
+    "minimap": (TensorProto.FLOAT, [1, 12, 12, 15]),
     "mem": (TensorProto.FLOAT, [1, 16, 21]),
     "own_feat": (TensorProto.FLOAT, [1, 64, 20]),
     "own_def": (TensorProto.INT64, [1, 64]),
-    "tgt_feat": (TensorProto.FLOAT, [1, 48, 14]),
-    "tgt_def": (TensorProto.INT64, [1, 48]),
+    "tgt_feat": (TensorProto.FLOAT, [1, 64, 15]),
+    "tgt_def": (TensorProto.INT64, [1, 64]),
+    "chosen_act": (TensorProto.INT64, [1]),
 }
 
 
@@ -86,14 +88,18 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
         helper.make_node("Sub", ["asked", constant("actions", np.arange(ACTIONS)[None])], ["off"])
     )
     nodes.append(helper.make_node("Abs", ["off"], ["distance"]))
-    nodes.append(helper.make_node("Neg", ["distance"], ["act_logits"]))
+    excess = column("global_x", "excess", METAL_EXCESS)
+    nodes.append(helper.make_node("Mul", [excess, constant("excess_drop", 49.0)], ["drop"]))
+    nodes.append(helper.make_node("Sub", [constant("sharp_base", 50.0), "drop"], ["sharpness"]))
+    nodes.append(helper.make_node("Mul", ["distance", "sharpness"], ["scaled_distance"]))
+    nodes.append(helper.make_node("Neg", ["scaled_distance"], ["act_logits"]))
     answer("shift_logit", [-1.0])
     answer("built_logits", -np.arange(unit_defs)[None])
     answer("tbldg_logits", first(unit_defs, 3))
     answer("pt1", [[0.5, 0.5]])
     answer("pt2", [[0.6, 0.5]])
     answer("log_r", [0.0])
-    by_slot("tgt_logits", "tgt_feat", PRESENT_TARGET, 48, -10000.0)
+    by_slot("tgt_logits", "tgt_feat", PRESENT_TARGET, 64, -10000.0)
 
     outputs = {
         "delay_logits": [1, delays],
@@ -110,7 +116,7 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
         "pt1": [1, 2],
         "pt2": [1, 2],
         "log_r": [1],
-        "tgt_logits": [1, 48],
+        "tgt_logits": [1, 64],
     }
     graph = helper.make_graph(
         nodes,

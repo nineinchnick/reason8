@@ -124,14 +124,26 @@ inline std::optional<Camera> DrawCameraJump(const Outputs& outputs, std::span<co
 	return camera;
 }
 
-/* Mixes up the scores of what to do, what to build and at what, so that the best of each
- * is a draw as often as the network says at `temperature`: a player whose click did
- * nothing chooses again. Which units and where stay the network's, which gives one
- * answer to each. What is not possible stays so. */
+/* Draws an action kind at `temperature` to avoid deterministic fixed-point loops. */
+inline ActionKind DrawAction(std::span<const float> scores, float temperature, Random& random)
+{
+	if (scores.empty()) {
+		return ActionKind::OTHER_SPECIAL;
+	}
+	if (temperature <= 0.f) {
+		return static_cast<ActionKind>(Likeliest(scores));
+	}
+	const std::vector<double> shares = Probabilities(scores, temperature);
+	return static_cast<ActionKind>(std::discrete_distribution<std::size_t>(shares.begin(), shares.end())(random));
+}
+
+/* Mixes up the scores of what to build and at what, so that the best of each is a draw
+ * as often as the network says at `temperature`: a player whose click did nothing chooses
+ * again. Action sampling is handled via `DrawAction` and conditioned through `chosen_act`. */
 inline void DrawAnswers(Outputs& outputs, float temperature, Random& random)
 {
 	std::extreme_value_distribution<float> noise(0.f, temperature);
-	for (std::vector<float>* scores : {&outputs.action, &outputs.built, &outputs.target}) {
+	for (std::vector<float>* scores : {&outputs.built, &outputs.target}) {
 		for (float& score : *scores) {
 			score += noise(random);
 		}
@@ -148,11 +160,11 @@ public:
 	{
 	}
 
-	Decision Read() const
+	Decision Read(std::optional<ActionKind> chosenAction = std::nullopt) const
 	{
 		const MapInfo& map = state.Map();
 		Decision decision;
-		decision.action = static_cast<ActionKind>(Likeliest(outputs.action));
+		decision.action = chosenAction ? *chosenAction : static_cast<ActionKind>(Likeliest(outputs.action));
 		decision.shift = outputs.shift.front() > 0.f;
 		if (decision.action != ActionKind::PING) {
 			decision.keepsSelection = KeepsSelection();

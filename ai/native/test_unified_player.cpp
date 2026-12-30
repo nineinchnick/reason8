@@ -89,7 +89,7 @@ void TestManifest(const std::string& network)
 	EXPECT(manifest.difficulty == DEFAULT_DIFFICULTY);
 
 	const std::pair<const char*, std::function<void(Json::Value&)>> refused[] = {
-		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = 2; }},
+		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = 3; }},
 		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = true; }},
 		{"schema_version", [](Json::Value& changed) { changed.removeMember("schema_version"); }},
 		{"onnx_sha256", [](Json::Value& changed) { changed.removeMember("onnx_sha256"); }},
@@ -222,6 +222,7 @@ Inputs InputsOf(const Json::Value& vector)
 	read("own_def", inputs.ownDefs);
 	read("tgt_feat", inputs.targetFeatures);
 	read("tgt_def", inputs.targetDefs);
+	inputs.chosenAction = vector.isMember("chosen_act") ? vector["chosen_act"].asInt64() : -1;
 	return inputs;
 }
 
@@ -438,6 +439,7 @@ void TestOverview()
 	game.board.enemies = {{.id = 30, .type = ADVANCED_BOT, .team = ENEMY, .place = {6100.f, 100.f}},
 		{.id = 31, .type = SOLAR, .team = ENEMY, .place = {6100.f, 100.f}}};
 	game.board.features = {{.id = 40, .place = {3100.f, 100.f}, .metal = 99.f}};
+	game.board.freeMetalSpots = {{1500.f, 700.f}, {1520.f, 720.f}};
 	game.state.Hit(8880, 4, PAWN, {100.f, 200.f});
 	game.state.EnemySpotted(8700, TITAN, {6100.f, 100.f});
 	game.state.TeammatePinged(8700, {3100.f, 3100.f});
@@ -452,7 +454,7 @@ void TestOverview()
 	EXPECT_NEAR(global(11), 0.4);
 	EXPECT_NEAR(global(12), 0.7);
 	EXPECT(global(15) == 0.f && global(16) == 1.f && global(17) == 0.f);
-	EXPECT_NEAR(global(18), 0.5);  // the camera starts in the middle
+	EXPECT_NEAR(global(18), 6100.0 / 12000.0);  // camera opens on the commander
 	EXPECT(global(23) == 0.f && global(24) == 0.f);  // the lab is built by tier one
 	EXPECT(global(25) == 1.f && global(26) == 0.f);
 	EXPECT(global(28) == 1.f);  // hit 4 seconds ago
@@ -478,6 +480,7 @@ void TestOverview()
 	EXPECT_NEAR(minimap(0, 0, 10), std::exp(-0.5));
 	EXPECT_NEAR(minimap(0, 6, 12), 1.5 * std::exp(-1.25));
 	EXPECT_NEAR(minimap(6, 3, 13), std::exp(-1.0));
+	EXPECT_NEAR(minimap(1, 1, 14), std::log(3.0));
 }
 
 /* An enemy on radar alone: a dot at a place, with no type and no health. */
@@ -493,11 +496,37 @@ void TestFogOfWar()
 	if (EXPECT(slots.targets.size() == 1)) {
 		EXPECT(slots.targets[0].kind == TargetKind::BLIP && slots.targets[0].id == 30 && slots.targets[0].type == 0);
 		EXPECT(game.inputs.targetDefs[0] == 0);
-		const float expected[] = {place.x / MAP.width, place.z / MAP.height, 0.05f, 0.05f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+		const float expected[] = {place.x / MAP.width, place.z / MAP.height, 0.05f, 0.05f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f};
 		for (int feature = 0; feature < TARGET_FEATURES; ++feature) {
 			ExpectNear(game.Target(0, feature), expected[feature], 1e-5, "blip feature " + std::to_string(feature), __LINE__);
 		}
 	}
+
+	// free metal spot target slot: only on-screen spots enter detailed targets
+	game.board.blips.clear();
+	game.board.freeMetalSpots = {place, {6100.f, 5200.f}};  // second is within 2800 elmos, off-screen
+	const Slots spotSlots = game.Look();
+	if (EXPECT(spotSlots.targets.size() == 1)) {
+		EXPECT(spotSlots.targets[0].kind == TargetKind::METAL_SPOT && spotSlots.targets[0].id == 0
+			&& game.Target(0, 13) == 1.f && game.Target(0, 14) == 1.f);
+	}
+	game.board.freeMetalSpots.clear();
+
+	// healthy own and allied mobile targets also respect viewport visibility
+	game.board.own = {
+		{.id = 70, .type = PAWN, .team = 0, .place = place, .health = 1.f},
+		{.id = 71, .type = PAWN, .team = 0, .place = {6100.f, 5200.f}, .health = 1.f},
+	};
+	game.board.allies = {
+		{.id = 80, .type = PAWN, .team = 1, .place = place, .health = 1.f},
+		{.id = 81, .type = PAWN, .team = 1, .place = {6100.f, 5200.f}, .health = 1.f},
+	};
+	const Slots mobileSlots = game.Look();
+	if (EXPECT(mobileSlots.targets.size() == 2)) {
+		EXPECT(mobileSlots.targets[0].id == 70 && mobileSlots.targets[1].id == 80);
+	}
+	game.board.own.clear();
+	game.board.allies.clear();
 
 	// the same enemy in sight
 	game.board.blips.clear();
@@ -528,12 +557,12 @@ void TestOwnUnits()
 	EXPECT_NEAR(game.Own(2, 5), 0.4);
 	EXPECT(game.Own(2, 4) == 1.f && game.Own(2, 6) == 1.f && game.Own(2, 18) == 1.f && game.Own(2, 17) == 0.f);
 	EXPECT(game.Own(3, 4) == 0.f && game.Own(3, 6) == 0.f && game.Own(3, 19) == 1.f && game.Own(4, 19) == 0.f);
-	// hurt units and buildings are targets, a finished building always as unhurt
+	// hurt units, buildings, and healthy mobile own units are targets; finished buildings stay unhurt
 	std::vector<int> targets;
 	for (const Target& target : slots.targets) {
 		targets.push_back(target.id);
 	}
-	EXPECT((targets == std::vector<int>{4, 5, 6}));
+	EXPECT((targets == std::vector<int>{4, 5, 6, 7}));
 	EXPECT_NEAR(game.Target(2, 4), 1.0);
 	EXPECT_NEAR(game.Target(1, 4), 0.2);
 }
@@ -623,7 +652,8 @@ void TestMoreUnitsThanSlots()
 		game.board.own.push_back(Unit(id, PAWN, {6000.f + id, 3000.f}));
 	}
 	const Slots slots = game.Look();
-	EXPECT(slots.units.size() == OWN_SLOTS && slots.units.front() == 1);
+	// camera opens on the mean (x=6050.5), so slots fill outwards from the center
+	EXPECT(slots.units.size() == OWN_SLOTS && slots.units.front() == 50);
 	EXPECT(game.Own(OWN_SLOTS - 1, 19) == 1.f);
 }
 
@@ -777,8 +807,8 @@ void TestDrawnAnswers()
 	constexpr int draws = 20000;
 	for (int draw = 0; draw < draws; ++draw) {
 		Outputs drawn = outputs;
+		likeliest += DrawAction(drawn.action, 0.5f, random) == static_cast<ActionKind>(3);
 		DrawAnswers(drawn, 0.5f, random);
-		likeliest += Likeliest(drawn.action) == 3;
 		others += Likeliest(drawn.target) == 0;
 		EXPECT(Likeliest(drawn.target) < 2 && drawn.target[2] < IMPOSSIBLE);
 		EXPECT(drawn.point == outputs.point && drawn.selection == outputs.selection);

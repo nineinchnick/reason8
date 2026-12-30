@@ -38,6 +38,7 @@ struct UnitType {
 	bool isStatic = false;  // stands where it was built
 	float buildSpeed = 0.f;
 	std::vector<int> buildOptions;
+	float extractsMetal = 0.f;
 };
 
 /* The network's classes of unit types, numbered as in its samples. */
@@ -51,6 +52,8 @@ struct UnitTraits {
 	bool isStatic = false;
 	bool isFactory = false;
 	bool isTurret = false;  // a construction turret
+	bool isExtractor = false;
+	float extractsMetal = 0.f;
 	bool isTierTwoFactory = false;
 	bool alertsAsCommander = false;
 
@@ -87,6 +90,8 @@ public:
 			unit.isStatic = type.isStatic;
 			unit.isFactory = type.isStatic && !type.buildOptions.empty() && type.buildSpeed > 0.f;
 			unit.isTurret = type.isStatic && !unit.isFactory && type.buildSpeed > 0.f;
+			unit.isExtractor = type.extractsMetal > 0.f;
+			unit.extractsMetal = type.extractsMetal;
 			unit.isTierTwoFactory = ContainsAny(name, TIER_TWO_FACTORY_NAMES);
 			unit.alertsAsCommander = Contains(name, COMMANDER_NAME);
 			unit.role = RoleOf(type, unit, name);

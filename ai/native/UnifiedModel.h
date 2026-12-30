@@ -56,6 +56,7 @@ public:
 	 * another size than the manifest says or is not finite. */
 	bool Run(const Inputs& inputs, Outputs& outputs, std::string& error) const
 	{
+		const std::vector<std::int64_t> chosenAction = {inputs.chosenAction};
 		const std::vector<OnnxModel::Input> tensors = {
 			OnnxModel::Tensor("global_x", inputs.globals, {1, GLOBAL_FEATURES}),
 			OnnxModel::Tensor("minimap", inputs.minimap, {1, GRID, GRID, MINIMAP_CHANNELS}),
@@ -64,6 +65,7 @@ public:
 			OnnxModel::Tensor("own_def", inputs.ownDefs, {1, OWN_SLOTS}),
 			OnnxModel::Tensor("tgt_feat", inputs.targetFeatures, {1, TARGET_SLOTS, TARGET_FEATURES}),
 			OnnxModel::Tensor("tgt_def", inputs.targetDefs, {1, TARGET_SLOTS}),
+			OnnxModel::Tensor("chosen_act", chosenAction, {1}),
 		};
 		struct Answer {
 			const char* name;

@@ -192,7 +192,8 @@ private:
 	void DrawNextPause(int frame)
 	{
 		const Clock::time_point start = Clock::now();
-		const Board board = reader.Read(frame, dying);
+		const Board board = ReadBoard(frame);
+		inputs.chosenAction = -1;
 		state.FillOverview(board, inputs);
 		if (!Run(frame)) {
 			LookAgain(frame);
@@ -210,7 +211,8 @@ private:
 	void Act(int frame)
 	{
 		const Clock::time_point start = Clock::now();
-		const Board board = reader.Read(frame, dying);
+		const Board board = ReadBoard(frame);
+		inputs.chosenAction = -1;
 		state.FillOverview(board, inputs);
 		Camera view = state.LastCamera();
 		Slots slots = state.FillCloseUp(board, view, inputs);
@@ -228,11 +230,24 @@ private:
 				return;
 			}
 		}
-		if (isBlocked) {
-			DrawAnswers(outputs, Contract().difficulty.samplingTemperature, random);
+		const float temp = Contract().difficulty.samplingTemperature;
+		const ActionKind argmaxAction = static_cast<ActionKind>(Likeliest(outputs.action));
+		const ActionKind sampledAction = DrawAction(outputs.action, temp, random);
+		if (sampledAction != argmaxAction) {
+			inputs.chosenAction = static_cast<std::int64_t>(sampledAction);
+			if (!Run(frame)) {
+				LookAgain(frame);
+				return;
+			}
 		}
-		const Decision decision = DecisionReader(outputs, slots, board, state, book, view).Read();
+		if (isBlocked) {
+			DrawAnswers(outputs, temp, random);
+		}
+		Decision decision = DecisionReader(outputs, slots, board, state, book, view).Read(sampledAction);
 		const Plan plan = MakePlan(board, decision);
+		if (!plan.orders.empty() && plan.orders.front().kind == OrderKind::BUILD) {
+			decision.point = plan.orders.front().place;
+		}
 		const int given = plan.IsEmpty() || !StartGesture(ai) ? 0 : Give(plan, frame);
 		const double milliseconds = MillisecondsSince(start);
 		times.Add(milliseconds);
@@ -263,12 +278,24 @@ private:
 		isRetry = true;
 	}
 
-	Plan MakePlan(const Board& board, const Decision& decision)
+	const EngineRules& Rules()
 	{
 		if (!rules) {
 			rules.emplace(engine, ai, types, ground);
 		}
-		Plan plan = OrderPlanner(board, book, state.Map(), *rules).Make(decision, outputs);
+		return *rules;
+	}
+
+	Board ReadBoard(int frame)
+	{
+		Board board = reader.Read(frame, dying);
+		board.freeMetalSpots = Rules().FreeMetalSpots(board);
+		return board;
+	}
+
+	Plan MakePlan(const Board& board, const Decision& decision)
+	{
+		Plan plan = OrderPlanner(board, book, state.Map(), Rules()).Make(decision, outputs);
 		if (plan.ping && !mayPing) {
 			plan = {};
 			plan.nothing = "pings are off";
@@ -450,7 +477,17 @@ void InstallUnifiedPlayer(int skirmishAIId)
 {
 	const SSkirmishAICallback* engine = EngineCallback(skirmishAIId);
 	const char* option = engine->SkirmishAI_OptionValues_getValueByKey(skirmishAIId, "unified_player");
-	const std::string_view asked = option == nullptr ? "auto" : option;
+	std::string_view asked = (option == nullptr || *option == '\0') ? "auto" : option;
+	if (asked != "auto" && asked != "on" && asked != "off") {
+		const int team = engine->SkirmishAI_getTeamId(skirmishAIId);
+		const std::string text
+			= "unknown value of the AI option unified_player: " + std::string(asked) + "; playing as auto";
+		engine->Log_log(skirmishAIId, ("Reason8 unified player: team " + std::to_string(team) + ": " + text).c_str());
+		events::Event(skirmishAIId, team, engine->Game_getCurrentFrame(skirmishAIId), events::Kind::notice)
+			.Str("code", "unified_player_unknown")
+			.Str("text", text);
+		asked = "auto";
+	}
 	const char* folder = engine->SkirmishAI_Info_getValueByKey(skirmishAIId, SKIRMISH_AI_PROPERTY_DATA_DIR);
 	if (asked == "off" || folder == nullptr) {
 		return;

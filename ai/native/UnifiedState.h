@@ -93,7 +93,8 @@ struct Board {
 	std::vector<SeenUnit> enemies;  // in sight
 	std::vector<Blip> blips;
 	std::vector<SeenFeature> features;
-	std::vector<Point> vents;  // where geothermal plants can stand
+	std::vector<Point> vents;           // where geothermal plants can stand
+	std::vector<Point> freeMetalSpots;  // unclaimed metal spots (no friendly or seen-enemy extractor)
 };
 
 /* What the player did at one frame, for the memory of it. */
@@ -107,7 +108,7 @@ struct Gesture {
 	float logRadius = 0.f;  // of thousands of map units
 };
 
-enum class TargetKind { OWN, ALLY, ENEMY, BLIP, FEATURE };
+enum class TargetKind { OWN, ALLY, ENEMY, BLIP, FEATURE, METAL_SPOT };
 
 /* What one of the network's target slots holds. */
 struct Target {
@@ -173,6 +174,7 @@ public:
 	 * game, the minimap and the memory of the last gestures. */
 	void FillOverview(const Board& board, Inputs& inputs)
 	{
+		InitCameraIfNeeded(board);
 		DropOldNews(board.frame);
 		std::ranges::fill(inputs.globals, 0.f);
 		std::ranges::fill(inputs.minimap, 0.f);
@@ -309,10 +311,14 @@ private:
 		for (const SeenFeature& feature : board.features) {
 			inputs.Minimap(map.Cell(feature.place), FEATURE_METAL) += feature.metal;
 		}
+		for (const Point& spot : board.freeMetalSpots) {
+			++inputs.Minimap(map.Cell(spot), FREE_METAL_SPOTS);
+		}
 		for (int cell = 0; cell < GRID * GRID; ++cell) {
 			for (int channel = OWN_ARMY; channel <= FEATURE_METAL; ++channel) {
 				inputs.Minimap(cell, channel) = std::log1p(inputs.Minimap(cell, channel));
 			}
+			inputs.Minimap(cell, FREE_METAL_SPOTS) = std::log1p(inputs.Minimap(cell, FREE_METAL_SPOTS));
 		}
 		return composition;
 	}
@@ -449,6 +455,8 @@ private:
 	{
 		constexpr float hurtReach = 2600.f;  // how far from the camera's place the samples look for targets
 		constexpr float unitReach = 2800.f;
+		constexpr float healthyAllyReach = 2400.f;
+		constexpr std::size_t mostHealthyAllies = 12;
 		std::vector<Candidate<Target, TARGET_FEATURES>> candidates;
 		const auto add = [&](const Target& target, float worth, float distance, int vocabularyId, float health,
 							 bool isStatic, float metal) {
@@ -471,6 +479,7 @@ private:
 					is(TargetKind::FEATURE),
 					target.resurrectable ? 1.f : 0.f,
 					Log(metal) / 6.f,
+					is(TargetKind::METAL_SPOT),
 					1.f,
 				},
 			});
@@ -482,15 +491,36 @@ private:
 		};
 		for (const SeenUnit& unit : board.own) {
 			const UnitTraits& traits = book->Of(unit.type);
+			const float distance = Distance(unit.place, view.place);
+			if (distance >= unitReach) {
+				continue;
+			}
 			const bool isHurt = HealthInSamples(unit, traits) < UNHURT;
-			if (Distance(unit.place, view.place) < unitReach && (isHurt || traits.isStatic)) {
-				addUnit(TargetKind::OWN, unit, isHurt ? 3.f : 1.5f);
+			if (!isHurt && !traits.isStatic && !Shows(view, unit.place)) {
+				continue;
+			}
+			const float worth = isHurt ? 3.f : (traits.isExtractor ? 2.6f : 1.6f);
+			addUnit(TargetKind::OWN, unit, worth);
+		}
+		std::vector<std::pair<float, const SeenUnit*>> healthyAllies;
+		for (const SeenUnit& unit : board.allies) {
+			const UnitTraits& traits = book->Of(unit.type);
+			const float distance = Distance(unit.place, view.place);
+			if (HealthInSamples(unit, traits) < UNHURT) {
+				if (distance < hurtReach) {
+					addUnit(TargetKind::ALLY, unit, 2.2f);
+				}
+			} else if (!traits.isStatic && distance < healthyAllyReach && Shows(view, unit.place)) {
+				healthyAllies.emplace_back(distance, &unit);
 			}
 		}
-		for (const SeenUnit& unit : board.allies) {
-			if (Distance(unit.place, view.place) < hurtReach && HealthInSamples(unit, book->Of(unit.type)) < UNHURT) {
-				addUnit(TargetKind::ALLY, unit, 2.2f);
-			}
+		if (healthyAllies.size() > mostHealthyAllies) {
+			std::ranges::sort(healthyAllies, {}, [](const auto& pair) { return std::pair(pair.first, pair.second->id); });
+			healthyAllies.resize(mostHealthyAllies);
+		}
+		for (const auto& [distance, unit] : healthyAllies) {
+			(void)distance;
+			addUnit(TargetKind::ALLY, *unit, 1.3f);
 		}
 		for (const SeenUnit& unit : board.enemies) {
 			if (Distance(unit.place, view.place) < unitReach) {
@@ -500,6 +530,13 @@ private:
 		for (const Blip& blip : board.blips) {
 			if (const float distance = Distance(blip.place, view.place); distance < unitReach) {
 				add({.kind = TargetKind::BLIP, .id = blip.id, .place = blip.place}, 2.f, distance, 0, 0.f, false, 0.f);
+			}
+		}
+		for (std::size_t spotIdx = 0; spotIdx < board.freeMetalSpots.size(); ++spotIdx) {
+			const Point spot = board.freeMetalSpots[spotIdx];
+			if (const float distance = Distance(spot, view.place); distance < unitReach && Shows(view, spot)) {
+				add({.kind = TargetKind::METAL_SPOT, .id = static_cast<int>(spotIdx), .place = spot}, 3.4f, distance, 0,
+					0.f, false, 0.f);
 			}
 		}
 		for (const SeenFeature* feature : BestFeatures(board, view, hurtReach)) {
@@ -649,9 +686,34 @@ private:
 		COMMANDER_ALERTS,
 		SPOTTED_ALERTS,
 		PINGS,
+		FREE_METAL_SPOTS,
 		CHANNELS,
 	};
 	static_assert(CHANNELS == MINIMAP_CHANNELS);
+
+	/* Match BAR's Camera Startup widget: frame-0 camera opens on the team's commander
+	 * (or mean starting unit) rather than map center. */
+	void InitCameraIfNeeded(const Board& board)
+	{
+		if (cameraInitialized || board.own.empty()) {
+			return;
+		}
+		cameraInitialized = true;
+		const SeenUnit* commander = nullptr;
+		float sumX = 0.f;
+		float sumZ = 0.f;
+		for (const SeenUnit& unit : board.own) {
+			if (book->Of(unit.type).role == Role::COMMANDER && (commander == nullptr || unit.id < commander->id)) {
+				commander = &unit;
+			}
+			sumX += unit.place.x;
+			sumZ += unit.place.z;
+		}
+		camera.place = commander != nullptr
+			? commander->place
+			: Point{sumX / static_cast<float>(board.own.size()), sumZ / static_cast<float>(board.own.size())};
+		camera.distance = 2200.f;
+	}
 
 	static Channel OwnChannel(const UnitTraits& traits)
 	{
@@ -702,6 +764,7 @@ private:
 	int lastCall = -1;
 	std::unordered_map<int, int> lastHit;  // unit -> frame
 	Camera camera;                         // at the last gesture
+	bool cameraInitialized = false;        // snapped to starting commander/base once units appear
 	int lastFrame = 0;                     // of the last gesture
 	int lastPause = 0;                     // before it
 	std::unordered_set<int> lastSelection;

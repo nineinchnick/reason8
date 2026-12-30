@@ -38,6 +38,7 @@ namespace reason8::unified {
 /* Every unit type of the game, as the samples' state export describes them. */
 inline std::vector<UnitType> ReadUnitTypes(const SSkirmishAICallback* engine, int ai)
 {
+	const int metal = engine->getResourceByName(ai, "Metal");
 	std::vector<int> ids(std::max(0, engine->getUnitDefs(ai, nullptr, 0)));
 	engine->getUnitDefs(ai, ids.data(), static_cast<int>(ids.size()));
 	std::vector<UnitType> types;
@@ -46,6 +47,7 @@ inline std::vector<UnitType> ReadUnitTypes(const SSkirmishAICallback* engine, in
 		const char* name = engine->UnitDef_getName(ai, id);
 		type.name = name == nullptr ? "" : name;
 		type.isStatic = engine->UnitDef_getSpeed(ai, id) <= 0.f && !engine->UnitDef_isAbleToFly(ai, id);
+		type.extractsMetal = std::max(0.f, engine->UnitDef_getExtractsResource(ai, id, metal));
 		type.buildSpeed = engine->UnitDef_getBuildSpeed(ai, id);
 		type.buildOptions.resize(std::max(0, engine->UnitDef_getBuildOptions(ai, id, nullptr, 0)));
 		engine->UnitDef_getBuildOptions(ai, id, type.buildOptions.data(), static_cast<int>(type.buildOptions.size()));
@@ -193,6 +195,9 @@ public:
 	{
 		for (const UnitType& type : types) {
 			buildOptions[type.id] = {type.buildOptions.begin(), type.buildOptions.end()};
+			if (type.extractsMetal > 0.f) {
+				extractorDefs.insert(type.id);
+			}
 		}
 	}
 
@@ -217,6 +222,49 @@ public:
 	{
 		const auto options = buildOptions.find(type);
 		return options != buildOptions.end() && options->second.contains(builtType);
+	}
+
+	bool IsExtractor(int type) const override { return extractorDefs.contains(type); }
+
+	/* Unclaimed metal spots: no own, allied, or seen-enemy extractor within the map's
+	 * extractor radius (matching MetalSpots::Takes), and no pending own builder blueprint
+	 * queued there (matching BAR's build ghosts). */
+	std::vector<Point> FreeMetalSpots(const Board& board) const
+	{
+		const float claimRadius = spots.ExtractorRadius();
+		std::vector<Point> claimed;
+		for (const std::vector<SeenUnit>* units : {&board.own, &board.allies, &board.enemies}) {
+			for (const SeenUnit& unit : *units) {
+				if (IsExtractor(unit.type)) {
+					claimed.push_back({OnBuildGrid(unit.place.x), OnBuildGrid(unit.place.z)});
+				}
+			}
+		}
+		if (engine->Unit_getCurrentCommands != nullptr && engine->Unit_CurrentCommand_getId != nullptr
+			&& engine->Unit_CurrentCommand_getParams != nullptr) {
+			for (const SeenUnit& unit : board.own) {
+				const int commands = engine->Unit_getCurrentCommands(ai, unit.id);
+				for (int index = 0; index < commands; ++index) {
+					const int cmdId = engine->Unit_CurrentCommand_getId(ai, unit.id, index);
+					if (cmdId >= 0 || !IsExtractor(-cmdId)) {
+						continue;
+					}
+					float params[4] = {};
+					if (engine->Unit_CurrentCommand_getParams(ai, unit.id, index, params, 4) >= 3) {
+						claimed.push_back({OnBuildGrid(params[0]), OnBuildGrid(params[2])});
+					}
+				}
+			}
+		}
+		std::vector<Point> freeSpots;
+		for (const MetalSpot& spot : spots.All()) {
+			const bool taken = std::ranges::any_of(
+				claimed, [&](Point place) { return Distance(spot.place, place) <= claimRadius; });
+			if (!taken) {
+				freeSpots.push_back(spot.place);
+			}
+		}
+		return freeSpots;
 	}
 
 	std::optional<Point> SiteAt(int builtType, Point wanted, Facing facing, const Board& board) const override
@@ -259,8 +307,6 @@ private:
 		constexpr int squaresToOne = static_cast<int>(METAL_SQUARE / GROUND_SQUARE);
 		return {amounts, engine->Map_getWidth(ai) / squaresToOne, engine->Map_getExtractorRadius(ai, metal)};
 	}
-
-	bool IsExtractor(int type) const { return engine->UnitDef_getExtractsResource(ai, type, metal) > 0.f; }
 
 	/* Where the side's extractors stand. */
 	std::vector<Point> ExtractorsOf(const Board& board) const
@@ -312,6 +358,7 @@ private:
 	int metal;
 	const KnownGround& ground;
 	MetalSpots spots;
+	std::unordered_set<int> extractorDefs;
 	std::unordered_map<int, std::unordered_set<int>> buildOptions;  // by unit type
 };
 

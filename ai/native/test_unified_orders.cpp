@@ -87,6 +87,10 @@ public:
 			|| (type == BOT_LAB && (built == PAWN || built == BUILDER));
 	}
 
+	bool IsExtractor(int built) const override { return extractors.contains(built); }
+
+	std::unordered_set<int> extractors;
+
 	std::optional<Point> SiteAt(int, Point wanted, Facing, const Board&) const override
 	{
 		const Point site = {16.f * std::round(wanted.x / 16.f), 16.f * std::round(wanted.z / 16.f)};
@@ -344,6 +348,66 @@ void TestEveryActionStaysWithTheSelection()
 	}
 }
 
+/* An extractor build uses the network's pointed metal spot; a dragged extractor row only
+ * builds on spots strictly inside the drag box; own extractors are only targeted for a
+ * higher-output upgrade (e.g. T2 moho over T1 mex), never same-type or downgrade. */
+void TestExtractorMetalSpotPointer()
+{
+	enum MexType { MEX_BUILDER = 201, T1_MEX, T2_MEX };
+	const std::vector<UnitType> types = {
+		{MEX_BUILDER, "armack", false, 150.f, {T1_MEX, T2_MEX}},
+		{T1_MEX, "armmex", true, 0.f, {}, 0.001f},
+		{T2_MEX, "armmoho", true, 0.f, {}, 0.004f},
+	};
+	const std::unordered_map<std::string, int> vocab = {{"armack", 1}, {"armmex", 2}, {"armmoho", 3}};
+	class MexRules : public FlatMap {
+	public:
+		bool IsAble(int type, Ability ability) const override
+		{
+			return type == MEX_BUILDER && (ability == Ability::MOVE || ability == Ability::REPAIR);
+		}
+		bool CanBuild(int type, int built) const override
+		{
+			return type == MEX_BUILDER && (built == T1_MEX || built == T2_MEX);
+		}
+		bool IsExtractor(int built) const override { return built == T1_MEX || built == T2_MEX; }
+	};
+	const UnitBook book(types, vocab);
+	MexRules rules;
+	Board board;
+	board.own = {Unit(1, MEX_BUILDER, {4000.f, 4200.f}), Unit(2, T1_MEX, {4096.f, 4000.f})};
+	Outputs outputs;
+	outputs.built = {0.f, 0.f, 9.f, 0.f};  // T1_MEX
+	Decision decision;
+	decision.units = {1};
+	decision.point = {4000.f, 4000.f};
+	decision.secondPoint = {4500.f, 4000.f};
+	decision.targets = {
+		{.kind = TargetKind::OWN, .id = 2, .type = T1_MEX, .place = {4096.f, 4000.f}},
+		{.kind = TargetKind::METAL_SPOT, .id = 0, .place = {4224.f, 4000.f}},
+		{.kind = TargetKind::METAL_SPOT, .id = 1, .place = {4480.f, 4000.f}},
+		{.kind = TargetKind::METAL_SPOT, .id = 2, .place = {4520.f, 4000.f}},  // outside drag box
+	};
+	decision.action = ActionKind::BUILD_STRUCTURE;
+	const Plan singleT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(singleT1.orders.size() == 1 && singleT1.orders[0].place == (Point{4224.f, 4000.f}));
+	decision.action = ActionKind::BUILD_DRAG;
+	const Plan dragT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(dragT1.orders.size() == 2 && dragT1.orders[0].place == (Point{4224.f, 4000.f})
+		&& dragT1.orders[1].place == (Point{4480.f, 4000.f}) && !dragT1.orders[0].queued && dragT1.orders[1].queued);
+	// Dragging an extractor across a box with no eligible spot returns an empty plan (no grid fallback).
+	decision.point = {4000.f, 4000.f};
+	decision.secondPoint = {4150.f, 4000.f};
+	const Plan emptyDragT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(emptyDragT1.orders.empty() && !emptyDragT1.nothing.empty());
+	// Switching built choice to T2_MEX makes the own T1_MEX a valid upgrade target.
+	decision.secondPoint = {4500.f, 4000.f};
+	outputs.built = {0.f, 0.f, 0.f, 9.f};  // T2_MEX
+	decision.action = ActionKind::BUILD_STRUCTURE;
+	const Plan upgradeT2 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(upgradeT2.orders.size() == 1 && upgradeT2.orders[0].place == (Point{4096.f, 4000.f}));
+}
+
 }  // namespace
 
 int main()
@@ -351,6 +415,7 @@ int main()
 	TestPlaces();
 	TestLines();
 	TestBuildings();
+	TestExtractorMetalSpotPointer();
 	TestRows();
 	TestFactories();
 	TestTargets();
