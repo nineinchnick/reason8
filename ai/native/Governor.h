@@ -88,6 +88,19 @@ using CommandObserver = std::function<void(int frame, const UnitCommand& command
  * that the observer can tell them from the others when they are sent. */
 void MarkCommands(int skirmishAIId, bool on);
 
+/* Marks the AI's commands while it lives (Governor.h, MarkCommands): the
+ * controller's own, which the observer is not to count as BARb's. */
+class Marking {
+public:
+	explicit Marking(int skirmishAIId) : skirmishAIId(skirmishAIId) { MarkCommands(skirmishAIId, true); }
+	~Marking() { MarkCommands(skirmishAIId, false); }
+	Marking(const Marking&) = delete;
+	Marking& operator=(const Marking&) = delete;
+
+private:
+	int skirmishAIId;
+};
+
 /* A marked order can fail after its caller has returned. When supplied,
  * this callback receives those rejections instead of the send observer. */
 using CommandRejected = std::function<void(int frame, const UnitCommand& command)>;

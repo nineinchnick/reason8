@@ -80,19 +80,6 @@ private:
 	PlayerArmy* army;
 };
 
-/* Marks the AI's commands while it lives (Governor.h, MarkCommands): the
- * controller's own, which the observer is not to count as BARb's. */
-class Marking {
-public:
-	explicit Marking(int skirmishAIId) : skirmishAIId(skirmishAIId) { MarkCommands(skirmishAIId, true); }
-	~Marking() { MarkCommands(skirmishAIId, false); }
-	Marking(const Marking&) = delete;
-	Marking& operator=(const Marking&) = delete;
-
-private:
-	int skirmishAIId;
-};
-
 class PlayerArmy final : public ArmyControl {
 public:
 	explicit PlayerArmy(CCircuitAI* circuit) : circuit(circuit)
