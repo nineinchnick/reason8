@@ -126,6 +126,15 @@ class UnitHits {
 public:
 	void Damaged(int frame, float damage) { damages.push_back({frame, damage}); }
 
+	void Observe(int moment, int healthPercent)
+	{
+		Health(moment, healthPercent);
+		if (moment % SECOND_FRAMES == 0) {
+			Second(moment);
+		}
+		Forget(moment);
+	}
+
 	/* Enemy damage in the frames after `from` up to `to`. */
 	double DamageIn(int from, int to) const
 	{

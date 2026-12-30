@@ -196,7 +196,8 @@ public:
 		if (!neutralListed) {
 			Log("an alliance goes one way: the general sees no neutral enemy units");
 		}
-		ready = LoadModel() && SetUpMap() && NetworkAnswers();
+		Json::Value classes;
+		ready = LoadModel(classes) && SetUpMap() && NetworkAnswers();
 		if (unknownRetreat) {
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
@@ -519,7 +520,7 @@ private:
 
 	/* The network, its manifest and its tables; false, with a notice, when one
 	 * is missing or does not read as this library builds its inputs. */
-	bool LoadModel() try
+	bool LoadModel(Json::Value& classes) try
 	{
 		const std::string folder = Folder();
 		std::string error;
@@ -575,7 +576,7 @@ private:
 				return false;
 			}
 		}
-		Json::Value classes, maps;
+		Json::Value maps;
 		if (!ReadJson(folder + "/" + manifest["unit_classes"]["file"].asString(), classes, error)
 			|| !ReadJson(folder + "/" + manifest["maps"]["file"].asString(), maps, error)
 			|| !network.Load(folder, manifest, error)) {
@@ -1866,7 +1867,7 @@ private:
 		const std::string folder = Folder();
 		const Json::Value& entry = manifest["retreat"];
 		std::string error;
-		Json::Value units;
+		Json::Value trees, units;
 		for (const char* key : {"trees", "units"}) {
 			const std::string file = entry[key]["file"].asString();
 			if (file.empty() || HashOf(folder + "/" + file).sha256 != entry[key]["sha256"].asString()) {
@@ -1875,7 +1876,8 @@ private:
 				return false;
 			}
 		}
-		if (!retreatTrees.Load(folder + "/" + entry["trees"]["file"].asString(), error)
+		if (!ReadJson(folder + "/" + entry["trees"]["file"].asString(), trees, error)
+			|| !retreatTrees.Read(trees, error)
 			|| !ReadJson(folder + "/" + entry["units"]["file"].asString(), units, error)) {
 			Notice("general_retreat_unreadable", "cannot read the learned retreat: " + error + "; no unit goes back");
 			return false;
@@ -1957,6 +1959,13 @@ private:
 		return found == retreatTypes.end() ? none : found->second;
 	}
 
+	struct Hit {
+		int unitId;
+		int defId;
+		int healthPercent;
+		circuit::CCircuitUnit* unit;
+	};
+
 	/* The learned retreat, the trigger of a stopgap for the officer: each half
 	 * second every ground or naval army unit of the task hit in the last second
 	 * gets its risk of dying in the next 20 s from the trees, and at or above
@@ -1965,13 +1974,6 @@ private:
 	{
 		RetreatCheck check{frame, std::chrono::steady_clock::now()};
 		const SSkirmishAICallback* engine = Engine();
-		const bool second = stateFrame % retreat::SECOND_FRAMES == 0;
-		struct Hit {
-			int unitId;
-			int defId;
-			int healthPercent;
-			circuit::CCircuitUnit* unit;
-		};
 		std::vector<Hit> rated;
 		for (const int unitId : control.Units()) {
 			const int defId = engine->Unit_getDef(Id(), unitId);
@@ -1986,11 +1988,7 @@ private:
 				engine->Unit_getHealth(Id(), unitId),
 				engine->Unit_getMaxHealth(Id(), unitId));
 			retreat::UnitHits& unitHits = hits[unitId];
-			unitHits.Health(stateFrame, healthPercent);
-			if (second) {
-				unitHits.Second(stateFrame);
-			}
-			unitHits.Forget(stateFrame);
+			unitHits.Observe(stateFrame, healthPercent);
 			if (Retreating(unitId, *unit, frame) || retreats.CoolingDown(unitId, frame) || !unitHits.Hit(stateFrame)) {
 				continue;
 			}
@@ -2009,20 +2007,7 @@ private:
 		Gesture gesture;
 		gesture.command = Gesture::Command::MOVE;
 		for (const Hit& hit : rated) {
-			const retreat::UnitHits& unitHits = hits[hit.unitId];
-			float position[3];
-			engine->Unit_getPos(Id(), hit.unitId, position);
-			retreat::Moment moment;
-			moment.frame = stateFrame;
-			moment.x = ExportPlace(position[0]);
-			moment.z = ExportPlace(position[2]);
-			moment.healthPercent = hit.healthPercent;
-			moment.healthBefore = unitHits.HealthBefore(stateFrame);
-			moment.damage1s = unitHits.DamageIn(stateFrame - retreat::SECOND_FRAMES, stateFrame);
-			moment.damage5s = unitHits.DamageIn(stateFrame - retreat::RECENT_FRAMES, stateFrame);
-			moment.framesIntoEpisode = unitHits.FramesIntoEpisode(stateFrame);
-			const retreat::Around around = retreat::CountAround(hit.unitId, Team(), moment.x, moment.z, neighbours);
-			const retreat::Row row = retreat::Inputs(moment, RetreatTypeOf(hit.defId), around, homes);
+			const retreat::Row row = RetreatRow(hit, stateFrame, hits.at(hit.unitId), neighbours);
 			const float risk = retreatTrees.Probability(row);
 			++ratedHits;
 			if (logInputs) {
@@ -2051,6 +2036,24 @@ private:
 		check.sent = static_cast<int>(gesture.orders.size());
 		check.Lap(check.ordersMs);
 		EndRetreatCheck(check);
+	}
+
+	retreat::Row RetreatRow(const Hit& hit, int stateFrame, const retreat::UnitHits& unitHits,
+		const std::vector<retreat::Neighbour>& neighbours) const
+	{
+		float position[3];
+		Engine()->Unit_getPos(Id(), hit.unitId, position);
+		retreat::Moment moment;
+		moment.frame = stateFrame;
+		moment.x = ExportPlace(position[0]);
+		moment.z = ExportPlace(position[2]);
+		moment.healthPercent = hit.healthPercent;
+		moment.healthBefore = unitHits.HealthBefore(stateFrame);
+		moment.damage1s = unitHits.DamageIn(stateFrame - retreat::SECOND_FRAMES, stateFrame);
+		moment.damage5s = unitHits.DamageIn(stateFrame - retreat::RECENT_FRAMES, stateFrame);
+		moment.framesIntoEpisode = unitHits.FramesIntoEpisode(stateFrame);
+		const retreat::Around around = retreat::CountAround(hit.unitId, Team(), moment.x, moment.z, neighbours);
+		return retreat::Inputs(moment, RetreatTypeOf(hit.defId), around, homes);
 	}
 
 	/* One retreat check's time by part, so that a slow one can be told apart
