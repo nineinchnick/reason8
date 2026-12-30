@@ -34,6 +34,7 @@ from reason8.evaluation.screen_eco_inspect import (
     aggregate_latency_health,
     inspect_stage_games,
 )
+from reason8.evaluation.unit_files import evaluation_unit_defs
 
 _CHECKPOINT_MINUTES = (5, 10, 20, 30)
 _STAGE_CP_MINUTE = {STAGE_5M: 5, STAGE_10M: 10, STAGE_20M: 20}
@@ -321,7 +322,7 @@ def analyze_stage_arm(
     resolved_meta = (
         unit_meta
         if unit_meta is not None
-        else diagnose.build_unit_meta(games.game_unit_defs(data_dir, game_name))
+        else diagnose.build_unit_meta(evaluation_unit_defs(data_dir, game_name))
     )
     roles = role_lookup if role_lookup is not None else diagnose.load_role_lookup(data_dir)
     general = diagnose.planned_general_for(stage_dir, entries, fallback_plan=fallback_plan)

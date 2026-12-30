@@ -54,7 +54,8 @@ from reason8.evaluation.scenario import (
     unit_value,
 )
 from reason8.evaluation.scenario_measure import POSITION_RECORD, SNAPSHOT_RECORD
-from reason8.game.unitdefs import UnitDef, game_unit_defs
+from reason8.evaluation.unit_files import evaluation_unit_defs
+from reason8.game.unitdefs import UnitDef
 from reason8.headless.state import read_records
 
 FRAMES_PER_MINUTE = 30 * 60
@@ -319,7 +320,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     state = state_at(args.state, round(args.minute * FRAMES_PER_MINUTE))
-    unit_defs = game_unit_defs(Path(args.data_dir).resolve(), state.game)
+    unit_defs = evaluation_unit_defs(Path(args.data_dir).resolve(), state.game)
     layout = args.layout
     extra_teams = list(args.extra_team)
     if extra_teams and layout != LAYOUT_8V8:

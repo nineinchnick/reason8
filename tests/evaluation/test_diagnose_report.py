@@ -310,7 +310,7 @@ def test_cli_real_unit_defs_package_hash_and_markdown_pipe_escaping(
     _make_game(tmp_path / "base" / "g1", end_frame=12 * FPM, winner_ai="BARb", game_pkg_sha=pkg_sha)
 
     monkeypatch.setattr(diagnose.games, "find_game_package", lambda _d, _g: pkg_file)
-    monkeypatch.setattr(diagnose, "game_unit_defs", lambda _d, _g: UNIT_DEFS)
+    monkeypatch.setattr(diagnose, "evaluation_unit_defs", lambda _d, _g: UNIT_DEFS)
     monkeypatch.setattr(diagnose, "load_role_lookup", lambda _d=None: ROLE_LOOKUP)
 
     json_file = tmp_path / "out.json"
@@ -465,7 +465,7 @@ def test_missing_or_empty_game_package_sha256_rejected(
     pkg_file.parent.mkdir(parents=True)
     pkg_file.write_bytes(b"synthetic package")
     monkeypatch.setattr(diagnose.games, "find_game_package", lambda _d, _g: pkg_file)
-    monkeypatch.setattr(diagnose, "game_unit_defs", lambda _d, _g: UNIT_DEFS)
+    monkeypatch.setattr(diagnose, "evaluation_unit_defs", lambda _d, _g: UNIT_DEFS)
     monkeypatch.setattr(diagnose, "load_role_lookup", lambda _d=None: ROLE_LOOKUP)
 
     for bad_sha in (None, ""):

@@ -138,7 +138,7 @@ def arguments(state_file, out, **changes):
 
 
 def test_run_writes_a_scenario_that_plays(state_file, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(scenario_from_state, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    monkeypatch.setattr(scenario_from_state, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
     out = tmp_path / "scenarios" / "push.toml"
     assert scenario_from_state.run(arguments(state_file, out)) == 0
     written = load_scenario(str(out))
@@ -174,14 +174,14 @@ def test_run_writes_a_scenario_that_plays(state_file, tmp_path, monkeypatch, cap
 
 
 def test_run_with_a_value_for_the_enemy(state_file, tmp_path, monkeypatch):
-    monkeypatch.setattr(scenario_from_state, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    monkeypatch.setattr(scenario_from_state, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
     out = tmp_path / "push.toml"
     scenario_from_state.run(arguments(state_file, out, enemy_value=10.0))
     assert len(load_scenario(str(out)).enemy.units) == 1
 
 
 def test_run_writes_explicit_1v1_layout(state_file, tmp_path, monkeypatch):
-    monkeypatch.setattr(scenario_from_state, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    monkeypatch.setattr(scenario_from_state, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
     out = tmp_path / "legacy_1v1.toml"
     assert scenario_from_state.run(arguments(state_file, out, layout="1v1")) == 0
     written = load_scenario(str(out))
@@ -216,7 +216,7 @@ def test_state_at_reads_snapshot_records_at_requested_minute(tmp_path):
 
 
 def test_run_writes_8v8_and_multiseat_scenarios(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(scenario_from_state, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    monkeypatch.setattr(scenario_from_state, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
     base = records()
     multiseat_records = [
         *base[:-3],
@@ -298,7 +298,7 @@ def test_run_writes_8v8_and_multiseat_scenarios(tmp_path, monkeypatch, capsys):
     ],
 )
 def test_run_says_what_cannot_be_written(state_file, tmp_path, monkeypatch, changes, message):
-    monkeypatch.setattr(scenario_from_state, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    monkeypatch.setattr(scenario_from_state, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
     with pytest.raises(SystemExit, match=message):
         scenario_from_state.run(arguments(state_file, tmp_path / "push.toml", **changes))
     assert not (tmp_path / "push.toml").exists()
