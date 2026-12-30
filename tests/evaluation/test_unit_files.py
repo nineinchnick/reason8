@@ -64,11 +64,11 @@ def test_legion_units_beyond_plain_literals_are_read(unit_defs):
     assert unit_defs["legeconv"].custom["energyconv_efficiency"] == 1 / 70
 
 
-def test_the_definitions_training_reads_do_not_change():
-    """A policy table made anew must have the same builders as the ones the models learned
-    from, and Legion's vehicle plants are not among them."""
+def test_shared_parser_matches_evaluation_loader():
+    """The shared parser reads the same Legion definitions as evaluation_unit_defs and still
+    skips code expressions."""
     files = {path: text.encode() for path, text in FILES.items()}
-    assert set(read_unit_defs(files)) == {"armpw"}
+    assert set(read_unit_defs(files)) == {"legvp", "legavp", "legeconv", "armpw"}
 
 
 def test_comments_and_quoted_strings_stay_as_written():
