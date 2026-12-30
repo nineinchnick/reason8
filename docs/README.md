@@ -338,6 +338,9 @@ The models:
 - [`sharing-second-tier-builders.md`](research/sharing-second-tier-builders.md):
   who of a team builds the second-tier factory, whom it gives builders to and
   in what order, and who pays for them.
+- [`ruled-out.md`](research/ruled-out.md): ideas and negative experiments that
+  were tested and dropped, with the measured result and what would reopen
+  each.
 
 Prior work:
 
