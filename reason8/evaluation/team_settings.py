@@ -196,12 +196,20 @@ def _check_controller(lines: Sequence[dict], options: Mapping) -> None:
 
 def _policy_settings(lines: Sequence[dict], options: Mapping) -> dict:
     """What the neural policy made of the options it reads."""
-    notices = [
-        code for code in _notices(lines) if code in ("inputs_on", "inputs_off")
-    ]  # one of them for each policy loaded
+    codes = _notices(lines)
+    notices = [code for code in codes if code in ("inputs_on", "inputs_off")]
+    models = _models(lines, "policy")
+    if "no_model" in codes:
+        if (
+            options["army_control"] != "general"
+            or models
+            or notices
+            or _records(lines, "decision_times")
+        ):
+            raise ValueError("no_model notice disagrees with the builder policy")
+        return {}
     if notices != [f"inputs_{options['log_inputs']}"]:
         raise ValueError(f"input logging notices {notices} with log_inputs={options['log_inputs']}")
-    models = _models(lines, "policy")
     if len(models) != 1:
         raise ValueError(f"{len(models)} policy model records, not one")
     cap = models[0].get("batch_cap")
@@ -276,12 +284,18 @@ def _general_settings(lines: Sequence[dict], options: Mapping, manifest: Mapping
 def _worker_settings(lines: Sequence[dict], options: Mapping, manifest: Mapping) -> dict:
     modes = _records(lines, "worker_retreat_mode")
     totals = _records(lines, "worker_retreat_totals")
-    if "worker_retreat_invalid" in _notices(lines):
+    notices = _notices(lines)
+    expected_mode = manifest.get("worker_retreat_mode", "shadow")
+    if "no_model" in notices and (
+        expected_mode != "shadow" or "worker_retreat_cuts" not in manifest
+    ):
+        raise ValueError("no_model notice disagrees with the benchmark plan")
+    if "worker_retreat_invalid" in notices:
         raise ValueError("invalid worker retreat bundle")
     if (
         options["army_control"] != "general"
         or _played(options, "general_retreat") != "learned"
-        or options["log_inputs"] != "on"
+        or (expected_mode == "shadow" and options["log_inputs"] != "on")
         or "worker_retreat_cuts" not in manifest
     ):
         if modes or totals:
@@ -298,7 +312,10 @@ def _worker_settings(lines: Sequence[dict], options: Mapping, manifest: Mapping)
     if not general_retreat.valid_cuts(cuts):
         raise ValueError("invalid worker retreat cuts in benchmark plan")
     actual = general_retreat.worker_cuts(modes[0].get("mode"), modes[0].get("cuts"), cuts)
-    return {"worker_retreat_mode": "shadow", "worker_retreat_cuts": actual}
+    mode = modes[0]["mode"]
+    if mode != expected_mode:
+        raise ValueError(f"worker retreat mode {mode} differs from benchmark plan")
+    return {"worker_retreat_mode": mode, "worker_retreat_cuts": actual}
 
 
 def _clock_settings(record: Mapping, options: Mapping, manifest: Mapping) -> dict:

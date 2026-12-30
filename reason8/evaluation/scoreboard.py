@@ -273,7 +273,7 @@ def score_arm(arm: dict, types: pl.DataFrame, args: argparse.Namespace, *, gener
             identity = result["identity"]
             side = identity["ais"].index("Reason8")
             teams = {t["team"] for t in result["teams"] if t["ai"] == "Reason8"}
-            hashes = benchmark.build_hashes(identity)
+            hashes = benchmark.build_hashes(identity, general=general)
             options = identity["options"][side]
             expected = team_settings.expected_options(identity)
             builders, orders, loaded, game_settings = read_events(
@@ -384,7 +384,7 @@ def read_events(
                     case _:
                         continue
                 for role, digest in loaded.items():
-                    if digest != hashes[role]:
+                    if role not in hashes or digest != hashes[role]:
                         raise ValueError(f"{path}: team {team} {role} SHA-256 mismatch")
                     found[role].add(team)
         named = None if first_file is None else first_file.get("short_name")
@@ -393,6 +393,8 @@ def read_events(
                 f"{path}: names {named!r} as its AI, so `bot check` would not read it as ours"
             )
     for role, seen in {**found, "builder": set(builders)}.items():
+        if role in ("policy", "builder") and "policy" not in hashes and not seen:
+            continue
         # Under another army control the general stays unloaded and logs nothing.
         if role.startswith("general") and expected["army_control"] != "general":
             continue

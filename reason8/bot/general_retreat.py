@@ -4,14 +4,15 @@ goes back when its risk of dying is at or above the cut.
 The cut in force has to follow from the AI options and, with the general's folder, from its
 manifest. A team that rated hit units has to say at the end how many, and with log_inputs on
 to have logged each of them. With the folder, its trees are evaluated again on every logged
-row, and the risk has to be the library's. Worker shadow scores have their own models,
-cuts and totals and never count as orders.
+row, and the risk has to be the library's. Worker scores have their own models, cuts and
+totals. Only the live task reports actual dispatches and returns to work.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -94,6 +95,12 @@ def compare_team_with_worker_rows(
         problems.append(problem)
     try:
         workers = worker_rows(lines, played, folder)
+        modes = [line.mode for line in lines if line.kind == "worker_retreat_mode"]
+        if modes:
+            report["worker_retreat_mode"] = modes[0]
+            report["worker_retreat"] = dict(
+                Counter(line.stage for line in lines if line.kind == "worker_retreat")
+            )
     except ValueError as error:
         problems.append(str(error))
         workers = []
@@ -126,7 +133,7 @@ def _knows_the_retreat(lines: Sequence[Event], folder: Folder | None) -> bool:
     models = [line for line in lines if line.kind == "general_models"]
     rated = any(
         line.kind in ("general_retreat_inputs", "general_retreats")
-        or line.kind.startswith("worker_retreat_")
+        or line.kind.startswith("worker_retreat")
         for line in lines
     )
     options = [line.options for line in lines if line.kind == "start"]
@@ -167,7 +174,7 @@ def load_folder(bundle: Path) -> Folder:
 
 
 def worker_cuts(mode: object, cuts: object, expected: dict | None) -> dict:
-    if mode != "shadow" or not valid_cuts(cuts):
+    if mode not in ("live", "shadow") or not valid_cuts(cuts):
         raise ValueError(f"invalid worker retreat mode {mode!r} or cuts {cuts!r}")
     if expected is not None and (
         not valid_cuts(expected)
@@ -191,13 +198,14 @@ def worker_rows(
 ) -> list[tuple[Event, Event]]:
     if any(line.kind == "notice" and line.code == "worker_retreat_invalid" for line in lines):
         raise ValueError("invalid worker retreat bundle")
-    records = [line for line in lines if line.kind.startswith("worker_retreat_")]
+    records = [line for line in lines if line.kind.startswith("worker_retreat")]
     if records or (folder and folder.worker_cuts is not None):
         options = next((line.options for line in lines if line.kind == "start"), None)
         if isinstance(options, Mapping) and "log_inputs" in options:
             if played.log_inputs is not (options["log_inputs"] == "on"):
                 raise ValueError("worker retreat input logging differs from the start")
-    active = played.log_inputs is True and played.retreat_cut_source != "off"
+    no_policy = any(line.kind == "notice" and line.code == "no_model" for line in lines)
+    active = played.retreat_cut_source != "off" and (played.log_inputs is True or not no_policy)
     expected = folder.worker_cuts if folder and active else None
     if not records and expected is None:
         return []
@@ -207,6 +215,9 @@ def worker_rows(
     if len(modes) != 1:
         raise ValueError(f"{len(modes)} worker_retreat_mode records, expected one")
     cuts = worker_cuts(modes[0].mode, modes[0].cuts, expected)
+    live = modes[0].mode == "live"
+    if (live and no_policy) or (not live and played.log_inputs is not True):
+        raise ValueError("worker retreat mode disagrees with policy or input logging")
     if folder and played.manifest_sha256 != folder.manifest_sha256:
         raise ValueError("worker retreat manifest differs from the general played")
     totals = [line.rated for line in records if line.kind == "worker_retreat_totals"]
@@ -233,7 +244,8 @@ def worker_rows(
     if (
         len(totals) != 1
         or not is_whole(totals[0])
-        or totals[0] != len(scores)
+        or totals[0] < 0
+        or (totals[0] != len(scores) if played.log_inputs else bool(scores))
         or scores.keys() != inputs.keys()
     ):
         raise ValueError(
@@ -255,7 +267,57 @@ def worker_rows(
         ):
             raise ValueError(f"inconsistent worker retreat inputs or score for {key}")
         pairs.append((row, score))
+    _check_moves(records, cuts, live=live, scores=scores if played.log_inputs else None)
     return pairs
+
+
+def _check_moves(records, cuts, *, live: bool, scores) -> None:
+    active, sent, released = set(), set(), set()
+    for line in records:
+        if line.kind != "worker_retreat":
+            continue
+        if not (
+            live
+            and is_frame(line.frame)
+            and is_frame(line.unit)
+            and is_frame(line.life)
+            and line.life <= line.frame
+            and isinstance(line.role, str)
+            and line.role in cuts
+        ):
+            raise ValueError(f"invalid worker retreat at frame {line.frame}")
+        key = line.unit, line.life, line.role
+        match line.stage:
+            case "disarmed":
+                continue
+            case "trigger" if key not in active:
+                if scores is not None:
+                    score = scores.get((line.unit, line.frame - 1))
+                    if not score or not score.would_retreat or (score.life, score.role) != key[1:]:
+                        raise ValueError(f"worker retreat without warning for {key}")
+                active.add(key)
+                released.discard(key)
+            case "sent" if key in active:
+                sent.add(key)
+            case "moved" | "arrival" | "retry" if key in sent:
+                continue
+            case "unreachable" if key in active and key not in sent:
+                active.remove(key)
+            case "clear" | "failed" if key in sent:
+                active.remove(key)
+                sent.remove(key)
+                released.add(key)
+            case "lost" | "hand_back" | "rejected" if key in active:
+                active.remove(key)
+                sent.discard(key)
+                if line.stage == "lost":
+                    released.discard(key)
+                else:
+                    released.add(key)
+            case "work" if key in released and key not in active:
+                released.remove(key)
+            case _:
+                raise ValueError(f"unexpected worker retreat stage {line.stage!r} for {key}")
 
 
 def _compare_workers(pairs, folder: Folder | None, problems: list[str]) -> dict:

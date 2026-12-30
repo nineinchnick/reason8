@@ -342,7 +342,7 @@ def test_workers_use_their_own_models_and_leave_army_counts_alone(tmp_path):
     [
         ("general_models", {"manifest_sha256": "wrong"}),
         ("start", {"options": {"general_retreat_cut": "0.5", "log_inputs": "off"}}),
-        ("worker_retreat_mode", {"mode": "live"}),
+        ("worker_retreat_mode", {"mode": "unknown"}),
         ("worker_retreat_mode", {"cuts": {"ground": 0.5}}),
         ("worker_retreat_inputs", {"life": True}),
         ("worker_retreat_inputs", {"inputs": [1.0] * 20}),
@@ -357,3 +357,56 @@ def test_workers_use_their_own_models_and_leave_army_counts_alone(tmp_path):
 def test_bad_worker_records_fail_the_check(tmp_path, kind, fields):
     lines = shadow(worker_bundle(tmp_path))
     assert errors_of(changed(lines, kind, **fields), tmp_path)
+
+
+def test_live_worker_retreat_needs_a_warning_before_dispatch_and_release_before_work(tmp_path):
+    lines = shadow(worker_bundle(tmp_path))
+    live = changed(lines, "worker_retreat_mode", mode="live")
+
+    def stage(name, frame):
+        return events.make(
+            "worker_retreat", frame, TEAM, unit=7, role="commander", life=10, stage=name
+        )
+
+    moves = [stage("trigger", 46), stage("sent", 53), stage("clear", 91), stage("work", 115)]
+    report = retreat.compare_game({TEAM: live + moves}, tmp_path)[TEAM]
+    assert not report["problems"]
+    assert report["worker_retreat_mode"] == "live"
+    assert report["worker_retreat"] == {"trigger": 1, "sent": 1, "clear": 1, "work": 1}
+    assert errors_of(lines + moves, tmp_path)
+    assert errors_of(live + moves[1:], tmp_path)
+    assert errors_of(live + [stage("trigger", 61)], tmp_path)
+    assert errors_of(live + moves[:2] + moves[3:], tmp_path)
+    assert errors_of(live + moves + [moves[-1]], tmp_path)
+
+
+def test_live_worker_orders_do_not_depend_on_input_logging(tmp_path):
+    lines = shadow(worker_bundle(tmp_path), log_inputs=False)
+    live = changed(lines, "worker_retreat_mode", mode="live")
+    quiet = [
+        line
+        for line in live
+        if line.kind
+        not in ("worker_retreat_inputs", "worker_retreat_score", "general_retreat_inputs")
+    ]
+    assert not errors_of(quiet, tmp_path)
+    assert errors_of(live, tmp_path)
+    assert errors_of(quiet + [events.make("notice", 0, TEAM, code="no_model")], tmp_path)
+
+
+@pytest.mark.parametrize("outcome", ["lost", "unreachable"])
+def test_a_new_retreat_cancels_the_previous_return_to_work(tmp_path, outcome):
+    lines = shadow(worker_bundle(tmp_path), log_inputs=False)
+    quiet = [
+        line
+        for line in changed(lines, "worker_retreat_mode", mode="live")
+        if line.kind
+        not in ("worker_retreat_inputs", "worker_retreat_score", "general_retreat_inputs")
+    ]
+    stages = ["trigger", "sent", "clear", "trigger", outcome, "work"]
+    moves = [
+        events.make("worker_retreat", frame, TEAM, unit=7, role="commander", life=10, stage=name)
+        for frame, name in enumerate(stages, start=46)
+    ]
+    assert not errors_of(quiet + moves[:-1], tmp_path)
+    assert "unexpected worker retreat stage 'work'" in errors_of(quiet + moves, tmp_path)[0]

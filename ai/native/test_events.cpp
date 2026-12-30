@@ -188,13 +188,15 @@ void TestWorkerLines()
 	const auto folder = Folder();
 	const auto path = folder / "worker.jsonl";
 	EXPECT(events::OpenForTest(Utf8(path), 1 << 20));
-	Event(3, 1, 0, Kind::worker_retreat_mode).Str("mode", "shadow").Object("cuts").Num("ground", 0.4f);
+	Event(3, 1, 0, Kind::worker_retreat_mode).Str("mode", "live").Object("cuts").Num("ground", 0.4f);
 	Event(3, 1, 46, Kind::worker_retreat_score).Int("moment", 45).Int("unit", 11)
 		.Str("role", "ground").Int("life", 12).Num("risk", 0.4f).Num("cut", 0.4f).Bool("would_retreat", true);
+	Event(3, 1, 62, Kind::worker_retreat).Int("unit", 11).Int("life", 12).Str("role", "ground").Str("stage", "sent");
 	events::CloseForTest();
 	const auto lines = Lines(Contents(path));
-	EXPECT(lines.size() == 2 && lines.front().ends_with(R"("mode":"shadow","cuts":{"ground":0.4}})"));
-	EXPECT(lines.size() == 2 && lines.back().ends_with(
+	EXPECT(lines.size() == 3 && lines.front().ends_with(R"("mode":"live","cuts":{"ground":0.4}})"));
+	EXPECT(lines.size() == 3 && lines.back().ends_with(R"("unit":11,"life":12,"role":"ground","stage":"sent"})"));
+	EXPECT(lines.size() == 3 && lines[1].ends_with(
 		R"("moment":45,"unit":11,"role":"ground","life":12,"risk":0.4,"cut":0.4,"would_retreat":true})"));
 	std::filesystem::remove_all(folder);
 }

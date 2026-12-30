@@ -169,6 +169,7 @@ def installed_general(engine: Path) -> dict:
     if "workers" in retreat or any((manifest.parent / name).is_file() for name in files):
         retreat = verify_retreat_bundle(manifest.parent)
     if "workers" in retreat:
+        settings["worker_retreat_mode"] = "live" if (folder / build.POLICY).is_file() else "shadow"
         settings["worker_retreat_cuts"] = retreat["workers"]["cuts"]
     return settings
 
@@ -218,13 +219,14 @@ def build_plan(
         raise ValueError("Cannot build a plan with no starts.")
     first_map = specs[0].map_name
     assert first_map is not None
+    general = installed_general(engine)
     return {
         "game": game,
         "minutes": minutes,
         "full_game": full_game,
         "options": dict(options),
-        "general": installed_general(engine),
-        "sha256": build_hashes(content_by_map[first_map]),
+        "general": general,
+        "sha256": build_hashes(content_by_map[first_map], general=general),
         "starts": [
             {"key": start_key(spec), "content": fingerprint(content_by_map[spec.map_name])}
             for spec in specs
@@ -340,20 +342,22 @@ def start_key(spec: games.GameSpec) -> list:
     return [spec.map_name, spec.seed, *spec.ais, *spec.sides]
 
 
-def build_hashes(content: dict) -> dict:
+def build_hashes(content: dict, *, general: Mapping | None = None) -> dict:
     """The installed files a game attests, by role. A general is its network and its manifest,
     which names the tables and trees it plays with."""
     files = content["bots"]["Reason8"]["files_sha256"]
     library = next((name for name in games.library.LIBRARY_NAMES.values() if name in files), None)
     if library is None:
         raise KeyError("Reason8 library")
-    return {
+    hashes = {
         "engine": content["engine_sha256"],
         "library": files[library],
-        "policy": files["reason8/policy.r8onnx"],
         "general": files["reason8/army_general/general.onnx"],
         "general_manifest": files["reason8/army_general/manifest.json"],
     }
+    if build.POLICY in files or not general or general.get("worker_retreat_mode") != "shadow":
+        hashes["policy"] = files[build.POLICY]
+    return hashes
 
 
 def fingerprint(content: dict) -> str:

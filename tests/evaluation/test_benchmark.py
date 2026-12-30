@@ -13,7 +13,7 @@ import pytest
 
 from reason8 import cli, paths
 from reason8.bot import build, events, promote, provenance
-from reason8.evaluation import benchmark, games
+from reason8.evaluation import benchmark, diagnose, games
 from reason8.evaluation import scoreboard as score
 from reason8.jobs import queue, stage
 from reason8.jobs.hosts import Host
@@ -581,6 +581,49 @@ def test_every_team_must_load_the_installed_models(tmp_path):
     for role in ("policy", "general", "general_manifest"):
         with pytest.raises(ValueError, match=f"{role} SHA-256"):
             score.read_events(tmp_path, {2}, {**hashes, role: "wrong"}, **read)
+
+
+@pytest.mark.parametrize("logging", ["off", "on"])
+def test_a_general_without_a_policy_only_logs_worker_scores_with_inputs(tmp_path, logging):
+    from tests.bot.test_general_retreat import worker_bundle
+
+    folder = install_fake_ai(tmp_path, "Reason8").parent / build.ARMY_GENERAL
+    folder.mkdir(parents=True)
+    cuts = worker_bundle(folder).worker_cuts
+    general = benchmark.installed_general(tmp_path)
+    content = installed()
+    del content["bots"]["Reason8"]["files_sha256"][build.POLICY]
+    with pytest.raises(KeyError, match="policy"):
+        benchmark.build_hashes(content, general=general | {"worker_retreat_mode": "live"})
+    hashes = benchmark.build_hashes(content, general=general)
+    assert "policy" not in hashes
+    records = [
+        record
+        for record in team_log(2, log_inputs=logging)
+        if record["kind"] not in ("model", "notice")
+    ]
+    records.append({"team": 2, "kind": "notice", "code": "no_model"})
+    if logging == "on":
+        records.extend(
+            [
+                {"team": 2, "kind": "worker_retreat_mode", "mode": "shadow", "cuts": cuts},
+                {"team": 2, "kind": "worker_retreat_totals", "rated": 0},
+            ]
+        )
+    events = tmp_path / "run/reason8/events"
+    events.mkdir(parents=True)
+    (tmp_path / "run/infolog.txt").touch()
+    write_event_log(events / "test_Reason8.jsonl", records)
+    builders, _, played, settings = score.read_events(
+        tmp_path, {2}, hashes, expected=expected(log_inputs=logging), general=general
+    )
+    assert builders == [] and played == {"general", "general_manifest"}
+    assert settings.get("worker_retreat_mode") == ("shadow" if logging == "on" else None)
+    identity = content | {"ais": ["Reason8", "BARb"], "options": [{"log_inputs": logging}, {}]}
+    result = {"identity": identity, "teams": [{"team": 2, "ai": "Reason8"}]}
+    assert (
+        diagnose._validate_and_read_events(tmp_path, result, general=general).settings == settings
+    )
 
 
 def test_the_general_must_load_only_where_it_commands_the_army(tmp_path):
@@ -1184,6 +1227,9 @@ def test_plan_uses_verified_worker_cuts(tmp_path):
     folder = install_fake_ai(tmp_path, "Reason8").parent / build.ARMY_GENERAL
     folder.mkdir(parents=True, exist_ok=True)
     workers = worker_bundle(folder)
+    assert benchmark.installed_general(tmp_path)["worker_retreat_mode"] == "shadow"
+    (folder.parent.parent / build.POLICY).touch()
+    assert benchmark.installed_general(tmp_path)["worker_retreat_mode"] == "live"
     assert benchmark.installed_general(tmp_path)["worker_retreat_cuts"] == workers.worker_cuts
     (folder / "units.json").write_text("{}")
     with pytest.raises(ValueError, match="SHA-256 differs"):

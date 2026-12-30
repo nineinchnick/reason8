@@ -522,7 +522,7 @@ def planned_general_for(
     manifest_sha = plan_hashes.get("general_manifest")
     first_entry = next(iter(arm.values()))
     try:
-        arm_hashes = benchmark.build_hashes(first_entry.result["identity"])
+        arm_hashes = benchmark.build_hashes(first_entry.result["identity"], general=plan_general)
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{directory}: invalid benchmark file hashes: {error}") from error
     if manifest_sha and arm_hashes.get("general_manifest") == manifest_sha:
@@ -662,7 +662,7 @@ def _validate_and_read_events(
         int(team_entry["team"]) for team_entry in result["teams"] if team_entry["ai"] == "Reason8"
     }
     try:
-        expected_hashes = benchmark.build_hashes(identity)
+        expected_hashes = benchmark.build_hashes(identity, general=general)
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{folder}: missing or invalid benchmark file hash {error}") from error
     try:
@@ -686,6 +686,12 @@ def _validate_and_read_events(
 
     required_roles = {**state.found_model_roles, "builder": state.builders_seen}
     for role_name, seen_teams in required_roles.items():
+        if (
+            role_name in ("policy", "builder")
+            and "policy" not in expected_hashes
+            and not seen_teams
+        ):
+            continue
         if role_name.startswith("general") and expected_options["army_control"] != "general":
             continue
         if seen_teams != teams:
@@ -734,7 +740,10 @@ def _read_event_file(event_path: Path, state: _EventCollectionState) -> None:
                 state.logged_settings_records[team_id].append(record)
             match record:
                 case {"kind": "model", "role": "policy"}:
-                    if record.get("sha256") != state.expected_hashes["policy"]:
+                    if (
+                        "policy" not in state.expected_hashes
+                        or record.get("sha256") != state.expected_hashes["policy"]
+                    ):
                         raise ValueError(f"{event_path}: team {team_id} policy SHA-256 mismatch")
                     state.found_model_roles["policy"].add(team_id)
                 case {"kind": "general_models"}:

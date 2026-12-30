@@ -364,9 +364,9 @@ gone only `unit`:
   `stuck`, `timed_out`, `not_needed`, `retreated`, `destroyed`, `given`),
   `lasted` (frames). For a builder's construction batch, `done` requires all
   its sites to finish. A move that replaced remaining sites ends the batch as
-  `interrupted` when the builder goes idle. A builder handed to BARb to
-  retreat ends as `retreated`. A builder given away or captured ends as
-  `given`.
+  `interrupted` when the builder goes idle. When BARb or the general takes
+  over for a retreat, the work order ends as `retreated`. A builder given away
+  or captured ends as `given`.
 
 `placed_again`
 : A build that started nothing, at another place: `answer`, `attempt`,
@@ -655,20 +655,34 @@ The bot's own control of the whole army, with the AI option
   the counts are those of that moment.
 
 `worker_retreat_mode`
-: With learned retreat and `log_inputs=on`, a valid worker bundle reports
-  `mode=shadow` and the enabled roles' `cuts`. The army option
-  `general_retreat_cut` has no effect on these cuts. An invalid extension
-  produces a `worker_retreat_invalid` notice. BARb keeps control of retreats
-  in every case.
+: With learned retreat, a valid worker bundle and a builder policy, the
+  general reports `mode=live` and the enabled roles' `cuts`. Without a policy,
+  `log_inputs=on` enables `mode=shadow` for scoring alone. Older shadow builds
+  also use that mode. The army option `general_retreat_cut` has no effect on
+  worker cuts. An invalid extension produces a `worker_retreat_invalid` notice
+  and leaves BARb in control.
 
 `worker_retreat_inputs`, `worker_retreat_score`
-: Each pair identifies the `unit`, its `role`, its finish or transfer frame
-  (`life`) and the state frame (`moment`, one before the event frame). Every
-  15 frames the general scores eligible workers hit in the past second. The
-  first record gives the 20 `inputs`. The second gives `risk`, `cut` and
-  `would_retreat` (risk at or above the cut). No command follows from a score.
-  The commander model reads class 7. The builder model reads ground, rezbot
-  and air classes 8, 9 and 10. Only roles with a cut produce rows.
+: With `log_inputs=on` each pair identifies the `unit`, its `role`, its finish
+  or transfer frame (`life`) and the state frame (`moment`, one before the
+  event frame). Every 15 frames the general scores eligible workers hit in the
+  past second. The first record gives the 20 `inputs`. The second gives
+  `risk`, `cut` and `would_retreat` (risk at or above the cut). A warning
+  alone does not establish that the engine received a move. The commander
+  model reads class 7. The builder model reads ground, rezbot and air classes
+  8, 9 and 10. Only roles with a cut produce rows.
+
+`worker_retreat`
+: In live mode the `stage` identifies what happened to a `unit` of this `role`
+  and `life` at the event frame. A `trigger` can end as `unreachable` before
+  any change of task. Each `sent` marks an actual move dispatch through the
+  governor, including after a `retry` at base or a D-gun shot. `moved` records
+  the first displacement after delivery. `arrival` means the queue is empty
+  after the engine showed or finished the move, or after the 90-frame wait for
+  a missing command. Neither proves escape.
+: `clear`, `failed`, `rejected`, `lost` and `hand_back` end control. `work`
+  marks the first new work order after release. `disarmed` records a disarm
+  observed without qualifying damage. It triggers no order.
 
 `worker_retreat_totals`
 : The final `rated` count includes both half and whole seconds. Army counts
@@ -681,7 +695,7 @@ The bot's own control of the whole army, with the AI option
   (`units_ms`), gathering the army and defences around them (`neighbours_ms`),
   rating the hit units (`rate_ms`), writing their inputs with `log_inputs=on`
   (`log_ms`) and sending those that go back (`orders_ms`), with the counts of
-  each part. `workers` counts the additional shadow scores. A stall of the
+  each part. `workers` counts the additional worker scores. A stall of the
   host shows in a part that is cheap in every other check; more work shows in
   the part whose count grew.
 

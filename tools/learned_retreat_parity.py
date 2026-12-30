@@ -11,9 +11,9 @@ every unit it rated (`general_retreat_inputs`). It rates twice a second. The exp
 places and damage by the second, so only the rows at whole seconds are matched
 with the queries' hit seconds of the same unit; for each input, the matched rows that
 differ and the largest difference are reported, and the rows either side has alone. The
-library rates no unit that is going back and does rate one that dies within 2 s, which
-the training leaves out; the queries see a hit a moment late or early when the engine's
-event and the export's sum fall on different frames.
+library skips army units going back but keeps rating retreating workers. It includes a unit
+that dies within 2 s, which training leaves out. When the engine's event and the export's
+sum fall on different frames, the queries can see a hit a moment late or early.
 
 The risks are checked twice: the library's against the trees evaluated here on the
 library's own rows (the evaluator, for whole and half seconds apart), and against the trees
@@ -58,7 +58,7 @@ def main(argv=None):
         help="army extracts only (default: %(default)s)",
     )
     parser.add_argument(
-        "--workers", action="store_true", help="compare worker shadow scores by role"
+        "--workers", action="store_true", help="compare live or shadow worker scores by role"
     )
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
@@ -98,6 +98,7 @@ def library_rows(
     games = pl.read_parquet(extract / "games.parquet")
     teams = pl.read_parquet(extract / "teams.parquet").filter(pl.col("role") == "Reason8")
     rows = []
+    modes = set()
     for game in games.iter_rows(named=True):
         run = Path(game["prefix"]).parent / "run"
         found = _read_logs(run)
@@ -109,7 +110,11 @@ def library_rows(
             report, pairs = general_retreat.compare_team_with_worker_rows(lines, workers)
             if problem := _team_problem(lines, report, None if workers else cut):
                 raise SystemExit(f"{run}: team {team} {problem}")
-            if not workers:
+            if workers:
+                modes.add(report["worker_retreat_mode"])
+                if len(modes) > 1:
+                    raise SystemExit(f"{run}: mixed live and shadow worker retreats")
+            else:
                 pairs = [(row, row) for row in lines if row.kind == "general_retreat_inputs"]
             for event, score in pairs:
                 row = {
@@ -123,6 +128,7 @@ def library_rows(
                     },
                 }
                 if workers:
+                    row["mode"] = report["worker_retreat_mode"]
                     row["from_frame"] = event.life
                     row["class"] = event.role
                     row["would_retreat"] = score.would_retreat
@@ -132,6 +138,7 @@ def library_rows(
             schema={
                 "game": pl.Int64,
                 "unit_id": pl.Int64,
+                "mode": pl.String,
                 "from_frame": pl.Int64,
                 "frame": pl.Int64,
                 "class": pl.String,
@@ -199,7 +206,12 @@ def compare_workers(
             if frame % SECOND
             and all((game, unit, life, frame + step) not in warnings for step in (-15, 15))
         ]
-        report[role] = {"model": model, "cut": cut, **result}
+        report[role] = {
+            "mode": logged["mode"][0] if len(logged) else None,
+            "model": model,
+            "cut": cut,
+            **result,
+        }
     return report
 
 

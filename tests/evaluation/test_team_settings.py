@@ -433,3 +433,27 @@ def test_every_team_must_log_the_installed_worker_cuts_only_in_shadow():
     assert "worker_retreat_mode" not in check({0: team_log()}, general=general)
     with pytest.raises(ValueError, match="unexpected worker"):
         check({0: [*team_log(), mode]}, general=general)
+
+
+@pytest.mark.parametrize("logging", ["off", "on"])
+def test_worker_benchmarks_need_live_control_even_without_inputs(logging):
+    cuts = {"commander": 0.15}
+    general = WHOLE_GAMES | {"worker_retreat_mode": "live", "worker_retreat_cuts": cuts}
+    mode = {"kind": "worker_retreat_mode", "mode": "live", "cuts": cuts}
+    totals = {"kind": "worker_retreat_totals", "rated": 2}
+    asked = expected(log_inputs=logging)
+    lines = team_log(log_inputs=logging)
+    result = check({0: [*lines, mode, totals]}, asked, general=general)
+    assert result["worker_retreat_mode"] == "live"
+    with pytest.raises(ValueError, match="worker retreat mode"):
+        check({0: [*lines, mode | {"mode": "shadow"}, totals]}, asked, general=general)
+
+
+def test_a_policy_load_failure_cannot_turn_a_live_benchmark_into_shadow():
+    general = WHOLE_GAMES | {"worker_retreat_mode": "live", "worker_retreat_cuts": {"ground": 0.4}}
+    absent = {"kind": "notice", "code": "no_model"}
+    lines = [line for line in team_log() if line["kind"] not in ("model", "notice")]
+    with pytest.raises(ValueError, match="no_model notice disagrees with the benchmark plan"):
+        check({0: [*lines, absent]}, general=general)
+    with pytest.raises(ValueError, match="no_model notice disagrees with the builder policy"):
+        check({0: [*team_log(), absent]}, general=general)

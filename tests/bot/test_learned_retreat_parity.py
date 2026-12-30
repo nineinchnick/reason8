@@ -265,3 +265,18 @@ def test_worker_parity_reports_each_cadence_missing_lives_and_cut_flips(tmp_path
     events.write_file(path, lines[:-2] + lines[-1:])
     with pytest.raises(SystemExit, match="2 inputs, 1 scores"):
         parity.library_rows(tmp_path, workers=folder)
+
+
+def test_worker_parity_separates_live_games_from_shadow_games(tmp_path):
+    from tests.bot.test_general_retreat import TEAM, changed, shadow, worker_bundle
+
+    paths = write_extract(tmp_path, (0, TEAM), (1, TEAM))
+    folder = worker_bundle(tmp_path)
+    old = [events.make("file", short_name="Reason8"), *shadow(folder)]
+    live = changed(old, "worker_retreat_mode", mode="live")
+    for path in paths:
+        events.write_file(path, live)
+    assert parity.library_rows(tmp_path, workers=folder)["mode"].unique().to_list() == ["live"]
+    events.write_file(paths[1], old)
+    with pytest.raises(SystemExit, match="mixed live and shadow"):
+        parity.library_rows(tmp_path, workers=folder)

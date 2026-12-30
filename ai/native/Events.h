@@ -118,6 +118,7 @@ constexpr int SCHEMA_VERSION = 1;
 		"replaced reassigned first_orders sent_elsewhere sent_again") \
 	KIND(general_retreats, "started returned lost failed at_end unit_seconds trigger cut checks rated mean_ms max_ms") \
 	KIND(general_retreat_inputs, "moment unit risk inputs") \
+	KIND(worker_retreat, "unit life role stage") \
 	KIND(worker_retreat_mode, "mode cuts") \
 	KIND(worker_retreat_inputs, "moment unit role life inputs") \
 	KIND(worker_retreat_score, "moment unit role life risk cut would_retreat") \

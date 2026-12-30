@@ -423,6 +423,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "max_ms",
     ),
     "general_retreat_inputs": ("moment", "unit", "risk", "inputs"),
+    "worker_retreat": ("unit", "life", "role", "stage"),
     "worker_retreat_mode": ("mode", "cuts"),
     "worker_retreat_inputs": ("moment", "unit", "role", "life", "inputs"),
     "worker_retreat_score": ("moment", "unit", "role", "life", "risk", "cut", "would_retreat"),
