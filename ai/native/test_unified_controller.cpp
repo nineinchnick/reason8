@@ -1,0 +1,403 @@
+/* The unified player in the engine (UnifiedController.cpp, UnifiedEngine.h): what it sees,
+ * what it sends and when it plays. ai/native/test.sh compiles and runs it:
+ *
+ *   test_unified_controller scripted.json
+ *
+ * GPL-2.0-or-later. */
+
+#include "UnifiedWorld.h"
+
+#include "TeamNews.h"
+
+#include <optional>
+
+namespace {
+
+// ---- the board and the commands ------------------------------------------------------
+
+/* The actions the network does not say enough about to order anything. */
+constexpr ActionKind WITHOUT_AN_ORDER[]
+	= {ActionKind::AREA_RECLAIM_TYPE, ActionKind::AREA_GUARD, ActionKind::SHARE_UNITS, ActionKind::OTHER_SPECIAL};
+
+/* Every other action reaches the engine through the struct of its own topic, with what the
+ * player chose in it. */
+void TestCommands()
+{
+	const std::set<int> everyone = {COM, LAB, SOLDIER, ENGINEER, REZ};
+	const std::set<int> workers = {COM, ENGINEER, REZ};
+	struct Case {
+		ActionKind action;
+		int topic;
+		std::set<int> units;
+		int target = -1;
+		float radius = 0.f;
+	};
+	const Case cases[] = {
+		{ActionKind::MOVE, COMMAND_UNIT_MOVE, everyone},
+		{ActionKind::MOVE_FORMATION, COMMAND_UNIT_MOVE, everyone},
+		{ActionKind::FIGHT, COMMAND_UNIT_FIGHT, everyone},
+		{ActionKind::FIGHT_FORMATION, COMMAND_UNIT_FIGHT, everyone},
+		{ActionKind::PATROL, COMMAND_UNIT_PATROL, everyone},
+		{ActionKind::ATTACK_TARGET, COMMAND_UNIT_ATTACK, {COM, SOLDIER}, FOE},
+		{ActionKind::ATTACK_GROUND, COMMAND_UNIT_CUSTOM, {COM, SOLDIER}, CMD_ATTACK},
+		{ActionKind::AREA_ATTACK, COMMAND_UNIT_ATTACK_AREA, {COM, SOLDIER}, -1, 1000.f},
+		{ActionKind::BUILD_STRUCTURE, COMMAND_UNIT_BUILD, {COM, ENGINEER}, BOT_LAB},
+		{ActionKind::BUILD_DRAG, COMMAND_UNIT_BUILD, {COM, ENGINEER}, BOT_LAB},
+		{ActionKind::PRODUCE_UNIT, COMMAND_UNIT_BUILD, {LAB}, PAWN},
+		{ActionKind::FACTORY_REPEAT, COMMAND_UNIT_SET_REPEAT, {LAB}, 1},
+		{ActionKind::AREA_REPAIR, COMMAND_UNIT_CUSTOM, workers, CMD_REPAIR, 1000.f},
+		{ActionKind::AREA_RECLAIM, COMMAND_UNIT_RECLAIM_AREA, workers, -1, 1000.f},
+		{ActionKind::AREA_RESURRECT, COMMAND_UNIT_RESURRECT_AREA, {REZ}, -1, 1000.f},
+		{ActionKind::REPAIR_TARGET, COMMAND_UNIT_REPAIR, workers, SOLDIER},
+		{ActionKind::RECLAIM_TARGET, COMMAND_UNIT_RECLAIM_FEATURE, workers, WRECK},
+		{ActionKind::RECLAIM_OWN_BUILDING, COMMAND_UNIT_RECLAIM_UNIT, workers, SUN},
+		{ActionKind::RESURRECT_TARGET, COMMAND_UNIT_RESURRECT, {REZ}, MOST_UNITS + WRECK},
+		{ActionKind::GUARD_TARGET, COMMAND_UNIT_GUARD, {COM, LAB, ENGINEER, REZ}, SOLDIER},
+		{ActionKind::STOP, COMMAND_UNIT_STOP, everyone},
+		{ActionKind::WAIT, COMMAND_UNIT_WAIT, everyone},
+		{ActionKind::SELF_DESTRUCT, COMMAND_UNIT_SELF_DESTROY, everyone},
+		{ActionKind::PING, COMMAND_DRAWER_POINT_ADD, {-1}},
+	};
+	static_assert(std::size(cases) == unified::ACTION_KINDS - std::size(WITHOUT_AN_ORDER));
+	for (const Case& expected : cases) {
+		Game game;
+		SetBase();
+		world.units[FOE] = {.type = PAWN, .team = ENEMY, .x = 4200.f, .z = 4200.f};
+		world.wrecks[WRECK] = {4050.f, 4050.f};
+		const std::vector<Command> commands = game.FirstGesture(expected.action);
+		bool isRight = UnitsOf(commands) == expected.units;
+		for (const Command& command : commands) {
+			isRight &= command.topic == expected.topic && command.radius == expected.radius;
+			isRight &= command.target == expected.target;
+			isRight &= command.frame == commands.front().frame;  // all at once
+			if (unified::HasPlace(expected.action) && command.x >= 0.f) {
+				isRight &= command.z == 4000.f && std::abs(command.x - 4000.f) <= 800.f;
+			}
+		}
+		if (!isRight) {
+			std::fprintf(stderr, "%s:\n", std::string(unified::NameOf(expected.action)).c_str());
+			for (const Command& command : commands) {
+				std::fprintf(stderr, "  topic %d unit %d target %d at %g, %g radius %g\n", command.topic, command.unit,
+					command.target, command.x, command.z, command.radius);
+			}
+			++failures;
+		}
+		EXPECT(game.Total().actions == 1);  // however many units and orders
+	}
+}
+
+/* The parameters tell the engine's commands apart: four are an area. */
+void TestCustomCommands()
+{
+	Game game;
+	SetBase();
+	EXPECT(game.FirstGesture(ActionKind::ATTACK_GROUND).front().parameters == 3);
+	EXPECT(game.FirstGesture(ActionKind::AREA_REPAIR).front().parameters == 4);
+	world.repeats = true;
+	EXPECT(game.FirstGesture(ActionKind::FACTORY_REPEAT).front().target == 0);
+}
+
+/* What the team has on radar alone has no type and no health, dead units are gone, and a frame the engine calls neutral is the team's. */
+void TestTheBoard()
+{
+	Game game;
+	SetBase();
+	world.units[DOT] = {.type = COMMANDER, .team = ENEMY, .x = 4100.f, .z = 3900.f, .onRadarOnly = true};
+	world.units[FOE] = {.type = PAWN, .team = ENEMY, .health = -20.f};
+	std::vector<Command> commands = game.FirstGesture(ActionKind::ATTACK_TARGET);
+	EXPECT(!commands.empty() && commands.front().target == DOT);
+	EXPECT(world.asked.empty());
+	const SEnemyEnterLOSEvent seen{DOT};
+	world.asked.clear();
+	game.Tell(EVENT_ENEMY_ENTER_LOS, seen);  // it is on radar only again by the time we are told
+	EXPECT(world.asked.empty());
+
+	world.units.erase(DOT);
+	world.units.erase(FOE);
+	world.units[LAB].beingBuilt = world.units[LAB].neutral = true;
+	commands = game.FirstGesture(ActionKind::REPAIR_TARGET);
+	EXPECT(UnitsOf(commands).contains(COM));
+	commands = game.FirstGesture(ActionKind::PATROL);
+	EXPECT(UnitsOf(commands).contains(LAB));
+}
+
+/* An enemy the engine still lists after it told of its end is no target, whatever its
+ * health; one that falls out of the sky is still there to see. */
+void TestDyingEnemies()
+{
+	const auto attacks = [](const WorldUnit& enemy, bool isDestroyed) {
+		Game game;
+		SetBase();
+		world.units[FOE] = enemy;
+		if (isDestroyed) {
+			game.Tell(EVENT_ENEMY_DESTROYED, SEnemyDestroyedEvent{FOE, COM});
+		}
+		world.wind = static_cast<float>(ActionKind::ATTACK_TARGET);
+		game.Play(200);
+		return std::ranges::any_of(world.commands,
+			[](const Command& command) { return command.topic == COMMAND_UNIT_ATTACK && command.target == FOE; });
+	};
+	const WorldUnit pawn = {.type = PAWN, .team = ENEMY, .x = 4200.f, .z = 4200.f};
+	EXPECT(attacks(pawn, false) && !attacks(pawn, true));
+	WorldUnit plane = {.type = PLANE, .team = ENEMY, .x = 4200.f, .z = 4200.f, .health = -20.f, .neutral = true};
+	EXPECT(attacks(plane, false) && !attacks(plane, true));
+	plane.neutral = false;
+	EXPECT(!attacks(plane, false));
+	const WorldUnit dot = {.type = PAWN, .team = ENEMY, .x = 4200.f, .z = 4200.f, .onRadarOnly = true};
+	EXPECT(attacks(dot, false) && !attacks(dot, true));
+}
+
+/* The engine fills the room it is given and never says that there is more. */
+void TestManyWrecks()
+{
+	for (const int others : {0, 1022, 1023, 1024, 5000}) {
+		Game game;
+		SetBase();
+		for (int index = 0; index < others; ++index) {
+			world.wrecks[100 + index] = {100.f, 100.f};
+		}
+		world.wrecks[100 + others] = {4050.f, 4050.f};
+		const std::vector<Command> commands = game.FirstGesture(ActionKind::RECLAIM_TARGET);
+		EXPECT(!commands.empty() && commands.front().target == 100 + others);
+	}
+}
+
+// ---- places and sites ----------------------------------------------------------------
+
+/* The engine tells of ground that changed out of sight. The player goes by what its team
+ * saw: in the heights of its orders and in where it takes a building to fit. */
+void TestGroundOutOfSight()
+{
+	for (const auto& [isSeen, height] : {std::pair(true, 500.f), std::pair(false, START_HEIGHT)}) {
+		for (const ActionKind action : {ActionKind::MOVE, ActionKind::ATTACK_GROUND, ActionKind::AREA_REPAIR,
+				 ActionKind::BUILD_STRUCTURE, ActionKind::PING}) {
+			Game game;
+			SetBase();
+			world.isSeen = isSeen;
+			world.height = 500.f;
+			const std::vector<Command> commands = game.FirstGesture(action);
+			EXPECT(!commands.empty() && std::ranges::all_of(commands, [&](const Command& command) { return command.y == height; }));
+		}
+		Game game;
+		SetBase();
+		world.isSeen = isSeen;
+		world.height = 500.f;
+		world.units[NANO] = {.type = TURRET, .x = 4000.f, .z = 4500.f};
+		game.Tell(EVENT_UNIT_IDLE, SUnitIdleEvent{NANO});
+		EXPECT(world.commands.size() == 1 && world.commands[0].y == height);
+	}
+	// what the engine says of a site out of sight is not the player's to know
+	Game game;
+	SetBase();
+	world.isSeen = false;
+	world.canBuild = false;
+	EXPECT(game.FirstGesture(ActionKind::BUILD_STRUCTURE).front().topic == COMMAND_UNIT_BUILD);
+	EXPECT(OfKind(game.Release(), "unified_decision")[0]["action"] == "BUILD_STRUCTURE");
+}
+
+/* What the player's first try with an action comes to. */
+Json::Value FirstTry(ActionKind action, Game& game)
+{
+	game.FirstGesture(action);
+	const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+	return decisions.empty() ? Json::Value() : decisions.front();
+}
+
+/* The game takes an extractor only where it covers a metal spot, and none on one that has
+ * another. The player's place is taken or refused, never moved to a spot. */
+void TestExtractors()
+{
+	// the scripted network wants the lowest id a builder can build: of these the lab
+	engine.UnitDef_getBuildOptions = [](int, int type, int* options, int) {
+		if (options != nullptr && type == BUILDER) {
+			options[0] = EXTRACTOR;
+		}
+		return type == BUILDER ? 1 : 0;
+	};
+	const auto firstTry = [](std::vector<std::pair<float, float>> spots, std::optional<float> standing) {
+		Game game;
+		SetBase();
+		world.spots = std::move(spots);
+		if (standing) {
+			world.units[FRIEND] = {.type = EXTRACTOR, .team = ALLY, .x = *standing, .z = 4000.f};
+		}
+		return FirstTry(ActionKind::BUILD_STRUCTURE, game);
+	};
+	const auto isBuilt = [](const Json::Value& decision) { return decision["given"].asInt() == 1; };
+	const auto isRefused = [](const Json::Value& decision) {
+		return decision["given"].asInt() == 0 && decision["nothing"] == "the building cannot stand there";
+	};
+	EXPECT(isBuilt(firstTry({{4000.f, 4000.f}}, std::nullopt)));
+	EXPECT(isBuilt(firstTry({{4064.f, 4000.f}, {6000.f, 6000.f}}, std::nullopt)));
+	EXPECT(isRefused(firstTry({{4160.f, 4000.f}}, std::nullopt)));
+	EXPECT(isRefused(firstTry({}, std::nullopt)));
+	EXPECT(isBuilt(firstTry({{4000.f, 4000.f}}, 4000.f)));  // to upgrade it
+	EXPECT(isRefused(firstTry({{4000.f, 4000.f}}, 4016.f)));
+	engine = Engine();
+}
+
+/* The camera moves before the selection, the units there are the ones selected, and the
+ * next gesture starts from it. */
+void TestTheCamera()
+{
+	Game game;
+	SetBase();
+	world.metal = 1000.f;  // over a half of the storage: the network jumps
+	game.FirstGesture(ActionKind::STOP);
+	world.metal = 0.f;
+	game.FirstGesture(ActionKind::STOP);
+	const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+	if (EXPECT(decisions.size() >= 2)) {
+		EXPECT(decisions[0]["camera_jumped"].asBool() && !decisions[1]["camera_jumped"].asBool());
+		EXPECT(std::abs(decisions[0]["camera_x"].asDouble() - 1000.0) < 0.1);
+		EXPECT(decisions[0]["camera_x"] == decisions[1]["camera_x"]);
+		EXPECT(decisions[0]["camera_distance"].asDouble() == 2100.0);
+	}
+}
+
+// ---- events --------------------------------------------------------------------------
+
+/* The last selection is kept while the energy is over a half. What left the player is no
+ * longer in it, also when the id comes back as another unit. */
+void TestOwners()
+{
+	const auto selectsAfter = [](auto change) {
+		Game game;
+		SetBase();
+		world.units.erase(LAB);
+		game.FirstGesture(ActionKind::STOP);
+		world.energy = 1000.f;
+		change(game);
+		return UnitsOf(game.FirstGesture(ActionKind::STOP));
+	};
+	const std::set<int> rest = {COM, ENGINEER, REZ};
+	EXPECT(selectsAfter([](Game&) {}) == MOVERS);
+	EXPECT(selectsAfter([](Game& game) { game.Tell(EVENT_UNIT_CREATED, SUnitCreatedEvent{SOLDIER, LAB}); }) == rest);
+	EXPECT(selectsAfter([](Game& game) {
+		game.Tell(EVENT_UNIT_DESTROYED, SUnitDestroyedEvent{SOLDIER, FOE, -1});
+	}) == rest);
+	EXPECT(selectsAfter([](Game& game) {
+		game.Tell(EVENT_UNIT_CAPTURED, SUnitCapturedEvent{SOLDIER, TEAM, ENEMY});
+		game.Tell(EVENT_UNIT_GIVEN, SUnitGivenEvent{SOLDIER, ENEMY, TEAM});
+	}) == rest);
+	// what changes hands between others is nothing to the player
+	EXPECT(selectsAfter([](Game& game) {
+		game.Tell(EVENT_UNIT_CAPTURED, SUnitCapturedEvent{SOLDIER, ALLY, TEAM});
+		game.Tell(EVENT_UNIT_GIVEN, SUnitGivenEvent{SOLDIER, ENEMY, ALLY});
+	}) == MOVERS);
+}
+
+/* An idle construction turret gets the upkeep fight a player's widget gives, for free. */
+void TestTurrets()
+{
+	Game game;
+	SetBase();
+	world.units[NANO] = {.type = TURRET, .x = 4000.f, .z = 4500.f};
+	world.commands.clear();
+	game.Tell(EVENT_UNIT_IDLE, SUnitIdleEvent{NANO});
+	EXPECT(world.commands.size() == 1 && world.commands[0].topic == COMMAND_UNIT_FIGHT);
+	EXPECT(world.commands[0].options == FIGHT_ON_OPTION && game.Total().actions == 0);
+	world.units[NANO].orders = 1;
+	game.Tell(EVENT_UNIT_IDLE, SUnitIdleEvent{NANO});
+	game.Tell(EVENT_UNIT_IDLE, SUnitIdleEvent{LAB});
+	world.units[NANO] = {.type = TURRET, .team = ALLY};
+	game.Tell(EVENT_UNIT_GIVEN, SUnitGivenEvent{NANO, ENEMY, ALLY});
+	EXPECT(world.commands.size() == 1);
+}
+
+/* A teammate's ping reaches the player, its own does not; with the option off it sends none. */
+void TestPings()
+{
+	{
+		Game game;
+		SetBase();
+		const std::vector<Command> commands = game.FirstGesture(ActionKind::PING);
+		EXPECT(commands.size() == 1 && commands[0].x == 4000.f && commands[0].z == 4000.f);
+		EXPECT(news::Of(0).pings.size() == 1);
+	}
+	EXPECT(news::Boards().empty());
+	Game game({{"team_pings", "off"}});
+	SetBase();
+	world.wind = static_cast<float>(ActionKind::PING);
+	game.Play(200);
+	EXPECT(std::ranges::none_of(
+		world.commands, [](const Command& command) { return command.topic == COMMAND_DRAWER_POINT_ADD; }));
+	const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+	EXPECT(!decisions.empty() && decisions[0]["nothing"] == "pings are off");
+}
+
+/* The last army model of the process clears the news as it goes: not the news a unified
+ * player still reads. */
+void TestNewsOfOthersThatLeave()
+{
+	Game game;
+	SetBase();
+	game.FirstGesture(ActionKind::PING);
+	news::Of(7).Sent({.team = ENEMY, .frame = world.frame, .x = 1.f, .z = 1.f, .label = ""});
+	news::Clear();
+	EXPECT(news::Boards().size() == 1 && news::Of(0).subscribers == 1 && news::Of(0).pings.size() == 1);
+}
+
+// ---- when it plays -------------------------------------------------------------------
+
+void TestWhenItPlays()
+{
+	const auto plays = [](std::map<std::string, std::string> options) {
+		const Game game(std::move(options));
+		return UnifiedPlayerOn(AI);
+	};
+	EXPECT(plays({}) && plays({{"unified_player", "auto"}}) && plays({{"unified_player", "on"}}));
+	EXPECT(!plays({{"unified_player", "off"}}));
+	EXPECT(!UnifiedPlayerOn(AI));
+
+	// Without the file it stays out, and says so only when it was asked for.
+	const fs::path manifest = Game::Folder() / "ai" / UNIFIED_PLAYER_MANIFEST;
+	const fs::path aside = Game::Folder() / "aside.json";
+	fs::rename(manifest, aside);
+	const auto notices = [](std::map<std::string, std::string> options) {
+		Game game(std::move(options));
+		EXPECT(!UnifiedPlayerOn(AI));
+		return OfKind(game.Release(), "notice");
+	};
+	EXPECT(notices({}).empty());
+	std::vector<Json::Value> asked = notices({{"unified_player", "on"}});
+	EXPECT(asked.size() == 1 && asked[0]["code"] == "unified_player_failed");
+	std::ofstream(manifest) << "{}";
+	asked = notices({});
+	EXPECT(asked.size() == 1 && asked[0]["code"] == "unified_player_failed");
+	fs::remove(manifest);
+	fs::rename(aside, manifest);
+}
+
+/* An AI without units, or one whose units can take no command, gives none and lives. */
+void TestWithoutUnits()
+{
+	Game game;
+	world.wind = static_cast<float>(ActionKind::MOVE);
+	game.Play(100);
+	world.units[SUN] = {.type = SOLAR};
+	game.Play(100);
+	EXPECT(world.commands.empty());
+}
+
+/* The engine can end without releasing its AIs: the player goes with the process. */
+void TestWithoutARelease()
+{
+	InstallGovernor(AI, &engine);
+	InstallUnifiedPlayer(AI);
+	EXPECT(UnifiedPlayerOn(AI));
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+	if (argc != 2) {
+		std::fprintf(stderr, "usage: test_unified_controller scripted.json\n");
+		return 2;
+	}
+	return Run(argv[1],
+		{TestCommands, TestCustomCommands, TestTheBoard, TestDyingEnemies, TestManyWrecks, TestGroundOutOfSight, TestExtractors,
+			TestTheCamera, TestOwners, TestTurrets, TestPings, TestNewsOfOthersThatLeave, TestWhenItPlays, TestWithoutUnits,
+			TestWithoutARelease});
+}

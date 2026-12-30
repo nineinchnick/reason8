@@ -13,6 +13,7 @@
 #include "Governor.h"
 #include "LiveState.h"
 #include "NextOrder.h"
+#include "UnifiedController.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -41,6 +42,7 @@ constexpr int UNIT = 11, OTHER = 12;
 SSkirmishAICallback engine{};
 Calls calls;  // of the hooks and of BARb's handler, in their order
 bool ownArmyUnit = false;  // the unit that failed to move is one of our army control
+bool unifiedPlayer = false;
 
 struct Event {
 	const char* name;
@@ -181,6 +183,30 @@ void CheckBarbIsNotToldOfAnArmyUnitThatFailedToMove()
 	EXPECT(release(AI) == 0);
 }
 
+/* BARb, its scripts and the other models give nothing while one network plays: they are
+ * told of no event between the start and the release. */
+void CheckTheUnifiedPlayerPlaysAlone()
+{
+	unifiedPlayer = true;
+	calls.clear();
+	EXPECT(init(AI, &engine) == 0);
+	EXPECT((calls == Calls{"InstallGovernor", "InstallUnifiedPlayer"}));
+	for (const Event& event : EVENTS) {
+		ExpectCalls("before the start", event, WithoutManagers(event.topic));
+	}
+	const SInitEvent start{};
+	EXPECT((CallsOf(EVENT_INIT, &start) == Calls{"GovernorUnitEvent", "BARb"}));
+	for (const Event& event : EVENTS) {
+		Calls expected = WithoutManagers(event.topic);
+		expected.back() = "UnifiedPlayerEvent " + std::to_string(event.topic);
+		ExpectCalls("the unified player playing", event, expected);
+	}
+	const SReleaseEvent end{};
+	EXPECT((CallsOf(EVENT_RELEASE, &end) == Calls{"GovernorUnitEvent", "BARb"}));
+	EXPECT(release(AI) == 0);
+	unifiedPlayer = false;
+}
+
 /* The army's tasks belong to BARb's managers, and the scripts of the AI point at the
  * next orders and the live state, which end their hold on the governor. */
 void CheckReleaseFreesEachPartAfterItsUsers()
@@ -191,7 +217,7 @@ void CheckReleaseFreesEachPartAfterItsUsers()
 	EXPECT(circuit::CCircuitAI::alive == 1);
 	calls.clear();
 	EXPECT(release(AI) == 0);
-	EXPECT((calls == Calls{"ReleaseArmy, AIs 1", "ReleaseNextOrder, AIs 0", "ReleaseLiveState, AIs 0",
+	EXPECT((calls == Calls{"ReleaseUnifiedPlayer, AIs 1", "ReleaseArmy, AIs 1", "ReleaseNextOrder, AIs 0", "ReleaseLiveState, AIs 0",
 		"ReleaseGovernor, AIs 0"}));
 }
 
@@ -215,10 +241,22 @@ void Released(const char* what)
 
 namespace reason8 {
 
-const SSkirmishAICallback* InstallGovernor(int, const SSkirmishAICallback* inner) { return inner; }
+const SSkirmishAICallback* InstallGovernor(int, const SSkirmishAICallback* inner)
+{
+	calls.push_back("InstallGovernor");
+	return inner;
+}
 void UpdateGovernor(int, int) { calls.push_back("UpdateGovernor"); }
 void GovernorUnitEvent(int, int, const void*) { calls.push_back("GovernorUnitEvent"); }
 void ReleaseGovernor(int) { Released("ReleaseGovernor"); }
+
+void InstallUnifiedPlayer(int) { calls.push_back("InstallUnifiedPlayer"); }
+bool UnifiedPlayerOn(int) { return unifiedPlayer; }
+void UnifiedPlayerEvent(int, int topic, const void*)
+{
+	calls.push_back("UnifiedPlayerEvent " + std::to_string(topic));
+}
+void ReleaseUnifiedPlayer(int) { Released("ReleaseUnifiedPlayer"); }
 
 void UnitDamaged(int, const SUnitDamagedEvent*) { calls.push_back("UnitDamaged"); }
 void ReleaseLiveState(int) { Released("ReleaseLiveState"); }
@@ -276,7 +314,7 @@ int main()
 {
 	engine.SkirmishAI_getTeamId = [](int) { return TEAM; };
 	for (const auto& check : {CheckOnlyAnAiThatPlaysReachesTheHooks, CheckBarbIsNotToldOfAnArmyUnitThatFailedToMove,
-			 CheckReleaseFreesEachPartAfterItsUsers}) {
+			 CheckTheUnifiedPlayerPlaysAlone, CheckReleaseFreesEachPartAfterItsUsers}) {
 		Start();
 		check();
 	}

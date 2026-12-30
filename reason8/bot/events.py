@@ -471,6 +471,48 @@ KINDS: dict[str, tuple[str, ...]] = {
     "payment_sent": ("unit_kind", "unit_def", "to", "to_role", "metal", "stored"),
     "payment_not_sent": ("unit_kind", "unit_def", "to", "metal"),
     "payment_seen": ("unit_kind", "payer", "by", "sent", "received", "price"),
+    "unified_model": (
+        "tag",
+        "sha256",
+        "difficulty",
+        "skill",
+        "temperature",
+        "cap_1s",
+        "cap_10s",
+        "cap_60s_opening",
+        "cap_60s",
+        "cap_5m",
+    ),
+    "unified_decision": (
+        "action",
+        "shift",
+        "keeps_selection",
+        "units",
+        "camera_x",
+        "camera_z",
+        "camera_distance",
+        "camera_jumped",
+        "x",
+        "z",
+        "radius",
+        "built",
+        "target",
+        "orders",
+        "given",
+        "nothing",
+        "decision_ms",
+    ),
+    "unified_times": (
+        "decisions",
+        "empty",
+        "orders",
+        "refused",
+        "pauses",
+        "failed_runs",
+        "median_ms",
+        "p99_ms",
+        "max_ms",
+    ),
     "release": ("lines", "bytes", "flushes", "write_ms", "emit_ms", "dropped"),
     "capped": ("bytes",),
 }
@@ -622,6 +664,8 @@ def once_key(kind: str, fields: Mapping) -> tuple | None:
         case "start" | "governor_mode" | "governor_total":
             return (kind,)
         case "control_totals" | "general_times" | "general_retreats":
+            return (kind,)
+        case "unified_model" | "unified_times":
             return (kind,)
         case "decision_times" if fields.get("final"):
             return (kind,)

@@ -126,6 +126,18 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	# AngelScript casts each method it binds to one common type.
 	target_compile_options(test_live_state PRIVATE -Wno-cast-function-type)
 
+	foreach(target test_unified_controller test_unified_pace)
+		add_engine_test(
+			${target}
+			USES_JSON
+			SOURCES
+				"${NATIVE_DIR}/Events.cpp"
+				"${NATIVE_DIR}/OnnxPolicy.cpp"
+				"${NATIVE_DIR}/UnifiedController.cpp"
+			ARGS "${FIXTURE_ROOT}/unified_player/scripted.json"
+		)
+		target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+	endforeach()
 	add_engine_test(test_unified_ground)
 
 	# These run our files that use BARb's own on small stand-ins for them
@@ -173,7 +185,7 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_barb_test(test_ai_export USES_JSON SOURCES "${PATCHED_DIR}/src/AIExport.cpp")
 	target_include_directories(test_ai_export PRIVATE "${PATCHED_DIR}/src")
 	target_compile_definitions(test_ai_export PRIVATE BUILDING_AI BUILDING_SKIRMISH_AI)
-	list(APPEND TESTS_WITH_ONNX_RUNTIME test_army_control)
+	list(APPEND TESTS_WITH_ONNX_RUNTIME test_army_control test_unified_controller test_unified_pace)
 endif()
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's

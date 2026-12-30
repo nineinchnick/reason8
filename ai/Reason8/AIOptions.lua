@@ -45,6 +45,9 @@
 --                        state export; off in a lobby game.
 --   event_file           Whether the library writes its events to a file of
 --                        its own (docs/reference/event-file.md); on by default.
+--   unified_player       Whether one network plays the whole team in place of
+--                        the other models and BARb (ADR 0006): auto (the
+--                        default) when the AI folder holds it, on or off.
 
 local options = {
 	{
@@ -290,6 +293,30 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'No file: the engine\'s log only',
+			},
+		},
+	},
+	{
+		key = 'unified_player',
+		name = 'Unified player',
+		desc = 'Whether one network (reason8/unified_player.json in the AI folder) moves the camera, selects units and gives every command; BARb and the other models then give none.\nkey: unified_player',
+		type = 'list',
+		def = 'auto',
+		items = {
+			{
+				key = 'auto',
+				name = 'Auto',
+				desc = 'It plays when the AI folder holds it',
+			},
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'As auto, and a missing network is reported',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'The other models play',
 			},
 		},
 	},

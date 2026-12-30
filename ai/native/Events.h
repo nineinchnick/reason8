@@ -129,6 +129,10 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(payment_sent, "unit_kind unit_def to to_role metal stored") \
 	KIND(payment_not_sent, "unit_kind unit_def to metal") \
 	KIND(payment_seen, "unit_kind payer by sent received price") \
+	KIND(unified_model, "tag sha256 difficulty skill temperature cap_1s cap_10s cap_60s_opening cap_60s cap_5m") \
+	KIND(unified_decision, "action shift keeps_selection units camera_x camera_z camera_distance camera_jumped x z " \
+		"radius built target orders given nothing decision_ms") \
+	KIND(unified_times, "decisions empty orders refused pauses failed_runs median_ms p99_ms max_ms") \
 	KIND(release, "lines bytes flushes write_ms emit_ms dropped") \
 	KIND(capped, "bytes")
 
