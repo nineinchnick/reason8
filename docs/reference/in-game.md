@@ -294,7 +294,12 @@ What happens to a held command
   - when a unit dies or leaves the team, its unsent commands are withdrawn,
     including settings BARb submits while cleaning up the old task. A new unit
     with the same id does not inherit them. Orders to other units stay queued,
-    even when they target the lost unit.
+    even when they target the lost unit;
+  - when one of the bot's own orders to a mobile unit ends, for example
+    because the unit retreats, its unsent orders are withdrawn. Nothing else
+    would replace them until the unit gets its next command, which can take
+    seconds. The unit's settings stay held and go out. So does the stop of an
+    earlier order when the one that ended gave no command, as a wait does.
 
   The logic is in `Budget.h`, which knows nothing of the engine, and
   `test_budget.cpp` tests it before every build.
@@ -339,7 +344,8 @@ What it reports
   : Replaced by a newer order while held.
 
   `withdrawn`
-  : Removed unsent because the unit was lost or its id reused.
+  : Removed unsent because the unit was lost, its id reused or its order
+    ended, or because the bot's army control took the unit from BARb.
 
   `expired`
   : Direct army moves discarded after their deadline. Like the two above, they

@@ -243,17 +243,17 @@ The command governor
   without Shift as `expired` in the minute it discards the move, even if the
   AI gave the order in an earlier minute. It costs no action. The reader
   treats missing `withdrawn` and `expired` fields in older files as zero.
-  `withdrawn` also counts the held orders of a unit the bot's own army control
-  takes from BARb (`control_taken_late`). `by_recipient` splits the minute by
-  the class of the unit a command goes to (`army`, `scout`, `builder`,
-  `factory`, `commander`, `other`, told from the unit def as
-  `reason8.analysis.unit_classes` tells them, with every fighting or
-  supporting mobile class as `army`) and then by priority (`high` for builds
-  and for builders and factories, `normal` for the rest), each with `seen`,
-  `sent` (at once or later), `deferred`, `held` (at the end of the minute) and
-  `delay_frames` (the frames the commands sent later in the minute were held,
-  summed). A class or priority with nothing is left out. Files from before it
-  have no `by_recipient`.
+  `withdrawn` also counts the held orders of a unit whose order from the bot
+  ended, and of one the bot's own army control takes from BARb
+  (`control_taken_late`). `by_recipient` splits the minute by the class of the
+  unit a command goes to (`army`, `scout`, `builder`, `factory`, `commander`,
+  `other`, told from the unit def as `reason8.analysis.unit_classes` tells
+  them, with every fighting or supporting mobile class as `army`) and then by
+  priority (`high` for builds and for builders and factories, `normal` for the
+  rest), each with `seen`, `sent` (at once or later), `deferred`, `held` (at
+  the end of the minute) and `delay_frames` (the frames the commands sent
+  later in the minute were held, summed). A class or priority with nothing is
+  left out. Files from before it have no `by_recipient`.
 
 `governor_total`
 : At the end: the same tally, `by_topic` (commands by the engine's command

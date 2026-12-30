@@ -1111,6 +1111,7 @@ public:
 			Event(events::Kind::batch_not_sent).Int("unit", unit->GetId()).Str("answer", order.answer);
 			return;
 		}
+		found->second.commandsSent = order.command != Command::WAIT;
 		RecordGiven(order);
 		SendBatch(unit, found->second.batch, priority - 1);
 		CommandsOnTheirWay(order, found->second.batch, QueuedCommands(unit->GetId()));
@@ -1569,6 +1570,7 @@ private:
 		DGunShot dGunShot;
 		DGunReach dGunReach = DGunReach::SIGHT;
 		std::unique_ptr<circuit::CDGunAction> dGun;  // looks within dGunReach, made when first needed
+		bool commandsSent = false;  // to the governor, which may hold them; never for a wait
 	};
 
 	Construction Progress(const Given& given)
@@ -3449,7 +3451,7 @@ private:
 			return;
 		}
 		const OwnOrder order = found->second.order;
-		EndCommands(order, found->second.dGunShot, end,
+		EndCommands(order, found->second.commandsSent, found->second.dGunShot, end,
 			[&] { GovernorWithdrawOrders(Id(), order.unitId); },
 			[&] { unit->GetUnit()->Stop(0, INT_MAX); });
 		IUnitTask* task = found->second.task;

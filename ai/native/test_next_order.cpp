@@ -1,11 +1,12 @@
 /* Tests of Choice.h, LiveEntities.h, OrderBook.h, ModelInputs.h, WorkTask.h
- * and, of NextOrder.h, the D-gun shots, the reaction delay's count and the
- * stuck builders, without the engine.
+ * and, of NextOrder.h, the D-gun shots, the end of an order's commands, the
+ * reaction delay's count and the stuck builders, without the engine.
  * ai/native/test.sh compiles and runs it (with jsoncpp's include path) before building
  * the library.
  *
  * GPL-2.0-or-later. */
 
+#include "Budget.h"
 #include "Choice.h"
 #include "LiveEntities.h"
 #include "ModelInputs.h"
@@ -849,6 +850,7 @@ void GlobalAwarenessScalarsMatchPython()
 using reason8::Command;
 using reason8::DGunReach;
 using reason8::DGunShot;
+using reason8::End;
 using reason8::JobTarget;
 using reason8::OwnOrder;
 using reason8::QueuedCommand;
@@ -1078,6 +1080,127 @@ void AShotThatWentOffKeepsTheReach()
 	EXPECT(shot.WentOff());
 	shot.Fired(1200, 0);
 	EXPECT(!shot.WentOff());  // the next shot is judged by itself
+}
+
+/* A commander whose orders the governor still holds, because another unit's
+ * order took the only action of the second. */
+class CommanderWithHeldOrders {
+public:
+	enum class Sent { OTHER_UNITS_ORDER, FIRE_STATE, ORDER, QUEUED_ORDER, SHOT, STOP, RETREAT_MOVE };
+
+	CommanderWithHeldOrders()
+	{
+		Give(OTHER_UNIT, Sent::OTHER_UNITS_ORDER, true);
+		throttle.Submit(frame, COMMANDER, KindOf(Sent::FIRE_STATE), false, false, Sent::FIRE_STATE);  // a setting
+		Give(COMMANDER, Sent::ORDER, true);
+		Give(COMMANDER, Sent::QUEUED_ORDER, false);
+	}
+
+	/* Ends the order whose commands are held. */
+	void EndOrder(const OwnOrder& order, End end) { EndCommands(order, true, {}, end); }
+
+	/* Ends a later order that gave no command but perhaps a `shot`. */
+	void EndCommandlessOrder(const OwnOrder& order, End end, const DGunShot& shot = {})
+	{
+		EndCommands(order, false, shot, end);
+	}
+
+	void Shoot() { Give(COMMANDER, Sent::SHOT, true); }
+	void Retreat() { Give(COMMANDER, Sent::RETREAT_MOVE, true); }
+
+	/* What reaches the engine until all that is held has gone. */
+	const std::vector<Sent>& SentInTheEnd()
+	{
+		while (throttle.Held() != 0) {
+			throttle.Update(++frame);
+		}
+		return sent;
+	}
+
+private:
+	static constexpr int COMMANDER = 1;
+	static constexpr int OTHER_UNIT = 2;
+
+	/* A kind for each command, all of them counted as actions. */
+	static reason8::Kind KindOf(Sent command) { return static_cast<reason8::Kind>(command) + reason8::UPKEEP + 1; }
+
+	void Give(int unitId, Sent command, bool replacesQueue)
+	{
+		throttle.Submit(frame, unitId, KindOf(command), replacesQueue, true, command);
+	}
+
+	void EndCommands(const OwnOrder& order, bool commandsSent, const DGunShot& shot, End end)
+	{
+		reason8::EndCommands(order, commandsSent, shot, end,
+			[this] { throttle.WithdrawOrders(COMMANDER); },
+			[this] { Give(COMMANDER, Sent::STOP, true); });
+	}
+
+	int frame = 0;
+	std::vector<Sent> sent;
+	reason8::Throttle<Sent> throttle{reason8::ActionCounter({{reason8::FRAMES_PER_SECOND, 1, 0}}), [this](Sent& command) {
+		sent.push_back(command);
+		return 0;
+	}};
+};
+
+using Sent = CommanderWithHeldOrders::Sent;
+
+void NoHeldOrderReachesABuilderAfterItEnded()
+{
+	for (const End end : {End::DONE, End::UNFINISHED, End::INTERRUPTED, End::NOTHING_STARTED, End::RETREATED}) {
+		CommanderWithHeldOrders commander;
+		commander.EndOrder(Structure(100.f, 200.f), end);
+		// the retreat's first move comes only after its path is found
+		EXPECT((commander.SentInTheEnd() == std::vector<Sent>{Sent::OTHER_UNITS_ORDER, Sent::FIRE_STATE}));
+		commander.Retreat();
+		EXPECT((commander.SentInTheEnd()
+			== std::vector<Sent>{Sent::OTHER_UNITS_ORDER, Sent::FIRE_STATE, Sent::RETREAT_MOVE}));
+	}
+}
+
+void TheStopOfAnEndedOrderIsNotWithdrawnWithIt()
+{
+	const std::vector<std::pair<OwnOrder, End>> stopped{
+		{Structure(100.f, 200.f), End::STUCK},
+		{Job(Command::GUARD, 7), End::STUCK},
+		{Job(Command::GUARD, 7), End::TIMED_OUT},
+		{Job(Command::GUARD, 7), End::NOT_NEEDED},
+	};
+	for (const auto& [order, end] : stopped) {
+		CommanderWithHeldOrders commander;
+		commander.EndOrder(order, end);
+		EXPECT((commander.SentInTheEnd()
+			== std::vector<Sent>{Sent::OTHER_UNITS_ORDER, Sent::FIRE_STATE, Sent::STOP}));
+	}
+}
+
+void AHeldStopOutlastsOrdersThatGaveNoCommand()
+{
+	const OwnOrder wait = Job(Command::WAIT, -1);
+	const std::vector<std::pair<OwnOrder, End>> commandless{
+		{wait, End::TIMED_OUT},
+		{wait, End::RETREATED},
+		{Job(Command::REPAIR, 7), End::NOTHING_STARTED},  // its target was gone when it was to be sent
+	};
+	for (const auto& [order, end] : commandless) {
+		CommanderWithHeldOrders commander;
+		commander.EndOrder(Structure(100.f, 200.f), End::STUCK);
+		commander.EndCommandlessOrder(order, end);
+		EXPECT((commander.SentInTheEnd()
+			== std::vector<Sent>{Sent::OTHER_UNITS_ORDER, Sent::FIRE_STATE, Sent::STOP}));
+	}
+}
+
+void AHeldShotOfAWaitIsWithdrawnWithIt()
+{
+	CommanderWithHeldOrders commander;
+	commander.EndOrder(Structure(100.f, 200.f), End::DONE);
+	DGunShot shot;
+	shot.Fired(0, 0);
+	commander.Shoot();
+	commander.EndCommandlessOrder(Job(Command::WAIT, -1), End::RETREATED, shot);
+	EXPECT((commander.SentInTheEnd() == std::vector<Sent>{Sent::OTHER_UNITS_ORDER, Sent::FIRE_STATE}));
 }
 
 void JobsWhoseTargetNeedsNothingAreLeftOut()
@@ -1838,6 +1961,10 @@ int main()
 	AWaitLastsUntilItsShotIsOver();
 	AnEnemyOutOfReachInterruptsAnOrderTwiceAtMost();
 	AShotThatWentOffKeepsTheReach();
+	NoHeldOrderReachesABuilderAfterItEnded();
+	TheStopOfAnEndedOrderIsNotWithdrawnWithIt();
+	AHeldStopOutlastsOrdersThatGaveNoCommand();
+	AHeldShotOfAWaitIsWithdrawnWithIt();
 	JobsWhoseTargetNeedsNothingAreLeftOut();
 	AnOrderGivenAgainIsNotIdle();
 	ACommanderGivenItsOrderAgainIsBusy();
