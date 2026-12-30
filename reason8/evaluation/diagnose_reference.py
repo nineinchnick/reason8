@@ -30,9 +30,9 @@ import polars as pl
 from reason8 import paths
 from reason8.context import views_sql
 from reason8.evaluation import diagnose_sql
+from reason8.evaluation.unit_files import evaluation_unit_defs
 from reason8.game import maps as game_maps
 from reason8.game import positions as game_positions
-from reason8.game.unitdefs import game_unit_defs
 
 DEFAULT_OUTPUT_PATH = Path(__file__).parent / "human_reference.json"
 DEFAULT_GAME_VERSION = "Beyond All Reason test-32018-ad135b9"
@@ -86,7 +86,7 @@ def generate_human_reference(
     if not map_list:
         raise ValueError(f"{data_dir}: map list metadata not found; run `reason8 maps fetch`")
 
-    unit_meta = diagnose_sql.build_unit_meta(game_unit_defs(data_dir, game_version))
+    unit_meta = diagnose_sql.build_unit_meta(evaluation_unit_defs(data_dir, game_version))
     records = (
         _load_pinned_replays(state_dir, replay_ids)
         if replay_ids is not None

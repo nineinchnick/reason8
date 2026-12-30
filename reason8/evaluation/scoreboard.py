@@ -25,6 +25,7 @@ from reason8.analysis import player_objectives, unit_classes
 from reason8.bot import events, provenance
 from reason8.context import views_sql
 from reason8.evaluation import benchmark, games, report, team_settings
+from reason8.evaluation.unit_files import evaluation_unit_defs
 from reason8.evaluation.unit_roles import GANTRY_UNIT_DEFS
 from reason8.markdown import table as markdown_table
 from reason8.replays.parse import PARSER_VERSION
@@ -631,8 +632,9 @@ def unit_table(data: Path, identity: dict) -> pl.DataFrame:
     game = identity["game"]
     if games.file_sha256(games.find_game_package(data, game)) != identity["game_package_sha256"]:
         raise ValueError(f"{data}: installed game package differs from the benchmark")
-    classes = unit_classes.unit_classes([game], data)
-    types = player_objectives.unit_types([game], data)
+    unit_defs = evaluation_unit_defs(data, game)
+    classes = pl.DataFrame(unit_classes.class_rows(unit_defs), schema=unit_classes.SCHEMA)
+    types = pl.DataFrame([player_objectives.unit_facts(unit) for unit in unit_defs.values()])
     return classes.join(types.select("unit_def", "bucket", "static", "tech"), on="unit_def")
 
 

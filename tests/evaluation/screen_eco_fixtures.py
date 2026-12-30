@@ -10,7 +10,14 @@ import pytest
 
 from reason8.bot import budget
 from reason8.bot import events as bot_events
-from reason8.evaluation import benchmark, diagnose, diagnose_sql, games, screen_eco
+from reason8.evaluation import (
+    benchmark,
+    diagnose,
+    diagnose_sql,
+    games,
+    screen_eco,
+    screen_eco_score,
+)
 from reason8.evaluation.screen_eco_gates import StagePlan, StartPlan
 from tests.evaluation import diagnose_fixtures as fixtures
 
@@ -63,7 +70,7 @@ def run_screen_helper(
 
 def patch_unit_and_roles(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(diagnose, "build_unit_meta", lambda _defs: fixtures.UNIT_META)
-    monkeypatch.setattr(diagnose, "game_unit_defs", lambda _d, _g: fixtures.UNIT_DEFS)
+    monkeypatch.setattr(screen_eco_score, "evaluation_unit_defs", lambda _d, _g: fixtures.UNIT_DEFS)
     monkeypatch.setattr(games, "game_unit_defs", lambda _d, _g: fixtures.UNIT_DEFS)
     monkeypatch.setattr(diagnose, "load_role_lookup", lambda _d=None: fixtures.ROLE_LOOKUP)
 

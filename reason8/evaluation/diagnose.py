@@ -62,8 +62,8 @@ from reason8.evaluation.diagnose_sql import (
     build_unit_meta,
     sql_files_sha256,
 )
+from reason8.evaluation.unit_files import evaluation_unit_defs
 from reason8.game import maps as game_maps
-from reason8.game.unitdefs import game_unit_defs
 
 __all__ = [
     "ArmAnalysis",
@@ -244,7 +244,7 @@ def diagnose_runs(
     resolved_unit_meta = (
         unit_meta
         if unit_meta is not None
-        else build_unit_meta(game_unit_defs(resolved_data_dir, game_name))
+        else build_unit_meta(evaluation_unit_defs(resolved_data_dir, game_name))
     )
     roles = role_lookup if role_lookup is not None else load_role_lookup(resolved_data_dir)
     role_lookup_missing = role_lookup is None and not roles

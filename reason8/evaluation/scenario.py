@@ -112,8 +112,9 @@ from reason8.evaluation.scenario_report import (
     StartContext,
     spread_text,
 )
+from reason8.evaluation.unit_files import evaluation_unit_defs
 from reason8.evaluation.unit_roles import builder_build_power, is_combat_fighter
-from reason8.game.unitdefs import UnitDef, game_unit_defs
+from reason8.game.unitdefs import UnitDef
 from reason8.headless import run as headless_run
 
 __all__ = [
@@ -498,7 +499,7 @@ def run(args: argparse.Namespace) -> int:
         if args.engine_dir
         else headless_run.find_engine(data_dir, None)
     )
-    unit_defs = game_unit_defs(data_dir, args.game)
+    unit_defs = evaluation_unit_defs(data_dir, args.game)
     scenarios = _select_scenarios(args, engine_dir=engine_dir)
     seeds = parse_seeds(args.seeds)
     if not seeds or len(set(seeds)) != len(seeds) or args.repeats < 1:

@@ -1146,7 +1146,7 @@ def test_run_layout_selection_and_upfront_validation(scenario_args, monkeypatch)
     one_v_one = parse_scenario("legacy_one", TEXT)
     eight_v_eight = parse_scenario("drill_eight", TEXT.replace('layout = "1v1"\n', ""))
     by_name = {"legacy_one": one_v_one, "drill_eight": eight_v_eight}
-    monkeypatch.setattr(scenario, "game_unit_defs", lambda *_: UNIT_DEFS)
+    monkeypatch.setattr(scenario, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
     monkeypatch.setattr(scenario, "scenario_names", lambda: sorted(by_name))
     monkeypatch.setattr(scenario, "load_scenario", lambda name: by_name[name])
     monkeypatch.setattr(scenario_layout, "team_game_layout", lambda *_: _fake_8v8_layout())
@@ -1246,7 +1246,7 @@ def test_installed_default_general_selects_8v8_and_marks_general_requested(
     by_name = {"legacy_one": one_v_one, "drill_eight": eight_v_eight}
     played_names: list[str] = []
     with monkeypatch.context() as scoped:
-        scoped.setattr(scenario, "game_unit_defs", lambda *_: UNIT_DEFS)
+        scoped.setattr(scenario, "evaluation_unit_defs", lambda *_: UNIT_DEFS)
         scoped.setattr(scenario, "scenario_names", lambda: sorted(by_name))
         scoped.setattr(scenario, "load_scenario", lambda name: by_name[name])
         scoped.setattr(scenario_layout, "team_game_layout", lambda *_: _fake_8v8_layout())
