@@ -81,6 +81,7 @@ from reason8.headless import run as headless_run
 from reason8.headless import tables
 from reason8.headless.state import (
     EndRecordError,
+    StateFormatError,
     check_end_records,
     read_lines,
     read_records,
@@ -261,7 +262,7 @@ def read_outcome(state_path: Path, ais: Sequence[str] | None = None) -> dict | N
     """
     try:
         end = _read_end(_state_source(state_path))
-    except EndRecordError:
+    except StateFormatError:
         return None
     return None if end is None else _outcome(end, ais)
 
@@ -350,7 +351,7 @@ def export_problem(game_dir: Path, result: Mapping) -> str | None:
     for export in exports:
         try:
             end = _read_end(export)
-        except EndRecordError as error:
+        except StateFormatError as error:
             return f"{export.name}: {error}"
         if end is None:
             return f"{export.name} cannot be read or has no end record"
@@ -766,7 +767,7 @@ def play_game(
         state.unlink()
         try:
             tables.convert(game_dir / STATE_NAME)
-        except EndRecordError as error:
+        except StateFormatError as error:
             unconverted = str(error)
         else:
             measures = team_measures(game_dir / STATE_NAME, unit_defs)

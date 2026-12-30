@@ -27,7 +27,7 @@ from reason8.evaluation.unit_roles import (
     is_crawling_bomb,
 )
 from reason8.game.unitdefs import UnitDef
-from reason8.headless.state import EndRecordError, check_end_records, read_records
+from reason8.headless.state import StateFormatError, check_end_records, read_records
 
 BOT_TEAM, ENEMY_TEAM = 0, 1
 FRAMES_PER_SECOND = 30
@@ -92,7 +92,7 @@ def state_problems(state_path: Path, *, min_frame: int) -> list[str]:
                 if record.get("t") == "end":
                     end_records.append(record)
         check_end_records(end_records)
-    except EndRecordError as error:
+    except StateFormatError as error:
         return [str(error)]
     except (OSError, EOFError, gzip.BadGzipFile, zlib.error, ValueError) as error:
         return [f"incomplete or unreadable state export: {error}"]

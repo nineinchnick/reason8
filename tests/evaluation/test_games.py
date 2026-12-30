@@ -716,6 +716,21 @@ def test_a_game_with_a_broken_end_record_is_not_ok(tmp_path, launches, monkeypat
     assert not tables.converted(args.out / "001-a" / evaluation_games.STATE_NAME)
 
 
+def test_an_empty_state_file_fails_only_that_game(tmp_path, launches, monkeypatch):
+    def empty_state(args):
+        Path(args.out).write_text("", encoding="utf-8")
+        return {"exit_code": 0, "timed_out": False, "desyncs": 0, "frames": 900}
+
+    monkeypatch.setattr(evaluation_games.tables, "convert", CONVERT)
+    monkeypatch.setattr(evaluation_games.headless_run, "play", empty_state)
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 1
+    saved = json.loads((args.out / "001-a" / "result.json").read_text())
+    assert saved["ok"] is False
+    assert "no 'header' record" in saved["end_problem"]
+    assert not tables.converted(args.out / "001-a" / evaluation_games.STATE_NAME)
+
+
 def rewrite_end_records(game_dir, *ends):
     path = game_dir / evaluation_games.STATE_NAME
     with gzip.open(path, "rt") as file:
