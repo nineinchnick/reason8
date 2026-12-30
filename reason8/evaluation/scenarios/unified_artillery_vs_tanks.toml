@@ -1,0 +1,83 @@
+# Mixed artillery and tank front engagement on All That Glitters.
+#
+# Single-seat 8v8 drill on All That Glitters v2.2.3, Team 5 (P6 Front, Armada).
+# A mixed vehicle army holds the central lane with frontline tanks (armbull,
+# armstump) screening fragile mobile artillery (armmart, armart). An enemy
+# Cortex armored force advances up the lane at 15 s, testing unit-kind split
+# control so tanks screen in front while artillery holds distance and fires.
+
+description = "Mixed front army of tanks and mobile artillery requiring unit-kind split control on All That Glitters"
+map = "All That Glitters v2.2.3"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 5
+side = "Armada"
+start = [3061, 1967]
+units = [
+    # Support base at P6
+    ["armcom", 3072, 1984],
+    ["armvp", 3248, 2112],
+    ["armavp", 3048, 2328],
+    ["armmoho", 2928, 1888],
+    ["armmoho", 3184, 1904],
+    ["armmoho", 2992, 2128],
+    ["armmoho", 3456, 2560],
+    ["armfus", 3264, 1736],
+    ["armnanotc", 3144, 2168],
+    ["armnanotc", 3144, 2232],
+    ["armack", 3008, 2224],
+    # Back rank: mobile artillery
+    ["armmart", 2840, 3800],
+    ["armmart", 2920, 3800],
+    ["armmart", 3000, 3800],
+    ["armmart", 3080, 3800],
+    ["armmart", 3160, 3800],
+    ["armmart", 3240, 3800],
+    ["armart", 2920, 3880],
+    ["armart", 3000, 3880],
+    ["armart", 3080, 3880],
+    ["armart", 3160, 3880],
+    # Front rank: heavy and medium tanks
+    ["armbull", 2896, 4048],
+    ["armbull", 3008, 4048],
+    ["armbull", 3120, 4048],
+    ["armbull", 3232, 4048],
+    ["armstump", 2864, 4128],
+    ["armstump", 2944, 4128],
+    ["armstump", 3024, 4128],
+    ["armstump", 3104, 4128],
+    ["armstump", 3184, 4128],
+    ["armstump", 3264, 4128],
+]
+
+[enemy]
+seat = 13
+side = "Cortex"
+start = [3212, 8249]
+units = [
+    ["correap", 2896, 5248],
+    ["correap", 2992, 5248],
+    ["correap", 3088, 5248],
+    ["correap", 3184, 5248],
+    ["corraid", 2896, 5312],
+    ["corraid", 2992, 5312],
+    ["corraid", 3088, 5312],
+    ["corraid", 3184, 5312],
+    ["corthud", 2896, 5376],
+    ["corthud", 2992, 5376],
+    ["corthud", 3088, 5376],
+    ["corthud", 3184, 5376],
+    ["cormart", 2896, 5440],
+    ["cormart", 2992, 5440],
+    ["cormart", 3088, 5440],
+    ["cormart", 3184, 5440],
+]
+
+[[enemy.orders]]
+second = 15
+order = "fight"
+path = [[3060, 4080], [3060, 3200], [3060, 2112]]

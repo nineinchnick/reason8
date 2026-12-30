@@ -1,0 +1,88 @@
+# Off-screen raid alert on a distant Rosetta expansion.
+#
+# Single-seat 8v8 drill on Rosetta 1.4.4, Team 3 (P4 Front, Armada). The main
+# base and standing army sit at P4 while an outlying four-extractor expansion
+# with a radar and light laser tower lies ~3,300 elmos to the south, outside a
+# normal home viewport. Ten fast Cortex raiders (6 corak, 4 corgator) stage out
+# of radar range to the east and strike the southern expansion at 25 s, testing
+# whether the bot jumps its viewport on the off-screen alert and dispatches
+# defenders.
+
+description = "Off-screen raid alert on a distant Rosetta southern expansion requiring viewport jump and defense"
+map = "Rosetta 1.4.4"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 3
+side = "Armada"
+start = [2079, 3753]
+units = [
+    # Main base at P4
+    ["armcom", 2080, 3752],
+    ["armlab", 2256, 3600],
+    ["armmex", 2168, 3752],
+    ["armmex", 1784, 4152],
+    ["armmex", 2584, 4168],
+    ["armmex", 2616, 3128],
+    ["armnanotc", 2248, 3704],
+    ["armsolar", 2008, 3544],
+    ["armsolar", 2008, 3640],
+    ["armsolar", 2008, 3848],
+    ["armsolar", 2008, 3944],
+    ["armwin", 2328, 3832],
+    ["armwin", 2376, 3832],
+    ["armwin", 2424, 3832],
+    ["armwin", 2472, 3832],
+    ["armwin", 2328, 3880],
+    ["armwin", 2376, 3880],
+    ["armck", 2136, 3648],
+    ["armck", 2336, 3680],
+    # Standing response army at home
+    ["armpw", 2416, 3520],
+    ["armpw", 2464, 3520],
+    ["armpw", 2512, 3520],
+    ["armpw", 2560, 3520],
+    ["armpw", 2416, 3568],
+    ["armpw", 2464, 3568],
+    ["armpw", 2512, 3568],
+    ["armpw", 2560, 3568],
+    ["armrock", 2416, 3616],
+    ["armrock", 2464, 3616],
+    ["armrock", 2512, 3616],
+    ["armrock", 2560, 3616],
+    ["armwar", 2432, 3680],
+    ["armwar", 2512, 3680],
+    # Distant southern expansion (off-screen from main base)
+    ["armmex", 2328, 7080],
+    ["armmex", 2008, 7288],
+    ["armmex", 1800, 7432],
+    ["armmex", 1992, 7560],
+    ["armrad", 2128, 7120],
+    ["armllt", 2368, 6976],
+    ["armck", 2080, 7248],
+]
+
+[enemy]
+seat = 11
+side = "Cortex"
+start = [8157, 4352]
+units = [
+    ["corak", 4560, 7056],
+    ["corak", 4608, 7056],
+    ["corak", 4656, 7056],
+    ["corak", 4704, 7056],
+    ["corak", 4752, 7056],
+    ["corak", 4800, 7056],
+    ["corgator", 4560, 7120],
+    ["corgator", 4624, 7120],
+    ["corgator", 4688, 7120],
+    ["corgator", 4752, 7120],
+]
+
+[[enemy.orders]]
+second = 25
+order = "fight"
+path = [[2328, 7080], [2128, 7120], [2008, 7288], [1800, 7432], [1992, 7560]]

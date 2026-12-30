@@ -1,0 +1,72 @@
+# Exposed commander and mobile builders taking fire on Supreme Isthmus.
+#
+# Single-seat 8v8 drill on Supreme Isthmus v2.1, Team 5 (P6 Front, Armada). The
+# commander and four mobile constructors work forward at an outer metal
+# extractor while the home base and static defenses sit behind them to the
+# south-west. A stronger Cortex raiding column marches straight onto the work
+# site at 12 s, requiring direct retreat moves to save the commander and
+# builders.
+
+description = "Exposed commander and mobile builders taking fire requiring direct retreat moves"
+map = "Supreme Isthmus v2.1"
+minutes = 4
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 5
+side = "Armada"
+start = [4997, 8570]
+units = [
+    # Safe home base and static defenses behind the workers
+    ["armlab", 4928, 8640],
+    ["armmex", 4744, 8504],
+    ["armmex", 5016, 8776],
+    ["armmex", 5208, 8392],
+    ["armsolar", 4792, 8712],
+    ["armsolar", 4888, 8792],
+    ["armwin", 4648, 8632],
+    ["armwin", 4696, 8632],
+    ["armwin", 4648, 8680],
+    ["armwin", 4696, 8680],
+    ["armllt", 5152, 8512],
+    ["armllt", 5184, 8608],
+    ["armpw", 5088, 8464],
+    ["armpw", 5136, 8464],
+    ["armpw", 5184, 8464],
+    ["armpw", 5232, 8464],
+    # Forward exposed work site with commander and mobile builders
+    ["armmex", 5840, 8168],
+    ["armcom", 5760, 8128],
+    ["armck", 5712, 8176],
+    ["armck", 5760, 8208],
+    ["armck", 5808, 8224],
+    ["armck", 5888, 8112],
+]
+
+[enemy]
+seat = 13
+side = "Cortex"
+start = [7292, 3727]
+units = [
+    ["corthud", 5584, 7200],
+    ["corthud", 5648, 7200],
+    ["corthud", 5712, 7200],
+    ["corthud", 5776, 7200],
+    ["corthud", 5584, 7264],
+    ["corthud", 5648, 7264],
+    ["corraid", 5712, 7264],
+    ["corraid", 5776, 7264],
+    ["corraid", 5584, 7328],
+    ["corraid", 5648, 7328],
+    ["corak", 5712, 7328],
+    ["corak", 5776, 7328],
+    ["corak", 5584, 7376],
+    ["corak", 5648, 7376],
+]
+
+[[enemy.orders]]
+second = 12
+order = "fight"
+path = [[5760, 8128], [5840, 8168], [5208, 8392], [4928, 8640]]

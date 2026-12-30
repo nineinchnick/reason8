@@ -1,0 +1,92 @@
+# Active factory repeat and queue-ahead production drill on Rosetta.
+#
+# Single-seat 8v8 drill on Rosetta 1.4.4, Team 11 (P12 Front, Cortex). A
+# healthy mid-game economy feeds a Cortex bot lab and vehicle plant backed by
+# four construction turrets, while only a small standing picket guards the
+# lane. An Armada front force advances from the west at 45 s, verifying
+# continuous factory repeat and queue-ahead without idle stalls.
+
+description = "Active Cortex production base verifying factory repeat and queue-ahead without idle stalls"
+map = "Rosetta 1.4.4"
+minutes = 5
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 11
+side = "Cortex"
+start = [8157, 4352]
+units = [
+    # Production hub and assisting turrets
+    ["corcom", 8160, 4352],
+    ["corlab", 7952, 4240],
+    ["corvp", 7952, 4496],
+    ["cornanotc", 8056, 4216],
+    ["cornanotc", 8056, 4264],
+    ["cornanotc", 8056, 4472],
+    ["cornanotc", 8056, 4520],
+    # Economy supporting uninterrupted dual-factory output
+    ["cormoho", 8072, 4360],
+    ["cormoho", 7672, 3960],
+    ["cormoho", 8472, 3960],
+    ["cormoho", 7624, 5000],
+    ["coradvsol", 8256, 4160],
+    ["coradvsol", 8336, 4160],
+    ["coradvsol", 8256, 4240],
+    ["coradvsol", 8336, 4240],
+    ["corsolar", 8248, 4440],
+    ["corsolar", 8344, 4440],
+    ["corwin", 8248, 4552],
+    ["corwin", 8296, 4552],
+    ["corwin", 8344, 4552],
+    ["corwin", 8392, 4552],
+    ["corwin", 8248, 4600],
+    ["corwin", 8296, 4600],
+    ["cormakr", 8248, 4328],
+    ["cormakr", 8296, 4328],
+    ["corestor", 8464, 4320],
+    ["cormstor", 8464, 4400],
+    ["corrad", 7792, 4352],
+    ["corck", 8160, 4224],
+    ["corck", 8160, 4480],
+    # Small initial picket requiring active factory reinforcement
+    ["corak", 7680, 4256],
+    ["corak", 7680, 4304],
+    ["corak", 7680, 4352],
+    ["corak", 7680, 4400],
+    ["corthud", 7744, 4256],
+    ["corthud", 7744, 4320],
+    ["corthud", 7744, 4384],
+    ["corraid", 7744, 4448],
+    ["corraid", 7680, 4448],
+]
+
+[enemy]
+seat = 3
+side = "Armada"
+start = [2079, 3753]
+units = [
+    ["armpw", 5008, 4256],
+    ["armpw", 5056, 4256],
+    ["armpw", 5104, 4256],
+    ["armpw", 5152, 4256],
+    ["armpw", 5200, 4256],
+    ["armpw", 5248, 4256],
+    ["armrock", 5008, 4320],
+    ["armrock", 5056, 4320],
+    ["armrock", 5104, 4320],
+    ["armrock", 5152, 4320],
+    ["armham", 5008, 4384],
+    ["armham", 5056, 4384],
+    ["armham", 5104, 4384],
+    ["armham", 5152, 4384],
+    ["armwar", 5024, 4448],
+    ["armwar", 5104, 4448],
+    ["armwar", 5184, 4448],
+]
+
+[[enemy.orders]]
+second = 45
+order = "fight"
+path = [[7200, 4352], [7672, 3960], [7952, 4240]]

@@ -1,0 +1,93 @@
+# Late-game Glitters tech base clearing wind turbines for an AFUS or gantry.
+#
+# Single-seat 8v8 drill on All That Glitters v2.2.3, Team 2 (P3 Tech, Armada).
+# A Tier 2 tech economy with five mohos, fusion, converters, construction
+# turrets, and mobile constructors sits beside a dense 24-turbine wind grid
+# occupying the prime build zone inside turret range. Clearing the wind field
+# by building type opens room for an AFUS or experimental gantry without
+# walling in the constructors. A distant Cortex force patrols the southern base.
+
+description = "Late-game Glitters tech base clearing wind turbines by type/area for an AFUS or gantry"
+map = "All That Glitters v2.2.3"
+minutes = 6
+
+[ai_options]
+share_builders = "off"
+
+[bot]
+seat = 2
+side = "Armada"
+start = [4211, 609]
+units = [
+    # Core T2 economy and production
+    ["armcom", 4000, 816],
+    ["armalab", 3864, 808],
+    ["armmoho", 3840, 224],
+    ["armmoho", 4640, 192],
+    ["armmoho", 4256, 480],
+    ["armmoho", 4032, 640],
+    ["armmoho", 4320, 720],
+    ["armfus", 4496, 360],
+    ["armmmkr", 4512, 512],
+    ["armmmkr", 4592, 512],
+    ["armmmkr", 4512, 592],
+    ["armmmkr", 4592, 592],
+    ["armestor", 4376, 360],
+    ["armmstor", 4368, 432],
+    # Construction turrets along the south edge of the wind field
+    ["armnanotc", 3960, 472],
+    ["armnanotc", 4008, 472],
+    ["armnanotc", 4056, 472],
+    ["armnanotc", 4104, 472],
+    ["armnanotc", 4152, 472],
+    # Mobile constructors in an open corridor south of the turrets
+    ["armack", 4000, 544],
+    ["armack", 4064, 544],
+    ["armack", 4128, 544],
+    ["armck", 4192, 544],
+    ["armck", 4256, 544],
+    # Dense 6x4 wind turbine field filling the flat build zone inside turret range
+    ["armwin", 3912, 248],
+    ["armwin", 3960, 248],
+    ["armwin", 4008, 248],
+    ["armwin", 4056, 248],
+    ["armwin", 4104, 248],
+    ["armwin", 4152, 248],
+    ["armwin", 3912, 296],
+    ["armwin", 3960, 296],
+    ["armwin", 4008, 296],
+    ["armwin", 4056, 296],
+    ["armwin", 4104, 296],
+    ["armwin", 4152, 296],
+    ["armwin", 3912, 344],
+    ["armwin", 3960, 344],
+    ["armwin", 4008, 344],
+    ["armwin", 4056, 344],
+    ["armwin", 4104, 344],
+    ["armwin", 4152, 344],
+    ["armwin", 3912, 392],
+    ["armwin", 3960, 392],
+    ["armwin", 4008, 392],
+    ["armwin", 4056, 392],
+    ["armwin", 4104, 392],
+    ["armwin", 4152, 392],
+]
+
+[enemy]
+seat = 10
+side = "Cortex"
+start = [1943, 9622]
+units = [
+    ["corcom", 1943, 9622],
+    ["corak", 2000, 9216],
+    ["corak", 2048, 9216],
+    ["corak", 2096, 9216],
+    ["corak", 2144, 9216],
+    ["corraid", 2032, 9280],
+    ["corraid", 2112, 9280],
+]
+
+[[enemy.orders]]
+second = 20
+order = "patrol"
+path = [[2240, 8600], [1800, 8600]]
