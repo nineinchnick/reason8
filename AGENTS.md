@@ -184,14 +184,19 @@ evaluation funnel.
 - Start every piece of work from the current `origin/main`: fetch, branch from
   it, and read this file and the roadmap from it. A checkout left behind shows
   an old phase and old rules.
-- One pinned issue, "Status", holds the milestone-level view: active bets with
-  their stop rules, what long jobs are running and where, what waits on the
-  maintainer, and what is parked and why. Update it when a bet starts, changes
-  priority or finishes — not on every minor sub-task — so parallel agents do
-  not overwrite each other.
-- A finding made along the way goes as a comment on the issue it serves. A new
-  issue is for work that will be done, not for a finding. Close an issue when
-  its work is done or dropped, with the reason.
+- One pinned issue, "Status", holds the short, trimmable milestone-level view:
+  active bets with their stop rules, what long jobs are running and where,
+  what waits on the maintainer, and what is temporarily parked and why. Update
+  it when a bet starts, changes priority or finishes — not on every minor
+  sub-task — so parallel agents do not overwrite each other.
+- Before commenting on an issue, check that the update directly serves its
+  title and closing condition. Never reuse a broad or older issue as a log for
+  a new bet or unrelated experiment; open a focused issue for each distinct
+  piece of work with one result that ends it.
+- Record ruled-out ideas and negative experiments in
+  `docs/research/ruled-out.md` (with the hypothesis, measured result, and what
+  would reopen them) instead of piling them into open issues or growing
+  "Status". Close an issue when its work is done or dropped, with the reason.
 - Write issue comments, PR descriptions and docs in plain English with the
   verdict first: what was found, what to do next, and any risk that could
   change that decision. Reasons and evidence follow, most important first, so
@@ -201,11 +206,11 @@ evaluation funnel.
   `<details><summary>Per-game results, 48 games</summary>`, a blank line, the
   table, a blank line, `</details>`. The summary line names what the block
   holds. Keep every raw number: collapse them, never drop them.
-- Keep an issue to one piece of work with one result that ends it. When its
-  findings grow long or start serving other work, split it: narrow issues
-  whose bodies summarize what still matters and link the old comments, and
-  close the broad one pointing to them. A finding about other work goes on
-  that work's issue, not on the one at hand.
+- Split an issue as soon as it branches into more than one independent bet or
+  its findings start serving other work: open narrow issues whose bodies
+  summarize only what still matters and link the old thread, then close the
+  broad issue pointing to them. A finding about other work goes on that work's
+  issue, not on the one at hand.
 - Work that does not depend on other work in progress runs in parallel, each
   piece given to its own agent in its own worktree. Before starting one, write
   its line in "Status": what it is for, the result that would stop it, its
