@@ -9,8 +9,8 @@ minutes) and in any 5 minutes. `ai/native/Budget.h` keeps the same table for the
 the one Reason8 and BARbLimited play. A saved game is checked against the caps it was played
 under, which the governor's log names by their revision (`BANDS_BY_REVISION`).
 
-`replay_problems` compares the governor's count with the replay's, within what the replay's
-later frames explain, and `mode_problems` its mode with the one a run was meant to play.
+`check_replay` compares successful sends with the replay's commands, and `mode_problems`
+the governor's mode with the one a run was meant to play.
 
 `windows_kept` checks a list of action frames against a band; `governor_log` reads what the
 command governor of our BARb library logged in a game (``Reason8 governor: team N: ...``).
@@ -19,7 +19,7 @@ command governor of our BARb library logged in a game (``Reason8 governor: team 
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -28,6 +28,7 @@ from reason8.bot.events import GOVERNOR_COUNTERS, Event, is_whole
 
 FRAMES_PER_SECOND = 30
 FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
+DELIVERY_FRAMES = 2 * FRAMES_PER_SECOND
 FIRST_MINUTES_FRAMES = 2 * FRAMES_PER_MINUTE
 #: The band the bot plays (ADR 0004).
 DEFAULT_BAND = "30-40"
@@ -37,12 +38,9 @@ GOVERNOR_MODES = ("off", "count", "defer")
 #: `ai/native/Budget.h`). Logs that name no revision are of the first.
 LEGACY_REVISION = 1
 REVISION = 2
-#: How far the actions counted from the replay may be from the governor's own count: the
-#: larger of a share of them and a number. The replay records a command 12 to 30 frames after
-#: the governor sent it, so an action can split in two or two can join. In 784 saved
-#: team-games the replay had 3.6% fewer to 9.2% more, at most 52 actions apart.
-REPLAY_SHARE = 0.15
-REPLAY_ACTIONS = 20
+#: Recoil AI command topics and the corresponding replay commands for the settings
+#: BARb gives a newly finished unit: fire state, move state, on/off and auto repair.
+INITIAL_SETTINGS = {"52": 45, "53": 50, "62": 85, "76": 135}
 
 
 @dataclass(frozen=True)
@@ -149,6 +147,10 @@ def read_event(teams: dict[int, dict], event: Event) -> None:
     elif event.kind == "governor_total":
         team["total_frame"] = event.frame
         team["total"] = read_tally(event)
+        if event.not_governed is not None and (
+            not is_whole(event.not_governed) or event.not_governed != 0
+        ):
+            team["unreadable"].append(f"commands outside the governor: {event.not_governed!r}")
 
 
 def read_minute(team: dict, event: Event) -> None:
@@ -204,9 +206,18 @@ def check_team(team: dict) -> dict:
         return result
     result["total"] = total
     outcomes = ("sent_at_once", "sent_later", "collapsed", "withdrawn", "expired", "dropped")
+    for tally in [*team["minutes"], total]:
+        for name in ("sent_at_once", "sent_later", "failed"):
+            count = tally.get(name)
+            if not is_whole(count) or count < 0:
+                problems.append(f"invalid governor count {name}={count!r}")
+                result.update({"problems": problems, "ok": False})
+                return result
+        if tally["failed"] > tally["sent_later"]:
+            problems.append(f"{tally['failed']} failures among {tally['sent_later']} delayed sends")
     sums = {
         name: sum(minute.get(name, 0) for minute in team["minutes"])
-        for name in ("seen", *outcomes, "actions")
+        for name in ("seen", *outcomes, "failed", "actions")
     }
     accounted = sum(total[name] for name in outcomes) + total["held"]
     if accounted != total["seen"]:
@@ -244,20 +255,155 @@ def mode_problems(governor: Mapping[int, dict], teams: Iterable[int], expected: 
     ]
 
 
-def replay_problems(governor: Mapping[int, dict], replayed: Mapping[int, int]) -> list[str]:
-    """The teams whose actions counted from the replay (`replayed`) are far from those the
-    governor says it sent. Commands that go around the governor, or that it counts and the
-    engine never gets, show nowhere else. A governor of an earlier revision counted other
-    commands as actions, and one switched off counts none."""
-    problems = []
+def check_replay(
+    governor: Mapping[int, dict],
+    replay_events: Iterable[dict],
+    by_team: Mapping[int, Sequence[Event]],
+    *,
+    quit_frame: int | None,
+    state: Iterable[dict] = (),
+) -> tuple[list[str], list[str]]:
+    """Compare commands, including free ones. Only the live action frames tell which
+    commands shared a charge: the replay can join or split a batch in transit."""
+    commands = defaultdict(list)
+    for event in replay_events:
+        if event.get("type") == "cmd":
+            commands[event.get("team")].append(event)
+    finished = defaultdict(dict)
+    if quit_frame is not None:
+        for record in state:
+            if (
+                record["t"] == "finished"
+                and quit_frame - DELIVERY_FRAMES < record["f"] <= quit_frame
+            ):
+                finished[record["team"]][record["u"]] = record["f"]
+    errors, notes = [], []
     for team, found in governor.items():
         if found["mode"] == "off" or found["revision"] != REVISION or "total" not in found:
             continue
-        sent = found["total"]["actions"]
-        seen = replayed.get(team, 0)
-        if abs(seen - sent) > max(REPLAY_ACTIONS, REPLAY_SHARE * sent):
-            problems.append(f"governor of team {team}: {sent} actions sent, the replay has {seen}")
-    return problems
+        sent = _successful_sends(found["total"])
+        if sent is None:
+            continue
+        seen = len(commands[team])
+        if seen == sent:
+            continue
+        message = f"governor of team {team}: {sent} commands sent, the replay has {seen}"
+        if (
+            0 < seen < sent
+            and quit_frame is not None
+            and _cut_short(
+                by_team.get(team, ()), commands[team], quit_frame, sent - seen, finished[team]
+            )
+        ):
+            notes.append(f"{message} at forced shutdown (frame {quit_frame})")
+            continue
+        errors.append(message)
+    return errors, notes
+
+
+def _successful_sends(tally: Mapping[str, int]) -> int | None:
+    for name in ("sent_at_once", "sent_later", "failed"):
+        count = tally.get(name)
+        if not is_whole(count) or count < 0:
+            return None
+    # The governor includes orders the engine refused in its delayed sends.
+    if tally["failed"] > tally["sent_later"]:
+        return None
+    return tally["sent_at_once"] + tally["sent_later"] - tally["failed"]
+
+
+def _cut_short(
+    records: Sequence[Event],
+    commands: Sequence[dict],
+    frame: int,
+    missing: int,
+    finished: Mapping[int, int],
+) -> bool:
+    """A forced quit can cut off commands still in transit. The log lacks per-send
+    timestamps, so require evidence for the gap and report it even then."""
+    total = next(
+        (event for event in records if event.kind == "governor_total" and event.frame == frame),
+        None,
+    )
+    minutes = [event for event in records if event.kind == "governor_minute"]
+    if total is None or any(not is_whole(event.minute) for event in minutes):
+        return False
+    if not any(
+        event.frame == frame and event.part is True and event.seen is not None for event in minutes
+    ):
+        return False
+
+    # CloseMinutes can write a complete minute just before an empty partial one.
+    # Only boundaries outside the delivery window have a complete replay prefix.
+    start = frame - DELIVERY_FRAMES
+    frames = [command["frame"] for command in commands]
+    sent = final_sends = charges = 0
+    for event in sorted(minutes, key=lambda event: event.minute):
+        end = event.minute * FRAMES_PER_MINUTE
+        if end > start:
+            actions = event.action_frames
+            if actions is not None:
+                if not isinstance(actions, list) or not all(is_whole(at) for at in actions):
+                    return False
+                charges += sum(start < at <= frame for at in actions)
+        if event.seen is None:
+            continue
+        count = _successful_sends(read_tally(event))
+        if count is None:
+            return False
+        if end > start:
+            final_sends += count
+            continue
+        sent += count
+        before = bisect_right(frames, end - 1)
+        after = bisect_right(frames, end + DELIVERY_FRAMES)
+        if not before <= sent <= after:
+            return False
+    if missing > final_sends:
+        return False
+
+    settings = _missing_settings(total, commands, finished)
+    size = len(INITIAL_SETTINGS)
+    remaining = missing - min(settings, missing // size) * size
+    if not remaining:
+        return True
+    if not charges:
+        return False
+    # One action can send a whole group or a builder's queue. Without a logged
+    # order count (including BARbLimited), allow only one command per charge.
+    orders = 0
+    for event in records:
+        if not start < event.frame <= frame:
+            continue
+        if event.kind == "order":
+            orders += 1
+        elif event.kind == "control_gesture" and is_whole(event.given) and event.given > 0:
+            orders += event.given
+    return remaining <= charges + orders
+
+
+def _missing_settings(total: Event, commands: Sequence[dict], finished: Mapping[int, int]) -> int:
+    # by_topic counts submissions. Settings cannot collapse or expire, but an
+    # earlier withdrawal, hold or refusal can look like a missing set.
+    topics = total.by_topic
+    if not isinstance(topics, dict) or not all(is_whole(value) for value in topics.values()):
+        return 0
+    counts = Counter(command.get("cmd_id") for command in commands)
+    sets = min(
+        topics.get(topic, 0) - counts[command] for topic, command in INITIAL_SETTINGS.items()
+    )
+    if sets <= 0:
+        return 0
+    if total.withdrawn == total.held == total.failed == total.dropped == 0:
+        return sets
+    delivered = {
+        unit
+        for command in commands
+        if command.get("cmd_id") in INITIAL_SETTINGS.values()
+        for unit in command.get("units", ())
+        if unit in finished and command["frame"] >= finished[unit]
+    }
+    return min(sets, len(finished) - len(delivered))
 
 
 def minute_problems(minutes: list[dict], frame_lists: list[tuple[int, list[int]]]) -> list[str]:

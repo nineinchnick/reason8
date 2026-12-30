@@ -126,11 +126,10 @@ Log: whether the AI loaded, which version and scripts, and script
 
 Budget in the replay (always): each team's commands in the replay, counted as
   actions the way a player's are, and the most in each window of the budget.
-  Its windows are no part of the verdict: a headless game's replay records a
-  command 12 to 30 frames after the AI gave it, and no replay tells that a
-  unit was still being built, whose orders are free. The number of actions
-  is: one more than 15% (and more than 20) from the governor's own count is an
-  error (`budget.replay_problems`).
+  Replay actions and windows are diagnostic. The replay can split a batch across frames
+  or join commands sent in different frames. It also lacks the finish times of units.
+  The current budget compares replay commands with successful sends instead. A forced
+  shutdown can leave the last sends in transit (`budget.check_replay`).
 
 Prints one JSON object. The exit code is non-zero when the model decided no
 order for a team, no team was played by the AI, or ``log.errors`` names a problem: the AI
@@ -289,6 +288,10 @@ def count_wait(waits: dict[int, dict], event: Event) -> None:
     counts["longest_seconds"] = max(counts["longest_seconds"], seconds)
 
 
+SCHEDULED_QUIT = re.compile(r"Adding debug command, (\d+), quitforce$")
+FORCED_QUIT = re.compile(r"\[f=(\d+)\] Executing debugcommand, quitforce$")
+
+
 def check_loading(infolog: Path, ai_short_name: str, teams_played: set[int] | None = None) -> dict:
     """Loaded version and scripts of the AI, and its errors, from the engine log: what only
     the engine and the scripts' loader write there.
@@ -303,10 +306,16 @@ def check_loading(infolog: Path, ai_short_name: str, teams_played: set[int] | No
     scripts: list[str] = []
     errors: list[str] = []
     log_size: dict[int, dict] = {}
+    scheduled_quit = quit_frame = None
     with infolog.open(encoding="utf-8", errors="replace") as file:
         for line in file:
             if any(needle in line for needle in ENGINE_ERRORS):
                 errors.append(line.split("] ", 1)[-1].strip()[:300])
+            if "quitforce" in line:
+                if planned := SCHEDULED_QUIT.search(line):
+                    scheduled_quit = int(planned[1])
+                if (quit := FORCED_QUIT.search(line)) and int(quit[1]) == scheduled_quit:
+                    quit_frame = scheduled_quit
             match = prefix.search(line)
             if not match:
                 continue
@@ -329,6 +338,7 @@ def check_loading(infolog: Path, ai_short_name: str, teams_played: set[int] | No
         errors.append(f"the log has no script loaded by {ai_short_name}")
     return {
         "versions_loaded": sorted(versions),
+        "forced_quit_frame": quit_frame,
         "scripts_loaded": sorted(set(scripts)),
         # the engine log's lines of our library and scripts per team: what a person reads
         "log_size_by_team": {
@@ -734,8 +744,16 @@ def run(args: argparse.Namespace) -> int:
         log |= {name: reason for name, wanted in requested.items() if wanted}
         log["errors"] += unread_comparisons(args, reason)
     else:
-        actions = {team["team"]: team["replay_budget"]["actions"] for team in teams}
-        log["errors"] += budget.replay_problems(log["governor_by_team"], actions)
+        records = list(read_records(args.state, snapshots=True)) if args.state else []
+        errors, notes = budget.check_replay(
+            log["governor_by_team"],
+            Replay(document).events,
+            by_team,
+            quit_frame=log.get("forced_quit_frame"),
+            state=records,
+        )
+        log["errors"].extend(errors)
+        log["notes"].extend(notes)
         if args.governor:
             log["errors"] += budget.mode_problems(log["governor_by_team"], played, args.governor)
     if args.state and any(event.kind == "army_inputs" for event in game.events):
@@ -808,7 +826,6 @@ def run(args: argparse.Namespace) -> int:
             log["errors"].append(f"--state: {undefined}")
     elif args.state and not reason:
         definition = inputs_and_answers.load(definition_path)
-        records = list(read_records(args.state, snapshots=True))
         map_name = Replay(document).meta.get("map")
         map_list = load_map_list()
         log["model_inputs_by_team"] = {

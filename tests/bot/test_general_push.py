@@ -512,7 +512,7 @@ def test_agreement_shows_who_held_while_two_pushed():
 def checked(monkeypatch, tmp_path, capsys):
     """`check.run` with the general's folder on a game's records."""
     replay = SimpleNamespace(
-        ais=[{"teamId": TEAM, "allyTeamId": 0, "shortName": "Reason8"}], meta={}
+        ais=[{"teamId": TEAM, "allyTeamId": 0, "shortName": "Reason8"}], meta={}, events=[]
     )
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)

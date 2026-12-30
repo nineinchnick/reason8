@@ -144,7 +144,7 @@ def checked(monkeypatch, tmp_path, capsys):
     comparison with the state itself is only noted."""
     compared = []
     replay = SimpleNamespace(
-        ais=[{"teamId": TEAM, "allyTeamId": 0, "shortName": "Reason8"}], meta={}
+        ais=[{"teamId": TEAM, "allyTeamId": 0, "shortName": "Reason8"}], meta={}, events=[]
     )
     monkeypatch.setattr(check, "parse_replay", lambda *_: ({}, None))
     monkeypatch.setattr(check, "Replay", lambda _: replay)
