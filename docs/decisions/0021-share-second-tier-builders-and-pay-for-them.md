@@ -1,7 +1,8 @@
 # 0021. Share second-tier builders and pay for them as players do
 
-- **Status:** Accepted
-- **Date:** 2026-12-03
+- **Status:** Superseded by
+  [ADR 0006](0006-one-network-decides-building-and-the-army.md)
+- **Date:** 2026-12-30
 
 ## Context
 
@@ -22,9 +23,12 @@ teammate, and the game's rules allow both.
 
 ## Decision
 
-Each bot shares second-tier builders as players do, on unless the AI option
-`share_builders` is off. No rule orders the factory: that stays the model's
-decision.
+**Superseded by
+[ADR 0006](0006-one-network-decides-building-and-the-army.md).** Under the
+unified player action loop, giving units to teammates (including second-tier
+builders and other shared units) is a learned player action (`SHARE_UNITS`)
+executed directly with no waiting queue, rather than a hand-written sharing
+rule. The original rule is retained below for historical reference only.
 
 - **Giving.** A bot gives each second-tier builder its factories finish to a
   teammate, a bot or not, that holds no second-tier builder, has no

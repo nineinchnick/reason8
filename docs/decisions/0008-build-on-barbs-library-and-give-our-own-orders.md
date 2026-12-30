@@ -1,7 +1,7 @@
 # 0008. Build on BARb's library and give our own orders
 
 - **Status:** Accepted
-- **Date:** 2026-12-08
+- **Date:** 2026-12-30
 
 ## Context
 
@@ -47,29 +47,20 @@ Our changes are the command governor of
 reads (economy, wind, units, first contact, and for the policy the units,
 features and metal spots the team has), and the model itself.
 
-The library's model is the neural policy of
-[ADR 0006](0006-one-network-decides-building-and-the-army.md), consulted as
-[ADR 0007](0007-how-the-bot-decides-each-idle-builders-next-order.md) says.
-There is no other mode: `reason8 bot build` stops without the policy's file,
-and an AI folder whose policy cannot be read logs why and leaves every order
-to BARb. `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb
-under the same limits, with no model in its folder, so BARb decides every
-order; it is the fair opponent with the limits on
-([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)). Where our library
-cannot be built, `--library stock` installs the engine's: then BARb decides
-every order, under the reaction delays but without the command budget, and the
-live state is unknown.
+The library runs the single unified neural network of
+[ADR 0006](0006-one-network-decides-building-and-the-army.md) via ONNX
+Runtime. `reason8 bot build` stops without a valid model file, and an AI
+folder whose model cannot be read logs why and leaves orders to BARb. Where
+our library cannot be built, `--library stock` installs the engine's library.
 
-**Models run inside the library via ONNX Runtime (C API)**, with no second
-process. Previously the library evaluated custom binary weight files
+**The unified model runs inside the library via ONNX Runtime (C API)**, with
+no second process. Previously the library evaluated custom binary weight files
 (`.r8policy`, `.r8army`) in hand-written plain C++, which meant every new
 layer (attention, new heads, value networks, terrain encoders) had to be
-re-implemented and verified twice. Moving model execution to ONNX Runtime lets
-PyTorch export any architecture directly, gives automatic SIMD (AVX2/FMA) and
-GEMM acceleration on CPU, and keeps the same PyTorch-generated JSON
-test-vector parity check on every build. The neural policy uses `.r8onnx`
-bundles exclusively ([`policy-file.md`](../reference/policy-file.md)), while
-`.r8army` remains plain C++ until the army model migrates.
+re-implemented and verified twice. Running ONNX Runtime bundles directly lets
+PyTorch export any architecture, gives automatic SIMD (AVX2/FMA) and GEMM
+acceleration on CPU, and keeps the same PyTorch-generated JSON test-vector
+parity check on every build ([`policy-file.md`](../reference/policy-file.md)).
 
 **A model's file names the state format of the entities it was trained on, and
 the library gives each model the entities of that format**: where units are

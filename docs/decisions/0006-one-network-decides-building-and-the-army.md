@@ -1,191 +1,191 @@
-# 0006. One network decides building and the army
+# 0006. One unified player action loop for all unit types
 
 - **Status:** Accepted
-- **Date:** 2026-12-08
+- **Date:** 2026-12-30
 
 ## Context
 
-A player decides what to build, where and on what at once, sees the map, and
-answers what the enemy does with the army they have. None of it follows from
-their previous orders alone: queues depend on the resources and the wind of
-the game, a building's place matters as much as what it is, and after first
-contact orders answer raids and losses.
+A player decides what to look at, which units to select, and what to build,
+repair, reclaim, produce or fight—using one stream of attention across the
+whole game. Splitting that decision into separate models (a per-builder policy
+for economy, a map-grid army general for combat, and separate retreat trees
+and per-unit-type prototypes for rezbots or fighters) created four structural
+problems:
 
-A model over the team's totals answers only what an idle builder does next. It
-sees no positions and no single unit, wreck or metal spot, and can point at
-none; where to build and what to work on are left to rules, and a bot playing
-such a model ends at 39% of BARb's built metal at 20:00
-([`whole-game-model.md`](../research/whole-game-model.md)).
+- **Delayed, stale orders behind a waiting queue.** Separate subsystems fired
+  orders independently whenever timers or idle triggers went off, overflowing
+  the human action budget late in the game and parking roughly a third of
+  orders in a multi-second holding queue. Removing that queue without a
+  hand-written priority rule requires one player loop that chooses what to
+  attend to next across both economy and army.
+- **No shared unit selection.** Human players select units the same way
+  regardless of unit type—selecting all units of one kind visible on screen,
+  filtering artillery from tanks in a mixed selection, or recalling manual
+  (`Ctrl+1..9`) and auto (`Alt+1..9`) unit groups. Separate models kept
+  reinventing incompatible selection rules: one builder at a time for economy
+  and map-wide multi-cell spreads for the army (which also let one army tick
+  send hundreds of orders to dozens of unrelated places for one click).
+- **Missing human commands across domains.** Builders lacked area orders
+  (leaving rezbots spending a quarter of late-game clicks on single-target
+  repairs), own-building reclaim (such as clearing wind turbines for AFUSes),
+  and eco-seat commander self-destruct; fighters lacked dedicated patrol and
+  interception gestures; and separate retreat trees competed with orders over
+  the same click budget.
+- **No unified strategic memory.** Separate stateless models could not commit
+  to a game-wide strategic choice—such as pausing economy investment to push
+  with the army, then switching back to economy once the threat or opportunity
+  passes.
 
-The army was BARb's. Against stock BARb the bot builds about what BARb builds
-and then loses it ([`evaluation.md`](../reference/evaluation.md)): BARb's
-military manager keeps a group at home until it matches the strongest enemy
-group, and the bot's extractors die undefended. What players do about the
-enemy is measured in
-[`answering-the-enemy.md`](../research/answering-the-enemy.md): half of all
-orders go to the army, most are moves to a place with a few units, and after
-an attack on the front 52% of players send army within 15 s. Threats overlap,
-and a model that answered each on its own passed the same units from answer to
-answer ([`army-model.md`](../research/army-model.md)).
+AlphaStar and AlphaStar Unplugged demonstrated that one unified gesture loop
+(action, delay, queue flag, selected units, target/location) with explicit
+attention over recent past steps—rather than a Long Short-Term Memory (LSTM)
+recurrent network—works from human replays
+([`replay-learning.md`](../research/replay-learning.md)). BAR's raw `.sdfz`
+replays also record every player's camera center and zoom every 0.10 to 0.35 s
+([`replay-format.md`](../reference/replay-format.md#document)), enabling real
+viewport-based attention and on-screen unit-kind selection directly from our
+existing re-simulated games.
 
-Two networks were built, one for builders and factories and one for the army,
-trained apart on tables of their own. That made each easy to train, test and
-switch off, at three costs:
-
-- **Neither knows what the other does.** Builders are sent to ground the army
-  has not secured, and the army does not protect what was just built.
-- **Each learns to read the game from scratch**, from its own samples.
-- **Everything is built twice in the library**: two sets of inputs gathered
-  from the live game, each of which has to equal its training data
-  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-
-AlphaStar read the state with one network and decided every kind of action
-from heads on top of it
-([`replay-learning.md`](../research/replay-learning.md)).
-
-Team games are where the bot is wanted and where the data is: Large Team (8
-against 8) is the biggest queue, one game holds 16 players' decisions, and on
-popular team maps each start position has an established opening meta
-([`maps/`](../research/maps/README.md)).
+Team games (8 against 8) remain the target; PvE modes and free-for-all games
+are out of scope for now. The replay evidence and stand-alone design live in
+[`unified-player-loop.md`](../research/unified-player-loop.md).
 [Machine-learning terms](../reference/architecture.md#the-terms).
 
 ## Decision
 
-Builder/factory macro and army control stay **two decoupled models** sharing a
-common live-state extraction layer until both independently beat stock BARb.
-Unifying them into one shared-backbone network is deferred until after both
-models work on their own: building (idle-unit triggered, minute-scale economy,
-imitation + offline outcome shaping) and army control (player orders,
-second-scale tactics, online reinforcement learning) have different coordinate
-frames, time horizons and training losses, and coupling them early slows both
-tracks without proven gain.
+Reason8 replaces its earlier decoupled builder, army and retreat models with
+**one unified neural network** running one player action loop that commands
+every unit type—constructors, rezbots and rezsubs, factories, scouts, land
+army, air, navy, and commanders—through one consistent human-like interface.
+Every emitted action is **one selection plus one BAR command (one player
+click)**, with **zero waiting queue**
+([ADR 0004](0004-play-under-human-like-limits.md)). This supersedes
+[ADR 0007](0007-how-the-bot-decides-each-idle-builders-next-order.md) and
+[ADR 0021](0021-share-second-tier-builders-and-pay-for-them.md).
 
-Both models are trained from re-simulated human games first and improved from
-outcomes ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).
-Our library evaluates them in the game and gives the commands itself
-([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)). Team
-games (8v8) come first; PvE modes and free-for-all games are out of scope for
-now.
+The unified network is trained from re-simulated human games first and
+improved from outcomes
+([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)). Our
+library evaluates it inside the game process on one CPU thread under the 50 ms
+per-decision cap via ONNX Runtime
+([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)). The
+earlier split bot is discarded rather than maintained alongside it.
 
-### What it reads
+### 1. What the player sees (viewport, minimap, alerts and memory)
 
-The team's economy and game time; the team's own and allied units and
-structures one by one with type, place and state; the map's metal spots and
-reclaimable features; and what the team can see or remembers of the enemy
-([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)). Only what
-the team could know: a unit on radar only has no type and lies where radar
-shows it, and a remembered enemy structure is forgotten once the team sees its
-place again after it was destroyed.
+- **Camera viewport (center and zoom level):** The player maintains a viewport
+  on the map and chooses when and where to move or zoom it, learned from
+  `.sdfz` camera broadcasts. Inside the viewport, the player sees individual
+  units, buildings, live wrecks and metal spots in detail (including unit
+  type, health, recent damage taken, build progress and queue state).
+- **Minimap and own unit groups outside the viewport:** Outside the current
+  screen, the player sees a coarse minimap summary (unit presence, radar
+  blips, metal spots) plus its own unit-group summaries.
+- **Game alerts and team pings:** Standard BAR notifications (enemy spotted,
+  T3 unit spotted, unit or commander under attack, nuke warning) and teammate
+  map pings ([ADR 0017](0017-ping-the-team-about-big-fights.md)) are explicit
+  inputs so the player knows where to jump the viewport even when looking
+  elsewhere.
+- **Strategic memory across decisions:** Alongside current game time, economy,
+  and tech tier (Tier 1, Tier 2, Tier 3), the player carries explicit memory
+  of recent decisions and camera jumps, recent economy-versus-army investment,
+  what allies are doing (pushes, expansions, help pings, or losing ground),
+  and what enemies are doing (attacks building up or breaking, raids, and
+  enemy tech spotted). It attends over recent steps rather than compressing
+  history into a hidden Long Short-Term Memory (LSTM) state, so it can commit
+  to a strategic phase—such as pausing economy to reinforce an army push—and
+  switch back once the threat or opportunity passes.
+- **Strict fog of war:** Only what the team can see or remember on radar
+  enters the model; radar blips have position only and never reveal unit type
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 
-### The builders' head
+### 2. When the player acts (zero waiting queue)
 
-For a builder or factory that needs an order it decides, together:
+- The loop predicts when to take its next action (delay before the next click
+  or camera jump) rather than waking only on idle builders or fixed army
+  timers.
+- If the human speed limit of [ADR 0004](0004-play-under-human-like-limits.md)
+  has no click available on the current tick, the loop does not decide or
+  queue an order; it waits until a click fits and decides fresh from the live
+  board.
+- Routine-action difficulty and muscle-memory knobs live in one easy-to-find
+  configuration block, tested initially with one fixed 30-40 default set.
 
-- **what**: a unit or structure to build, or a job (assist, repair, reclaim,
-  resurrect), or to wait;
-- **on what**: for a job, the unit, structure under construction or wreck,
-  chosen among the ones that exist; for an extractor, the metal spot;
-- **where**: for any other structure, a pointer at something that exists (the
-  builder, the previous order of the batch, a unit, a metal spot), then a cell
-  of a grid around it, then a facing. There is no grid over the map.
+### 3. Universal unit selection (same for every unit type)
 
-It is consulted once per step ([ADR 0016](0016-evaluate-on-held-out-games.md))
-and decides the orders of a batch one after the other until a stop answer. It
-also answers the enemy with the answers it has: defences where units were
-hurt, repairs, and moving builders out of danger.
+Every unit type—constructors, rezbots/rezsubs, factories, scouts, land/air/sea
+army and commanders—uses one selection step. On each command, the player
+either keeps the current selection or selects any subset of owned units
+(including unfinished units and mixed groups):
 
-It can be told which strategy it plays, a summary of a human game's choices,
-so that the choices of one game belong together. The bot plays it trained
-without that summary: it adds nothing measurable to predicting orders, and how
-to summarise a strategy so that it does is not settled
-([`neural-policy.md`](../research/neural-policy.md)).
+- **Unit-kind selection on screen and by type:** Selecting all units of one
+  kind visible in the viewport (a player's most frequent selection gesture)
+  and filtering by unit kind (such as artillery vs tanks, AA, fighters or
+  rezbots) are first-class selection signals.
+- **Manual (`Ctrl+1..9`) and auto (`Alt+1..9`) unit groups:** Because BAR
+  replays record the resulting selected unit list rather than hotkey
+  assignments, each unit carries its recent group-selection history, and newly
+  finished units inherit the group flag of their unit type when the player has
+  been selecting that type together—matching BAR auto-groups without inventing
+  synthetic hotkey labels.
+- Fine-grained small-unit misclick handicaps are omitted for now and may be
+  added later as a difficulty parameter.
 
-### The army head
+### 4. Unified BAR command set (1 gesture = 1 click)
 
-**The army general commands the whole army by default.** It is one network
-that says how much of each class of unit each area of the map holds, and when
-to push at which enemy start. It took the army over from BARb's military
-manager after it passed the roadmap's milestone against stock BARb in full
-games
-([`evaluation.md`](../reference/evaluation.md#phase-3-against-stock-barb)).
-Another way of commanding the army replaces it only after such games
-([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
+All player commands—including all unit retreats (commanders, builders,
+rezbots/rezsubs and army) and fighter patrols/interceptions—run through one
+command output with no separate retreat sub-bot or per-unit side model once
+the unified loop ships:
 
-BARb's manager keeps the army in a build without a general and in BARbLimited,
-which plays as BARb plays. A game can give it the army with
-`army_control=barb`. The older army model, which answers threats and leaves
-everything else to BARb's manager, stays off because it loses more fighters in
-the front push.
-
-For the next army model, learn the player's command sequence across the team.
-An order can come before contact, return to a selection after a fight or send
-a different group somewhere else. Learn the time between orders, the selected
-units, the command and its targets, including a different destination for each
-unit in a formation. Preserve follow-ups and queued orders. The player can
-also leave the army alone.
-
-Use [the replay commands](../reference/army-dataset.md#player-orders) as
-training targets. An open threat can inform the player. Requiring one to
-create an example discards advances and follow-ups. A unit's eventual queue
-can also include automatic orders or miss commands that were replaced. Keep
-that evidence for checking execution. Check timing, selection and destinations
-separately on held-out games before testing play.
-
-The existing threat responder works as follows.
-
-- **What it decides:** for all the threats open to the player together (an
-  attack on the front, a raid on the economy, a hurt commander, an enemy seen
-  near the base, army hurt away from home), which of the player's army units
-  go where, and when to pull them back. Doing nothing is one of its answers.
-- **What it does not decide:** scouting, attacking the enemy, orders to single
-  units in a fight, and who to fight. Those stay with BARb's manager until
-  they are decided here.
-- **It decides at moments**, while any threat is open: when something happens
-  (a threat opening, a new event of an open threat that tells more than that
-  it goes on, an answering group arriving or losing a unit), and 5 s after the
-  last moment otherwise, no sooner than 1 s after it. Open threats within 800
-  map units of each other are one threat to answer. The army table and the
-  library define moments the same way.
-- **One decision is a player's gesture**, the action of
-  [ADR 0004](0004-play-under-human-like-limits.md): what to do (send army to a
-  threat, pull army back, move army already there, another order, nothing),
-  which threat, which units, then where (a pointer at an anchor plus a cell
-  around it) and move or attack-move. A moment has at most 3 gestures.
-- **It learns from what players did by hand** (clicks and formation moves),
-  not what widgets ordered and not the gestures that only pass by a threat
-  ([`army-dataset.md`](../reference/army-dataset.md#the-samples-and-their-targets)).
-- **In the game the first choice is drawn** from its probabilities; the
-  threat, the units and the place are the most likely ones. A gesture's units
-  stay with its threat until a gesture moves them and go back to BARb's
-  manager when the threat closes. It may take the units BARb's manager has
-  defending near the threat.
+- **Movement and combat lines (`MOVE`, `FIGHT`, `PATROL`, `ATTACK_GROUND`):**
+  Single point or two-point formation drag line, covering army control,
+  fighter patrols/interceptions, and all unit retreats.
+- **Area circles (`AREA_REPAIR`, `AREA_RECLAIM`, `AREA_RESURRECT`,
+  `AREA_GUARD`, `AREA_ATTACK`, `AREA_MEX`, and reclaiming all buildings of a
+  given type in an area):** Center plus radius for the whole selected group,
+  including clearing old buildings such as wind turbines to make room for
+  AFUSes.
+- **Single targets (`REPAIR`, `RECLAIM`, `RESURRECT`, `GUARD`, `ATTACK`):**
+  Pointer to one visible friendly unit (including reclaiming own buildings),
+  enemy/radar target or live wreck.
+- **Building (`BUILD`):** Structure type, anchor plus local offset placement,
+  facing, and optional line/grid drag.
+- **Factory production:** Unit type, click batch (`1x`, Shift `5x`, Ctrl
+  `20x`), queueing ahead, and toggling `repeat`.
+- **Modifiers, specials and team play:** `Shift` (append vs replace), `STOP`,
+  `SELF-DESTRUCT` (such as eco-seat commanders for metal), sharing units with
+  teammates ([ADR 0021](0021-share-second-tier-builders-and-pay-for-them.md)),
+  and team map pings ([ADR 0017](0017-ping-the-team-about-big-fights.md)).
+  Rare specials (`D-Gun`/`MANUALFIRE`, `stockpile`, `CAPTURE`,
+  `LOAD`/`UNLOAD`, niche state toggles) follow once the core loop passes live
+  play.
+- **Free widget upkeep stays outside the loop:** Construction turret
+  auto-fight, queue cleanup, build priority and engine internal orders remain
+  free widget upkeep ([ADR 0004](0004-play-under-human-like-limits.md)).
+  BARb's library provides only engine bridging and terrain/site legality
+  helpers.
 
 ## Consequences
 
-- Builder and army tables can evolve their own coordinate frames and entity
-  truncations while sharing the same live-state visibility and unit-tracking
-  helpers in the library.
-- A model can be switched off in the game: BARb's manager takes the army when
-  a game asks for it.
-- Changes to the builder network do not block or require retraining the army
-  network (and vice versa). Revisit unification only after both models
-  independently match or beat stock BARb.
-- More re-simulated games become useful: the network trains on all of them,
-  and games can be re-simulated in bulk
-  ([ADR 0013](0013-re-simulate-in-bulk-on-spot-instances.md)).
-- **An order needs what the builders' head does not say.** Its answer has no
-  count, so a factory order makes as many units as players' orders of that
-  unit type make; a structure with no site near its place goes to the nearest
-  place where it can stand
-  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-- How each head predicts and plays today is not recorded here: the held-out
-  scores are in [`results.md`](../results.md), the comparisons in the game in
-  [`evaluation.md`](../reference/evaluation.md).
-- The older army model cannot pull back units after a threat closes: BARb's
-  manager has them again by then.
-- Separate models coordinated by a strategist above them are not built. Which
-  areas to hold, attacking, scouting and team play (answering help requests,
-  following a captain) come as further heads or inputs of this network.
-- Revisit combining into a single shared backbone once both the builder policy
-  and army model independently beat stock BARb and show clear evidence that
-  cross-domain coordination requires shared weights rather than shared inputs.
+- **One pipeline and one live-state extraction layer:** Re-simulated format-8
+  games already on disk plus decoded `.sdfz` camera broadcasts feed one
+  chronological player-gesture dataset, eliminating duplicated builder, army,
+  fighter and rezbot pipelines.
+- **No separate gesture click-counting rewrite or priority scheduler:** Every
+  emitted selection plus command is naturally one player click, and one loop
+  decides what to attend to next across economy and army.
+- **Early per-capability tracking:** Because one model covers many BAR systems
+  at once, every stage reports a per-capability diagnostic scorecard (viewport
+  jumps, cold switches, unit-kind and group selection, rezbot and
+  building-type area orders, own-building reclaim, eco commander
+  self-destruct, factory repeat, commander/builder/army retreats, fighter
+  patrols, and eco-vs-army switches) alongside early scripted BAR scenarios
+  ([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)) before
+  full 8v8 runs against plain BARb.
+- **No carry-over of early-game action multipliers:** Imitation starts clean
+  from human replays without global early-game action-leverage multipliers,
+  which distorted early seat-role specialization.
+- **Clean replacement:** The previous split models, holding queue, and
+  hand-written sharing rules are discarded rather than kept as a parallel
+  fallback.
