@@ -1,7 +1,7 @@
 # 0019. Check fixed situations with scripted scenarios
 
 - **Status:** Accepted
-- **Date:** 2026-12-29
+- **Date:** 2026-12-30
 
 ## Context
 
@@ -66,10 +66,13 @@ For scripted scenarios:
   give orders only in the engine's god mode, so every scenario game runs with
   cheats and god mode on. Only the host uses them, only for those orders, and
   each game's result records that it ran that way.
-- **The bot plays with current production limits**: `army_control=general`,
-  `command_budget=defer`, and learned retreat options for `8v8` drills (or
-  explicit `--ai-option` overrides such as `army_control=barb` on legacy `1v1`
-  scenarios).
+- **The bot plays with current production limits:** Under the unified player
+  loop ([ADR 0006](0006-one-network-decides-building-and-the-army.md)), drills
+  run with zero waiting queue, the default difficulty constants (30-40 band),
+  and viewport/fog-of-war limits on, covering individual capabilities early
+  (viewport jumps to alerts, on-screen unit-kind and artillery-vs-tank
+  selection, rezbot and building-type area reclaim, factory repeat,
+  commander/builder/army retreats, fighter patrols, and eco-vs-army switches).
 - **Two builds are compared like two runs** (`reason8 eval scenario-compare`):
   10 games a build of each scenario, every measure's difference with a 95%
   interval. Seeds are no pairs.

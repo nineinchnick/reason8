@@ -1,7 +1,7 @@
 # 0003. Set the goal: a challenging player of its own, judged in the game
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-30
 
 ## Context
 
@@ -32,18 +32,19 @@ minutes takes about six minutes of a core and 6 GB of RAM
 
 ## Decision
 
-Reason8 is a bot for Beyond All Reason team games that challenges human
-players while playing under the constraints they have
-([ADR 0004](0004-play-under-human-like-limits.md)), tries to win, and is
-interesting for the strategies it uses. It is a player of its own, not BARb
-with a learned start. Team games come first; PvE modes and free-for-all games
-are out of scope for now
+Reason8 is a bot for Beyond All Reason team games that is fun to play with and
+against, challenges human players while playing under the constraints they
+have ([ADR 0004](0004-play-under-human-like-limits.md)), tries to win, uses
+readable strategies that players can learn from, and is a player of its own
+rather than BARb with a learned start. Team games come first; PvE modes and
+free-for-all games are out of scope for now
 ([ADR 0006](0006-one-network-decides-building-and-the-army.md)).
 
-Judge the player in headless games against stock BARb. Swap the AIs between
-map halves. To separate faction from starting side, repeat with the factions
-reversed. Seeds identify starts. Neither AI repeats the same game reliably, so
-compare independent games. Positions in the same game share an outcome.
+Judge the player in headless games against plain (stock) BARb. Swap the AIs
+between map halves. To separate faction from starting side, repeat with the
+factions reversed. Seeds identify starts. Neither AI repeats the same game
+reliably, so compare independent games. Positions in the same game share an
+outcome.
 
 **Phase 2 measures the player's ability to supply the army.** It is measured
 with BARb directing the fights. Requiring wins before working on army control
@@ -91,25 +92,29 @@ comparisons to judge changes to the player.
 - **Phase 3 measures army control and wins.** Start army experiments while
   checking production. Compare responding to a threat with taking the
   initiative and look at the orders that follow contact. Play to commander
-  victory under default limits across all three maps. Count wins over all
-  starts, including games that reach the cap. Report wins, losses, draws,
-  caps, the Wilson 95% interval for wins per start and the win rate among
-  decisive games separately. Use the lower end of the all-start interval for
-  the Limited milestone. The final test requires BARb's military manager off,
-  combat trades and extractor protection as well as wins
-  ([roadmap](../../README.md#roadmap)). Win rate remains the goal when
+  victory under default limits across all three maps against plain (stock)
+  BARb. Count wins over all starts, including games that reach the cap. Report
+  wins, losses, draws, caps, the Wilson 95% interval for wins per start and
+  the win rate among decisive games separately. Check fixed situations early
+  with scripted scenarios
+  ([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)) and
+  per-capability diagnostics (viewport jumps, unit-kind and group selection,
+  area orders, factory repeat, retreats, fighter patrols, and strategic
+  eco-vs-army switches) so every supported system is tracked individually
+  alongside full-game win rate ([roadmap](../../README.md#roadmap)). Win rate
+  and fun, human-like play remain the goals when
   [learning by playing](0005-start-from-human-replays-then-learn-by-playing.md).
 - **Human-likeness.** A classifier trained on what the bot builds and on what
   players at the same position build should do no better than chance on games
   it has not seen. It compares what gets built, not the orders given, because
   people queue orders ahead to save attention.
 
-A change is compared against stock BARb in two setups, and the shares of one
-are not comparable with the other's. With the human-like limits off and one
-order a decision, the games show what the decisions alone are worth. With the
-bot's default options, the limits on and several orders a decision, they show
-the bot as a player in the lobby meets it. Under the limits, the opponent that
-shows what the limits cost is BARb under the same limits (`BARbLimited`).
+A change is compared against plain (stock) BARb under the bot's default
+human-like limits, showing the bot as a player in the lobby meets it. Early
+scripted scenarios
+([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)) and
+offline per-capability diagnostics screen individual behaviors before full
+paired games.
 
 Prediction of players' orders on held-out replays is a development measure
 ([ADR 0016](0016-evaluate-on-held-out-games.md)): it compares models quickly

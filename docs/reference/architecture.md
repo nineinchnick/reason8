@@ -449,10 +449,17 @@ Baseline, n-gram, gradient-boosted trees
   orders in training. Gradient-boosted trees combine many branching rules
   trained in succession to correct earlier prediction errors.
 
-Recurrent network
-: A model that keeps a running summary of earlier observations. In the army
-  timing check, each player has a separate memory that starts empty and
-  updates every six frames.
+Recurrent network, LSTM
+: A model that keeps a running summary of earlier observations inside a hidden
+  state vector. Long Short-Term Memory (LSTM) is a common recurrent
+  architecture that gates what to keep or forget at each step; its compressed
+  hidden state is harder to inspect than attending directly over a window of
+  recent steps.
+
+ONNX (Open Neural Network Exchange)
+: A portable file format for trained neural networks. Reason8 exports PyTorch
+  models to ONNX and runs them inside the game library on CPU with ONNX
+  Runtime, without running Python in a game.
 
 Mask, ablation, rollout
 : A mask excludes impossible answers before the model picks one. An ablation

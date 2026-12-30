@@ -18,9 +18,9 @@ An AI for
 BAR ships an AI, BARb, that plays from hand-written rules and tables. It is a
 useful opponent, but it has no strategy to speak of, and it acts faster and on
 more information than any person. Reason8 is meant to be a different kind of
-opponent and teammate: a bot that challenges human players while playing under
-the constraints they have, tries to win, and is interesting for the strategies
-it uses. It is to be a player of its own, not BARb with a learned start.
+opponent and teammate: a bot that is fun to play with and against, plays under
+human constraints, uses readable strategies players can learn from, and tries
+to win. It is to be a player of its own, not BARb with a learned start.
 
 It plays under human limits: only what its team can see, no more actions a
 minute than a strong player takes, and as long to notice an idle unit as
@@ -41,27 +41,22 @@ BARb at full strength it
 and lost one. The other 30 were draws after 45 minutes. The next goal is to
 win half of them.
 
-Two neural networks (models trained on examples of human play) give its
-orders:
+One neural network (a model trained on examples of human play) runs Reason8's
+unified player action loop
+([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md)):
+it decides when to act next, where to move or zoom its camera viewport, which
+units to select (any unit kind or manual/auto unit group), and which BAR
+command to give them—covering builders, factories, rezbots and rezsubs,
+scouts, ground/air/sea army, retreats, team pings, and unit sharing with zero
+waiting queue.
 
-- **Builders and factories.** A network called the policy chooses the unit or
-  structure to build and where, or a job such as repair or reclaim and its
-  target
-  ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
-  [ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
-  It reads the team's economy and single units, features and metal spots.
-- **The army.** A second network, the army general, places the whole army on
-  the map and decides when to push at an enemy start. The AI option
-  `army_control=barb` gives the army back to BARb.
-
-Our build of BARb's library evaluates the networks in the game and gives the
-commands itself. The goal is to hold expansions and win with Reason8 in
-control of both.
+Our build of BARb's library evaluates the network in the game via ONNX Runtime
+and sends its commands directly to the engine.
 
 Start with the [player summary](docs/README.md) for what happens in a game,
-[the evaluation](docs/reference/evaluation.md) for live results and
-[the replay scores](docs/results.md) for how closely the model predicts
-players' orders.
+[the unified player loop plan](docs/research/unified-player-loop.md) for the
+current design and build stages, and
+[the evaluation](docs/reference/evaluation.md) for live results.
 
 ## How it works
 
@@ -136,12 +131,9 @@ copy again.
 [`workflows.md`](docs/reference/workflows.md#playing-a-lobby-game-with-the-bot)
 has the commands.
 
-The default build needs two models: the neural policy, which decides what
-builders and factories do, and the army general, which commands the army. Both
-are trained from players' data and are published only inside the archives of a
-tagged release, never in this repo. `reason8 bot build` stops when either is
-missing. To build without the general and let BARb command the army, pass
-`--army-general none`.
+The default build needs the unified player model (`.r8onnx`), trained from
+players' data and published only inside the archives of a tagged release,
+never in this repo. `reason8 bot build` stops when the model file is missing.
 
 ## Getting started
 
@@ -248,12 +240,12 @@ Milestones (commander victory, default limits, all three maps)
     limit.
 
 Exit gate (BARb's military manager off, default limits, all three maps)
-: - Win at least **50%** of starts against stock BARb.
-  - Against `BARbLimited`, which is BARb under the same human-like limits,
-    match or beat its share of combat value destroyed and lose no more
-    extractors per threat than it does. Check both in `eval fights` and in 8v8
-    mid-game branches: real games between AIs, continued from a chosen moment
-    ([ADR 0019](docs/decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
+: - Win at least **50%** of starts against plain (stock) BARb.
+  - Pass early scripted BAR scenarios
+    ([ADR 0019](docs/decisions/0019-check-fixed-situations-with-scripted-scenarios.md))
+    and per-capability diagnostic checks covering viewport jumps, unit-kind
+    and group selection, area orders, factory repeat, retreats, fighter
+    patrols and strategic eco-vs-army switches.
 
 ### Phase 4: Human-like lobby play, team coordination and upkeep
 

@@ -1,8 +1,8 @@
 # 0007. Learn one player's sequence of construction commands
 
-- **Status:** Accepted
-- **Date:** 2026-12-06
-- **Revised:** 2026-12-12
+- **Status:** Superseded by
+  [ADR 0006](0006-one-network-decides-building-and-the-army.md)
+- **Date:** 2026-12-30
 
 ## Context
 
@@ -22,6 +22,17 @@ return to a group after doing something else.
 shows how often this happens.
 
 ## Decision
+
+**Superseded by
+[ADR 0006](0006-one-network-decides-building-and-the-army.md).** Unit
+selection, command timing and area/build orders work identically for every
+kind of unit—constructors, rezbots/rezsubs, factories, scouts and the army—so
+the builder-only command sequence recorded here is folded into ADR 0006's
+unified team-wide player action loop rather than built as a separate builder
+model.
+
+The original builder-only decision is retained below for historical reference
+only.
 
 Learn the player's command sequence across one team. Start with **move** and
 **place a structure** orders for the commander and mobile constructors. The

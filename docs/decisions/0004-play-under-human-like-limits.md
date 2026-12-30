@@ -1,7 +1,7 @@
 # 0004. Play under human-like limits
 
 - **Status:** Accepted
-- **Date:** 2026-12-08
+- **Date:** 2026-12-30
 
 ## Context
 
@@ -31,13 +31,13 @@ human command rates including bursts, reaction time and limited attention. It
 should win by decisions, not by speed or extra information. This holds for
 every model, including the ones improved by playing.
 
-**Actions.** One action is one kind of order in a frame: the command, the unit
-it builds and its options, to any number of units or places. A click to a
-selection, a dragged line of buildings and a formation move are one action
-each. As in BAR's own APM gadget, a command counts only if at least one of its
-units got no command in the 7 frames before, and orders to a unit that is
-still being built, or in the frame it is finished, don't count
-([`apm.md`](../research/apm.md#what-counts-as-an-action)).
+**Actions.** Under the unified player action loop
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)), one action is
+one player gesture: selecting a group of units (or keeping the current
+selection) and giving that selection one BAR command—a move or formation drag,
+a dragged line of buildings, an area circle, a single-target order, or a
+factory click. One click to a manual or auto unit group can lawfully command
+units spread across the map toward one target or area circle.
 
 **Upkeep is no action, for people and for the bot.** People leave some
 commands to widgets that run on their own. These spend no budget and leave no
@@ -80,55 +80,44 @@ A cap on 5 minutes is not a target for the whole game: 318 is 64 a minute,
 while the busiest tenth of these players average 57 or more over a game.
 Compare the bot's game average with that figure as well.
 
-`BARbLimited` plays under the same budget and the same counting as Reason8, so
-a change of the caps changes both sides of a matched game.
+**Difficulty and muscle-memory parameters.** Skilled human players train
+routine actions (such as auto-group recalls, factory clicks, and habitual
+macro clicks) until they spend little or no cognitive capacity on them, saving
+attention for fights and strategy. Represent this with explicit, easy-to-find
+difficulty parameters kept in one place: the player skill band fed to the
+model, the click-rate caps, and the routine-action attention cost. Test
+initially with one fixed default set (the 30-40 skill band) so early runs do
+not multiply across difficulty presets, while keeping the parameters clean to
+adjust later.
 
-**Attention**, modelled in steps, each measured from human games first:
+**Attention and viewport**, modeled together inside the unified player loop:
 
-1. **Reaction delay.** An idle factory or builder gets orders only after a
-   delay drawn from how long players of the band take, by kind of unit and
-   phase of the game. Leaving a unit idle for longer is a decision of the
-   model, which sees the economy, not a random draw.
-2. **Queue ahead.** One look gives a unit as much work as players give it at
-   once, so that it stays busy until it needs attention again.
-3. **A focus, later.** One point of attention that moves over the map at a
-   cost. BAR replays record every player's camera and cursor broadcasts
-   ([`replay-format.md`](../reference/replay-format.md#document)), though the
-   parser currently drops Lua messages. Decoding them waits until focus limits
-   or camera-filtered training labels become the active bottleneck.
+1. **Camera viewport (center and zoom level).** The player decides where to
+   look on the map and at what zoom level, learned from the camera broadcasts
+   recorded in every `.sdfz` replay
+   ([`replay-format.md`](../reference/replay-format.md#document)). Inside the
+   viewport, the player sees individual units, buildings, wrecks and metal
+   spots in detail and can select all units of one kind visible on screen.
+   Outside the viewport, the player sees the minimap (coarse unit and radar
+   presence, metal spots), its own unit groups, standard game alerts (enemy
+   spotted, T3 spotted, unit or commander under attack, nuke warnings) and
+   teammate map pings. Fine-grained click-precision handicaps (such as
+   misclicking small overlapping units next to each other) are deferred to
+   later difficulty knobs.
+2. **Pacing and queueing ahead.** The player chooses when to act next and
+   queues work ahead (Shift queues, build drags, factory repeat) rather than
+   waiting for a unit to go idle.
 
-**Evaluating with and without limits.** Fog-of-war limits (visibility and
-radar) are always on in both training and play, because they define what the
-model sees. Action-rate limits, reaction delays and multi-order batches stay
-the default for lobby builds and fair matched checks against `BARbLimited`,
-but inner-loop model development evaluates with `reaction_delays=off`,
-`command_budget=off` and `batch_cap=1` against stock BARb so decision quality
-is not confounded with speed handicaps or governor bugs.
+**Evaluating under limits.** Fog-of-war limits (visibility and radar) are
+always on in training and play. Models are judged under their default
+human-like limits against plain (stock) BARb
+([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
 
-**Enforcing it.** The command governor in our build of BARb's library holds
-commands over budget until an action fits
-([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md),
-[`command-governor.md`](../research/command-governor.md)). It also paces them:
-after a rest at most 6 actions go in a second and 15 in 10 seconds, well under
-the caps of 8 and 33
-([what the pacing lets through](../research/command-governor.md#the-bursts-the-pacing-lets-through)).
-Builder and factory orders take priority over BARb's frequent army orders so
-the economy can keep working. Discarding an order usually leaves BARb
-believing it was given.
-
-In `defer` mode, discard a direct move without Shift to a mobile army unit
-once its deadline is past. Recoil would replace the unit's current route and
-immediately finish the move. Keep the route, count the move as `expired` and
-spend no action. The deadline frame itself is valid. A move can still expire
-in transit after dispatch. Shift queues, builders, factories and other
-commands keep their usual rules.
-
-When the player gives a constructor to a teammate, the engine sends a STOP
-before transferring it. Count that STOP once under the same rules as a direct
-STOP. If it would exceed a limit, the gift gets the next available action
-ahead of held orders. Otherwise a steady stream of orders can take every
-opening before the next sharing check
-([ADR 0021](0021-share-second-tier-builders-and-pay-for-them.md)).
+**Enforcing it without delayed orders.** Reason8 **never holds or delays
+commands in a waiting queue**. If the click budget has no room for a click on
+the current tick, the player loop does not decide or emit an order; it waits
+until a click fits, then reads the live board fresh and makes one decision
+right then.
 
 ## Consequences
 
@@ -146,9 +135,12 @@ opening before the next sharing check
   new kind of upkeep needs a new count of people's actions and new caps.
 - A replay does not say when a unit was still being built, so a count from the
   replay alone is a little higher than the governor's.
-- Games against `BARbLimited` compare only with games of the same caps.
-- Limits cost stock BARb built metal, so the fair opponent with the limits on
-  is BARb under the same limits
-  ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
-- Revisit the numbers if the counting changes (BAR's gadget or the parser), or
-  if the bot turns out unable to play within its band's budget.
+- No separate gesture-level click-counting heuristic is needed for the unified
+  player loop: every emitted selection plus command is already one player
+  click.
+- Difficulty and muscle-memory parameters live in one easy-to-find place and
+  run with one fixed default set (30-40 band) during initial development.
+- The old holding queue in `Governor.cpp` / `Budget.h` is retired when the
+  unified player loop lands in the library.
+- Revisit the numbers if BAR's upkeep rules change or if new difficulty
+  presets are calibrated.

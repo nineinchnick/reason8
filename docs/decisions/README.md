@@ -24,8 +24,10 @@ number and add it to the list below, under its heading.
 ## Learning
 
 - [0005. Start from human replays, then learn to win by playing](0005-start-from-human-replays-then-learn-by-playing.md)
-- [0006. One network decides building and the army](0006-one-network-decides-building-and-the-army.md)
+- [0006. One unified player action loop for all unit types](0006-one-network-decides-building-and-the-army.md)
 - [0007. Learn one player's sequence of construction commands](0007-how-the-bot-decides-each-idle-builders-next-order.md)
+  (superseded by
+  [ADR 0006](0006-one-network-decides-building-and-the-army.md))
 - [0020. Fit the model first, then look for the cheapest cause of a failure](0020-look-for-the-cheapest-cause-before-changing-the-model.md)
 
 ## The bot
@@ -34,6 +36,8 @@ number and add it to the list below, under its heading.
 - [0017. Ping the team about big fights on the map](0017-ping-the-team-about-big-fights.md)
 - [0018. Report what the bot did through an event file; keep the engine log for people](0018-report-through-an-event-file.md)
 - [0021. Share second-tier builders and pay for them as players do](0021-share-second-tier-builders-and-pay-for-them.md)
+  (superseded by
+  [ADR 0006](0006-one-network-decides-building-and-the-army.md))
 
 ## Data
 

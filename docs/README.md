@@ -144,22 +144,23 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0002](decisions/0002-license-the-project-gpl-2-0-or-later.md): the licence.
 - [0003](decisions/0003-set-the-goal-and-judge-it-in-the-game.md): what the
   bot is for and how success is judged.
-- [0004](decisions/0004-play-under-human-like-limits.md): the limits it plays
-  under (fog of war always on; limits-off for inner-loop R&D, limits-on vs
-  `BARbLimited` for fair lobby checks).
+- [0004](decisions/0004-play-under-human-like-limits.md): the human-like
+  limits it plays under (fog of war, camera viewport, zero waiting queue, and
+  single-place difficulty and muscle-memory parameters).
 - [0005](decisions/0005-start-from-human-replays-then-learn-by-playing.md):
   how it learns: replays first, moving to outcome-driven learning (value head,
   reweighting, mid-game branches) without waiting for pure imitation to beat
   BARb.
-- [0006](decisions/0006-one-network-decides-building-and-the-army.md): keep
-  the builder and army models decoupled until both beat BARb independently,
-  sharing live state extraction rather than forcing a single backbone early.
+- [0006](decisions/0006-one-network-decides-building-and-the-army.md): one
+  unified neural network running one player action loop across all unit types
+  (viewport, minimap, alerts, strategic memory, universal unit selection, and
+  full BAR command set with zero waiting queue).
 - [0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md):
-  learn when the player moves a group, where it goes and what to build or
-  queue next. The default bot still starts from idle units.
+  superseded by ADR 0006 (builder-only command sequence folded into the
+  unified player loop).
 - [0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md):
-  how the bot is built on BARb's library, gives its own orders, and moves
-  model execution to ONNX Runtime instead of hand-writing layers in C++.
+  how the bot is built on BARb's library, gives its own orders, and runs the
+  unified model via ONNX Runtime.
 - [0009](decisions/0009-choose-the-games-to-learn-from.md): which games are
   learned from.
 - [0010](decisions/0010-download-and-store-the-data.md): how replays are
@@ -186,9 +187,9 @@ The [index](decisions/README.md) lists every record under its subject.
   diagnose concrete in-game failures and train-play mismatches before chasing
   small offline accuracy gains; exempt outcome-driven learning from the
   replay-loss gate.
-- [0021](decisions/0021-share-second-tier-builders-and-pay-for-them.md): the
-  bot gives second-tier builders to its team, pays for its own, and takes the
-  tech role of a side without one.
+- [0021](decisions/0021-share-second-tier-builders-and-pay-for-them.md):
+  superseded by ADR 0006 (rule-based T2 builder sharing folded into learned
+  unit sharing inside the unified player loop).
 - [0022](decisions/0022-compute-what-teams-knew-with-duckdb-sql.md): what
   teams knew at the many moments of whole games comes from DuckDB SQL, and how
   such a step is checked.
@@ -291,6 +292,9 @@ How people play, and the limits the bot keeps:
 
 The models:
 
+- [`unified-player-loop.md`](research/unified-player-loop.md): replay evidence
+  from 600 balanced games (viewport coverage, unit-kind selection, area
+  reclaim) and the stand-alone design of the unified player action loop.
 - [`openings-baselines.md`](research/openings-baselines.md): counting
   baselines (n-grams) on openings before any game state.
 - [`context.md`](research/context.md): what the game state adds to predicting
