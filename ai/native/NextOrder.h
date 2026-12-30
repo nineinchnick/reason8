@@ -745,6 +745,28 @@ inline void LeaveOutShot(OwnOrder& order, const DGunShot& shot, int frame, float
 	order.lastZ = z;
 }
 
+/* Whether the bot stops the builder of an `order` that ended so: it still has
+ * the order's command, unless the order was a wait, which has none. */
+inline bool StopsBuilder(const OwnOrder& order, End end)
+{
+	return order.command != Command::WAIT
+		&& (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED);
+}
+
+/* Ends what an order's commands do to its builder: `withdraw` takes back the
+ * orders the governor holds for it, `stop` gives it a stop. A held stop would
+ * be withdrawn as well, so it comes second. */
+template <typename Withdraw, typename Stop>
+void EndCommands(const OwnOrder& order, const DGunShot& shot, End end, Withdraw withdraw, Stop stop)
+{
+	if (shot.OnItsWay()) {
+		withdraw();
+	}
+	if (StopsBuilder(order, end)) {
+		stop();
+	}
+}
+
 /* The units an ended order counts towards the player's next reaction delay.
  * An order that ended at once took none of the player's attention: a job that
  * found nothing to do counts only the structures its batch finished. */

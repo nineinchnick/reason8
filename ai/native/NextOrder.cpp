@@ -3448,8 +3448,10 @@ private:
 		if (found == orders.end()) {
 			return;
 		}
-		WithdrawShot(found->second);
 		const OwnOrder order = found->second.order;
+		EndCommands(order, found->second.dGunShot, end,
+			[&] { GovernorWithdrawOrders(Id(), order.unitId); },
+			[&] { unit->GetUnit()->Stop(0, INT_MAX); });
 		IUnitTask* task = found->second.task;
 		const int frame = circuit->GetLastFrame();
 		const int lasted = frame - order.givenFrame;
@@ -3547,9 +3549,9 @@ private:
 		}
 	}
 
-	/* A shot still on its way when its order ends or is placed again must not
-	 * clear the queue of what is given next. One the governor has let go
-	 * arrives before anything given now, which replaces it. */
+	/* A shot still on its way when its order is placed again must not clear the
+	 * queue of what is given next. One the governor has let go arrives before
+	 * anything given now, which replaces it. */
 	void WithdrawShot(Given& given)
 	{
 		if (given.dGunShot.OnItsWay()) {
@@ -3844,12 +3846,7 @@ private:
 			if (end == End::STUCK) {
 				RememberStuck(unit, ended->second, frame);
 			}
-			const bool waits = ended->second.order.command == Command::WAIT;
 			const int finished = end == End::STUCK ? Progress(ended->second).finished : 0;
-			if (!waits && (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED)) {
-				WithdrawShot(ended->second);  // before the stop: what is held after it is the stop
-				unit->GetUnit()->Stop(0, INT_MAX);  // a wait has no command to stop
-			}
 			EndOrder(unit, end, finished);
 		}
 		for (auto& [unitId, given] : orders) {
