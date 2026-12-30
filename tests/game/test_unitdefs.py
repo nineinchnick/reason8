@@ -157,12 +157,35 @@ def test_parse_rejects_code_and_invalid_division(source):
         parse_unit_file(source)
 
 
+def test_read_unit_defs_skips_runtime_lua_but_rejects_broken_literal():
+    files = {
+        "units/armsolar.lua": SOLAR.encode(),
+        "units/armassistdrone.lua": (
+            b"return { armassistdrone = { buildtime = 100 * Spring.GetModOptions().scale } }"
+        ),
+        "units/other/evocom/comeffigy.lua": b"local lvlParams = {}\nreturn lvlParams",
+    }
+    defs = read_unit_defs(files)
+    assert set(defs) == {"armsolar"}
+
+    broken = b"-- local comment\nreturn { broken = { cost = 1 + 2 } }"
+    with pytest.raises(LuaSyntaxError, match=r"units/legion/broken\.lua"):
+        read_unit_defs({**files, "units/legion/broken.lua": broken})
+
+
 def test_cached_bar_roster_parses_all_933_unit_definitions():
     bar_dir = _cached_bar_dir()
     if bar_dir is None:
         pytest.skip(f"{BENCHMARK_GAME} not installed locally")
     defs = game_unit_defs(bar_dir, BENCHMARK_GAME)
     assert len(defs) == 933
+    missing_build_options = {
+        (name, option)
+        for name, definition in defs.items()
+        for option in definition.build_options
+        if option not in defs
+    }
+    assert missing_build_options == set()
     assert defs["legvp"].number("metalcost") == 570
     assert build_task(defs["legvp"]) == "factory"
     assert defs["legavp"].number("metalcost") == 2500
