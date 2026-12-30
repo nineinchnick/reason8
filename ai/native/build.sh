@@ -233,6 +233,7 @@ native_sources=(
 	"$here/TeamSight.h"
 	"$here/RetreatInputs.h"
 	"$here/RetreatOrders.h"
+	"$here/WorkerRetreat.h"
 	"$here/GeneralController.h"
 	"$here/GeneralController.cpp"
 	"$ort_dir/include/onnxruntime_c_api.h"

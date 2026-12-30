@@ -12,6 +12,8 @@
 
 #include "ArmyAnswers.h"
 #include "GeneralInputs.h"
+#include "Sha256.h"
+#include "WorkerRetreat.h"
 
 #include <algorithm>
 #include <array>
@@ -47,8 +49,8 @@ constexpr int AI = 7;
 constexpr int TEAM = 0, ALLY = 1, ENEMY = 2, GAIA = 4;
 constexpr int TICK = 900;  // the general decides every 30 s
 
-enum Def { RAIDER = 1, BUILDER, DEFS = BUILDER };
-const std::array<const char*, DEFS + 1> DEF_NAMES = {"", "armpw", "armck"};
+enum Def { RAIDER = 1, BUILDER, COMMANDER, DEFS = COMMANDER };
+const std::array<const char*, DEFS + 1> DEF_NAMES = {"", "armpw", "armck", "armcom"};
 
 struct EngineUnit {
 	int team = TEAM;
@@ -56,6 +58,7 @@ struct EngineUnit {
 	float x = 500.f, z = 600.f;
 	bool beingBuilt = false;
 	int commands = 0;  // in its queue: none is idle
+	float health = 100.f;
 };
 
 constexpr int COMMAND_FIGHT_ID = 16;  // the engine's CMD_FIGHT
@@ -100,8 +103,16 @@ const EngineUnit* UnitOf(int id)
 	return found == engineUnits.end() ? nullptr : &found->second;
 }
 
+bool learned = false, logInputs = false;
+
 const char* Option(const char* key)
 {
+	if (learned && std::strcmp(key, "general_retreat") == 0) {
+		return "learned";
+	}
+	if (logInputs && std::strcmp(key, "log_inputs") == 0) {
+		return "on";
+	}
 	static const std::map<std::string, const char*> OPTIONS = {{"army_control", "general"}, {"general_retreat", "off"},
 		{"team_pings", "off"}, {"command_budget", "defer"}};
 	const auto found = OPTIONS.find(key);
@@ -161,8 +172,8 @@ SSkirmishAICallback Engine()
 	};
 	engine.UnitDef_getName = [](int, int def) { return DEF_NAMES[static_cast<std::size_t>(def)]; };
 	engine.UnitDef_getSpeed = [](int, int) { return 60.f; };
-	engine.UnitDef_isBuilder = [](int, int def) { return def == BUILDER; };
-	engine.UnitDef_getBuildSpeed = [](int, int def) { return def == BUILDER ? 100.f : 0.f; };
+	engine.UnitDef_isBuilder = [](int, int def) { return def == BUILDER || def == COMMANDER; };
+	engine.UnitDef_getBuildSpeed = [](int, int def) { return def == BUILDER || def == COMMANDER ? 100.f : 0.f; };
 	engine.UnitDef_getCustomParams = [](int, int, const char**, const char**) { return 0; };
 	engine.UnitDef_getWeaponMounts = [](int, int) { return 0; };
 	engine.UnitDef_getBuildOptions = [](int, int, int*, int) { return 0; };
@@ -182,7 +193,7 @@ SSkirmishAICallback Engine()
 	engine.Unit_getTeam = [](int, int id) { return UnitOf(id) == nullptr ? -1 : UnitOf(id)->team; };
 	engine.Unit_getAllyTeam = [](int, int id) { return UnitOf(id) == nullptr ? -1 : AllyTeamOf(UnitOf(id)->team); };
 	engine.Unit_getDef = [](int, int id) { return UnitOf(id) == nullptr ? -1 : UnitOf(id)->def; };
-	engine.Unit_getHealth = [](int, int id) { return UnitOf(id) == nullptr ? 0.f : 100.f; };
+	engine.Unit_getHealth = [](int, int id) { return UnitOf(id) == nullptr ? 0.f : UnitOf(id)->health; };
 	engine.Unit_getMaxHealth = [](int, int) { return 100.f; };
 	engine.Unit_isBeingBuilt = [](int, int id) { return UnitOf(id) != nullptr && UnitOf(id)->beingBuilt; };
 	engine.Unit_isNeutral = [](int, int) { return false; };
@@ -527,12 +538,175 @@ void CheckANewUnitIsUnfinishedWhateverHadItsId()
 	}
 }
 
+void CheckShadow(std::filesystem::path folder)
+{
+	// HashOf caches every path for the process, as installations stay fixed during a game.
+	const auto original = aiFolder;
+	const auto install = [&](const char* variant) {
+		aiFolder = (std::filesystem::path(original) / variant).string();
+		const auto target = std::filesystem::path(aiFolder) / "reason8" / "army_general";
+		std::filesystem::create_directories(target);
+		std::filesystem::copy(folder, target);
+		folder = target;
+	};
+	install("shadow");
+	using namespace reason8::retreat;
+	Json::Value manifest, classes, trees, units;
+	std::ifstream(folder / "manifest.json") >> manifest;
+	std::ifstream(folder / "unit_classes.json") >> classes;
+	std::istringstream(R"({"format":"reason8.army-trees/1","objective":"binary:logistic","base_margin":0,
+		"trees":[{"feature":[-1],"left":[-1],"right":[-1],"default_left":[false],"threshold":[0],"leaf":[0]}]})") >> trees;
+	auto& entry = manifest["retreat"];
+	entry["cut"] = 0.8;
+	for (const auto* name : INPUT_NAMES) {
+		trees["inputs"].append(name);
+	}
+	entry["inputs"] = trees["inputs"];
+	units["units"] = Json::objectValue;
+	EXPECT(!WorkerRetreat::Read(entry, trees, units, classes));
+	auto& settings = entry["workers"];
+	settings["format"] = "reason8.worker-retreat/1";
+	const std::array names = {"armcom", "armck", "armrectr", "armca"};
+	for (std::size_t i = 0; i < names.size(); ++i) {
+		const auto role = WORKER_ROLES[i];
+		settings["models"][role] = i == 0 ? "commander" : "builders";
+		settings["cuts"][role] = 0.5;
+		auto& worker = units["workers"][names[i]];
+		worker["role"] = role;
+		worker["metal"] = worker["health"] = worker["speed"] = 100;
+		worker["range"] = 0;
+		auto& general = classes[names[i]];
+		general["class"] = i == 0 ? "commander" : "builder";
+		general["metal"] = 100;
+		general["range"] = 0;
+	}
+	const auto base = trees;
+	for (const char* model : {"builders", "commander"}) {
+		auto& document = trees["workers"][model];
+		document = base;
+		document["name"] = model;
+	}
+	trees["workers"]["commander"]["base_margin"] = -2.;
+	const auto read = [&] { return WorkerRetreat::Read(entry, trees, units, classes); };
+	const auto models = read();
+	for (std::size_t i = 0; i < names.size(); ++i) {
+		const auto& type = models->types.at(names[i]);
+		EXPECT(!type.army && !type.defence && type.classIndex == static_cast<int>(i) + 7);
+		EXPECT(models->Risk(type, {}) == (i == 0 ? 1.f / (1.f + std::exp(2.f)) : 0.5f));
+	}
+	const auto rejected = [&] {
+		try {
+			read();
+			return false;
+		} catch (const std::invalid_argument&) {
+			return true;
+		}
+	};
+	settings["cuts"]["ground"] = true;
+	EXPECT(rejected());
+	settings["cuts"]["ground"] = 0.5;
+	trees["workers"]["builders"]["trees"][0]["feature"][0] = -1.5;
+	EXPECT(rejected());
+	trees["workers"]["builders"] = base;
+	trees["workers"]["builders"]["name"] = "builders";
+	const auto save = [&](Json::Value& part, const char* name, const Json::Value& document) {
+		std::ofstream(folder / name) << document;
+		part["file"] = name;
+		part["sha256"] = reason8::HashFile((folder / name).string()).sha256;
+	};
+	save(manifest["unit_classes"], "unit_classes.json", classes);
+	save(entry["units"], "retreat_units.json", units);
+	save(entry["trees"], "retreat_trees.json", trees);
+	std::ofstream(folder / "manifest.json") << manifest;
+	learned = true;
+	{ Game game; }
+	EXPECT(Events("worker_retreat_mode").empty());
+	logInputs = true;
+	{
+		circuit::CCircuitDef commander("armcom", true);
+		Game game;
+		frame = -1;  // Recoil can report the starting units before the first update.
+		for (int id : {21, 22, 23}) {
+			engineUnits[id].def = COMMANDER;
+			game.Ai().AddUnit(id, &commander, game.Ai().GetBuilderManager());
+		}
+		reason8::ArmyControlUnitCreated(AI, 21);
+		reason8::ArmyControlUnitChanged(AI, 21, UnitChange::FINISHED);
+		reason8::ArmyControlUnitCreated(AI, 22);
+		game.AdvanceTo(10);
+		for (int id : {21, 22, 23}) {
+			reason8::ArmyControlUnitDamaged(AI, {.unitId = id, .damage = 20.f, .weaponDefId = 1});
+		}
+		game.AdvanceTo(16);
+	}
+	EXPECT(EventsWith("worker_retreat_inputs", R"("role":"commander","life":0)") == 3);
+	EXPECT(EventsWith("worker_retreat_score", R"("role":"commander","life":0)") == 3);
+	{
+		circuit::CCircuitDef builder("armck", true);
+		Game game;
+		auto* manager = game.Ai().GetBuilderManager();
+		for (int id : {11, 12, 13, 14}) {
+			engineUnits[id].def = BUILDER;
+			game.Ai().AddUnit(id, &builder, manager);
+			reason8::ArmyControlUnitCreated(AI, id);
+			reason8::ArmyControlUnitChanged(AI, id, UnitChange::FINISHED);
+		}
+		engineUnits[12].health = 0.f;
+		engineUnits[13].beingBuilt = true;
+		auto* gadget = new circuit::IUnitTask(manager, circuit::IUnitTask::Priority::HIGH, circuit::IUnitTask::Type::PLAYER, -1);
+		manager->AssignTask(game.Ai().GetTeamUnit(14), gadget);
+		engineUnits[15] = {ENEMY, BUILDER};
+		game.AdvanceTo(145);
+		for (int id : {11, 12, 13, 14}) {
+			reason8::ArmyControlUnitDamaged(AI, {.unitId = id, .damage = 20.f, .weaponDefId = 1});
+		}
+		game.AdvanceTo(151);
+		reason8::ArmyControlUnitChanged(AI, 11, UnitChange::GIVEN_AWAY);
+		reason8::ArmyControlUnitChanged(AI, 11, UnitChange::RECEIVED);
+		game.AdvanceTo(166);
+		reason8::ArmyControlUnitDamaged(AI, {.unitId = 11, .damage = 10.f, .weaponDefId = 1});
+		game.AdvanceTo(196);
+		EXPECT(game.Units().empty() && sent.empty());
+		EXPECT(game.Ai().GetTeamUnit(11)->GetTask() == manager->GetIdleTask());
+		manager->AssignTask(game.Ai().GetTeamUnit(14), manager->GetIdleTask());
+		gadget->Release();
+	}
+	EXPECT(EventsWith("worker_retreat_score", R"("would_retreat":true)") == 3);
+	EXPECT(EventsWith("worker_retreat_score", R"("life":151)") == 2);
+	EXPECT(EventsWith("worker_retreat_inputs", R"("inputs":[100,100,0.2,0.2)") == 1);
+	EXPECT(EventsWith("worker_retreat_inputs", R"("inputs":[100,null,0.1,0.1)") == 2);
+	EXPECT(EventsWith("worker_retreat_inputs", ",0,0,0,0,0,0,0,0,1,8]") == 3);
+	EXPECT(EventsWith("worker_retreat_totals", R"("rated":3)") == 1);
+	EXPECT(EventsWith("general_retreats", R"("rated":0)") == 1);
+	for (const char* model : {"builders", "commander"}) {
+		install(model);
+		trees["workers"][model]["inputs"][0] = "wrong";
+		save(entry["trees"], "retreat_trees.json", trees);
+		std::ofstream(folder / "manifest.json") << manifest;
+		{ Game game; }
+		EXPECT(EventsWith("notice", "worker_retreat_invalid") == 1 && Events("worker_retreat_mode").empty());
+		EXPECT(EventsWith("general_retreats", R"("cut":0.8)") == 1);
+		trees["workers"][model]["inputs"][0] = INPUT_NAMES.front();
+	}
+	install("partial");
+	trees.removeMember("workers");
+	save(entry["trees"], "retreat_trees.json", trees);
+	std::ofstream(folder / "manifest.json") << manifest;
+	{ Game game; }
+	EXPECT(EventsWith("notice", "worker_retreat_invalid") == 1 && Events("worker_retreat_mode").empty());
+	learned = false;
+	logInputs = false;
+	aiFolder = original;
+}
+
 }  // namespace
 
 /* The army's memory of the enemy (ArmyAnswers.cpp), which the general reads and corrects. */
 namespace reason8 {
 
 std::vector<EnemyMemory::Remembered> ArmyRemembered(int, int, int, std::span<const int>) { return {}; }
+
+bool NextOrderOwnsTask(int, int, const circuit::IUnitTask*) { return false; }
 
 void ArmyForgetEnemy(int, int unitId) { forgotten.push_back(unitId); }
 
@@ -559,6 +733,7 @@ int main(int argc, char** argv)
 	CheckAnEnemyGivenToTheTeamOrAnAllyIsForgottenAtOnce();
 	CheckAUnitCapturedFromAnAllyIsAnEnemyAtOnce();
 	CheckANewUnitIsUnfinishedWhateverHadItsId();
+	CheckShadow(general);
 
 	std::filesystem::remove_all(aiFolder);
 	std::filesystem::remove_all(eventFolder);

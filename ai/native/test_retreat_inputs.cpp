@@ -251,6 +251,26 @@ void TestRow()
 	EXPECT(std::isnan(unknown[At("damage_5s_share")]));
 }
 
+void TestWorkerHistory()
+{
+	UnitHits hits;
+	hits.Observe(15, 95);
+	hits.Damaged(160, 10.f);
+	hits.Observe(165, 85);
+	EXPECT(hits.HealthBefore(165) == 95.f);
+	EXPECT(hits.Hit(165) && hits.FramesIntoEpisode(165) == 0);
+	hits.Observe(180, 85);
+	EXPECT(hits.FramesIntoEpisode(180) == 0 && hits.FramesIntoEpisode(195) == 15);
+	const Around around{.seenEnemyArmyMetal = 300.};
+	for (int index = 7; index <= 10; ++index) {
+		const UnitType worker{.classIndex = index, .metal = 100.f};
+		EXPECT(!worker.army && !worker.defence);
+		const auto row = Inputs(Moment{}, worker, around, Homes{});
+		EXPECT(row[At("seen_balance")] == 0.25f);
+		EXPECT(row[At("class_index")] == index);
+	}
+}
+
 void TestNames()
 {
 	std::vector<std::string> names(INPUT_NAMES.begin(), INPUT_NAMES.end());
@@ -270,6 +290,7 @@ int main()
 	TestDamageAndEpisodes();
 	TestAround();
 	TestRow();
+	TestWorkerHistory();
 	TestNames();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_retreat_inputs: %d failed\n", failures);

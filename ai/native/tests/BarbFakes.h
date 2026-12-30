@@ -124,6 +124,7 @@ public:
 	virtual void OnUnitDestroyed(CCircuitUnit*, CEnemyInfo*) {}
 	const std::set<CCircuitUnit*>& GetAssignees() const { return units; }
 	Type GetType() const { return type; }
+	ITaskModule* GetManager() const { return manager; }
 
 	inline static int alive = 0;  // tasks not freed yet
 
@@ -182,7 +183,8 @@ struct TaskB {
 	static TaskB Repair(IBuilderTask::Priority, CCircuitUnit*) { return {}; }
 };
 
-struct CBuilderManager {
+struct CBuilderManager : ITaskModule {
+	using ITaskModule::ITaskModule;
 	void Enqueue(const TaskB&) {}
 };
 
@@ -235,12 +237,15 @@ public:
 		military.reset();
 	}
 
-	CCircuitUnit* AddUnit(int unitId, CCircuitDef* def)
+	CCircuitUnit* AddUnit(int unitId, CCircuitDef* def, ITaskModule* manager = nullptr)
 	{
+		if (!manager) {
+			manager = military.get();
+		}
 		auto& unit = units[unitId];
-		owned[unitId] = std::make_unique<CCircuitUnit>(this, unitId, def, military.get());
+		owned[unitId] = std::make_unique<CCircuitUnit>(this, unitId, def, manager);
 		unit = owned[unitId].get();
-		military->GetIdleTask()->AssignTo(unit);
+		manager->GetIdleTask()->AssignTo(unit);
 		return unit;
 	}
 
@@ -284,7 +289,7 @@ private:
 	int teamId;
 	bool initialized = false;
 	std::unique_ptr<CMilitaryManager> military;
-	CBuilderManager builders;
+	CBuilderManager builders{this};
 	CFactoryManager factories;
 	CSetupManager setup;
 	CTerrainManager terrain;

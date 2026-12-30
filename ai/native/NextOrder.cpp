@@ -524,6 +524,12 @@ public:
 
 	bool IsOn() { return on; }
 
+	bool OwnsTask(int unitId, const IUnitTask* task) const
+	{
+		const auto found = orders.find(unitId);
+		return found != orders.end() && found->second.task == task;
+	}
+
 	/* See NextOrderFriendlyFrames. */
 	std::span<const int> ReadFramesForBarb()
 	{
@@ -5376,6 +5382,12 @@ void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic)
 	if (topic == COMMAND_UNIT_MOVE && found != nextOrders.end()) {
 		found->second->PlayerMove(unitId);
 	}
+}
+
+bool NextOrderOwnsTask(int skirmishAIId, int unitId, const circuit::IUnitTask* task)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	return found != nextOrders.end() && found->second->OwnsTask(unitId, task);
 }
 
 std::span<const int> NextOrderFriendlyFrames(int skirmishAIId)

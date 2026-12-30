@@ -183,6 +183,22 @@ void TestLines()
  * the floating-point values the calculation used: an enemy 1,199.6 map units
  * from (1000.9, 0) is within reach, and from (1000, 0) it would not be.
  * tests/bot/test_general_inputs.py reads this line. */
+void TestWorkerLines()
+{
+	const auto folder = Folder();
+	const auto path = folder / "worker.jsonl";
+	EXPECT(events::OpenForTest(Utf8(path), 1 << 20));
+	Event(3, 1, 0, Kind::worker_retreat_mode).Str("mode", "shadow").Object("cuts").Num("ground", 0.4f);
+	Event(3, 1, 46, Kind::worker_retreat_score).Int("moment", 45).Int("unit", 11)
+		.Str("role", "ground").Int("life", 12).Num("risk", 0.4f).Num("cut", 0.4f).Bool("would_retreat", true);
+	events::CloseForTest();
+	const auto lines = Lines(Contents(path));
+	EXPECT(lines.size() == 2 && lines.front().ends_with(R"("mode":"shadow","cuts":{"ground":0.4}})"));
+	EXPECT(lines.size() == 2 && lines.back().ends_with(
+		R"("moment":45,"unit":11,"role":"ground","life":12,"risk":0.4,"cut":0.4,"would_retreat":true})"));
+	std::filesystem::remove_all(folder);
+}
+
 void TestThreatLine()
 {
 	const std::filesystem::path folder = Folder();
@@ -328,6 +344,7 @@ int main()
 	TestQuoted();
 	TestSha256();
 	TestLines();
+	TestWorkerLines();
 	TestThreatLine();
 	TestForgottenLine();
 	TestCap();

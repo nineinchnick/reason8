@@ -22,6 +22,7 @@
 class asIScriptEngine;
 namespace circuit {
 class CCircuitAI;
+class IUnitTask;
 }
 
 namespace reason8 {
@@ -969,6 +970,9 @@ void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId);
  * spotted enemy extractors on metal spots even after they leave sight. */
 void NextOrderEnemyEnterLOS(int skirmishAIId, int enemyId);
 void NextOrderEnemyLeaveLOS(int skirmishAIId, int enemyId);
+
+/* BARb uses PLAYER for both the policy's orders and units taken by game gadgets. */
+bool NextOrderOwnsTask(int skirmishAIId, int unitId, const circuit::IUnitTask* task);
 
 /* The frames of the team and its allies that the engine's friendly list leaves
  * out (FriendlyFrames.h), for BARb's own list of friendly units; valid until

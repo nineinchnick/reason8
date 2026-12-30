@@ -16,6 +16,7 @@
 #include "GeneralPings.h"
 #include "Governor.h"
 #include "Model.h"
+#include "NextOrder.h"
 #include "RetreatInputs.h"
 #include "RetreatOrders.h"
 #include "ScriptStarts.h"
@@ -23,6 +24,7 @@
 #include "TeamNews.h"
 #include "TeamPings.h"
 #include "TeamSight.h"
+#include "WorkerRetreat.h"
 
 #include "CircuitAI.h"
 #include "map/MapManager.h"
@@ -30,6 +32,7 @@
 #include "module/FactoryManager.h"
 #include "setup/SetupManager.h"
 #include "spring/SpringMap.h"
+#include "task/UnitTask.h"
 #include "terrain/TerrainManager.h"
 #include "unit/CircuitDef.h"
 #include "unit/CircuitUnit.h"
@@ -204,7 +207,7 @@ public:
 		if (!explored) {
 			Notice("general_explore_unknown", "unknown value of the AI option general_explore: the general's plan is played as it is");
 		}
-		learnedOn = learnedOn && ready && LoadRetreat();
+		learnedOn = learnedOn && ready && LoadRetreat(classes);
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
 			subscribed = true;
@@ -212,6 +215,13 @@ public:
 				pingsOn = StartLearnedPings();
 			}
 			LogModels();
+			if (learnedOn && workers) {
+				auto line = Event(events::Kind::worker_retreat_mode);
+				line.Str("mode", "shadow").Object("cuts");
+				for (const auto& [role, cut] : workers->cuts) {
+					line.Num(role.c_str(), cut);
+				}
+			}
 			if (exploreMode != explore::Mode::OFF) {
 				exploreSeed = explore::SeedOf(script == nullptr ? "" : script);
 				LogExploring();
@@ -269,9 +279,12 @@ public:
 			return;
 		}
 		const SSkirmishAICallback* engine = Engine();
+		// Recoil reports starting units at -1, before the export's first frame.
+		const int lifeStart = std::max(0, frame);
 		switch (change) {
 			case UnitChange::CREATED:
 			case UnitChange::RECEIVED: {
+				workerHits.erase(unitId);
 				float position[3] = {0.f, 0.f, 0.f};
 				engine->Unit_getPos(Id(), unitId, position);
 				known[unitId] = {circuit->GetTeamId(), ExportPlace(position[0]), ExportPlace(position[2]), frame};
@@ -282,7 +295,7 @@ public:
 					EnemyGone(unitId, frame, Departure::friendly);
 				}
 				if (change == UnitChange::RECEIVED && !engine->Unit_isBeingBuilt(Id(), unitId)) {
-					finishedAt[unitId] = frame;
+					finishedAt[unitId] = lifeStart;
 				}
 				break;
 			}
@@ -290,7 +303,7 @@ public:
 				EnemyGone(unitId, frame, Departure::friendly);
 				break;
 			case UnitChange::FINISHED:
-				finishedAt[unitId] = frame;
+				finishedAt[unitId] = lifeStart;
 				break;
 			case UnitChange::DESTROYED:
 			case UnitChange::GIVEN_AWAY:
@@ -304,6 +317,7 @@ public:
 				lastOrder.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
 				hits.erase(unitId);
+				workerHits.erase(unitId);
 				if (const int since = retreats.Forget(unitId); since >= 0) {
 					retreatFrames += frame - since;
 					++retreatsLost;
@@ -365,7 +379,8 @@ public:
 
 	/* Enemy damage to a unit the learned retreat rates, as the state export
 	 * counts it: no paralysis, and not by the team or its allies. An attacker
-	 * out of sight is -1 to the AI; a weapon's hit then counts as the enemy's. */
+	 * out of sight is -1 to the AI; a weapon's hit then counts as the enemy's.
+	 * The export lacks the weapon id and can only approximate this filter. */
 	void UnitDamaged(const UnitDamage& damage, int frame) override
 	{
 		if (!ready || !learnedOn || damage.paralyzer || !(damage.damage > 0.f)) {
@@ -381,6 +396,9 @@ public:
 		const int defId = engine->Unit_getDef(Id(), damage.unitId);
 		if (defId >= 0 && RetreatTypeOf(defId).classIndex != 0 && !engine->Unit_isBeingBuilt(Id(), damage.unitId)) {
 			hits[damage.unitId].Damaged(frame, damage.damage);
+		} else if (workers && workerTypes.contains(defId) && finishedAt.contains(damage.unitId)
+			&& engine->Unit_getTeam(Id(), damage.unitId) == Team() && !engine->Unit_isBeingBuilt(Id(), damage.unitId)) {
+			workerHits[damage.unitId].Damaged(frame, damage.damage);
 		}
 	}
 
@@ -410,6 +428,9 @@ public:
 		}
 		subscribed = false;
 		if (learnedOn) {
+			if (workers) {
+				Event(events::Kind::worker_retreat_totals, frame).Int("rated", workersRated);
+			}
 			retreatFrames += retreats.Frames(frame);
 			double sumMs = 0., maxMs = 0.;
 			for (const double ms : retreatMs) {
@@ -984,11 +1005,14 @@ private:
 		const int count = std::min(engine->getTeamUnits(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
 		for (int index = 0; index < count; ++index) {
 			const int unitId = ids[index];
-			if (!known.contains(unitId) && engine->Unit_getHealth(Id(), unitId) > 0.f) {
+			if (!(engine->Unit_getHealth(Id(), unitId) > 0.f)) {
+				continue;
+			}
+			if (!known.contains(unitId)) {
 				UnitChanged(unitId, UnitChange::CREATED, frame);
-				if (!engine->Unit_isBeingBuilt(Id(), unitId)) {
-					finishedAt[unitId] = frame;
-				}
+			}
+			if (!finishedAt.contains(unitId) && !engine->Unit_isBeingBuilt(Id(), unitId)) {
+				UnitChanged(unitId, UnitChange::FINISHED, frame);
 			}
 		}
 	}
@@ -1765,6 +1789,7 @@ private:
 		if (!ready) {
 			retreats.Stop(frame);
 			hits.clear();
+			workerHits.clear();
 		}
 	}
 
@@ -1862,7 +1887,7 @@ private:
 	 * the cut and the starts; false, with a notice, when one is missing or the
 	 * trees read other inputs than this library builds: no unit is then sent
 	 * back. */
-	bool LoadRetreat() try
+	bool LoadRetreat(const Json::Value& classes) try
 	{
 		const std::string folder = Folder();
 		const Json::Value& entry = manifest["retreat"];
@@ -1894,6 +1919,14 @@ private:
 		if (!retreatCut.Read(entry["cut"].asFloat(), cut)) {
 			Notice("general_retreat_unknown", "invalid retreat cut: no unit goes back");
 			return false;
+		}
+		try {
+			workers = retreat::WorkerRetreat::Read(entry, trees, units, classes);
+		} catch (const std::exception& exception) {
+			Notice("worker_retreat_invalid", std::string("cannot score workers: ") + exception.what());
+		}
+		if (!logInputs) {
+			workers.reset();
 		}
 		ReadRetreatTypes(units);
 		int enemies = 0;
@@ -1931,6 +1964,12 @@ private:
 		engine->getUnitDefs(Id(), ids.data(), unitDefinitionCount);
 		for (const int defId : ids) {
 			const char* name = engine->UnitDef_getName(Id(), defId);
+			if (workers && name != nullptr) {
+				const auto found = workers->types.find(name);
+				if (found != workers->types.end() && workers->cuts.contains(workers->Role(found->second))) {
+					workerTypes.emplace(defId, found->second);
+				}
+			}
 			const Json::Value& entry = units["units"][name == nullptr ? "" : name];
 			if (!entry.isObject()) {
 				continue;
@@ -1961,7 +2000,7 @@ private:
 
 	struct Hit {
 		int unitId;
-		int defId;
+		const retreat::UnitType& type;
 		int healthPercent;
 		circuit::CCircuitUnit* unit;
 	};
@@ -1992,16 +2031,18 @@ private:
 			if (Retreating(unitId, *unit, frame) || retreats.CoolingDown(unitId, frame) || !unitHits.Hit(stateFrame)) {
 				continue;
 			}
-			rated.push_back({unitId, defId, healthPercent, unit});
+			rated.push_back({unitId, RetreatTypeOf(defId), healthPercent, unit});
 		}
+		const auto workerRows = HitWorkers(stateFrame);
+		check.workers = static_cast<int>(workerRows.size());
 		check.units = static_cast<int>(control.Units().size());
 		check.rated = static_cast<int>(rated.size());
 		check.Lap(check.unitsMs);
-		if (rated.empty()) {
+		if (rated.empty() && workerRows.empty()) {
 			EndRetreatCheck(check);
 			return;
 		}
-		const std::vector<retreat::Neighbour> neighbours = RetreatNeighbours();
+		const std::vector<retreat::Neighbour> neighbours = RetreatNeighbours(rated.empty());
 		check.neighbours = static_cast<int>(neighbours.size());
 		check.Lap(check.neighboursMs);
 		Gesture gesture;
@@ -2026,6 +2067,22 @@ private:
 			}
 			SendBack(hit.unitId, *hit.unit, gesture);
 		}
+		for (const Hit& hit : workerRows) {
+			const auto row = RetreatRow(hit, stateFrame, workerHits.at(hit.unitId), neighbours);
+			const auto role = workers->Role(hit.type);
+			const float risk = workers->Risk(hit.type, row);
+			const float cut = workers->cuts.at(role);
+			const int life = finishedAt.at(hit.unitId);
+			++workersRated;
+			const auto writing = std::chrono::steady_clock::now();
+			Event(events::Kind::worker_retreat_inputs, frame)
+				.Int("moment", stateFrame).Int("unit", hit.unitId).Str("role", role).Int("life", life)
+				.Items("inputs", row);
+			Event(events::Kind::worker_retreat_score, frame)
+				.Int("moment", stateFrame).Int("unit", hit.unitId).Str("role", role).Int("life", life)
+				.Num("risk", risk).Num("cut", cut).Bool("would_retreat", risk >= cut);
+			check.logMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - writing).count();
+		}
 		check.Lap(check.rateMs);
 		check.rateMs -= check.logMs;
 		if (!gesture.orders.empty()) {
@@ -2036,6 +2093,40 @@ private:
 		check.sent = static_cast<int>(gesture.orders.size());
 		check.Lap(check.ordersMs);
 		EndRetreatCheck(check);
+	}
+
+	std::vector<Hit> HitWorkers(int stateFrame)
+	{
+		std::vector<Hit> rated;
+		if (!workers || !circuit->IsInitialized() || !circuit->GetBuilderManager()) {
+			return rated;
+		}
+		const auto* engine = Engine();
+		using Type = circuit::IUnitTask::Type;
+		// GetTeamUnits is ordered by unit id. Idle and waiting workers have tasks too.
+		for (const auto& [id, unit] : circuit->GetTeamUnits()) {
+			if (!unit || unit->IsDead() || unit->GetManager() != circuit->GetBuilderManager()
+				|| !unit->GetCircuitDef() || !unit->GetCircuitDef()->IsMobile()
+				|| engine->Unit_getTeam(Id(), id) != Team() || engine->Unit_isBeingBuilt(Id(), id)) {
+				continue;
+			}
+			const auto type = workerTypes.find(engine->Unit_getDef(Id(), id));
+			const auto life = finishedAt.find(id);
+			const float health = engine->Unit_getHealth(Id(), id);
+			if (type == workerTypes.end() || life == finishedAt.end() || life->second > stateFrame || !(health > 0.f)) {
+				continue;
+			}
+			const int percent = control::ExportHealth(health, engine->Unit_getMaxHealth(Id(), id));
+			auto& history = workerHits[id];
+			history.Observe(stateFrame, percent);
+			const auto* task = unit->GetTask();
+			if (!history.Hit(stateFrame) || !task || task->GetManager() != unit->GetManager()
+				|| task->GetType() == Type::NIL || (task->GetType() == Type::PLAYER && !NextOrderOwnsTask(Id(), id, task))) {
+				continue;
+			}
+			rated.push_back({id, type->second, percent, unit});
+		}
+		return rated;
 	}
 
 	retreat::Row RetreatRow(const Hit& hit, int stateFrame, const retreat::UnitHits& unitHits,
@@ -2053,7 +2144,7 @@ private:
 		moment.damage5s = unitHits.DamageIn(stateFrame - retreat::RECENT_FRAMES, stateFrame);
 		moment.framesIntoEpisode = unitHits.FramesIntoEpisode(stateFrame);
 		const retreat::Around around = retreat::CountAround(hit.unitId, Team(), moment.x, moment.z, neighbours);
-		return retreat::Inputs(moment, RetreatTypeOf(hit.defId), around, homes);
+		return retreat::Inputs(moment, hit.type, around, homes);
 	}
 
 	/* One retreat check's time by part, so that a slow one can be told apart
@@ -2065,6 +2156,7 @@ private:
 		std::chrono::steady_clock::time_point lap = started;
 		int units = 0;
 		int rated = 0;
+		int workers = 0;
 		int neighbours = 0;
 		int sent = 0;
 		double unitsMs = 0.;
@@ -2100,13 +2192,14 @@ private:
 			.Int("units", check.units)
 			.Int("rated", check.rated)
 			.Int("neighbours", check.neighbours)
-			.Int("sent", check.sent);
+			.Int("sent", check.sent)
+			.Int("workers", check.workers);
 	}
 
 	/* What the learned retreat counts around a hit unit: the finished army of
 	 * the team and its allies, and the enemy's finished army and defences in
 	 * the team's sight, Gaia's left out. */
-	std::vector<retreat::Neighbour> RetreatNeighbours()
+	std::vector<retreat::Neighbour> RetreatNeighbours(bool workersOnly)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<retreat::Neighbour> neighbours;
@@ -2129,10 +2222,21 @@ private:
 		}
 		// in sight, as the training's enemy, and the neutral ones too: a crashing
 		// aircraft counts until its destruction
-		for (const int enemyId : ListedEnemies()) {
+		// A worker-only check must not end sightings in the general's memory.
+		const int frame = engine->Game_getCurrentFrame(Id());
+		const auto addEnemy = [&](int enemyId) {
 			if (InSight(engine, Id(), enemyId) && engine->Unit_getTeam(Id(), enemyId) != gaiaTeam) {
 				add(enemyId, false);
 			}
+		};
+		if (workersOnly && frame != listedFrame) {
+			for (const int id : EnemyUnitsInRadarAndLos(engine, Id(), MAX_UNITS, neutralListed)) {
+				if (sight.Admits(id, frame)) {
+					addEnemy(id);
+				}
+			}
+		} else {
+			std::ranges::for_each(ListedEnemies(), addEnemy);
 		}
 		return neighbours;
 	}
@@ -2475,6 +2579,10 @@ private:
 	retreat::Cut retreatCut;
 	std::unordered_map<int, retreat::UnitType> retreatTypes;  // by unit def
 	std::unordered_map<int, retreat::UnitHits> hits;          // the task's units the trees rate
+	std::optional<retreat::WorkerRetreat> workers;
+	std::unordered_map<int, retreat::UnitType> workerTypes;
+	std::unordered_map<int, retreat::UnitHits> workerHits;
+	long workersRated = 0;
 	retreat::Homes homes;
 	long ratedHits = 0;
 	std::vector<double> retreatMs;                            // each rating's time
