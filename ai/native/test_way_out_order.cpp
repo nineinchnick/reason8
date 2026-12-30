@@ -131,10 +131,10 @@ public:
 		return ways;
 	}
 
-	/* The end of the path along `way`, or the first place on it that is
-	 * OUT_DISTANCE away, as NextOrder.cpp reads the engine's. Adds the squares
-	 * it went through to `searched`. */
-	std::optional<MapPoint> EndOfPath(const MapPoint& from, const WayOut& way, std::int64_t& searched)
+	/* The places on the path along `way`, up to the first that is OUT_DISTANCE
+	 * away, as NextOrder.cpp reads the engine's. Adds the squares it went
+	 * through to `searched`. */
+	std::vector<MapPoint> PathAlong(const MapPoint& from, const WayOut& way, std::int64_t& searched)
 	{
 		const Square start{static_cast<int>(from.x / EXIT_SQUARE_SIZE), static_cast<int>(from.z / EXIT_SQUARE_SIZE)};
 		++searches;
@@ -174,14 +174,18 @@ public:
 				ahead.emplace(static_cast<float>(steps[Index(next)]) * EXIT_SQUARE_SIZE + left(next), Index(next));
 			}
 		}
-		MapPoint end = MiddleOf({nearest % SIDE, nearest / SIDE});
+		std::vector<MapPoint> places{MiddleOf({nearest % SIDE, nearest / SIDE})};
 		for (int index = nearest; before[index] != index; index = before[index]) {
-			const MapPoint place = MiddleOf({index % SIDE, index / SIDE});
-			if (!place.IsWithin(OUT_DISTANCE, from)) {
-				end = place;
-			}
+			places.push_back(MiddleOf({before[index] % SIDE, before[index] / SIDE}));
 		}
-		return end;
+		std::ranges::reverse(places);
+		const auto out = std::ranges::find_if(places, [&](const MapPoint& place) {
+			return !place.IsWithin(OUT_DISTANCE, from);
+		});
+		if (out != places.end()) {
+			places.erase(std::next(out), places.end());
+		}
+		return places;
 	}
 
 private:
@@ -237,8 +241,8 @@ struct Outcome {
 	double milliseconds = 0.0;  // in the slowest frame
 };
 
-template <typename WaysFrom, typename EndOfWay>
-Outcome SearchUntilKnown(const MapPoint& at, WaysFrom&& waysFrom, EndOfWay&& endOfWay)
+template <typename WaysFrom, typename PathAlong>
+Outcome SearchUntilKnown(const MapPoint& at, WaysFrom&& waysFrom, PathAlong&& pathAlong)
 {
 	constexpr int BUILDER = 7;
 	constexpr int STUCK_FRAME = 1000;
@@ -251,7 +255,7 @@ Outcome SearchUntilKnown(const MapPoint& at, WaysFrom&& waysFrom, EndOfWay&& end
 		outcome.area = builders.AreaOf({.unitId = BUILDER, .at = at, .buildDistance = 128.f}, frame, waysFrom,
 			[&](const MapPoint& from, const WayOut& way) {
 				++outcome.paths;
-				return endOfWay(from, way, searched);
+				return pathAlong(from, way, searched);
 			});
 		const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
 		++outcome.frames;
@@ -276,13 +280,13 @@ bool SameWork(const WorkArea& one, const WorkArea& other)
 {
 	return one.isKnown == other.isKnown && one.buildDistance == other.buildDistance
 		&& one.refusedRadius == other.refusedRadius && Sorted(one.refused) == Sorted(other.refused)
-		&& Sorted(one.standing) == Sorted(other.standing);
+		&& Sorted(one.standing) == Sorted(other.standing) && Sorted(one.steps) == Sorted(other.steps);
 }
 
 auto PathsIn(World& world)
 {
 	return [&world](const MapPoint& from, const WayOut& way, std::int64_t& searched) {
-		return world.EndOfPath(from, way, searched);
+		return world.PathAlong(from, way, searched);
 	};
 }
 
@@ -363,8 +367,9 @@ void AWrongGuessCostsOnePathMore()
 	constexpr std::size_t GUESSED = 6;
 	const World world;
 	const WaysOut inOrder = world.WaysInTheirOrder(AT);
-	const auto endOfWay = [&](const MapPoint& from, const WayOut& way, std::int64_t&) {
-		return std::optional(way.goal.x == inOrder[LEADS_OUT].goal.x && way.goal.z == inOrder[LEADS_OUT].goal.z ? way.goal : from);
+	const auto pathAlong = [&](const MapPoint& from, const WayOut& way, std::int64_t&) {
+		const bool leadsOut = way.goal.x == inOrder[LEADS_OUT].goal.x && way.goal.z == inOrder[LEADS_OUT].goal.z;
+		return std::vector<MapPoint>{leadsOut ? way.goal : from};
 	};
 	int timesGuessed = 0;
 	const auto guessedAnew = [&](const MapPoint&) {
@@ -373,8 +378,8 @@ void AWrongGuessCostsOnePathMore()
 		++timesGuessed;
 		return ways;
 	};
-	const Outcome before = SearchUntilKnown(AT, [&](const MapPoint&) { return inOrder; }, endOfWay);
-	const Outcome after = SearchUntilKnown(AT, guessedAnew, endOfWay);
+	const Outcome before = SearchUntilKnown(AT, [&](const MapPoint&) { return inOrder; }, pathAlong);
+	const Outcome after = SearchUntilKnown(AT, guessedAnew, pathAlong);
 	EXPECT(!after.area.IsWalledIn() && SameWork(before.area, after.area));
 	EXPECT(before.paths == reason8::PATHS_PER_FRAME && before.frames == 1);
 	EXPECT(after.paths == before.paths + 1 && after.frames == 2);
