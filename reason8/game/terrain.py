@@ -12,12 +12,18 @@ Vehicles (the game's ``TANK`` move types, ``gamedata/movedefs.lua``) climb slope
 from __future__ import annotations
 
 import functools
-import re
 from pathlib import Path
 
 import numpy as np
 
-from reason8.game.metal_spots import archive_files, archive_name, read_smf_header
+from reason8.game.metal_spots import (
+    archive_files,
+    archive_name,
+    mapinfo_number,
+    parse_mapinfo,
+    read_smf_header,
+)
+from reason8.lua import decode_lua_bytes
 from reason8.paths import data_dir
 
 #: Map units between two heights of the height map (``SQUARE_SIZE``).
@@ -29,24 +35,20 @@ VEHICLE_DEPTH = 20.0
 HEIGHT_SCALE = 500.0
 
 
-def read_smf_heights(data: bytes, mapinfo: str = "") -> np.ndarray:
+def read_smf_heights(data: bytes, mapinfo: str = "", *, source: str | None = None) -> np.ndarray:
     """The height map of a map file (``.smf``) in map units, ``heights[z, x]``, one more
     than the map's squares on each side, with the lowest and highest heights of its
     `mapinfo` (``mapinfo.lua``) where it gives them."""
     header = read_smf_header(data)
-    lowest = _mapinfo_number(mapinfo, "minheight", header.lowest)
-    highest = _mapinfo_number(mapinfo, "maxheight", header.highest)
+    parsed = parse_mapinfo(mapinfo, source=source)
+    lowest = mapinfo_number(parsed, "minheight", header.lowest, section="smf", source=source)
+    highest = mapinfo_number(parsed, "maxheight", header.highest, section="smf", source=source)
     width, height = header.squares_x + 1, header.squares_z + 1
     raw = np.frombuffer(
         data, dtype="<u2", count=width * height, offset=header.height_offset
     ).astype(np.float32)
     heights = lowest + (highest - lowest) * raw / 65535
     return heights.reshape(height, width)
-
-
-def _mapinfo_number(mapinfo: str, key: str, default: float) -> float:
-    found = re.search(rf"^\s*{key}\s*=\s*(-?[0-9.]+)", mapinfo, flags=re.IGNORECASE | re.MULTILINE)
-    return float(found[1]) if found else default
 
 
 def heights_terrain(heights: np.ndarray, cell: int) -> np.ndarray:
@@ -86,7 +88,14 @@ def map_heights(map_name: str, maps_dir: Path | None = None) -> np.ndarray:
     archive = (maps_dir or data_dir() / "bar" / "maps") / archive_name(map_name)
     if not archive.is_file():
         raise FileNotFoundError(f"{archive} is not there (see `reason8 headless setup`)")
-    mapinfo = archive_files(archive, "mapinfo.lua").decode("utf-8", errors="replace")
-    heights = read_smf_heights(archive_files(archive, "maps/*.smf"), mapinfo)
+    raw_mapinfo = archive_files(archive, "mapinfo.lua")
+    mapinfo_source = f"{archive.name}:mapinfo.lua"
+    mapinfo = (
+        decode_lua_bytes(raw_mapinfo, source=mapinfo_source) if raw_mapinfo is not None else ""
+    )
+    smf_data = archive_files(archive, "maps/*.smf")
+    if smf_data is None:
+        raise FileNotFoundError(f"{archive}: missing maps/*.smf")
+    heights = read_smf_heights(smf_data, mapinfo, source=mapinfo_source)
     heights.flags.writeable = False
     return heights

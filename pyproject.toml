@@ -9,6 +9,7 @@ dependencies = [
     "doit>=0.37.0",
     "duckdb>=2.0.1",
     "httpx>=0.28.1",
+    "lupa>=2.9",
     "numpy>=2.5.5",
     "onnx>=1.23.2",
     "onnxscript>=0.7.2",

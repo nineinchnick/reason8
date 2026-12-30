@@ -6,6 +6,8 @@ import pytest
 
 from reason8.game.package import game_packages
 from reason8.game.unitdefs import (
+    LuaError,
+    LuaRuntimeError,
     LuaSyntaxError,
     UnitDef,
     build_task,
@@ -93,6 +95,16 @@ def test_parse_lists_and_explicit_keys():
     assert units["armlab"]["sizes"] == [1.5, 2000.0, 16]
 
 
+def test_sparse_buildoptions_preserve_numeric_key_order():
+    units = parse_unit_file(
+        "return { armcom = { buildoptions = { "
+        + ", ".join(f"[{index}] = 'u{index}'" for index in range(1, 28) if index != 19)
+        + " } } }"
+    )
+    expected = [f"u{index}" for index in range(1, 28) if index != 19]
+    assert UnitDef("armcom", units["armcom"]).build_options == expected
+
+
 def test_parse_long_strings_and_division():
     units = parse_unit_file(
         """
@@ -143,21 +155,34 @@ def test_read_legion_vehicle_plants_and_converter():
     assert build_task(defs["legeconv"]) == "convert"
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "return { armx = { health = math.max(1, 2) } }",
-        "return { armx = { ratio = 1 / 0 } }",
-        "return { armx = { ratio = 1 / scale } }",
-        'return { armx = { ratio = "1" / 2 } }',
-    ],
-)
-def test_parse_rejects_code_and_invalid_division(source):
-    with pytest.raises(LuaSyntaxError):
-        parse_unit_file(source)
+def test_parse_evaluates_pure_lua_arithmetic():
+    units = parse_unit_file('return { armx = { cost = 1 + 2, ratio = "1" / 2 } }')
+    assert units["armx"] == {"cost": 3, "ratio": 0.5}
 
 
-def test_read_unit_defs_skips_runtime_lua_but_rejects_broken_literal():
+def test_parse_rejects_non_finite_and_runtime_globals():
+    with pytest.raises(LuaSyntaxError, match="non-finite"):
+        parse_unit_file("return { armx = { ratio = 1 / 0 } }")
+    with pytest.raises(LuaRuntimeError) as math_err:
+        parse_unit_file("return { armx = { health = math.max(1, 2) } }")
+    assert math_err.value.global_name == "math"
+    assert math_err.value.global_access == "read"
+    with pytest.raises(LuaRuntimeError) as scale_err:
+        parse_unit_file("return { armx = { ratio = 1 / scale } }")
+    assert scale_err.value.global_name == "scale"
+    assert scale_err.value.global_access == "read"
+
+
+def test_parse_rejects_malformed_unit_keys_values_and_case_duplicates():
+    with pytest.raises(LuaSyntaxError, match=r"bad\.lua:.*non-empty string"):
+        parse_unit_file("return { [2] = {} }", source="bad.lua")
+    with pytest.raises(LuaSyntaxError, match=r"bad\.lua:.*must be a table"):
+        parse_unit_file("return { armx = 42 }", source="bad.lua")
+    with pytest.raises(LuaSyntaxError, match=r"bad\.lua:.*duplicate unit definition 'armx'"):
+        parse_unit_file("return { ArmX = {}, armx = {} }", source="bad.lua")
+
+
+def test_read_unit_defs_skips_runtime_lua_but_rejects_broken_files():
     files = {
         "units/armsolar.lua": SOLAR.encode(),
         "units/armassistdrone.lua": (
@@ -168,9 +193,21 @@ def test_read_unit_defs_skips_runtime_lua_but_rejects_broken_literal():
     defs = read_unit_defs(files)
     assert set(defs) == {"armsolar"}
 
-    broken = b"-- local comment\nreturn { broken = { cost = 1 + 2 } }"
-    with pytest.raises(LuaSyntaxError, match=r"units/legion/broken\.lua"):
-        read_unit_defs({**files, "units/legion/broken.lua": broken})
+    for name, content in (
+        ("units/legion/syntax.lua", b"return { broken = "),
+        ("units/legion/typo.lua", b"return { broken = { unitgroup = energy } }"),
+        ("units/legion/write_math.lua", b"math = 2\nreturn { broken = { speed = math } }"),
+        ("units/legion/inf.lua", b"return { broken = { ratio = 1 / 0 } }"),
+        ("units/legion/scalar.lua", b"return 42"),
+        ("units/legion/non_table.lua", b"return { broken = 42 }"),
+        ("units/legion/bad_utf8.lua", b"-- \xff\nreturn {}"),
+    ):
+        with pytest.raises(LuaError, match=name.replace(".", r"\.")):
+            read_unit_defs({**files, name: content})
+
+    duplicate = {**files, "units/dup_solar.lua": b"return { ArmSolar = {} }"}
+    with pytest.raises(LuaSyntaxError, match=r"units/dup_solar\.lua:.*units/armsolar\.lua"):
+        read_unit_defs(duplicate)
 
 
 def test_cached_bar_roster_parses_all_933_unit_definitions():

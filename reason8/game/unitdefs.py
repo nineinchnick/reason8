@@ -1,10 +1,10 @@
 """What the game's unit files say about each unit: enough to tell BARb how to build it.
 
-BAR defines every unit in a Lua file under ``units/`` of the game archive, as one table
-literal: ``return { armsolar = { energystorage = 50, ..., customparams = {...} } }``. This
-module reads those literals (a small parser for Lua table constructors, not a Lua
-interpreter) and keeps, per unit, the fields that say what kind of structure it is and what
-a factory can make.
+BAR defines every unit in a Lua file under ``units/`` of the game archive, returning a
+table of unit definitions: ``return { armsolar = { energystorage = 50, ...,
+customparams = {...} } }``. This module evaluates those files with the sandboxed Lua 5.1
+loader in `reason8.lua` and keeps, per unit, the fields that say what kind of structure
+it is and what a factory can make.
 
 BARb's scripts create a build task with one of a few task types (``Task::BuildType`` in
 its ``task.as``); `build_task()` maps a structure to the one that builds it, the way
@@ -17,161 +17,86 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from reason8.game.package import find_game_package, game_packages, read_package
+from reason8.lua import (
+    LuaError,
+    LuaRuntimeError,
+    LuaSyntaxError,
+    decode_lua_bytes,
+    load_lua_table,
+)
 
 UNITS_PREFIX = "units/"
-_COMMENTS_AND_STRINGS = re.compile(
-    r"""
-    --\[(?P<comment_level>=*)\[.*?\](?P=comment_level)\]
-    | --[^\n]*
-    | \[(?P<string_level>=*)\[.*?\](?P=string_level)\]
-    | "(?:\\.|[^"\\])*"
-    | '(?:\\.|[^'\\])*'
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-_RUNTIME_LUA = re.compile(r"\b(?:Spring|VFS|BAR|Script|UnitDefs)\s*[.:]|\blocal\b|\bfunction\b")
-
-
-class LuaSyntaxError(ValueError):
-    pass
-
-
-_TOKEN = re.compile(
-    r"""
-    (?P<space>\s+|--\[(?P<comment_level>=*)\[.*?\](?P=comment_level)\]|--[^\n]*)
-    | (?P<long_string>\[(?P<string_level>=*)\[.*?\](?P=string_level)\])
-    | (?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')
-    | (?P<number>-?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))
-    | (?P<name>[A-Za-z_][A-Za-z0-9_]*)
-    | (?P<symbol>[{}\[\]=,;/])
-    """,
-    re.VERBOSE | re.DOTALL,
+RUNTIME_GLOBALS = frozenset(
+    {
+        "Spring",
+        "VFS",
+        "BAR",
+        "Script",
+        "UnitDefs",
+        "Game",
+        "pairs",
+        "ipairs",
+        "table",
+        "math",
+        "string",
+        "next",
+        "type",
+        "tonumber",
+        "tostring",
+        "unpack",
+        "select",
+    }
 )
 
-
-def _tokens(text: str) -> list[tuple[str, str]]:
-    tokens = []
-    position = 0
-    while position < len(text):
-        match = _TOKEN.match(text, position)
-        if match is None:
-            raise LuaSyntaxError(f"unexpected {text[position : position + 20]!r}")
-        position = match.end()
-        if match.group("space") is not None:
-            continue
-        if match.group("long_string") is not None:
-            tokens.append(("long_string", match.group("long_string")))
-            continue
-        kind = match.lastgroup
-        assert kind is not None
-        tokens.append((kind, match.group(kind)))
-    return tokens
+__all__ = [
+    "UNITS_PREFIX",
+    "RUNTIME_GLOBALS",
+    "LuaError",
+    "LuaRuntimeError",
+    "LuaSyntaxError",
+    "UnitDef",
+    "build_task",
+    "game_unit_defs",
+    "parse_unit_file",
+    "read_unit_defs",
+    "unit_files_sha256",
+]
 
 
-def _unquote(literal: str) -> str:
-    body = literal[1:-1]
-    return re.sub(r"\\(.)", lambda escape: {"n": "\n", "t": "\t"}.get(escape[1], escape[1]), body)
-
-
-def _unquote_long(literal: str) -> str:
-    open_end = literal.index("[", 1) + 1
-    body = literal[open_end:-open_end]
-    # Lua ignores a single newline immediately after the opening long bracket.
-    if body.startswith("\r\n"):
-        return body[2:]
-    if body.startswith("\n"):
-        return body[1:]
-    return body
-
-
-def _parse_number(text: str) -> int | float:
-    return int(text, 0) if re.fullmatch(r"-?(0[xX][0-9a-fA-F]+|\d+)", text) else float(text)
-
-
-class _Parser:
-    def __init__(self, text: str) -> None:
-        self.tokens = _tokens(text)
-        self.position = 0
-
-    def peek(self, offset: int = 0) -> tuple[str, str] | None:
-        index = self.position + offset
-        return self.tokens[index] if index < len(self.tokens) else None
-
-    def take(self, value: str | None = None) -> tuple[str, str]:
-        token = self.peek()
-        if token is None or (value is not None and token[1] != value):
-            raise LuaSyntaxError(f"expected {value!r}, got {token!r}")
-        self.position += 1
-        return token
-
-    def value(self) -> Any:
-        kind, text = self.take()
-        if kind == "string":
-            return _unquote(text)
-        if kind == "long_string":
-            return _unquote_long(text)
-        if kind == "number":
-            number: int | float = _parse_number(text)
-            while self.peek() is not None and self.peek()[1] == "/":
-                self.take("/")
-                divisor_kind, divisor_text = self.take()
-                if divisor_kind != "number":
-                    raise LuaSyntaxError(f"not a number: {divisor_text!r}")
-                divisor = _parse_number(divisor_text)
-                if divisor == 0:
-                    raise LuaSyntaxError("division by zero")
-                number = number / divisor
-            return number
-        if kind == "name" and text in ("true", "false", "nil"):
-            return {"true": True, "false": False, "nil": None}[text]
-        if text == "{":
-            return self.table()
-        raise LuaSyntaxError(f"not a literal: {text!r}")
-
-    def table(self) -> dict | list:
-        entries: dict[Any, Any] = {}
-        next_index = 1
-        while self.peek() is not None and self.peek()[1] != "}":
-            token, after = self.peek(), self.peek(1)
-            if token[1] == "[":
-                self.take("[")
-                key = self.value()
-                self.take("]")
-                self.take("=")
-            elif token[0] == "name" and after is not None and after[1] == "=":
-                key = self.take()[1]
-                self.take("=")
-            else:
-                key = next_index
-                next_index += 1
-            entries[key] = self.value()
-            if self.peek() is not None and self.peek()[1] in (",", ";"):
-                self.take()
-        self.take("}")
-        keys = list(entries)
-        if keys and all(isinstance(key, int) for key in keys):
-            return [entries[key] for key in sorted(keys)]
-        return entries
-
-
-def parse_unit_file(text: str) -> dict[str, dict]:
-    """The unit tables of one ``units/**/*.lua`` file, by unit name."""
-    start = re.search(r"\breturn\s*\{", text)
-    if start is None:
-        raise LuaSyntaxError("no 'return {'")
-    parser = _Parser(text[start.end() - 1 :])
-    parser.take("{")
-    units = parser.table()
+def parse_unit_file(text: str, *, source: str | None = None) -> dict[str, dict]:
+    """The unit tables of one ``units/**/*.lua`` file, by normalized unit name."""
+    units = load_lua_table(text, source=source)
     if not isinstance(units, dict):
-        raise LuaSyntaxError("the file does not return a table of units")
-    return {name.lower(): unit for name, unit in units.items() if isinstance(unit, dict)}
+        raise LuaSyntaxError(_with_source(source, "the file does not return a table of units"))
+    parsed: dict[str, dict] = {}
+    original_names: dict[str, str] = {}
+    for name, unit in units.items():
+        if not isinstance(name, str) or not name:
+            raise LuaSyntaxError(
+                _with_source(source, f"unit name must be a non-empty string, got {name!r}")
+            )
+        if not isinstance(unit, dict):
+            raise LuaSyntaxError(
+                _with_source(source, f"unit {name!r} must be a table, got {type(unit).__name__}")
+            )
+        normalized = name.lower()
+        if normalized in parsed:
+            raise LuaSyntaxError(
+                _with_source(
+                    source,
+                    f"duplicate unit definition {normalized!r} "
+                    f"({original_names[normalized]!r} and {name!r})",
+                )
+            )
+        original_names[normalized] = name
+        parsed[normalized] = unit
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -196,7 +121,7 @@ class UnitDef:
     def build_options(self) -> list[str]:
         options = self.fields.get("buildoptions")
         if isinstance(options, Mapping):
-            options = list(options.values())
+            options = [value for _, value in sorted(options.items(), key=_mapping_key_order)]
         return [option.lower() for option in options or [] if isinstance(option, str)]
 
     @property
@@ -239,28 +164,31 @@ def build_task(unit: UnitDef) -> str | None:
 
 
 def read_unit_defs(files: Mapping[str, bytes]) -> dict[str, UnitDef]:
-    """Unit definitions out of the files of the game's ``units/`` folder. Files that build
-    their table with runtime Lua (``Spring.*``, ``VFS.*``, ``BAR.*``, ``local``) are skipped;
-    a plain-literal file the parser cannot read raises `LuaSyntaxError` so new literal forms
-    are caught immediately."""
+    """Unit definitions out of the files of the game's ``units/`` folder. Files that
+    read engine or standard-library globals (`RUNTIME_GLOBALS`) are skipped; syntax
+    errors, global writes, unknown globals, duplicate unit names, non-finite numbers,
+    and non-table returns raise `LuaError` with the file path."""
     units: dict[str, UnitDef] = {}
+    sources: dict[str, str] = {}
     for path, content in sorted(files.items()):
         if not path.lower().endswith(".lua"):
             continue
-        text = content.decode("utf-8", errors="replace")
+        text = decode_lua_bytes(content, source=path)
         try:
-            parsed = parse_unit_file(text)
-        except LuaSyntaxError as error:
-            if _uses_runtime_lua(text):
+            parsed = parse_unit_file(text, source=path)
+        except LuaRuntimeError as error:
+            if error.global_access == "read" and error.global_name in RUNTIME_GLOBALS:
                 continue
-            raise LuaSyntaxError(f"{path}: {error}") from error
+            raise
         for name, fields in parsed.items():
+            if name in units:
+                raise LuaSyntaxError(
+                    f"{path}: duplicate unit definition {name!r} "
+                    f"(already defined in {sources[name]})"
+                )
             units[name] = UnitDef(name, fields)
+            sources[name] = path
     return units
-
-
-def _uses_runtime_lua(text: str) -> bool:
-    return _RUNTIME_LUA.search(_COMMENTS_AND_STRINGS.sub(" ", text)) is not None
 
 
 def game_unit_defs(data_dir: Path, game: str) -> dict[str, UnitDef]:
@@ -279,3 +207,14 @@ def unit_files_sha256(content: Path, games: set[str]) -> str:
                 digest.update(json.dumps([game, name]).encode())
                 digest.update(hashlib.sha256(contents).digest())
     return digest.hexdigest()
+
+
+def _mapping_key_order(item: tuple[Any, Any]) -> tuple[int, Any]:
+    key = item[0]
+    if type(key) is int:
+        return (0, key)
+    return (1, str(key))
+
+
+def _with_source(source: str | None, message: str) -> str:
+    return f"{source}: {message}" if source else message
