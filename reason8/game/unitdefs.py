@@ -34,11 +34,12 @@ class LuaSyntaxError(ValueError):
 
 _TOKEN = re.compile(
     r"""
-    (?P<space>\s+|--\[(?P<level>=*)\[.*?\](?P=level)\]|--[^\n]*)
+    (?P<space>\s+|--\[(?P<comment_level>=*)\[.*?\](?P=comment_level)\]|--[^\n]*)
+    | (?P<long_string>\[(?P<string_level>=*)\[.*?\](?P=string_level)\])
     | (?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')
     | (?P<number>-?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))
     | (?P<name>[A-Za-z_][A-Za-z0-9_]*)
-    | (?P<symbol>[{}\[\]=,;])
+    | (?P<symbol>[{}\[\]=,;/])
     """,
     re.VERBOSE | re.DOTALL,
 )
@@ -52,15 +53,35 @@ def _tokens(text: str) -> list[tuple[str, str]]:
         if match is None:
             raise LuaSyntaxError(f"unexpected {text[position : position + 20]!r}")
         position = match.end()
-        kind = match.lastgroup if match.lastgroup != "level" else "space"
-        if kind != "space":
-            tokens.append((kind, match.group(kind)))
+        if match.group("space") is not None:
+            continue
+        if match.group("long_string") is not None:
+            tokens.append(("long_string", match.group("long_string")))
+            continue
+        kind = match.lastgroup
+        assert kind is not None
+        tokens.append((kind, match.group(kind)))
     return tokens
 
 
 def _unquote(literal: str) -> str:
     body = literal[1:-1]
     return re.sub(r"\\(.)", lambda escape: {"n": "\n", "t": "\t"}.get(escape[1], escape[1]), body)
+
+
+def _unquote_long(literal: str) -> str:
+    open_end = literal.index("[", 1) + 1
+    body = literal[open_end:-open_end]
+    # Lua ignores a single newline immediately after the opening long bracket.
+    if body.startswith("\r\n"):
+        return body[2:]
+    if body.startswith("\n"):
+        return body[1:]
+    return body
+
+
+def _parse_number(text: str) -> int | float:
+    return int(text, 0) if re.fullmatch(r"-?(0[xX][0-9a-fA-F]+|\d+)", text) else float(text)
 
 
 class _Parser:
@@ -83,8 +104,20 @@ class _Parser:
         kind, text = self.take()
         if kind == "string":
             return _unquote(text)
+        if kind == "long_string":
+            return _unquote_long(text)
         if kind == "number":
-            return int(text, 0) if re.fullmatch(r"-?(0[xX][0-9a-fA-F]+|\d+)", text) else float(text)
+            number: int | float = _parse_number(text)
+            while self.peek() is not None and self.peek()[1] == "/":
+                self.take("/")
+                divisor_kind, divisor_text = self.take()
+                if divisor_kind != "number":
+                    raise LuaSyntaxError(f"not a number: {divisor_text!r}")
+                divisor = _parse_number(divisor_text)
+                if divisor == 0:
+                    raise LuaSyntaxError("division by zero")
+                number = number / divisor
+            return number
         if kind == "name" and text in ("true", "false", "nil"):
             return {"true": True, "false": False, "nil": None}[text]
         if text == "{":
