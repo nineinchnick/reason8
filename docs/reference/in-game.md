@@ -1168,8 +1168,14 @@ Metal spots
 : Every spot of BARb's metal manager, with its worth divided by 255 (the
   game's spot finder sums the metal map's bytes, the map metadata the samples
   use scales a byte of 255 to 1) and who has an extractor within 80 of it: the
-  team, an ally, or an enemy, once the team has seen it and while BARb's enemy
-  manager knows it.
+  team, an ally or an enemy. Reason8 remembers an enemy extractor from the
+  ally team's first direct sight of it. A death in sight or on radar clears
+  the mark immediately. So does a capture or recognising the id on another
+  unit. Every 150 frames the library checks extractors that left sight at
+  least 150 frames ago. If BARb's sight map shows the place in sight without
+  the extractor, the library forgets it. The
+  [training samples](context-dataset.md#entities) approximate this check with
+  a coarser grid and can keep a mark longer, especially for a cloaked unit.
 
 Larger maps
 : The library reads at most 30,000 features (the buffer of `getFeatures`)

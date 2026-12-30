@@ -61,6 +61,7 @@ import polars as pl
 
 from reason8.game.metal_spots import METAL_SQUARE
 from reason8.game.versions import UNIT_RENAMES, current_unit_name
+from reason8.headless.army import SNAPSHOT_FRAMES
 from reason8.headless.tables import ARMY_FORMAT, LOADED_FORMAT, SENSES, WORK_TASKS
 
 #: An extractor within this of a spot's middle is on it: spots are at least 167 map units
@@ -705,8 +706,8 @@ class TeamView:
     ``features``: ``feature_id``, ``x``, ``z``, ``metal``, ``energy`` (left, as far as the
     reclaim lines tell), ``wreck_of`` (type index, -1 for features that are not wrecks).
     ``spots``: ``spot``, ``x``, ``z``, ``metal``, ``state`` (`FREE`, or `TAKEN_OWN`,
-    `TAKEN_ALLY`, `TAKEN_ENEMY` by whose extractor is on it, an enemy's only once the
-    team has seen it).
+    `TAKEN_ALLY`, `TAKEN_ENEMY` by whose extractor is on it, an enemy's from first sight until
+    the team knows it is gone).
     """
 
     units: dict[str, np.ndarray]
@@ -807,6 +808,7 @@ class GameEntities:
         self.sight_from = _array(sight, "from_frame", np.int32, 0)
         self.sight_until = _array(sight, "until_frame", np.int32, NEVER)
         self._sight_of: dict[int, tuple[np.ndarray, ...]] = {}
+        self._extractor_memory: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._first_sighted: dict[int, np.ndarray] = {}
         # the span of the unit ids of the units and the sight lines, for `among`
         ids = np.concatenate([self.unit_id, self.sight_unit])
@@ -1121,7 +1123,9 @@ class GameEntities:
 
         state = np.full(self.spot.size, FREE, np.int8)
         if self.spot.size:
-            known_enemy = enemy & (self.first_sighted_by_life(self.teams[team]) <= frame)
+            ally_team = self.teams[team]
+            known_enemy = enemy & (self.first_sighted_by_life(ally_team) <= frame)
+            known_enemy[self._remembered_after_end(ally_team, frame)] = True
             for owner, mask in (
                 (TAKEN_ENEMY, known_enemy),
                 (TAKEN_ALLY, friendly & (self.team != team)),
@@ -1153,3 +1157,67 @@ class GameEntities:
                 "state": state,
             },
         )
+
+    def _remembered_after_end(self, ally_team: int, frame: int) -> np.ndarray:
+        """Extractor lives the team still remembers after their owner's row ended."""
+        if ally_team not in self._extractor_memory:
+            self._extractor_memory[ally_team] = self._extractor_claims(ally_team)
+        life, until, check_from = self._extractor_memory[ally_team]
+        held = (self.until_frame[life] <= frame) & (frame < until)
+        remembered = life[held]
+        if not remembered.size:
+            return remembered
+        seen_empty = self.sighted_since(
+            ally_team, self.unit_x[remembered], self.unit_z[remembered], check_from[held] - 1, frame
+        )
+        return remembered[~seen_empty]
+
+    def _extractor_claims(self, ally_team: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Ended owner rows, when the team knows the id is gone, and the first frame
+        it can check the ground. Without a grid, keep the pre-format-8 life boundary."""
+        if self._coverage.filter(pl.col("ally_team") == ally_team).is_empty():
+            empty = np.empty(0, np.int32)
+            return empty, empty, empty
+
+        first = self.first_sighted_by_life(ally_team)
+        seen = np.flatnonzero(self.is_extractor & (first < NEVER) & (self.until_frame < NEVER))
+        ends = self._extractor_ends()
+        lines = (self.sight_ally == ally_team) & self.among(self.sight_unit, self.unit_id[seen])
+        sightings = {}
+        for row in np.flatnonzero(lines):
+            sightings.setdefault(self.sight_unit[row], []).append(row)
+
+        friendly = self.ally_team == ally_team
+        until = np.full(seen.size, NEVER, np.int32)
+        check_from = np.full(seen.size, NEVER, np.int64)
+        for index, life in enumerate(seen):
+            unit = self.unit_id[life]
+            end = ends[life]
+            rows = sightings[unit]
+            began, left = self.sight_from[rows], self.sight_until[rows]
+            # A destruction seen in sight or on radar closes its line one frame later.
+            if np.any((began <= end) & (left > end)):
+                until[index] = end
+                continue
+
+            # A capture or an identified new unit with this id replaces the old memory.
+            joined = friendly & (self.unit_id == unit) & (self.from_frame >= end)
+            in_sight = self.sight_los[rows]
+            until[index] = min(
+                self.from_frame[joined].min(initial=NEVER),
+                began[in_sight & (began > end)].min(initial=NEVER),
+            )
+            last = left[in_sight & (began < end)].max()
+            check_from[index] = max(end, int(last) + SNAPSHOT_FRAMES)
+        return seen, until, check_from
+
+    def _extractor_ends(self) -> np.ndarray:
+        """A gift between enemies starts another owner's row for the same building."""
+        ends = self.until_frame.copy()
+        extractors = np.flatnonzero(self.is_extractor)
+        end_by_start = {}
+        for life in extractors[np.argsort(self.from_frame[extractors])[::-1]]:
+            unit, side = self.unit_id[life], self.ally_team[life]
+            ends[life] = end_by_start.get((unit, side, ends[life]), ends[life])
+            end_by_start[unit, side, self.from_frame[life]] = ends[life]
+        return ends
