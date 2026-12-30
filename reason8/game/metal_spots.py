@@ -43,6 +43,7 @@ SMF_MAGIC = b"spring map file\x00"
 #: units (x, z), square size, texels per square, tile size, lowest and highest height,
 #: and the offsets of the height map, type map, tiles, minimap, metal map and features.
 _SMF_HEADER = struct.Struct("<iiiiiiiffiiiiiii")
+SMF_HEADER_END = len(SMF_MAGIC) + _SMF_HEADER.size
 _FLOAT32_MAX = float(np.finfo(np.float32).max)
 
 SPOT_SCHEMA = {
@@ -78,21 +79,44 @@ def read_smf_header(data: bytes) -> SmfHeader:
     if not data.startswith(SMF_MAGIC):
         raise ValueError("not a Spring map file")
     fields = _SMF_HEADER.unpack_from(data, len(SMF_MAGIC))
+    squares_x, squares_z = fields[2], fields[3]
+    lowest, highest = fields[7], fields[8]
+    height_offset, metal_offset = fields[9], fields[13]
+    if squares_x <= 0 or squares_z <= 0:
+        raise ValueError(f"invalid SMF map size: {squares_x}x{squares_z}")
+    if height_offset < 0 or metal_offset < 0:
+        raise ValueError(f"negative SMF offset: height={height_offset}, metal={metal_offset}")
+    if not (math.isfinite(lowest) and math.isfinite(highest)):
+        raise ValueError(f"non-finite SMF height range: {lowest}, {highest}")
     return SmfHeader(
-        squares_x=fields[2],
-        squares_z=fields[3],
-        lowest=fields[7],
-        highest=fields[8],
-        height_offset=fields[9],
-        metal_offset=fields[13],
+        squares_x=squares_x,
+        squares_z=squares_z,
+        lowest=lowest,
+        highest=highest,
+        height_offset=height_offset,
+        metal_offset=metal_offset,
     )
 
 
 def read_smf_metal_map(data: bytes) -> MetalMap:
     """The metal map of a map file (``.smf``)."""
     header = read_smf_header(data)
+    if header.squares_x % 2 != 0 or header.squares_z % 2 != 0:
+        raise ValueError(
+            f"SMF map size must be even for metal map: {header.squares_x}x{header.squares_z}"
+        )
     width, height = header.squares_x // 2, header.squares_z // 2
-    values = np.frombuffer(data, dtype=np.uint8, count=width * height, offset=header.metal_offset)
+    byte_count = width * height
+    if header.metal_offset < SMF_HEADER_END:
+        raise ValueError(
+            f"SMF metal offset {header.metal_offset} overlaps header ({SMF_HEADER_END} bytes)"
+        )
+    if header.metal_offset + byte_count > len(data):
+        raise ValueError(
+            f"truncated SMF metal map: need {header.metal_offset + byte_count} bytes, "
+            f"have {len(data)}"
+        )
+    values = np.frombuffer(data, dtype=np.uint8, count=byte_count, offset=header.metal_offset)
     return MetalMap(values.reshape(height, width), header.squares_x * 8, header.squares_z * 8)
 
 
@@ -291,7 +315,7 @@ def map_metal_spots(map_name: str, maps_dir: Path) -> pl.DataFrame:
     archive = maps_dir / archive_name(map_name)
     if not archive.is_file():
         raise FileNotFoundError(f"{archive} is not there (see `reason8 headless setup`)")
-    spots: list[dict] = []
+    spots: list[dict] | None = None
     for layout in LAYOUT_FILES:
         raw_layout = archive_files(archive, layout)
         if raw_layout is None:
@@ -300,18 +324,19 @@ def map_metal_spots(map_name: str, maps_dir: Path) -> pl.DataFrame:
         spots = layout_spots(
             decode_lua_bytes(raw_layout, source=layout_source), source=layout_source
         )
-        if spots:
-            break
-    if not spots:
+        if not spots:
+            raise ValueError(f"{layout_source}: layout file contains no metal spots")
+        break
+    if spots is None:
         smf_data = archive_files(archive, "maps/*.smf")
         if smf_data is None:
             raise FileNotFoundError(f"{archive}: missing maps/*.smf")
-        metal_map = read_smf_metal_map(smf_data)
         raw_mapinfo = archive_files(archive, "mapinfo.lua")
+        if raw_mapinfo is None:
+            raise FileNotFoundError(f"{archive}: missing mapinfo.lua")
+        metal_map = read_smf_metal_map(smf_data)
         mapinfo_source = f"{archive.name}:mapinfo.lua"
-        mapinfo = (
-            decode_lua_bytes(raw_mapinfo, source=mapinfo_source) if raw_mapinfo is not None else ""
-        )
+        mapinfo = decode_lua_bytes(raw_mapinfo, source=mapinfo_source)
         spots = metal_spots(metal_map, max_metal_of(mapinfo, source=mapinfo_source))
     return pl.DataFrame(
         [{"map": map_name, "spot": index, **spot} for index, spot in enumerate(spots)],

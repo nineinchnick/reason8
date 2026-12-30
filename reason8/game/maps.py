@@ -23,6 +23,7 @@ import base64
 import binascii
 import functools
 import json
+import math
 import os
 import zlib
 from collections.abc import Mapping
@@ -97,54 +98,89 @@ class MapMetadata:
 
 def parse_start_positions(document: Any) -> StartPositions | None:
     """Read ``startPos`` of the map list, or a decoded ``mapmetadata_startpos`` option."""
-    if not isinstance(document, Mapping):
+    if document is None:
         return None
-    points = document.get("positions") or {}
-    layouts = []
-    for entry in document.get("team") or []:
-        sides = []
-        for side in entry.get("sides") or []:
-            spawn_points = []
-            for start in side.get("starts") or []:
-                point = points.get(start.get("spawnPoint"))
-                if point is None:
-                    continue
-                # the list calls the second map axis y; it is the engine's z
-                spawn_points.append(
-                    SpawnPoint(
-                        id=start["spawnPoint"],
-                        x=point["x"],
-                        z=point["y"],
-                        role=start.get("role"),
-                    )
-                )
-            sides.append(tuple(spawn_points))
-        layouts.append(Layout(entry["teamCount"], entry["playersPerTeam"], tuple(sides)))
+    if not isinstance(document, Mapping):
+        raise ValueError(f"start positions must be a mapping, got {type(document).__name__}")
+    points = _optional_mapping(document.get("positions"), "start positions 'positions'")
+    team_entries = _optional_list(document.get("team"), "start positions 'team'")
+    layouts = [_parse_layout(entry, points) for entry in team_entries]
     return StartPositions(tuple(layouts)) if layouts else None
 
 
 def parse_boxes(arrangement: Any) -> tuple[Box, ...] | None:
     """Read one arrangement of start boxes (``{"startboxes": [{"poly": [...]}, ...]}``)."""
-    if not isinstance(arrangement, Mapping) or not arrangement.get("startboxes"):
+    if arrangement is None:
         return None
-    return tuple(
-        tuple((point["x"], point["y"], point.get("strength")) for point in box["poly"])
-        for box in arrangement["startboxes"]
-    )
+    if not isinstance(arrangement, Mapping):
+        raise ValueError(
+            f"start box arrangement must be a mapping, got {type(arrangement).__name__}"
+        )
+    if "startboxes" not in arrangement:
+        if not arrangement:
+            return None
+        raise ValueError("non-empty start box arrangement is missing 'startboxes'")
+    raw_boxes = arrangement["startboxes"]
+    if raw_boxes is None:
+        return None
+    if not isinstance(raw_boxes, list):
+        raise ValueError(f"'startboxes' must be a list, got {type(raw_boxes).__name__}")
+    if not raw_boxes:
+        return None
+    boxes = []
+    for box in raw_boxes:
+        if not isinstance(box, Mapping):
+            raise ValueError(f"start box must be a mapping, got {type(box).__name__}")
+        poly = box["poly"]
+        if not isinstance(poly, list) or len(poly) < 2:
+            raise ValueError("start box 'poly' must be a list of at least 2 points")
+        corners = []
+        for point in poly:
+            if not isinstance(point, Mapping):
+                raise ValueError(f"box point must be a mapping, got {type(point).__name__}")
+            strength = point.get("strength")
+            if strength is not None:
+                strength = _require_number(strength, "strength")
+            corners.append(
+                (
+                    _require_number(point["x"], "x"),
+                    _require_number(point["y"], "y"),
+                    strength,
+                )
+            )
+        boxes.append(tuple(corners))
+    return tuple(boxes)
 
 
-def parse_box_sets(document: Any) -> dict[int, tuple[Box, ...]]:
+def parse_box_sets(document: Any, *, opaque_keys: bool = False) -> dict[int, tuple[Box, ...]]:
     """Default boxes by number of teams, from the map list or the lobby option.
 
-    The map list keys its arrangements by an opaque id; the number of teams is the number
-    of boxes. The ``mapmetadata_startboxes_set`` option keys them by the number of teams.
+    The map list keys its arrangements by an opaque id (``opaque_keys=True``); the number of
+    teams is always the number of boxes. The ``mapmetadata_startboxes_set`` option keys them
+    by the number of teams (positive integer strings matching each arrangement's box count).
     """
+    if document is None:
+        return {}
+    if not isinstance(document, Mapping):
+        raise ValueError(f"start box sets must be a mapping, got {type(document).__name__}")
     found: dict[int, tuple[Box, ...]] = {}
-    if isinstance(document, Mapping):
-        for key, arrangement in document.items():
-            boxes = parse_boxes(arrangement)
+    for key, arrangement in document.items():
+        boxes = parse_boxes(arrangement)
+        if opaque_keys:
             if boxes:
-                found[int(key) if str(key).isdigit() else len(boxes)] = boxes
+                found[len(boxes)] = boxes
+            continue
+        key_text = str(key)
+        if not (key_text.isascii() and key_text.isdigit()) or int(key_text) <= 0:
+            raise ValueError(f"start box set key must be a positive integer, got {key!r}")
+        team_count = int(key_text)
+        if not boxes:
+            raise ValueError(f"start box set {key!r} has no start boxes")
+        if team_count != len(boxes):
+            raise ValueError(
+                f"start box set {key!r} declares {team_count} teams, got {len(boxes)} boxes"
+            )
+        found[team_count] = boxes
     return found
 
 
@@ -156,14 +192,23 @@ def bounding_box(box: Box) -> tuple[float, float, float, float]:
 
 
 def decode_option(value: str | None) -> Any:
-    """A lobby option in the game's ``base64url(zlib(json))`` format; None when it is not."""
-    if not value:
+    """A lobby option in the game's ``base64url(zlib(json))`` format; None for explicit
+    empty/off sentinels (``None``, ``""``, ``"0"``)."""
+    if value is None or value in ("", "0"):
         return None
     try:
-        packed = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-        return json.loads(zlib.decompress(packed))
-    except binascii.Error, zlib.error, ValueError:
-        return None
+        padded = value + "=" * (-len(value) % 4)
+        packed = base64.b64decode(padded, altchars=b"-_", validate=True)
+        decompressor = zlib.decompressobj()
+        raw = decompressor.decompress(packed) + decompressor.flush()
+        if not decompressor.eof or decompressor.unused_data:
+            raise ValueError("incomplete or trailing data in zlib payload")
+        decoded = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (binascii.Error, zlib.error, ValueError, UnicodeDecodeError) as error:
+        raise ValueError(f"invalid encoded lobby option: {error}") from error
+    if decoded is None:
+        raise ValueError("invalid encoded lobby option: JSON null is not a valid option")
+    return decoded
 
 
 def encode_option(document: Any) -> str:
@@ -195,17 +240,113 @@ def fetch_map_list(directory: Path | None = None, client: httpx.Client | None = 
 def parse_map_list(text: str) -> dict[str, MapMetadata]:
     """The start data of every map of a map list, by the map's engine name."""
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-    document = yaml.load(text, Loader=loader) or {}
+    document = yaml.load(text, Loader=loader)
+    if document is None:
+        return {}
+    if not isinstance(document, Mapping):
+        raise ValueError(f"map list must be a mapping, got {type(document).__name__}")
     maps = {}
-    for entry in document.values():
-        name = entry.get("springName")
-        if name:
-            maps[name] = MapMetadata(
-                start_positions=parse_start_positions(entry.get("startPos")),
-                overlay_default=entry.get("startPosActive"),
-                start_boxes=parse_box_sets(entry.get("startboxesSet")),
+    for map_key, entry in document.items():
+        if not isinstance(entry, Mapping):
+            raise ValueError(
+                f"map list entry {map_key!r} must be a mapping, got {type(entry).__name__}"
             )
+        name = entry.get("springName")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"map list entry {map_key!r} is missing a string springName")
+        overlay_default = entry.get("startPosActive")
+        if overlay_default is not None and not isinstance(overlay_default, bool):
+            raise ValueError(
+                f"map {name!r} startPosActive must be a bool or None, got {overlay_default!r}"
+            )
+        maps[name] = MapMetadata(
+            start_positions=parse_start_positions(entry.get("startPos")),
+            overlay_default=overlay_default,
+            start_boxes=parse_box_sets(entry.get("startboxesSet"), opaque_keys=True),
+        )
     return maps
+
+
+def _optional_mapping(value: Any, label: str) -> Mapping[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{label} must be a mapping, got {type(value).__name__}")
+    return value
+
+
+def _optional_list(value: Any, label: str) -> list[Any]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"{label} must be a list, got {type(value).__name__}")
+    return value
+
+
+def _parse_layout(entry: Any, points: Mapping[str, Any]) -> Layout:
+    if not isinstance(entry, Mapping):
+        raise ValueError(f"start position layout must be a mapping, got {type(entry).__name__}")
+    team_count = _require_positive_int(entry["teamCount"], "teamCount")
+    players_per_team = _require_positive_int(entry["playersPerTeam"], "playersPerTeam")
+    side_entries = _optional_list(entry.get("sides"), "layout 'sides'")
+    if len(side_entries) != team_count:
+        raise ValueError(f"layout declares teamCount={team_count}, got {len(side_entries)} sides")
+    sides = tuple(_parse_side(side, points, players_per_team) for side in side_entries)
+    return Layout(team_count, players_per_team, sides)
+
+
+def _parse_side(
+    side: Any, points: Mapping[str, Any], players_per_team: int
+) -> tuple[SpawnPoint, ...]:
+    if not isinstance(side, Mapping):
+        raise ValueError(f"layout side must be a mapping, got {type(side).__name__}")
+    start_entries = _optional_list(side.get("starts"), "side 'starts'")
+    if len(start_entries) != players_per_team:
+        raise ValueError(
+            f"layout side declares playersPerTeam={players_per_team}, "
+            f"got {len(start_entries)} starts"
+        )
+    spawn_points = []
+    for start in start_entries:
+        if not isinstance(start, Mapping):
+            raise ValueError(f"start entry must be a mapping, got {type(start).__name__}")
+        spawn_id = start["spawnPoint"]
+        if not isinstance(spawn_id, str):
+            raise ValueError(f"spawnPoint must be a string, got {spawn_id!r}")
+        point = points.get(spawn_id)
+        if point is None:
+            raise ValueError(f"unknown spawnPoint {spawn_id!r}")
+        if not isinstance(point, Mapping):
+            raise ValueError(f"position {spawn_id!r} must be a mapping, got {type(point).__name__}")
+        role = start.get("role")
+        if role is not None and not isinstance(role, str):
+            raise ValueError(f"start role must be a string or None, got {role!r}")
+        # the list calls the second map axis y; it is the engine's z
+        spawn_points.append(
+            SpawnPoint(
+                id=spawn_id,
+                x=_require_number(point["x"], f"{spawn_id}.x"),
+                z=_require_number(point["y"], f"{spawn_id}.y"),
+                role=role,
+            )
+        )
+    return tuple(spawn_points)
+
+
+def _require_positive_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{label} must be a positive int, got {value!r}")
+    return value
+
+
+def _require_number(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number, got {value!r}")
+    return value
+
+
+def _reject_json_constant(constant: str) -> Any:
+    raise ValueError(f"non-standard JSON constant {constant!r}")
 
 
 @functools.lru_cache(maxsize=4)

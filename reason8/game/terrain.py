@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from reason8.game.metal_spots import (
+    SMF_HEADER_END,
     archive_files,
     archive_name,
     mapinfo_number,
@@ -44,6 +45,16 @@ def read_smf_heights(data: bytes, mapinfo: str = "", *, source: str | None = Non
     lowest = mapinfo_number(parsed, "minheight", header.lowest, section="smf", source=source)
     highest = mapinfo_number(parsed, "maxheight", header.highest, section="smf", source=source)
     width, height = header.squares_x + 1, header.squares_z + 1
+    byte_count = width * height * 2
+    if header.height_offset < SMF_HEADER_END:
+        raise ValueError(
+            f"SMF height offset {header.height_offset} overlaps header ({SMF_HEADER_END} bytes)"
+        )
+    if header.height_offset + byte_count > len(data):
+        raise ValueError(
+            f"truncated SMF height map: need {header.height_offset + byte_count} bytes, "
+            f"have {len(data)}"
+        )
     raw = np.frombuffer(
         data, dtype="<u2", count=width * height, offset=header.height_offset
     ).astype(np.float32)
@@ -89,10 +100,10 @@ def map_heights(map_name: str, maps_dir: Path | None = None) -> np.ndarray:
     if not archive.is_file():
         raise FileNotFoundError(f"{archive} is not there (see `reason8 headless setup`)")
     raw_mapinfo = archive_files(archive, "mapinfo.lua")
+    if raw_mapinfo is None:
+        raise FileNotFoundError(f"{archive}: missing mapinfo.lua")
     mapinfo_source = f"{archive.name}:mapinfo.lua"
-    mapinfo = (
-        decode_lua_bytes(raw_mapinfo, source=mapinfo_source) if raw_mapinfo is not None else ""
-    )
+    mapinfo = decode_lua_bytes(raw_mapinfo, source=mapinfo_source)
     smf_data = archive_files(archive, "maps/*.smf")
     if smf_data is None:
         raise FileNotFoundError(f"{archive}: missing maps/*.smf")
