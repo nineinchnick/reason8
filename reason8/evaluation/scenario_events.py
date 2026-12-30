@@ -65,6 +65,14 @@ def load_events(
     return bot_events.load(game_dir / "run" / "infolog.txt", (ai,), teams=selected)
 
 
+def event_problems(records: bot_events.GameEvents) -> list[str]:
+    """Why a game's event records are incomplete or unreadable."""
+    problems = bot_events.unread(records)
+    if records.capped:
+        problems.append("the event file hit its size cap")
+    return problems
+
+
 def events_are_complete(records: bot_events.GameEvents) -> bool:
     """Whether the event file was read completely without caps, parse errors, or newer records."""
     return not (
@@ -73,6 +81,7 @@ def events_are_complete(records: bot_events.GameEvents) -> bool:
         or records.newer_lines
         or records.nameless
         or records.unknown_kinds
+        or records.unknown_fields
     )
 
 

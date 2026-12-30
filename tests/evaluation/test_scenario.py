@@ -183,7 +183,7 @@ def test_parse_scenario():
         ("second = 10", "second = 1.5", "second must be a number of at least 2"),
         ("second = 60.5", "second = 120", "after the game's end"),
         ("path = [[5000, 6000]]", "path = []", "path"),
-        ("[bot]", "[robot]", "[bot]"),
+        ("[bot]", "[robot]", "unknown keys robot"),
         ("minutes = 2", "minutes = ", "Invalid value"),
         ("minutes = 2", "minutes = true", "minutes"),
         ("minutes = 2", "minutes = nan", "minutes"),
@@ -1292,3 +1292,79 @@ def test_installed_default_general_selects_8v8_and_marks_general_requested(
     printed = capsys.readouterr().out
     assert "general_decisions" in printed
     assert "(event data incomplete)" in printed
+
+
+@pytest.mark.parametrize(
+    ("addition", "match"),
+    [
+        ('\nextra_top = "oops"\n', "unknown keys extra_top"),
+        ('side = "Armada"\n', 'side = "Armada"\nextra_bot = 1\n'),
+    ],
+)
+def test_unknown_toml_keys_are_rejected(addition, match):
+    if addition.startswith("\n"):
+        with pytest.raises(ScenarioError, match=match):
+            parse_scenario("bad", TEXT + addition)
+        return
+    with pytest.raises(ScenarioError, match="bot: unknown keys extra_bot"):
+        parse_scenario("bad", TEXT.replace(addition, match, 1))
+
+
+def test_unknown_enemy_and_order_toml_keys_are_rejected():
+    with pytest.raises(ScenarioError, match="enemy: unknown keys extra_enemy"):
+        parse_scenario("bad", TEXT.replace('side = "Cortex"', 'side = "Cortex"\nextra_enemy = 1'))
+    with pytest.raises(ScenarioError, match="enemy.orders: unknown keys typo"):
+        parse_scenario("bad", TEXT.replace('order = "fight"', 'order = "fight"\ntypo = 1'))
+
+
+def test_corrupt_or_incomplete_event_file_fails_scenario_gate(scenario_args, monkeypatch, capsys):
+    args = scenario_args
+    parsed = parse_scenario("raid", TEXT)
+
+    def launch_corrupt_events(launch_args):
+        played = launch_game(launch_args)
+        event_path = (
+            Path(launch_args.run_dir) / events.DIRECTORY / "2026-12-29_00-00-00_1_Reason8.jsonl"
+        )
+        with event_path.open("a", encoding="utf-8") as handle:
+            handle.write('{"v":1,"frame":10,"team":0,"ai":0,"kind":"order","typo_field":1}\n')
+            handle.write('{"v":1,"frame":20,"team":0\n')
+        return played
+
+    monkeypatch.setattr(headless_run, "play", launch_corrupt_events)
+    capsys.readouterr()
+    failed = scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    assert failed == ["raid 001-1"]
+    saved = json.loads((args.out / "001-1" / scenario.RESULT_NAME).read_text(encoding="utf-8"))
+    assert saved["ok"] is False
+    assert any("damaged or cut off" in problem for problem in saved["event_problems"])
+    assert any("order.typo_field" in problem for problem in saved["event_problems"])
+    output = capsys.readouterr().out
+    assert "events:" in output
+
+    # Resolving the event problem and running --measure-again recovers ok=True.
+    event_path = (
+        args.out / "001-1" / "run" / events.DIRECTORY / "2026-12-29_00-00-00_1_Reason8.jsonl"
+    )
+    events.write_file(
+        event_path,
+        [
+            events.make("file", frame=-1, team=-1, ai=-1, short_name="Reason8"),
+            events.make("start", frame=0, team=BOT_TEAM, ai=0, options={"army_control": "barb"}),
+        ],
+    )
+    monkeypatch.setattr(headless_run, "play", lambda _: pytest.fail("unexpected relaunch"))
+    args.measure_again = True
+    assert scenario.play_scenario(parsed, args.out, args, UNIT_DEFS) == []
+    recovered = json.loads((args.out / "001-1" / scenario.RESULT_NAME).read_text(encoding="utf-8"))
+    assert recovered["ok"] is True
+    assert recovered["event_problems"] == []
+
+    # A game that failed play checks (god_mode=False) stays ok=False on --measure-again.
+    recovered["god_mode"] = False
+    (args.out / "001-1" / scenario.RESULT_NAME).write_text(json.dumps(recovered), encoding="utf-8")
+    assert scenario.play_scenario(parsed, args.out, args, UNIT_DEFS) == ["raid 001-1"]
+    still_failed = json.loads(
+        (args.out / "001-1" / scenario.RESULT_NAME).read_text(encoding="utf-8")
+    )
+    assert still_failed["ok"] is False

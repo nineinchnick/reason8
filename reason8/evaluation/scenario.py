@@ -67,6 +67,7 @@ from reason8.evaluation.scenario_events import (
     UNPROVEN,
     army_commander,
     army_problems,
+    event_problems,
     events_are_complete,
     god_mode_on,
     load_events,
@@ -258,7 +259,10 @@ def play_game(
 
     if task.existing is not None:
         result = task.existing
-        if measure_again and "measures" in result:
+        if measure_again and (
+            "measures" in result
+            or ((game_dir / STATE_NAME).is_file() and _play_ok(scenario, result))
+        ):
             result = _measure_saved_game(
                 game_dir,
                 result,
@@ -266,6 +270,7 @@ def play_game(
                 seats=seats,
                 unit_defs=unit_defs,
                 options=result.get("options", {}),
+                record_events_summary="events" in result,
             )
             _write_json_atomic(result_path, result)
         return result
@@ -590,6 +595,26 @@ def _parse_scenario_options(
     return dict(sorted(parsed.items()))
 
 
+def _play_ok(scenario: Scenario, result: Mapping) -> bool:
+    """Whether the saved play checks (engine run, state presence, god mode, enemy orders) passed."""
+    run_facts = result.get("run", {})
+    if run_facts.get("exit_code") not in (None, 0):
+        return False
+    if run_facts.get("timed_out"):
+        return False
+    frames = run_facts.get("frames")
+    if frames is not None and frames < scenario.frames - 1:
+        return False
+    if result.get("missing_state"):
+        return False
+    if result.get("god_mode") is False:
+        return False
+    given = result.get("orders_given")
+    if given is not None and given != len(scenario.enemy.orders):
+        return False
+    return True
+
+
 def _measure_saved_game(
     game_dir: Path,
     result: Mapping,
@@ -601,14 +626,17 @@ def _measure_saved_game(
     record_events_summary: bool = False,
 ) -> dict:
     updated = dict(result)
+    play_ok = _play_ok(scenario, updated)
     bot_teams = set(seats.bot_team_ids)
     records = load_events(game_dir, updated.get("ai", DEFAULT_AI), teams=bot_teams)
     if record_events_summary:
         updated["events"] = records.summary()
+    event_errors = event_problems(records)
+    updated["event_problems"] = event_errors
     errors = state_problems(game_dir / STATE_NAME, min_frame=scenario.frames - 1)
     updated["state_problems"] = errors
+    updated["ok"] = play_ok and not errors and not event_errors
     if errors:
-        updated["ok"] = False
         return with_army_check(updated, records, teams=bot_teams)
     updated["measures"] = measure(
         game_dir / STATE_NAME,
@@ -646,6 +674,7 @@ def _failure_reasons(scenario: Scenario, result: Mapping) -> list[str]:
     if given is not None and given != expected_orders:
         reasons.append(f"orders given {given} != {expected_orders}")
     reasons.extend(f"state export: {problem}" for problem in result.get("state_problems", ()))
+    reasons.extend(f"events: {problem}" for problem in result.get("event_problems", ()))
     reasons.extend(f"army control: {problem}" for problem in result.get("army_problems", ()))
     return reasons
 
