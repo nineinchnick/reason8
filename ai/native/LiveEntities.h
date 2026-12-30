@@ -101,6 +101,13 @@ inline bool IsAliveFriendly(int unitId, int frame, float health, const DyingUnit
 	return !dying.IsDying(unitId, frame) && health > 0.f;
 }
 
+/* Whether `builderId` can be sent to the friendly unit `targetId` to repair,
+ * help build, guard or reclaim it: a living unit other than itself. */
+inline bool CanBeSentTo(int targetId, int builderId, int frame, float health, const DyingUnits& dying)
+{
+	return targetId != builderId && IsAliveFriendly(targetId, frame, health, dying);
+}
+
 /* Recoil returns an owner for allies and units in sight. A crashing plane
  * can have negative health before UnitDestroyed, so health does not tell
  * a neutral radar contact from a visible aircraft. */
