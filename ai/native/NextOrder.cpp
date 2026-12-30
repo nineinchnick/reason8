@@ -4,6 +4,7 @@
 
 #include "ArmyAnswers.h"
 #include "Choice.h"
+#include "EnemyUnits.h"
 #include "Events.h"
 #include "FactoryCounts.h"
 #include "FactoryExit.h"
@@ -1405,8 +1406,7 @@ public:
 			return;
 		}
 		const int frame = engine->Game_getCurrentFrame(Id());
-		const float health = engine->Unit_getHealth(Id(), enemyId);
-		if (!IsAliveEnemy(enemyId, frame, health, dyingUnits)) {
+		if (!IsAliveEnemy(engine, Id(), enemyId, frame, dyingUnits)) {
 			return;
 		}
 		const int defId = engine->Unit_getDef(Id(), enemyId);
@@ -4665,12 +4665,12 @@ private:
 		                            : engine->getEnemyUnits(Id(), ids.data(), std::ssize(ids));
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
-			const float health = engine->Unit_getHealth(Id(), id);
-			if (!IsAliveEnemy(id, stateFrame, health, dyingUnits)) {
+			if (!IsAliveEnemy(engine, Id(), id, stateFrame, dyingUnits)) {
 				continue;
 			}
+			const float health = engine->Unit_getHealth(Id(), id);
 			const int defId = engine->Unit_getDef(Id(), id);
-			const bool inSight = health >= 0.f;  // the engine tells health in sight only
+			const bool inSight = InSight(engine, Id(), id);
 			LiveUnit unit;
 			unit.id = id;
 			unit.defId = inSight ? defId : -1;
@@ -4896,13 +4896,13 @@ private:
 				const int id = ids[index];
 				listed.insert(id);
 				const float health = engine->Unit_getHealth(Id(), id);
-				const bool alive = enemy ? IsAliveEnemy(id, frame, health, dyingUnits)
+				const bool alive = enemy ? IsAliveEnemy(engine, Id(), id, frame, dyingUnits)
 				                         : IsAliveFriendly(id, frame, health, dyingUnits);
 				if (!alive) {
 					continue;
 				}
 				const int defId = engine->Unit_getDef(Id(), id);
-				const bool inSight = health >= 0.f;
+				const bool inSight = !enemy || InSight(engine, Id(), id);
 				float position[3];
 				engine->Unit_getPos(Id(), id, position);
 				present.insert(id);

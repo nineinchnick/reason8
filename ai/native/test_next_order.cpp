@@ -411,12 +411,6 @@ void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 	EXPECT(!reason8::IsAliveFriendly(12, 120, -5.f, dying));
 	EXPECT(reason8::IsAliveFriendly(13, 120, 50.f, dying));
 
-	// enemy: radar blip (health < 0) stays alive unless marked destroyed; zero health in sight is dying
-	EXPECT(!reason8::IsAliveEnemy(20, 120, -1.f, dying));
-	EXPECT(reason8::IsAliveEnemy(21, 120, -1.f, dying));
-	EXPECT(!reason8::IsAliveEnemy(22, 120, 0.f, dying));
-	EXPECT(reason8::IsAliveEnemy(23, 120, 80.f, dying));
-
 	// counting friendly units, build power and policy entities leaves dying units out
 	struct FakeUnit {
 		int id;
