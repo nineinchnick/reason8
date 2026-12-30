@@ -63,7 +63,8 @@ def test_retreat_rejects_ambiguous_or_unmatched_team_roles(tmp_path, ids):
         data.bot_games(Namespace(results=str(tmp_path)))
 
 
-def test_reused_ids_and_transfers_start_new_histories_in_each_result_folder(tmp_path):
+@pytest.fixture
+def two_games(tmp_path):
     with duckdb.connect() as connection:
         for index in range(2):
             folder = tmp_path / str(index) / "games" / "map" / "001-a"
@@ -94,6 +95,11 @@ def test_reused_ids_and_transfers_start_new_histories_in_each_result_folder(tmp_
             "shown_as": pl.Series([None] * 3, dtype=pl.String),
         }
     )
+    return games, teams, kinds, args
+
+
+def test_reused_ids_and_transfers_start_new_histories_in_each_result_folder(two_games):
+    games, teams, kinds, args = two_games
     rows = data.run_batch(games, teams, kinds, args).sort("game", "frame")
     assert rows["frame"].to_list() == [30, 90, 180] * 2
     assert rows["team"].to_list() == [1, 2, 1] * 2

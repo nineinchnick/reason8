@@ -80,6 +80,15 @@ def main(argv=None):
     units = unit_table(kinds)
     verify_general(args.general, units)
     players = moments(args.folder / args.players, spill=args.spill)
+    model, fit_test, report = choose_model(players, args.device)
+    report["export"] = export(model, fit_test, args, units=units)
+    (args.out / "retreat_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(
+        json.dumps({"chosen_depth": report["chosen_depth"], "export": report["export"]}, indent=1)
+    )
+
+
+def choose_model(players: pl.DataFrame, device: str):
     train = players.filter(pl.col("split") == "train")
     validation = players.filter(pl.col("split") == "validation")
     test = players.filter(pl.col("split") == "test")
@@ -97,7 +106,7 @@ def main(argv=None):
     models = {}
     for depth in DEPTHS:
         started = time.time()
-        model, curve = fit(fit_train, fit_val, depth, args.device)
+        model, curve = fit(fit_train, fit_val, depth, device)
         models[depth] = model
         report[f"depth {depth}"] = {
             "seconds": round(time.time() - started),
@@ -109,9 +118,7 @@ def main(argv=None):
     losses = {depth: report[f"depth {depth}"]["validation"]["held_out_logloss"] for depth in DEPTHS}
     chosen = DEPTHS[-1] if losses[DEPTHS[0]] - losses[DEPTHS[-1]] > SAME_LOSS else DEPTHS[0]
     report["chosen_depth"] = chosen
-    report["export"] = export(models[chosen], fit_test, args, units=units)
-    (args.out / "retreat_report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({"chosen_depth": chosen, "export": report["export"]}, indent=1))
+    return models[chosen], fit_test, report
 
 
 def moments(
@@ -205,6 +212,18 @@ def scores(model, test: pl.DataFrame) -> dict:
 
 def export(model: xgboost.Booster, check_rows: pl.DataFrame, args, *, units: dict) -> dict:
     """The general's folder with the retreat added (module docs)."""
+    document, worst = checked_document(model, check_rows)
+    entry = {"cut": args.cut, "inputs": list(INPUTS), "risk_seconds": RISK_SECONDS}
+    write_export(args, entry, document, units)
+    return {
+        "folder": str(args.published or args.out),
+        "trees": len(document["trees"]),
+        "worst_margin_difference": worst,
+        "cut": args.cut,
+    }
+
+
+def checked_document(model: xgboost.Booster, check_rows: pl.DataFrame) -> tuple[dict, float]:
     document = tree_document(model)
     sample = check_rows.sample(min(len(check_rows), 20000), seed=378).select(INPUTS).to_numpy()
     margins = tree_margins(document, sample)
@@ -212,6 +231,10 @@ def export(model: xgboost.Booster, check_rows: pl.DataFrame, args, *, units: dic
     worst = float(np.max(np.abs(margins - expected)))
     if not (worst <= MARGIN_TOLERANCE):
         raise ValueError(f"the exported trees' margins are off XGBoost's by {worst}")
+    return document, worst
+
+
+def write_export(args, entry: dict, document: dict, units: dict) -> None:
     out = args.out
     if out.resolve() == args.general.resolve():
         raise ValueError("the export goes to a folder of its own")
@@ -221,19 +244,12 @@ def export(model: xgboost.Booster, check_rows: pl.DataFrame, args, *, units: dic
         "units": ("retreat_units.json", units),
     }
     manifest = json.loads((out / "manifest.json").read_text())
-    entry = {"cut": args.cut, "inputs": list(INPUTS), "risk_seconds": RISK_SECONDS}
     for key, (name, content) in files.items():
         text = json.dumps(content, indent=1, allow_nan=False) + "\n"
         (out / name).write_text(text)
         entry[key] = {"file": name, "sha256": hashlib.sha256(text.encode()).hexdigest()}
     manifest["retreat"] = entry
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    return {
-        "folder": str(args.published or out),
-        "trees": len(document["trees"]),
-        "worst_margin_difference": worst,
-        "cut": args.cut,
-    }
 
 
 def verify_general(folder: Path, units: dict) -> None:
