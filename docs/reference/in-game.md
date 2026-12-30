@@ -263,9 +263,11 @@ The command governor
   It keeps every pending order, however large the formation.
 
   On every frame, before the AI's own commands, it sends what fits, oldest
-  first. Once an action of one kind of order fits, every held command of that
-  kind goes in the same frame, which by the counting rule is the same action.
-  Each other kind needs an action of its own.
+  first within each priority. Eligible orders of the same kind share one
+  action in a frame. For `MOVE`, `PATROL` and `FIGHT`, including orders inside
+  `INSERT`, the first ground point's 1,024-unit cell is part of the kind. The
+  governor uses the destination the engine will receive. A shared plan or
+  right-button option cannot certify a formation drag.
 
   Two groups of commands take no action and go out at once, unless their unit
   has an earlier order waiting: the upkeep that people leave to widgets, a
@@ -1341,7 +1343,7 @@ Where the memory differs from the training table
 
 The answer
 
-: At most 3 gestures a moment, each one action, decided one after the other:
+: At most 3 gestures a moment, decided one after the other:
 
   1. an answer drawn from the model's probabilities: send, pull back, move in
      place, another order or nothing. The last two end the moment;
@@ -1359,8 +1361,8 @@ Taking units
 
 : A gesture's units go from BARb's military manager into a task of BARb's
   player-controlled type for its threat, so that BARb leaves them alone. They
-  get the move or attack-move in one frame, through the governor: one action,
-  as a player's click on a selection.
+  receive the move or attack-move through the governor. If the nearest
+  reachable points span several cells, the gesture can cost several actions.
 
 : A unit being built, retreating to repair, or not in BARb's army is not
   taken. One already in another answer moves to the latest. One BARb has
@@ -1432,9 +1434,9 @@ threats are off in this mode. Team pings need a ping-enabled general.
   when the governor held them past the takeover, and a mobile stockpiler's
   stockpile; they count as `foreign_settings`, not as errors.
 - **What they do.** The controller's interface (`ArmyControl`,
-  `ArmyController`) gives the owned units and sends a gesture, one kind of
-  order to many units in one frame, through the governor. The network below
-  decides where each class should go.
+  `ArmyController`) gives the owned units and submits a gesture, one command
+  to many units in one frame, to the governor. The network below decides where
+  each class should go.
 - **What is checked.** Every update the library checks that each unit taken is
   still in the task, and counts commands to it that the controller did not
   give (`control_left`, `control_foreign`, with counts in `control_minute` and
@@ -1481,8 +1483,9 @@ A unit keeps its current cell while those counts have a place for it. The
 Hungarian algorithm, a method for the cheapest one-to-one matching, assigns
 the remaining units to the places left with the least total travel. The
 controller leaves units already in place and units still following their order
-to the same cell alone. The rest get one group of attack-moves to cell centres
-through the command governor.
+to the same cell alone. The controller submits the remaining attack-moves to
+cell centres together. The governor charges by destination cell and can send
+them in different frames.
 
 Every half second the retreat trees rate ground and naval units hit in the
 last second. With the default `general_retreat=learned`, a risk of at least
@@ -2109,7 +2112,7 @@ the `log`. Per team it reports:
   and windows are diagnostic. The server can record a batch in several frames
   or join commands that the governor sent in different frames. Only the live
   action frames decide whether the player kept the budget.
-: For the current budget the check compares every replay command, including
+: For revisions 2 and 3 the check compares every replay command, including
   free settings, with immediate and delayed sends less recorded refusals.
   Extra commands and commands outside the governor fail the check.
 : A scheduled forced quit can leave commands in transit. The check allows two

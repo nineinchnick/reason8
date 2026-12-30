@@ -209,13 +209,14 @@ would fare.
 the replay's stream).
 
 A step is a gesture (the commands of one kind that a player gave in one frame
-from one source, with the same shift bit: one action of
-[ADR 0004](../decisions/0004-play-under-human-like-limits.md)) that went to at
-least one of the player's own army units, with the gestures that repeat it
-folded in: the same command to the same lead unit (lowest id) at most 6 frames
-after the one before, which is what holding the right button does. Gestures
-that only set a state (fire state, move state, idle mode) are steps too; leave
-them out with `target_kind != "state"`.
+from one source, with the same shift bit) that went to at least one of the
+player's own army units, with the gestures that repeat it folded in: the same
+command to the same lead unit (lowest id) at most 6 frames after the one
+before, which is what holding the right button does. Gestures that only set a
+state (fire state, move state, idle mode) are steps too; leave them out with
+`target_kind != "state"`. A step can span several destination cells and cost
+several actions under
+[ADR 0004](../decisions/0004-play-under-human-like-limits.md).
 
 `frame`, `state_frame`, `seq`, `last_frame`
 : The first gesture's frame, the frame whose state the row has (the one

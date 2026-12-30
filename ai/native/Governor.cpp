@@ -247,8 +247,9 @@ bool IsUpkeepCommand(const UnitCommand& command, const void* data)
 /* The kind of order of a unit command (Budget.h): UPKEEP, or its topic and
  * options, the unit def of a build and the command id of a custom command, and
  * for an INSERT the inserted command's id and options, as the replay's commands
- * are told apart in reason8.analysis.apm.order_kind. A right-button flag
- * alone cannot prove a formation drag in the live API. */
+ * are told apart in reason8.analysis.apm.order_kind. MOVE, PATROL and FIGHT
+ * also use the destination cell of the first ground point. A right-button
+ * flag alone cannot prove a formation drag in the live API. */
 Kind KindOf(const UnitCommand& command, const void* data)
 {
 	if (IsUpkeepCommand(command, data)) {

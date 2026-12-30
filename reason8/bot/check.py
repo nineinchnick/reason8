@@ -128,7 +128,8 @@ Budget in the replay (always): each team's commands in the replay, counted as
   actions the way a player's are, and the most in each window of the budget.
   Replay actions and windows are diagnostic. The replay can split a batch across frames
   or join commands sent in different frames. It also lacks the finish times of units.
-  The current budget compares replay commands with successful sends instead. A forced
+  For revisions 2 and 3, the check compares every replay command, including free
+  settings, with immediate and delayed sends less recorded refusals. A forced
   shutdown can leave the last sends in transit (`budget.check_replay`).
 
 Prints one JSON object. The exit code is non-zero when the model decided no

@@ -26,7 +26,8 @@ owns the limits. The bot's budget leaves out the upkeep that widgets do on
 their own, about a quarter of a strong player's actions. Its caps come from a
 smaller sample with the game's state
 ([The caps of the budget](#the-caps-of-the-budget)). The tables of the whole
-slice count upkeep, so do not compare them with the caps or with the bot.
+slice include upkeep and predate counting movement by destination cell. Only
+the 180-game cap study below uses revision 3.
 
 ## Context
 
@@ -38,7 +39,7 @@ with skill, and how fast they act in bursts. Code: `reason8/analysis/apm.py`.
 
 ```sh
 uv run reason8 analysis apm             # data/tables -> data/apm/
-uv run reason8 analysis apm --report    # every table this is drawn from
+uv run reason8 analysis apm --report    # replay-only tables with current counting
 ```
 
 The pass reads the commands, selections and events tables of the parsed
@@ -86,10 +87,11 @@ current selection (the last `select` event, pregame ones included), an
 `AICOMMAND`/`AICOMMANDS` packet to the units it lists, and
 
 - one action for each kind of order in a frame: the command, the unit it
-  builds and its options, whatever its parameters and units. The gadget counts
-  at most one a frame; one frame of a player rarely holds more than one kind
-  (0.6% of clicked actions), and one frame of the bot's command governor often
-  did ([`command-governor.md`](command-governor.md#what-one-action-holds));
+  builds, its options and, for movement, the destination cell. The gadget
+  counts at most one a frame; one frame of a player rarely holds more than one
+  kind (0.6% of clicked actions), and one frame of the bot's command governor
+  often did
+  ([`command-governor.md`](command-governor.md#what-one-action-holds));
 - a command only if at least one of its units got no command in the 7 frames
   before its frame, as the gadget;
 - not the commands a widget gives a unit in the frame of the unit's first
@@ -98,10 +100,12 @@ current selection (the last `select` event, pregame ones included), an
   doesn't say when a unit was finished, and the frame of its first command
   stands in for it. A click is always counted.
 
-With these rules a dragged line of buildings is one action, and so are a
-formation move and a held right button (each repeat comes within 7 frames of
-the one before), which is what ADR 0004 asks for: an action is a step, however
-many orders of one kind it holds.
+For `MOVE`, `PATROL` and `FIGHT`, including those inside `INSERT`, the first
+point gives the 1,024-unit destination cell. A formation drag can cross many
+cells. The replay counter groups right-button `AICOMMANDS` rows with one
+recipient across packets in the frame. The replay lacks a drag identifier, so
+this is an estimate. A dragged line of buildings still costs one action.
+Holding the right button repeats the order within 7 frames.
 
 Gex (`Varunda/gex`), which shows APM per player on its match pages, takes it
 from the same gadget: its game-event widget copies the gadget's counting and
@@ -400,31 +404,48 @@ who sends each command in the 180 games of
 
 ## The caps of the budget
 
-The caps of ADR 0004 need the state of the game, to know when a unit was still
-being built. So they come from 180 clean 8v8 games that were re-simulated,
-2,880 player-games. People's commands were counted by exactly the bot's rule:
-no upkeep, and nothing for orders to an unfinished unit or in the frame it is
-finished. The p90 of each window:
+**Counting movement by cell raises the 30-40 band's busiest second from 8 to 9
+actions at the 90th percentile (p90).** With actual finish frames, the change
+adds 1,690 actions to 1,260,187 across 1,263 player-games. It leaves this
+band's other four caps unchanged.
+
+In one recorded bot frame, 222 attack-moves to 40 destination cells cost one
+action. We use the army's 1,024-unit grid to separate those orders. Players
+can also cross cells in one drag. Of 66,822 groups of human army and scout
+moves or attack-moves that crossed cells late in the game, 66,731 showed only
+the formation pattern. Counting every endpoint separately would measure the
+widget's work.
+
+We recounted 180 clean 8v8 games, 2,880 player-games. We matched orders to
+unit lives in the saved game state and excluded upkeep, construction and
+finish frames. A widget's first command after completion counts like any
+other. The replay-only estimate also exempts the first widget orders on a
+unit's first command frame. Removing that approximation explains why the
+minute and five-minute limits differ from revision 2 even without cells.
+
+The table gives the p90 before rounding down. Game averages cover whole
+minutes, including minutes without an action.
 
 | skill band | player-games | 1 s | 10 s | 60 s | 60 s, first 2 min | 5 min | game average, median (p90) |
 | ---------- | -----------: | --: | ---: | ---: | ----------------: | ----: | -------------------------: |
-| below 10   |            8 | 3.3 |   12 | 18.5 |               8.5 |    78 |                 8.6 (12.3) |
-| 10-20      |          236 |   6 |   28 |   45 |                19 |   205 |                19.8 (36.8) |
-| 20-30      |          764 |   6 |   32 |   58 |                22 |   273 |                26.5 (47.4) |
-| 30-40      |        1,263 |   8 |   33 |   68 |                27 |   318 |                35.6 (56.6) |
-| 40 and up  |          609 |   9 | 38.2 |   79 |                29 |   371 |                43.9 (64.3) |
+| below 10   |            8 |   4 |   12 | 18.5 |                 9 |  78.7 |                 8.9 (12.8) |
+| 10-20      |          236 |   6 | 28.5 |   45 |              19.9 |   206 |                20.1 (37.4) |
+| 20-30      |          764 |   7 |   32 |   59 |                23 |   275 |                27.0 (47.8) |
+| 30-40      |        1,263 |   9 |   33 |   69 |                27 |   321 |                36.2 (57.7) |
+| 40 and up  |          609 |  11 |   40 |   81 |                30 |   378 |                44.4 (65.9) |
 
 How much each part of the rule matters, 30-40 band:
 
 | counted                             | 1 s | 10 s | 60 s | 60 s, first 2 min | 5 min |
 | ----------------------------------- | --: | ---: | ---: | ----------------: | ----: |
-| everything, from the replay (`all`) |  14 |   63 |   92 |                40 |   423 |
-| no upkeep, from the replay          |   8 |   33 |   69 |                34 |   323 |
-| no upkeep, with the state (caps)    |   8 |   33 |   68 |                27 |   318 |
+| everything, from the replay (`all`) |  16 |   69 |   93 |                40 |   431 |
+| no upkeep, from the replay          |   9 |   34 |   69 |                34 |   324 |
+| no upkeep, state without cells      |   8 |   33 |   69 |                27 |   321 |
+| no upkeep, state with cells (caps)  |   9 |   33 |   69 |                27 |   321 |
 
-- **The replay alone is close**, but for the first two minutes, when people
-  order units still under construction. `reason8 analysis apm --report` prints
-  its caps for any set of games.
+- **The largest replay gap is in the opening.** Players give orders to
+  unfinished units. `reason8 analysis apm --report` prints replay-only
+  estimates for any set of games.
 - **What a p90 hides.** One in ten of these players' minutes is busier than
   the cap, and one in ten players reaches more in their busiest second. The
   bot can do neither.

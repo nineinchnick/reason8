@@ -16,9 +16,10 @@ was one action). In paired games of the bot of the time, this cost nothing at
 
 Most measurements here were made under an earlier budget, which counted upkeep
 and allowed only 250 actions in any 5 minutes. That cap caused nearly all the
-waiting. Today's budget leaves out upkeep and allows 318. In simulation, 12.1%
-of the orders then wait for more than 3 s, against 21.6% before
-([Under today's budget](#under-todays-budget)). No game has confirmed it yet.
+waiting. Revision 2 left out upkeep and allowed 318. In simulation, 12.1% of
+the orders then wait for more than 3 s, against 21.6% before
+([Revision 2 simulation](#revision-2-simulation)). Revision 3 charges movement
+by destination cell. The simulation predates this change.
 
 What to use from here: the bursts the pacing lets through, which are well
 under the short caps ([The bursts](#the-bursts-the-pacing-lets-through)); the
@@ -107,10 +108,10 @@ The most the governor sends after a rest, later than the first two minutes:
 | window         | cap | most sent |
 | -------------- | --: | --------: |
 | the same frame |   - |         2 |
-| any 1 s        |   8 |         6 |
+| any 1 s        |   9 |         6 |
 | any 10 s       |  33 |        15 |
-| any 60 s       |  68 |        67 |
-| any 5 min      | 318 |       317 |
+| any 60 s       |  69 |        68 |
+| any 5 min      | 321 |       320 |
 
 After such a burst the bot acts about once a second, 63 a minute. In the first
 two minutes it is once in 2.7 s, 22 a minute, after an opening burst of 5.
@@ -122,7 +123,7 @@ two minutes it is once in 2.7 s, 22 a minute, after an opening burst of 5.
   busiest 10 seconds. The bot never passes 15, also when it is attacked.
   Without the buckets it could, but in simulation its longest waits double,
   and as many orders wait for more than 3 s
-  ([Under today's budget](#under-todays-budget)).
+  ([Revision 2 simulation](#revision-2-simulation)).
 
 ## In team games
 
@@ -235,8 +236,9 @@ Order
   formation move, which gives each unit its own spot, is one order per unit.
 
 Kind
-: An order without its parameters: the command, unit to build and options. A
-  line of one building is one kind, and so is a formation move; a `MOVE` and a
+: In this study, the command, unit to build and options, without parameters.
+  The study predates the destination cells of revision 3. A line of one
+  building is one kind, and so is a formation move; a `MOVE` and a
   shift-queued `MOVE` are two, as they are two clicks.
 
 Action
@@ -406,7 +408,7 @@ action is 2.1 to 18.4 (2.1, 2.5, 6.3, 6.6 and 8.7 in the first game; 10.8,
   in a human action: a dragged line (13 buildings on average, p99 of clicked
   actions 14) and formation moves (11.6 orders); ADR 0004 counts these as one
   action, and they are what players do.
-- **A human-like bound is one kind per action,** with any number of targets:
+- **The original bound was one kind per action,** with any number of targets:
   clicked actions hold more in 0.6%, actions with widgets in 10.4%, nearly all
   of it widgets' housekeeping. Counted that way, a player's actions would rise
   by 1% (clicked) and 18% (with widgets), while the bot's would rise by about
@@ -495,12 +497,11 @@ Both versions kept every window and dropped nothing.
   and several measures were looked at; the steady fall makes chance less
   likely, and 30 seeds would settle it.
 
-## Under today's budget
+## Revision 2 simulation
 
-**In simulation the budget of ADR 0004 holds orders for less time than the one
-before it, and the busiest team stays just within what people do.** The bot
-acts a little more often, and none of its game averages passes the p90 of the
-30-40 band.
+**In simulation revision 2 held orders for less time than revision 1.** The
+bot acted a little more often. Even its busiest team stayed just within the
+p90 of the 30-40 band.
 
 The simulation plays the orders of 96 recorded team-games, 41 minutes long on
 average, through the governor's own code (`Budget.h`). The orders are those
@@ -508,29 +509,30 @@ the bot asked for, less the commands the governor no longer spends actions on
 ([`in-game.md`](../reference/in-game.md#our-barb-library)). The first column
 has the budget before: upkeep counted, 14 / 60 / 90 / 40 / 250.
 
-| 96 team-games                           |      before |      today | today, no pacing |
-| --------------------------------------- | ----------: | ---------: | ---------------: |
-| orders held at all                      |       47.2% |      38.5% |            30.4% |
-| held for more than 1 s                  |       34.3% |      23.4% |            21.6% |
-| held for more than 3 s                  |       21.6% |      12.1% |            12.0% |
-| held for more than 10 s                 |        2.7% |       0.5% |             1.0% |
-| mean wait                               |       1.7 s |      0.9 s |            0.9 s |
-| a team's longest wait, median (p90)     | 11 s (19 s) | 7 s (14 s) |      15 s (22 s) |
-| builders' orders held for more than 3 s |       19.4% |       7.4% |            10.0% |
-| actions a minute, median team           |        35.5 |       37.9 |             40.2 |
-| actions a minute, p90 of the teams      |        42.1 |       50.1 |             51.6 |
-| actions a minute, busiest team          |        45.9 |       56.4 |             58.3 |
+| 96 team-games                           |  revision 1 | revision 2 | revision 2, no pacing |
+| --------------------------------------- | ----------: | ---------: | --------------------: |
+| orders held at all                      |       47.2% |      38.5% |                 30.4% |
+| held for more than 1 s                  |       34.3% |      23.4% |                 21.6% |
+| held for more than 3 s                  |       21.6% |      12.1% |                 12.0% |
+| held for more than 10 s                 |        2.7% |       0.5% |                  1.0% |
+| mean wait                               |       1.7 s |      0.9 s |                 0.9 s |
+| a team's longest wait, median (p90)     | 11 s (19 s) | 7 s (14 s) |           15 s (22 s) |
+| builders' orders held for more than 3 s |       19.4% |       7.4% |                 10.0% |
+| actions a minute, median team           |        35.5 |       37.9 |                  40.2 |
+| actions a minute, p90 of the teams      |        42.1 |       50.1 |                  51.6 |
+| actions a minute, busiest team          |        45.9 |       56.4 |                  58.3 |
 
-People of the 30-40 band average 35.6 actions a minute over a game at the
-median and 56.6 at the p90, counted the same way
-([`apm.md`](apm.md#the-caps-of-the-budget)).
+Under revision 2, people of the 30-40 band averaged 35.6 actions a minute over
+a game at the median and 56.6 at the p90. The current caps use destination
+cells and actual finish frames ([`apm.md`](apm.md#the-caps-of-the-budget)).
 
 - **The margin is thin.** The busiest team is 0.2 actions a minute below the
-  people's p90. A bot that asks for more orders could pass it, since 318 in 5
-  minutes allows 64 a minute.
-- **The gain comes from the 5-minute cap.** With 250 in 5 minutes and today's
-  counting, 19.6% of the orders would still wait for more than 3 s. Upkeep is
-  only 1.9% of the bot's commands, so leaving it out frees little by itself.
+  people's p90. Revision 2 allowed 318 actions in 5 minutes, about 64 a
+  minute.
+- **The gain comes from the 5-minute cap.** With 250 in 5 minutes and revision
+  2 counting, 19.6% of the orders would still wait for more than 3 s. Upkeep
+  is only 1.9% of the bot's commands, so leaving it out frees little by
+  itself.
 - **The first two minutes cost nothing here.** No order waited for more than a
   second in them, though the cap is 27 instead of 40.
 - **What the simulation leaves out.** The recorded bot does not react to its
