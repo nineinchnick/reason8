@@ -449,6 +449,62 @@ options change.
 - For an A/A test, the same AI on both sides, use `--ai BARb` and a separate
   output folder.
 
+### Governor and APM health
+
+Run `uv run reason8 eval diagnose PATH` on saved games. The governor limits
+how quickly the player can give orders. Check both the opening and the late
+waits. A quiet opening can hide a congested finish in the overall average.
+With `--baseline PATH`, the report shows both runs and flags the candidate.
+
+- **Below 22 actions per minute (APM) at 0-10m** means the player used less
+  than about 60% of the human opening rate. The check needs a full opening.
+- **At least 25% of commands deferred from 20m onward** indicates frequent
+  queueing. **At least 25% of late seat-minutes with a wait of three seconds
+  or more** indicates recurring long stalls. A quarter separates the two
+  periods in the saved-game audit. At 10-20m, 20% of commands waited and 22%
+  of seat-minutes had a long stall. At 20-45m those shares reached 31% and
+  40%. The report skips late checks on short screens.
+- **Any seat failing governor accounting or a rolling cap** breaks the live
+  limits. In `defer` mode the report checks the original action frames,
+  including setup, with the same checks as `bot check`. The share at 60 APM
+  shows sustained pressure near the five-minute refill rate of 62.6 per
+  minute. The rolling minute cap is 68.
+
+One seat-minute covers one Reason8 player for one game minute. APM and the 60
+APM share use whole minutes, including idle ones, without frame -1 setup. The
+phase table pools those minutes. The whole-game comparison gives each seat
+equal weight. The human skill 30-40 means come from recounting the
+[180 cap-study games](../research/apm.md#the-caps-of-the-budget) without
+upkeep or setup. The means are 36.6 APM at 0-10m, 40.0 at 10-20m, 38.1 at
+20-30m, 38.3 at 30-45m, 38.1 across 20-45m and 38.2 per player-game. The cap
+study's 35.6 is a median.
+
+Command and wait counts include partial minutes before game end. A one-second
+wait spans 30 frames, about one action's refill at sustained load. Three
+seconds spans several such opportunities. Each row counts once at each
+threshold its longest wait reaches. The governor counts submissions and
+deferrals when the player gives an order. It counts waits when it sends one.
+
+**Seen** gives each recipient class's share of submissions. **Deferred** gives
+the share within that class that entered the queue. An order can cross a
+minute boundary or disappear before dispatch. The governor records delay by
+class but counts delayed sends only across all classes. The report therefore
+shows a range for each class's mean wait among delayed sends and an exact
+combined mean. **Solo** counts nonempty army gestures that gave an order to
+one unit. A gesture can share a charge with another gesture.
+
+**Late retreats** compare starts with and without budget for one more paid
+action before the first charge on that frame. The report uses the played risk
+threshold and logged health below 98%, the return boundary. It requires the
+counts of ratings and starts to match each seat's totals. A repeat can be free
+and other orders can spend budget on the same frame. A shortage alone cannot
+establish that the unit missed its move or died waiting.
+
+If a game lacks Reason8 event files, the report keeps its state metrics and
+marks its models and settings unverified. Missing governor minutes or invalid
+recipient breakdowns leave gaps in the corresponding tables. Coverage notes
+identify the gaps. The economy screen still requires event files.
+
 ### Fast authentic-clock economy screen
 
 Use `eval screen-eco` before a full benchmark to catch builder, factory, and

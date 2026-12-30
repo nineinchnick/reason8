@@ -127,6 +127,8 @@ def _arm_partial_coverage(
                     "eligible games.",
                 )
 
+    if "governor" in arm:
+        _append_governor_coverage(entries, arm, arm_name, note_prefix)
     _append_fight_and_push_coverage(
         entries,
         arm["fights"],
@@ -136,6 +138,55 @@ def _arm_partial_coverage(
         note_prefix=note_prefix,
     )
     return entries
+
+
+def _append_governor_coverage(
+    entries: list[dict[str, Any]], arm: Mapping[str, Any], arm_name: str, prefix: str
+) -> None:
+    health = arm["governor"]
+    missing = health["missing_event_games"]
+    if missing:
+        _append_coverage(
+            entries,
+            arm_name,
+            "event_games",
+            arm["games"] - missing,
+            arm["games"],
+            f"{prefix}Missing Reason8 event files in {missing}/{arm['games']} games. "
+            "Played models and settings unverified for those games.",
+        )
+    overall = health["phases"].get("Overall", {})
+    rows = overall.get("rows", 0)
+    if not rows:
+        _append_coverage(
+            entries,
+            arm_name,
+            "governor_rows",
+            0,
+            health["expected_rows"],
+            f"{prefix}Governor checks skipped (no usable governor_minute records).",
+        )
+        return
+    for metric, label, observed, eligible in (
+        ("governor_rows", "Governor seat-minutes", rows, health["expected_rows"]),
+        ("recipient_rows", "Valid by_recipient rows", overall["recipient_rows"], rows),
+        ("checked_seats", "Governor compliance by seat", health["checked_seats"], health["seats"]),
+        (
+            "retreat_seats",
+            "Verified 20m+ retreat logs by seat",
+            health["retreat_seats"],
+            health["late_seats"],
+        ),
+    ):
+        if observed < eligible:
+            _append_coverage(
+                entries,
+                arm_name,
+                metric,
+                observed,
+                eligible,
+                f"{prefix}{label}: {observed}/{eligible}.",
+            )
 
 
 def _append_fight_and_push_coverage(

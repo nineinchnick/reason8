@@ -79,6 +79,13 @@ MILESTONE_DEADLINE_FRAMES: dict[str, int] = {
     "first_gantry_fin": int(GANTRY_MAX_MINUTES * FRAMES_PER_MINUTE),
 }
 
+# 22 is 60% of the human 30-40 opening mean (36.59). A quarter of late
+# submissions or minutes separates persistent pressure from isolated bursts:
+# the audit saw 20% deferred and 22% with 3-second waits at 10-20m, then
+# 31% and 40% after 20m. Any failed budget check breaks the live contract.
+OPENING_APM_FLOOR = 22
+LATE_PRESSURE_PERCENT = 25
+
 _ALERT_LOCAL_CHANGE_DOMAINS = frozenset({"land", "air", "sea", "all"})
 
 
@@ -198,6 +205,8 @@ def evaluate_checks(
         matched_roles=(matched or {}).get("roles_20m"),
         human_roles=reference.get("roles_by_map") or {},
     )
+    if "governor" in candidate:
+        _check_governor(recorder, candidate["governor"])
     return recorder.flags, recorder.outcomes
 
 
@@ -246,6 +255,67 @@ def list_skipped_checks(
 
 
 # --- Private helpers: Deterministic red flags and outcomes
+
+
+def _check_governor(recorder: _CheckRecorder, health: Mapping[str, Any]) -> None:
+    phases = health["phases"]
+    opening = phases.get("0-10m", {}).get("apm")
+    late = phases.get("20m+", {})
+    missing = "Governor checks skipped (no usable governor_minute records)."
+    for metric, value, threshold, triggered, message, reason in (
+        (
+            "opening_apm",
+            opening,
+            f"< {OPENING_APM_FLOOR}",
+            opening is not None and opening < OPENING_APM_FLOOR,
+            "0-10m APM (Human 30-40 mean 36.6)",
+            "Opening APM check skipped (no complete 0-10m opening).",
+        ),
+        (
+            "late_deferred_pct",
+            late.get("deferred_pct"),
+            f">= {LATE_PRESSURE_PERCENT}%",
+            (late.get("deferred_pct") or 0) >= LATE_PRESSURE_PERCENT,
+            "20m+ commands deferred",
+            "Late deferral check skipped (no commands seen at 20m+).",
+        ),
+        (
+            "late_wait_3s_pct",
+            late.get("wait_3s_pct"),
+            f">= {LATE_PRESSURE_PERCENT}%",
+            late.get("wait_3s_pct", 0) >= LATE_PRESSURE_PERCENT,
+            "20m+ seat-minutes with a wait >= 3 s",
+            "Late stall check skipped (no seat-minutes at 20m+).",
+        ),
+        (
+            "governor_violations",
+            health["violations"] if health["checked_seats"] else None,
+            "> 0",
+            health["violations"] > 0,
+            "Seats failing rolling caps or governor accounting",
+            "Governor compliance unchecked (need defer mode, action frames and totals).",
+        ),
+    ):
+        if value is None or (metric == "opening_apm" and not health["complete_openings"]):
+            if not phases:
+                reason = missing
+            elif not late and metric.startswith("late_"):
+                reason = "Late governor checks skipped (no seat-minutes at 20m+)."
+            recorder.skipped("governor", metric, reason)
+            continue
+        if not triggered:
+            recorder.passed("governor", metric)
+            continue
+        unit = "%" if metric.endswith("_pct") else ""
+        recorder.flagged(
+            RedFlag(
+                category="governor",
+                metric=metric,
+                value=value,
+                threshold=threshold,
+                message=f"{message}: {value:.2f}{unit} (alert {threshold}).",
+            )
+        )
 
 
 def _check_army_flags(
