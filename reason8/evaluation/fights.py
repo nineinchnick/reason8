@@ -178,7 +178,13 @@ def model_answers(infolog: Path) -> tuple[dict[int, dict], dict[int, dict]]:
     counts: dict[int, dict] = {}
     if not infolog.is_file() and not events.event_files(infolog.parent):
         return {}, {}
-    for event in events.load(infolog).events:
+    loaded = events.load(infolog)
+    problems = events.unread(loaded)
+    if loaded.capped:
+        problems.append("the event file hit its size cap")
+    if problems:
+        raise ValueError(f"{infolog}: unreadable events ({'; '.join(problems)})")
+    for event in loaded.events:
         if event.team >= 0 and (event.kind in events.ARMY_KINDS or event.kind == "model"):
             if event.kind == "model" and event.role != "army":
                 continue
@@ -346,20 +352,19 @@ def game_tables(game_dir: Path, settings: Settings) -> dict[str, pl.DataFrame]:
     }
 
 
-def run_tables(run_dir: Path, settings: Settings, log=print) -> dict[str, pl.DataFrame]:
+def run_tables(run_dir: Path, settings: Settings) -> dict[str, pl.DataFrame]:
     """`game_tables` of every game of a run, with the run's name."""
     parts: dict[str, list[pl.DataFrame]] = {"threats": [], "teams": []}
     for result_path in result_paths(run_dir):
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        if result.get("ok") is False:
+            continue
         game_dir = result_path.parent
-        if not tables.table_path(game_dir / "state", "events").is_file():
-            continue
-        try:
-            found = game_tables(game_dir, settings)
-        except Exception as error:  # a broken game is reported and left out
-            log(f"{game_dir.name}: {error}")
-            continue
+        found = game_tables(game_dir, settings)
         for name, frame in found.items():
             parts[name].append(frame.with_columns(pl.lit(run_dir.name).alias("run")))
+    if not parts["threats"]:
+        raise ValueError(f"{run_dir}: no games to measure")
     return {name: pl.concat(frames, how="diagonal_relaxed") for name, frames in parts.items()}
 
 
@@ -623,7 +628,7 @@ def run(args: argparse.Namespace) -> int:
     settings = Settings(data_dir(), breakdown.kinds_table(unit_defs), metal)
     measured = []
     for run_dir in args.runs:
-        found = run_tables(run_dir, settings, log=lambda message: print(message, file=sys.stderr))
+        found = run_tables(run_dir, settings)
         games = game_measures(found["threats"], found["teams"])
         if args.out:
             folder = args.out / run_dir.name

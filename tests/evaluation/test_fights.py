@@ -301,3 +301,39 @@ def test_game_measures_keep_the_same_seed_on_different_maps_separate():
     games = fights.game_measures(threats.join(maps, how="cross"), teams.join(maps, how="cross"))
     assert games.height == 4
     assert games["map"].n_unique() == 2
+
+
+def test_model_answers_raises_on_unreadable_events(tmp_path):
+    from reason8.bot import events
+
+    run_dir = tmp_path / "run"
+    event_dir = run_dir / events.DIRECTORY
+    event_dir.mkdir(parents=True)
+    infolog = run_dir / "infolog.txt"
+    infolog.write_text("", encoding="utf-8")
+    (event_dir / "2026-12-01_12-00-00_1_Reason8.jsonl").write_text(
+        '{"v":1,"frame":-1,"team":-1,"ai":-1,"kind":"file","short_name":"Reason8"}\n'
+        '{"v":1,"frame":10,"team":0,"ai":0,"kind":"order","unknown_col":1}\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unreadable events.*order.unknown_col"):
+        fights.model_answers(infolog)
+
+
+def test_run_tables_skips_only_failed_games_and_raises_on_broken_ok_game(tmp_path):
+    import json
+
+    run_dir = tmp_path / "eval-run"
+    failed_game = run_dir / "001-a"
+    failed_game.mkdir(parents=True)
+    (failed_game / "result.json").write_text(json.dumps({"ok": False, "game": "001-a"}))
+
+    with pytest.raises(ValueError, match="no games to measure"):
+        fights.run_tables(run_dir, settings=None)  # type: ignore[arg-type]
+
+    ok_game = run_dir / "002-a"
+    ok_game.mkdir(parents=True)
+    (ok_game / "result.json").write_text(json.dumps({"ok": True, "game": "002-a"}))
+
+    with pytest.raises(FileNotFoundError, match="game.parquet"):
+        fights.run_tables(run_dir, settings=None)  # type: ignore[arg-type]
