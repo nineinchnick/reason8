@@ -2,6 +2,7 @@
 
 #include "NextOrder.h"
 
+#include "AiOptions.h"
 #include "ArmyAnswers.h"
 #include "Choice.h"
 #include "EnemyUnits.h"
@@ -4004,7 +4005,8 @@ private:
 	bool LoadModel(std::string& why)
 	{
 		const char* logged = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
-		logInputs = logged != nullptr && std::string(logged) == "on";
+		bool validLogInputs = true;
+		logInputs = ParseOnOffOption(logged, false, validLogInputs);
 		Event(events::Kind::notice)
 			.Str("code", logInputs ? "inputs_on" : "inputs_off")
 			.Str("text", logInputs ? "the AI option log_inputs" : "the AI option log_inputs is off");

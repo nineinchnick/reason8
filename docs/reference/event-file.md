@@ -185,21 +185,23 @@ The file and the AIs:
   `event_file`).
 
 `notice`
-: A message with `code` and `text`. The codes include `no_model`,
+: A message with `code` and `text`. Diagnostic notices include `no_model`,
   `policy_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
-  `army_unreadable`, `army_control_unknown`, `no_reaction_delays`,
+  `army_unreadable`, `army_control_unknown`, `command_budget_unknown`,
+  `event_file_unknown`, `log_inputs_unknown`, `team_pings_unknown`,
+  `reaction_delays_unknown`, `share_builders_unknown`, `no_reaction_delays`,
   `engine_mismatch`, `cheating_ignored` (BARb's AI option `cheating`, which
-  only BARbLimited takes), `inputs_on`, `inputs_off` (the AI option
-  `log_inputs`), and the army general's `general_missing`, `general_unknown`,
-  `general_unreadable`, `general_no_spots`, `general_no_start`,
-  `general_no_start_spots`, `general_no_front`, `general_no_ground`,
-  `general_ground_mismatch`, `general_failed`, `general_retreat_unreadable`,
-  `general_retreat_unknown` and `general_explore_unknown` (all but
-  `general_no_spots`, `general_no_front` and `general_no_ground` fail
-  `reason8 bot check`). For `construction_interrupted`, the text gives the
-  builder, the source of the move (`player` or `unknown`) and how many queued
-  sites it replaced. Older runs can also report `barb_recovery` when a
-  movement failure cleared a construction queue.
+  only BARbLimited takes), `inputs_on`, and `inputs_off` (the AI option
+  `log_inputs`). The army general's notices (`general_missing`,
+  `general_unknown`, `general_unreadable`, `general_no_spots`,
+  `general_no_start`, `general_no_start_spots`, `general_no_front`,
+  `general_no_ground`, `general_ground_mismatch`, `general_pings_failed`,
+  `general_failed`, `general_retreat_unreadable`, `general_retreat_unknown`,
+  and `general_explore_unknown`) all fail `reason8 bot check`. For
+  `construction_interrupted`, the text gives the builder, the source of the
+  move (`player` or `unknown`) and how many queued sites it replaced. Older
+  runs can also report `barb_recovery` when a movement failure cleared a
+  construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and

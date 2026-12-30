@@ -36,8 +36,8 @@ UNREQUESTED = {
     "general_explore": "off",
     "log_inputs": "off",
 }
-#: The values the library knows. It plays an unknown one as something else, an unknown
-#: command budget as no budget at all.
+#: The values the library knows. An unknown ``command_budget`` falls back to ``defer`` with
+#: a notice, while benchmarks refuse unknown values for every option.
 KNOWN_VALUES = {
     "command_budget": budget.GOVERNOR_MODES,
     "reaction_delays": ("on", "off"),

@@ -89,7 +89,7 @@ One log, one reading
 : `bot check` and `eval scoreboard` read the same event file. Both must parse
   team ids and governor modes alike, and refuse a team id that is not an
   integer or a mode they do not know. The library plays an unknown
-  `command_budget` as no budget.
+  `command_budget` as `defer` and writes a `command_budget_unknown` notice.
 
 Asked for and played
 : An option in the start record does not prove its effect. Check the notices

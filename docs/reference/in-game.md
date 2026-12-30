@@ -362,7 +362,8 @@ What it reports
   : Still waiting when the game ended.
 
   The AI option `command_budget` (in the start script's `[OPTIONS]` of the AI)
-  switches it to `count` (log only) or `off`. `defer` is the default.
+  switches it to `count` (log only) or `off`. `defer` is the default. An
+  unknown value plays as `defer` and writes a `command_budget_unknown` notice.
 
 The live state
 

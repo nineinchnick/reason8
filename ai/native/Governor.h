@@ -15,8 +15,9 @@ namespace reason8 {
  * Engine_handleCommand goes through the governor. The AI option
  * `command_budget` sets the mode: "defer" (the default: hold commands over
  * the 30-40 band's budget and send them later), "count" (log only) or "off"
- * (every command passes at once). Also logs the engine the library was built
- * for and the one it runs in. */
+ * (every command passes at once). An unknown value plays as "defer" and writes
+ * a notice. Also logs the engine the library was built for and the one it runs
+ * in. */
 const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICallback* inner);
 
 /* Sends the held commands that fit at `frame`. Called on every update event,

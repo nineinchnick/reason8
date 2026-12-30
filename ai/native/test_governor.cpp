@@ -1145,6 +1145,141 @@ void CheckOrdersToUnfinishedUnits()
 	check();
 }
 
+/* Unknown command_budget fails safe to defer with a log line and a notice;
+ * empty and null also play as defer without a notice. Unknown on/off options
+ * fail safe to their defaults and emit one notice each right after OpenEvents. */
+void CheckCommandBudgetAndEventFileOptions()
+{
+	namespace fs = std::filesystem;
+	std::string pattern = (fs::temp_directory_path() / "reason8_test_options_XXXXXX").string();
+	const fs::path root = ::mkdtemp(pattern.data());
+	static std::map<std::string, const char*> currentOptions;
+	static std::string currentEventDir;
+	currentEventDir = (root / "events").string();
+
+	auto makeEngine = [] {
+		auto engine = Engine();
+		engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) -> const char* {
+			const auto found = currentOptions.find(key);
+			return found == currentOptions.end() ? nullptr : found->second;
+		};
+		engine.DataDirs_Roots_locatePath = [](int, char* path, int size, const char*, bool, bool, bool) {
+			std::snprintf(path, static_cast<std::size_t>(size), "%s", currentEventDir.c_str());
+			return true;
+		};
+		return engine;
+	};
+
+	auto readEventText = [&]() {
+		std::string text;
+		if (!fs::exists(currentEventDir)) {
+			return text;
+		}
+		for (const auto& entry : fs::directory_iterator(currentEventDir)) {
+			std::ifstream file(entry.path());
+			text.append(std::istreambuf_iterator<char>(file), {});
+		}
+		return text;
+	};
+
+	auto countOccurrences = [](const std::string& haystack, const std::string& needle) {
+		std::size_t count = 0;
+		for (std::size_t at = haystack.find(needle); at != std::string::npos; at = haystack.find(needle, at + 1)) {
+			++count;
+		}
+		return count;
+	};
+
+	struct BudgetCase {
+		const char* value;
+		Mode expectedMode;
+		const char* expectedName;
+		bool expectNotice;
+	};
+	for (const BudgetCase& run : {
+			 BudgetCase{nullptr, Mode::DEFER, "defer", false},
+			 BudgetCase{"", Mode::DEFER, "defer", false},
+			 BudgetCase{"defer", Mode::DEFER, "defer", false},
+			 BudgetCase{"count", Mode::COUNT, "count", false},
+			 BudgetCase{"off", Mode::OFF, "off", false},
+			 BudgetCase{"bogus", Mode::DEFER, "defer", true},
+		 }) {
+		fs::remove_all(currentEventDir);
+		frame = 0;
+		logged.clear();
+		currentOptions = {{"command_budget", run.value}, {"event_file", "on"}};
+		const auto engine = makeEngine();
+		InstallGovernor(AI, &engine);
+		assert(governors.at(AI)->mode == run.expectedMode);
+		assert((governors.at(AI)->throttle != nullptr) == (run.expectedMode != Mode::OFF));
+		ReleaseGovernor(AI);
+		const std::string text = readEventText();
+		assert(text.find(std::string(R"("kind":"governor_mode","mode":")") + run.expectedName + "\"")
+			!= std::string::npos);
+		const bool hasNotice = countOccurrences(text, R"("code":"command_budget_unknown")") == 1;
+		const bool hasLog = std::ranges::any_of(logged, [](const std::string& line) {
+			return line.find("unknown value of the AI option command_budget: bogus; playing as defer")
+				!= std::string::npos;
+		});
+		assert(hasNotice == run.expectNotice);
+		assert(hasLog == run.expectNotice);
+		assert(text.find(R"("code":"event_file_unknown")") == std::string::npos);
+	}
+
+	// Unknown command_budget with event_file=off still fails safe to defer and logs to engine log with no event file.
+	fs::remove_all(currentEventDir);
+	frame = 0;
+	logged.clear();
+	currentOptions = {{"command_budget", "bogus"}, {"event_file", "off"}};
+	{
+		const auto engine = makeEngine();
+		InstallGovernor(AI, &engine);
+		assert(governors.at(AI)->mode == Mode::DEFER);
+		assert(governors.at(AI)->throttle != nullptr);
+		ReleaseGovernor(AI);
+	}
+	assert(!fs::exists(currentEventDir));
+	assert(std::ranges::any_of(logged, [](const std::string& line) {
+		return line.find("unknown value of the AI option command_budget: bogus; playing as defer") != std::string::npos;
+	}));
+
+	// Unknown command_budget and unknown on/off options together fail safe and emit exactly one notice each.
+	fs::remove_all(currentEventDir);
+	frame = 0;
+	logged.clear();
+	currentOptions = {
+		{"command_budget", "bogus"},
+		{"event_file", "maybe"},
+		{"log_inputs", "yes"},
+		{"reaction_delays", "nope"},
+		{"team_pings", "true"},
+		{"share_builders", "false"},
+	};
+	{
+		const auto engine = makeEngine();
+		InstallGovernor(AI, &engine);
+		assert(governors.at(AI)->mode == Mode::DEFER);
+		ReleaseGovernor(AI);
+	}
+	const std::string text = readEventText();
+	for (const auto& [code, fragment] : std::vector<std::pair<std::string, std::string>>{
+			 {"command_budget_unknown", "unknown value of the AI option command_budget: bogus; playing as defer"},
+			 {"event_file_unknown", "unknown value of the AI option event_file: maybe; playing as on"},
+			 {"log_inputs_unknown", "unknown value of the AI option log_inputs: yes; playing as off"},
+			 {"reaction_delays_unknown", "unknown value of the AI option reaction_delays: nope; playing as on"},
+			 {"team_pings_unknown", "unknown value of the AI option team_pings: true; playing as on"},
+			 {"share_builders_unknown", "unknown value of the AI option share_builders: false; playing as on"},
+		 }) {
+		assert(countOccurrences(text, std::string(R"("code":")") + code + "\"") == 1);
+		assert(text.find(fragment) != std::string::npos);
+		assert(std::ranges::count_if(logged, [&](const std::string& line) {
+			return line.find(fragment) != std::string::npos;
+		}) == 1);
+	}
+
+	fs::remove_all(root);
+}
+
 /* The event file says which budget a game was played under, in both folders:
  * reason8/bot/budget.py checks the game against that one's caps. */
 void CheckModeNamesTheBudget()
@@ -1242,6 +1377,7 @@ int main()
 	CheckStockpile();
 	CheckUpkeepIsFree();
 	CheckOrdersToUnfinishedUnits();
+	CheckCommandBudgetAndEventFileOptions();
 	CheckModeNamesTheBudget();
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	const SUnitCapturedEvent capture{LOST, TEAM, 2};

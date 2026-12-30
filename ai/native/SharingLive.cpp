@@ -2,6 +2,7 @@
 
 #include "SharingLive.h"
 
+#include "AiOptions.h"
 #include "Events.h"
 #include "FriendlyFrames.h"
 #include "Governor.h"
@@ -56,7 +57,8 @@ public:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "share_builders");
-		on = option == nullptr || *option == '\0' ? SHARING_DEFAULT_ON : std::strcmp(option, "off") != 0;
+		bool validSharing = true;
+		on = ParseOnOffOption(option, SHARING_DEFAULT_ON, validSharing);
 		team = circuit->GetTeamId();
 		allyTeam = engine->Game_getMyAllyTeam(Id());
 		metal = engine->getResourceByName(Id(), "Metal");

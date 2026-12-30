@@ -2,6 +2,7 @@
 
 #include "GeneralController.h"
 
+#include "AiOptions.h"
 #include "ArmyAnswers.h"
 #include "ArmyControl.h"
 #include "ArmyTrees.h"
@@ -177,7 +178,8 @@ public:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const char* inputs = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
-		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
+		bool validLogInputs = true;
+		logInputs = ParseOnOffOption(inputs, false, validLogInputs);
 		const char* retreatMode = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_OPTION);
 		learnedOn = retreatMode == nullptr || *retreatMode == '\0' || std::strcmp(retreatMode, "learned") == 0;
 		unknownRetreat = retreatMode != nullptr && *retreatMode != '\0' && !learnedOn && std::strcmp(retreatMode, "off") != 0;
@@ -814,7 +816,8 @@ private:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "team_pings");
-		const bool wanted = option == nullptr || *option == '\0' || std::strcmp(option, "off") != 0;
+		bool validTeamPings = true;
+		const bool wanted = ParseOnOffOption(option, true, validTeamPings);
 		if (!wanted) {
 			return ReportPingState(false, "off (the AI option team_pings)");
 		}
