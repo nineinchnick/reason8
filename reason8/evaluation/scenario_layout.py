@@ -33,6 +33,12 @@ ORDER_KINDS = ("move", "fight", "patrol")
 CHEAT_FRAME, GOD_MODE_FRAME = 1, 2
 FIRST_ORDER_SECOND = 2
 
+_TOP_KEYS = frozenset(
+    {"description", "map", "minutes", "layout", "bot", "bots", "enemy", "ai_options"}
+)
+_TEAM_KEYS = frozenset({"side", "start", "units", "seat", "orders"})
+_ORDER_KEYS = frozenset({"second", "order", "path"})
+
 _SCRIPT_TEMPLATE = Template(
     textwrap.dedent("""\
         [GAME]
@@ -141,6 +147,10 @@ def parse_scenario(name: str, text: str) -> Scenario:
         document = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise ScenarioError(str(error)) from error
+    _check_keys(document, _TOP_KEYS, "")
+    description = document.get("description", "")
+    if not isinstance(description, str):
+        raise ScenarioError(f"description: expected string, got {description!r}")
     map_name, minutes = document.get("map"), document.get("minutes")
     if not isinstance(map_name, str) or not map_name:
         raise ScenarioError("map: the map's name is missing")
@@ -154,7 +164,7 @@ def parse_scenario(name: str, text: str) -> Scenario:
     bot, bots = _parse_bot_teams(document, layout)
     scenario = Scenario(
         name=name,
-        description=str(document.get("description", "")),
+        description=description,
         map_name=map_name,
         minutes=float(minutes),
         bot=bot,
@@ -361,19 +371,29 @@ def _parse_bot_teams(
 def _team(document: object, what: str) -> ScenarioTeam:
     if not isinstance(document, dict):
         raise ScenarioError(f"no [{what}] section")
+    _check_keys(document, _TEAM_KEYS, what)
     side = document.get("side")
     if side not in SIDES:
         raise ScenarioError(f"{what}.side: expected one of {', '.join(SIDES)}, got {side!r}")
     seat = _seat(document.get("seat"), what)
+    raw_units = document.get("units", [])
+    if not isinstance(raw_units, list):
+        raise ScenarioError(f"{what}.units: expected a list of [unit_type, x, z]")
     units = []
-    for unit in document.get("units", []):
+    for unit in raw_units:
         if not isinstance(unit, list) or len(unit) != 3 or not isinstance(unit[0], str):
             raise ScenarioError(f'{what}.units: expected ["unit type", x, z], got {unit!r}')
         units.append((unit[0].lower(), *_place(unit[1:], f"{what}.units {unit[0]}")))
     if not units:
         raise ScenarioError(f"{what}.units is empty")
+    raw_orders = document.get("orders", [])
+    if not isinstance(raw_orders, list):
+        raise ScenarioError(f"{what}.orders: expected a list of order tables")
     orders = []
-    for order in document.get("orders", []):
+    for order in raw_orders:
+        if not isinstance(order, dict):
+            raise ScenarioError(f"{what}.orders: expected an order table, got {order!r}")
+        _check_keys(order, _ORDER_KEYS, f"{what}.orders")
         kind, second, path = order.get("order"), order.get("second"), order.get("path")
         if kind not in ORDER_KINDS:
             raise ScenarioError(f"{what}.orders: order is one of {', '.join(ORDER_KINDS)}")
@@ -393,6 +413,13 @@ def _team(document: object, what: str) -> ScenarioTeam:
         tuple(orders),
         seat=seat,
     )
+
+
+def _check_keys(document: Mapping[str, object], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(document) - allowed)
+    if unknown:
+        prefix = f"{where}: " if where else ""
+        raise ScenarioError(f"{prefix}unknown keys {', '.join(unknown)}")
 
 
 def _ai_options(document: object) -> tuple[tuple[str, str], ...]:
