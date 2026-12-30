@@ -404,3 +404,38 @@ def test_malformed_ai_info_and_options_raise_lua_errors(tmp_path):
     (folder / "AIInfo.lua").write_bytes(b"\xff\xfe")
     with pytest.raises(LuaSyntaxError, match=r"AIInfo\.lua:.*invalid UTF-8 bytes"):
         ai_folders(tmp_path)
+
+
+@pytest.mark.parametrize("value", ["0", "1", "true", "false"])
+def test_bool_options_accept_recoil_boolean_strings(tmp_path, value):
+    install_menu(tmp_path, "Reason8", REPO_MENU.read_text())
+    options = parse_options([f"comm_merge={value}"], engine_dir=tmp_path, ai="Reason8")
+    assert options["comm_merge"] == value
+
+
+@pytest.mark.parametrize(
+    ("option", "reason"),
+    [
+        ("comm_merge=", "only a text option can be empty"),
+        ("comm_merge=yes", "one of 0, 1, false, true"),
+        ("comm_merge=on", "one of 0, 1, false, true"),
+        ("comm_merge=True", "one of 0, 1, false, true"),
+        ("comm_merge=2", "one of 0, 1, false, true"),
+    ],
+)
+def test_bool_options_reject_invalid_values(tmp_path, option, reason):
+    install_menu(tmp_path, "Reason8", REPO_MENU.read_text())
+    with pytest.raises(SystemExit, match=reason):
+        parse_options([option], engine_dir=tmp_path, ai="Reason8")
+
+
+def test_unknown_option_kind_is_rejected(tmp_path):
+    weird_menu = "return { { key = 'shade', type = 'color', def = 'blue' } }\n"
+    install_menu(tmp_path, "Reason8", weird_menu)
+    with pytest.raises(SystemExit, match="unsupported option type 'color'"):
+        parse_options(["shade=red"], engine_dir=tmp_path, ai="Reason8")
+
+
+def test_invalid_number_field_error_names_option_key():
+    with pytest.raises(ValueError, match="option 'cap' number field 'def' must be numeric"):
+        menu_options("return { { key = 'cap', type = 'number', def = 'oops' } }")
