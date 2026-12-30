@@ -2178,6 +2178,14 @@ whose inputs differed from training. It has the value nearest to the limit: of
 | unfinished structures, busy and idle factories (v5) | below 99%            |   99.7% |      - |
 | a unit type with 20 units or more                   | over half is missing |    none |      - |
 
+- **Radar contacts count too.** For an enemy on radar alone, the check uses
+  the position age from the last full snapshot or a later reading in direct
+  sight. Radar supplies no health. The player remembers the last health seen
+  in direct sight until a full snapshot loses the contact. With no reading,
+  health is unknown and a new contact's position has age zero. A transfer
+  between enemies preserves the readings. In format 7, direct sight of a
+  finished structure records neither its position nor its health for later
+  radar contact.
 - **The work of other units is not judged.** The library sees no commands of
   allies and enemies. Resurrection bots are left out too, because the library
   misses much of their help.
