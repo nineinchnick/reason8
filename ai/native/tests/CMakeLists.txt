@@ -139,13 +139,20 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		ARGS "${FIXTURE_ROOT}/army_general"
 	)
 
-	# BARb's own file with AIExport.patch on it, as build.sh leaves it. A copy,
-	# because an include in quotes looks next to the file first.
-	foreach(file AIExport.cpp AIExport.h)
-		configure_file("${RECOIL_DIR}/AI/Skirmish/BARb/src/${file}" "${CMAKE_BINARY_DIR}/patched/${file}" COPYONLY)
-	endforeach()
-	add_barb_test(test_ai_export USES_JSON SOURCES "${CMAKE_BINARY_DIR}/patched/AIExport.cpp")
-	target_include_directories(test_ai_export PRIVATE "${CMAKE_BINARY_DIR}/patched")
+	# BARb's own file with the AIExport.patch of this checkout on it: another
+	# checkout may have left its patch in the shared engine tree. A copy, because an
+	# include in quotes looks next to the file first.
+	set(PATCHED_DIR "${CMAKE_BINARY_DIR}/patched")
+	add_custom_command(
+		OUTPUT "${PATCHED_DIR}/src/AIExport.cpp"
+		COMMAND
+			bash "${CMAKE_CURRENT_LIST_DIR}/patched_ai_export.sh" "${RECOIL_DIR}/AI/Skirmish/BARb"
+			"${NATIVE_DIR}/AIExport.patch" "${PATCHED_DIR}"
+		DEPENDS "${NATIVE_DIR}/AIExport.patch" "${CMAKE_CURRENT_LIST_DIR}/patched_ai_export.sh"
+		VERBATIM
+	)
+	add_barb_test(test_ai_export USES_JSON SOURCES "${PATCHED_DIR}/src/AIExport.cpp")
+	target_include_directories(test_ai_export PRIVATE "${PATCHED_DIR}/src")
 	target_compile_definitions(test_ai_export PRIVATE BUILDING_AI BUILDING_SKIRMISH_AI)
 	set(ENGINE_TESTS_WITH_ONNX_RUNTIME test_army_control)
 endif()
