@@ -9,14 +9,14 @@ all the AIs of the library in the process (``ai/native/Events.h``; the schema is
 gzipped (``.jsonl.gz``).
 
 `read_file` reads a file into records of the class of their kind (`RECORDS`): a field that
-the line leaves out is None, and one this reader does not know is ignored. A line of a kind
-it does not know, one of a newer schema version than `SCHEMA_VERSION` and one that is
-damaged or was cut off by a crash are skipped and counted, so that the library and the
-reader can change independently; `reason8 bot check` fails a game with any of them, or
-with a file that does not name its AI. `load`
-gives one game's records the same way whatever their source: the event file when the game
-has one, else the engine log through `reason8.bot.engine_log`, whose parsers make the same
-records from the text lines of libraries that wrote no file.
+the line leaves out is None, and one this reader does not know is recorded in
+`unknown_fields`. A line of a kind it does not know, one of a newer schema version than
+`SCHEMA_VERSION`, and one that is damaged or was cut off by a crash are skipped and
+counted, so that the library and the reader can change independently; `reason8 bot check`
+fails a game with any of them, or with a file that does not name its AI. `load` gives one
+game's records the same way whatever their source: the event file when the game has one,
+else the engine log through `reason8.bot.engine_log`, whose parsers make the same records
+from the text lines of libraries that wrote no file.
 """
 
 from __future__ import annotations
@@ -673,6 +673,7 @@ class EventFile:
     path: Path
     events: list[Event] = field(default_factory=list)
     unknown_kinds: Counter = field(default_factory=Counter)
+    unknown_fields: Counter = field(default_factory=Counter)
     newer_lines: int = 0  # of a newer schema version, skipped
     bad_lines: int = 0  # not JSON, or without a whole header: a line cut off by a crash
     capped: bool = False  # the library stopped at its size cap
@@ -692,9 +693,16 @@ class EventFile:
 def read_file(path: Path) -> EventFile:
     """Every record of an event file, plain or gzipped, in the order written."""
     found = EventFile(path)
+    opened = gzip.open if path.name.endswith(GZIP_SUFFIX) else open
     try:
-        for text in read_text_lines(path):
-            _add_line(found, text)
+        with opened(path, "rb") as lines:
+            for raw_line in lines:
+                try:
+                    text = raw_line.decode("utf-8")
+                except UnicodeDecodeError:
+                    found.bad_lines += 1
+                    continue
+                _add_line(found, text)
     except EOFError, gzip.BadGzipFile, zlib.error:
         found.bad_lines += 1  # an archive cut short or damaged: the rest is lost
     return found
@@ -703,7 +711,7 @@ def read_file(path: Path) -> EventFile:
 def read_text_lines(path: Path) -> Iterator[str]:
     """The lines of an event file as written, plain or gzipped."""
     opened = gzip.open if path.name.endswith(GZIP_SUFFIX) else open
-    with opened(path, "rt", encoding="utf-8", errors="replace") as lines:
+    with opened(path, "rt", encoding="utf-8") as lines:
         yield from lines
 
 
@@ -722,6 +730,10 @@ def _add_line(found: EventFile, text: str) -> None:
     if event is None:
         found.unknown_kinds[record["kind"]] += 1
         return
+    known = _FIELDS[event.kind]
+    for name in record:
+        if name not in known and name not in ("v", *HEADER):
+            found.unknown_fields[f"{event.kind}.{name}"] += 1
     found.capped = found.capped or event.kind == "capped"
     found.events.append(event)
 
@@ -737,6 +749,8 @@ def unread(found: EventFile | GameEvents) -> list[str]:
         problems.append(f"{found.newer_lines} lines are of a newer schema than this check knows")
     if found.unknown_kinds:
         problems.append(f"this check does not know the kinds {dict(found.unknown_kinds)}")
+    if found.unknown_fields:
+        problems.append(f"this check does not know the fields {dict(found.unknown_fields)}")
     return problems
 
 
@@ -839,6 +853,7 @@ class GameEvents:
     paths: list[Path]
     events: list[Event]
     unknown_kinds: Counter = field(default_factory=Counter)
+    unknown_fields: Counter = field(default_factory=Counter)
     newer_lines: int = 0
     bad_lines: int = 0
     capped: bool = False
@@ -881,6 +896,7 @@ class GameEvents:
             "files": [path.name for path in self.paths],
             "events": len(self.events),
             "unknown_kinds": dict(self.unknown_kinds),
+            "unknown_fields": dict(self.unknown_fields),
             "newer_lines": self.newer_lines,
             "bad_lines": self.bad_lines,
             "nameless": self.nameless,
@@ -900,6 +916,7 @@ def from_files(paths: Iterable[Path], short_names: Iterable[str] = ()) -> GameEv
         game.paths.append(path)
         game.events += found.events
         game.unknown_kinds += found.unknown_kinds
+        game.unknown_fields += found.unknown_fields
         game.newer_lines += found.newer_lines
         game.bad_lines += found.bad_lines
         game.nameless += found.nameless

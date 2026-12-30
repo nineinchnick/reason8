@@ -514,12 +514,14 @@ def test_unknown_event_kinds_warn_without_breaking_economy_gates(tmp_path: Path)
     extra = [
         {"v": 1, "frame": 600, "team": 0, "ai": 0, "kind": "factory_queue", "units": 3},
         {"v": 1, "frame": 630, "team": 0, "ai": 0, "kind": "factory_check", "ok": True},
+        {"v": 1, "frame": 660, "team": 0, "ai": 0, "kind": "order", "mystery_field": 1},
     ]
     fx.build_healthy_stage_dir(root, stage_10m, extra_raw_event_lines=extra)
     rep = _score(stage_10m, root / "10m", data_dir)
     assert rep.status == "pass"
     assert rep.valid_games == 3
     assert any("factory_queue (1)" in w and "factory_check (1)" in w for w in rep.warnings)
+    assert any("order.mystery_field (1)" in w for w in rep.warnings)
 
 
 def test_advisory_red_flags_filter_out_uncovered_stage_windows(tmp_path: Path) -> None:

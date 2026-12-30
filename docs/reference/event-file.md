@@ -102,8 +102,8 @@ spots, threats) are integers, enums short strings (`help_build`,
 
 The library and the readers change on their own, so:
 
-- a new kind or a new field does not change `v`; a reader ignores a kind or a
-  field it does not know;
+- a new kind or a new field does not change `v`; a reader skips an unknown
+  kind and leaves out an unknown field on a known kind, counting both;
 - `v` goes up only when the meaning or type of a field that is there changes;
   a reader skips a line of a version newer than it knows and counts it;
 - a line that is not a JSON object with a `kind` and whole numbers for `v`,
@@ -111,10 +111,10 @@ The library and the readers change on their own, so:
   counted.
 
 `reason8 bot check` fails a game with a line it could not read: one that is
-damaged or cut off, of a newer version or of an unknown kind. A file that does
-not name its AI fails too, such as an empty one: it may be the missing log. No
-check has seen what such a line says. So check a game with the code of the
-library that played it, or newer.
+damaged or cut off, of a newer version, of an unknown kind or with an unknown
+field. A file that does not name its AI fails too, such as an empty one: it
+may be the missing log. No check has seen what such a line says. So check a
+game with the code of the library that played it, or newer.
 
 The kinds and their fields are listed once in the library, in
 `REASON8_EVENT_KINDS` of `ai/native/Events.h`, and once in the reader,
