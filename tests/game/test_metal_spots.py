@@ -197,3 +197,56 @@ def test_archive_files_matches_exact_segments_and_rejects_ambiguity(tmp_path):
     )
     with pytest.raises(ValueError, match="matched multiple archive members"):
         metal_spots.archive_files(ambiguous, "maps/*.smf")
+
+
+def test_smf_header_and_metal_map_validate_sizes_and_bounds():
+    metal = np.zeros((4, 4), dtype=np.uint8)
+    valid = bytearray(smf(metal))
+
+    zero_size = bytearray(valid)
+    struct.pack_into("<ii", zero_size, 24, 0, 8)
+    with pytest.raises(ValueError, match="invalid SMF map size"):
+        metal_spots.read_smf_header(bytes(zero_size))
+
+    neg_offset = bytearray(valid)
+    struct.pack_into("<i", neg_offset, 68, -1)
+    with pytest.raises(ValueError, match="negative SMF offset"):
+        metal_spots.read_smf_header(bytes(neg_offset))
+
+    nan_height = bytearray(valid)
+    struct.pack_into("<f", nan_height, 44, float("nan"))
+    with pytest.raises(ValueError, match="non-finite SMF height range"):
+        metal_spots.read_smf_header(bytes(nan_height))
+
+    odd_size = bytearray(valid)
+    struct.pack_into("<ii", odd_size, 24, 3, 4)
+    with pytest.raises(ValueError, match="must be even"):
+        metal_spots.read_smf_metal_map(bytes(odd_size))
+
+    overlap = bytearray(valid)
+    struct.pack_into("<i", overlap, 68, 40)
+    with pytest.raises(ValueError, match="overlaps header"):
+        metal_spots.read_smf_metal_map(bytes(overlap))
+
+    with pytest.raises(ValueError, match="truncated SMF metal map"):
+        metal_spots.read_smf_metal_map(bytes(valid[:-1]))
+
+
+def test_map_metal_spots_rejects_empty_layout_and_missing_mapinfo(tmp_path, monkeypatch):
+    archive = tmp_path / "broken_map.sd7"
+    archive.write_bytes(b"")
+    metal = np.zeros((6, 6), dtype=np.uint8)
+    metal[2, 2] = 255
+    files = {
+        "mapconfig/map_resource_spot_layout.lua": b"return { spots = {} }",
+        "maps/*.smf": smf(metal),
+        "mapinfo.lua": b"return { maxMetal = 1.0 }",
+    }
+    monkeypatch.setattr(metal_spots, "archive_files", lambda _archive, pattern: files.get(pattern))
+    with pytest.raises(ValueError, match="no metal spots"):
+        metal_spots.map_metal_spots("Broken Map", tmp_path)
+
+    files.pop("mapconfig/map_resource_spot_layout.lua")
+    files.pop("mapinfo.lua")
+    with pytest.raises(FileNotFoundError, match="missing mapinfo.lua"):
+        metal_spots.map_metal_spots("Broken Map", tmp_path)

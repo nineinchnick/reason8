@@ -40,6 +40,23 @@ def test_smf_heights_include_the_last_corner_and_honor_mapinfo(monkeypatch):
     with pytest.raises(ValueError, match=r"ambiguous.*'maxHeight', 'maxheight'"):
         read_smf_heights(data, "return { smf = { maxHeight = 10, maxheight = 20 } }")
 
+    overlap = bytearray(data)
+    struct.pack_into("<i", overlap, 52, 40)
+    with pytest.raises(ValueError, match="overlaps header"):
+        read_smf_heights(bytes(overlap))
+    with pytest.raises(ValueError, match="truncated SMF height map"):
+        read_smf_heights(data[:-1])
+
+
+def test_map_heights_requires_mapinfo(tmp_path, monkeypatch):
+    archive = tmp_path / "missing_info.sd7"
+    archive.write_bytes(b"")
+    terrain.map_heights.cache_clear()
+    monkeypatch.setattr(terrain, "archive_files", lambda _archive, pattern: None)
+    with pytest.raises(FileNotFoundError, match="missing mapinfo.lua"):
+        terrain.map_heights("Missing Info", tmp_path)
+    terrain.map_heights.cache_clear()
+
 
 @pytest.mark.parametrize("read_map", [read_smf_heights, read_smf_metal_map])
 def test_smf_readers_reject_bad_magic_and_truncated_headers(read_map):
