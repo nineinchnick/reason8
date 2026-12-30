@@ -79,7 +79,17 @@ def _read_s3o_header(data: bytes) -> tuple[float, tuple[float, float, float]]:
 def _unit_models(
     data_dir: Path, game: str, units: Iterable[UnitDef]
 ) -> Iterator[tuple[UnitDef, bytes]]:
-    models = read_package(data_dir, find_game_package(data_dir, game), MODELS_PREFIX)
+    raw_models = read_package(data_dir, find_game_package(data_dir, game), MODELS_PREFIX)
+    models: dict[str, bytes] = {}
+    original_names: dict[str, str] = {}
+    for name, content in raw_models.items():
+        lowered = name.lower()
+        if lowered in original_names:
+            raise ValueError(
+                f"case collision in {MODELS_PREFIX}: {original_names[lowered]!r} and {name!r}"
+            )
+        original_names[lowered] = name
+        models[lowered] = content
     for unit in units:
         model = str(unit.fields.get("objectname") or "").lower()
         if model.endswith(".s3o") and model in models:

@@ -21,7 +21,7 @@ def test_a_model_gives_its_middle_from_its_base():
 
 
 def test_only_units_with_an_s3o_model_have_a_middle(monkeypatch):
-    files = {"units/lab.s3o": s3o(24.0, 13.0, side=3.25), "units/raptor.dae": b"<?xml version"}
+    files = {"Units/LAB.S3O": s3o(24.0, 13.0, side=3.25), "units/raptor.dae": b"<?xml version"}
     monkeypatch.setattr(models, "find_game_package", lambda *_: None)
     monkeypatch.setattr(models, "read_package", lambda *_: files)
     units = [
@@ -30,6 +30,16 @@ def test_only_units_with_an_s3o_model_have_a_middle(monkeypatch):
         unitdefs.UnitDef("missing", {"objectname": "Units/missing.s3o"}),
     ]
     assert models.unit_middles(None, "game", units) == {"lab": (3.25, 13.0, 0.0)}
+
+
+def test_unit_models_rejects_case_folding_collisions(monkeypatch):
+    files = {"Units/lab.s3o": s3o(24.0, 13.0), "units/LAB.s3o": s3o(10.0, 5.0)}
+    monkeypatch.setattr(models, "find_game_package", lambda *_: None)
+    monkeypatch.setattr(models, "read_package", lambda *_: files)
+    with pytest.raises(ValueError, match=r"Units/lab\.s3o.*units/LAB\.s3o"):
+        models.unit_middles(
+            None, "game", [unitdefs.UnitDef("lab", {"objectname": "units/lab.s3o"})]
+        )
 
 
 def test_a_file_that_is_no_s3o_model_is_refused():
