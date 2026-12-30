@@ -394,7 +394,7 @@ public:
 				}
 			}
 			ReadStartGround();
-			sharer = StartSharing(circuit, [this](const std::string& position, const std::string& role) {
+			sharer = StartSharing(circuit, dyingUnits, [this](const std::string& position, const std::string& role) {
 				SetStart(position, role);  // the tech seat's, as the model's inputs have a player's who sits there
 			});
 		} else {

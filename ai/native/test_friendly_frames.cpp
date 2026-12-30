@@ -237,6 +237,31 @@ void DeadFramesAreNeitherHelpedNorGivenToBarb()
 	EXPECT(barb.friendly == (std::set<int>{63}));
 }
 
+/* What the bot shares builders by (SharingLive.cpp): a teammate that has just
+ * started its second-tier factory, or whose only builder has just died, shows in
+ * no other way. */
+void TheLivingUnitsOfTheSideHaveItsNewFramesAndNoDeadUnit()
+{
+	const SSkirmishAICallback engine = Engine();
+	units = {
+		{.id = 100, .team = OWN_TEAM, .health = 500.f},
+		{.id = 101, .team = OWN_TEAM, .health = 500.f},  // it destroyed itself: only the event tells
+		{.id = 102, .team = ALLIED_TEAM, .health = 500.f},
+		{.id = 103, .team = ALLIED_TEAM, .health = 0.f},
+		{.id = 104, .team = ALLIED_TEAM, .health = -20.f},
+		{.id = 105, .team = ENEMY_TEAM, .health = 500.f},
+		{.id = 106, .team = ALLIED_TEAM, .neutral = true, .beingBuilt = true},
+		{.id = 107, .team = OWN_TEAM, .neutral = true, .beingBuilt = true},
+		{.id = 108, .team = ALLIED_TEAM, .neutral = true, .beingBuilt = true, .health = 0.f},
+		{.id = 109, .team = ENEMY_TEAM, .neutral = true, .beingBuilt = true},
+	};
+	reason8::DyingUnits dying;
+	dying.Destroyed(101, FRAME - 1);
+	EXPECT(reason8::LivingFriendlyUnitsAndFrames(&engine, AI, FRAME, dying) == (std::vector<int>{100, 102, 106, 107}));
+	units.clear();
+	EXPECT(reason8::LivingFriendlyUnitsAndFrames(&engine, AI, FRAME, dying).empty());
+}
+
 /* An order to help build finds its target in BARb's list from the first
  * second until after the engine lists the frame itself, once at every time. */
 void AFrameStaysATargetWhenItsNeutralityEnds()
@@ -340,6 +365,7 @@ int main()
 	UnitsDroppedLaterPushNoFrameOut();
 	OnlyFramesWithinTheRadiusCanBeHelped();
 	DeadFramesAreNeitherHelpedNorGivenToBarb();
+	TheLivingUnitsOfTheSideHaveItsNewFramesAndNoDeadUnit();
 	AFrameStaysATargetWhenItsNeutralityEnds();
 	BarbKeepsItsOwnListWhileThePolicyDoesNotDecide();
 	NewFramesAddNoPowerToTheInfluenceMap();

@@ -3,6 +3,7 @@
 #include "SharingLive.h"
 
 #include "Events.h"
+#include "FriendlyFrames.h"
 #include "Governor.h"
 #include "Sharing.h"
 
@@ -49,8 +50,9 @@ std::map<int, sharing::SideBoard>& boards = *new std::map<int, sharing::SideBoar
 
 class LiveSharer final : public Sharer {
 public:
-	LiveSharer(CCircuitAI* circuit, std::function<void(const std::string&, const std::string&)> takeRole)
-		: circuit(circuit), takeRole(std::move(takeRole))
+	LiveSharer(CCircuitAI* circuit, const DyingUnits& dyingUnits,
+		std::function<void(const std::string&, const std::string&)> takeRole)
+		: circuit(circuit), dyingUnits(dyingUnits), takeRole(std::move(takeRole))
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "share_builders");
@@ -311,17 +313,12 @@ private:
 		return leastPrice;
 	}
 
-	/* The units of the AI's side, its own among them. */
+	/* The living units of the AI's side, its own among them. A factory counts
+	 * from the frame it is started, which the engine calls neutral at first. */
 	std::vector<int> Allied() const
 	{
 		const SSkirmishAICallback* engine = Engine();
-		// without an array the engine only counts
-		const int count = engine->getFriendlyUnits(Id(), nullptr, -1);
-		std::vector<int> units(std::max(count, 0));
-		if (count > 0) {
-			units.resize(std::max(engine->getFriendlyUnits(Id(), units.data(), count), 0));
-		}
-		return units;
+		return LivingFriendlyUnitsAndFrames(engine, Id(), engine->Game_getCurrentFrame(Id()), dyingUnits);
 	}
 
 	/* The other teams of the AI's side that have units, with what they hold;
@@ -766,6 +763,7 @@ private:
 	}
 
 	CCircuitAI* circuit;
+	const DyingUnits& dyingUnits;  // of the team's own: the engine reports no ally's unit as destroyed
 	std::function<void(const std::string&, const std::string&)> takeRole;
 	bool on = false;
 	int team = -1;
@@ -813,9 +811,10 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Sharer> StartSharing(CCircuitAI* circuit, std::function<void(const std::string&, const std::string&)> takeRole)
+std::unique_ptr<Sharer> StartSharing(CCircuitAI* circuit, const DyingUnits& dyingUnits,
+	std::function<void(const std::string&, const std::string&)> takeRole)
 {
-	return std::make_unique<LiveSharer>(circuit, std::move(takeRole));
+	return std::make_unique<LiveSharer>(circuit, dyingUnits, std::move(takeRole));
 }
 
 }  // namespace reason8
