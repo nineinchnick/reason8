@@ -34,6 +34,7 @@ from reason8.lua import decode_lua_bytes, load_lua_table
 FRAMES_PER_MINUTE = 30 * 60
 SIDES = ("Armada", "Cortex", "Legion")
 DEATHMODES = ("com", "builders", "killall", "neverend")
+BOOL_VALUES = ("0", "1", "false", "true")
 OPTION_TEXT = re.compile(r"^[A-Za-z0-9_.\-]+$")
 NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
@@ -209,12 +210,28 @@ def parse_options(options: Sequence[str], *, engine_dir: Path | None, ai: str) -
 
 
 def _check_value(option: str, value: str, declared: MenuOption) -> None:
-    if declared.kind == "list" and value not in declared.values:
-        raise SystemExit(f"--ai-option {option!r}: expected one of {', '.join(declared.values)}")
-    if not value and declared.kind != "string":
-        raise SystemExit(f"--ai-option {option!r}: only a text option can be empty")
-    if declared.kind == "number" and not declared.numbers.include(value):
-        raise SystemExit(f"--ai-option {option!r}: expected {declared.numbers}")
+    match declared.kind:
+        case "list":
+            if value not in declared.values:
+                raise SystemExit(
+                    f"--ai-option {option!r}: expected one of {', '.join(declared.values)}"
+                )
+        case "bool":
+            if not value:
+                raise SystemExit(f"--ai-option {option!r}: only a text option can be empty")
+            if value not in BOOL_VALUES:
+                raise SystemExit(
+                    f"--ai-option {option!r}: expected one of {', '.join(BOOL_VALUES)}"
+                )
+        case "number":
+            if not value:
+                raise SystemExit(f"--ai-option {option!r}: only a text option can be empty")
+            if not declared.numbers.include(value):
+                raise SystemExit(f"--ai-option {option!r}: expected {declared.numbers}")
+        case "string":
+            return
+        case _:
+            raise SystemExit(f"--ai-option {option!r}: unsupported option type {declared.kind!r}")
 
 
 @dataclass(frozen=True)
@@ -322,18 +339,22 @@ def _numbers_offered(entry: Mapping[str, Any], *, source: str | None = None) -> 
     if entry.get("type") != "number":
         return NumberRange()
     names = {"def": "default", "min": "least", "max": "most", "step": "step"}
+    option_key = entry.get("key")
     return NumberRange(
         **{
-            name: _parse_menu_decimal(entry[key], key, source=source)
+            name: _parse_menu_decimal(entry[key], key, option_key=option_key, source=source)
             for key, name in names.items()
             if key in entry
         }
     )
 
 
-def _parse_menu_decimal(raw: Any, key: str, *, source: str | None) -> Decimal:
+def _parse_menu_decimal(
+    raw: Any, key: str, *, option_key: Any = None, source: str | None
+) -> Decimal:
+    label = f"option {option_key!r} number field {key!r}" if option_key else f"number field {key!r}"
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
-        message = f"AIOptions.lua number field {key!r} must be numeric, got {raw!r}"
+        message = f"AIOptions.lua {label} must be numeric, got {raw!r}"
         raise ValueError(f"{source}: {message}" if source else message)
     try:
         if type(raw) is int:
@@ -345,10 +366,10 @@ def _parse_menu_decimal(raw: Any, key: str, *, source: str | None) -> Decimal:
         else:
             parsed = Decimal(raw)
     except InvalidOperation as error:
-        message = f"AIOptions.lua number field {key!r} must be numeric, got {raw!r}"
+        message = f"AIOptions.lua {label} must be numeric, got {raw!r}"
         raise ValueError(f"{source}: {message}" if source else message) from error
     if not parsed.is_finite():
-        message = f"AIOptions.lua number field {key!r} must be finite, got {raw!r}"
+        message = f"AIOptions.lua {label} must be finite, got {raw!r}"
         raise ValueError(f"{source}: {message}" if source else message)
     return parsed
 
