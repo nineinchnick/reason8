@@ -73,6 +73,7 @@ from pathlib import Path
 
 from reason8.bot import library as native
 from reason8.bot.factory_counts import counts_text
+from reason8.bot.installed_ais import parse_ai_info
 from reason8.bot.shipped_models import (
     ARMY_MODEL_SUFFIX,
     NO_MODEL,
@@ -129,13 +130,11 @@ def sha256(data: bytes) -> str:
 
 def ai_identity(ai_info: str) -> tuple[str, str]:
     """(short name, version) from the text of an AIInfo.lua."""
-    values = {}
-    for key in ("shortName", "version"):
-        match = re.search(rf"key\s*=\s*'{key}'\s*,\s*value\s*=\s*'([^']+)'", ai_info)
-        if not match:
-            raise SystemExit(f"AIInfo.lua has no '{key}'")
-        values[key] = match.group(1)
-    return values["shortName"], values["version"]
+    try:
+        info = parse_ai_info(ai_info, source="AIInfo.lua")
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    return info["shortName"], info["version"]
 
 
 def profile_files(game_side: dict[str, bytes], profile: str) -> dict[str, bytes]:

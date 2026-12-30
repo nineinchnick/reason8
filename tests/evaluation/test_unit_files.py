@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from reason8.evaluation import unit_files
 from reason8.evaluation.breakdown import unit_kind
-from reason8.evaluation.unit_files import as_plain_literals, evaluation_unit_defs
+from reason8.evaluation.unit_files import evaluation_unit_defs
+from reason8.game import unitdefs
 from reason8.game.unitdefs import parse_unit_file, read_unit_defs
 
 VEHICLE_PLANT = """
@@ -47,8 +47,8 @@ return {
 @pytest.fixture
 def unit_defs(monkeypatch):
     files = {path: text.encode() for path, text in FILES.items()}
-    monkeypatch.setattr(unit_files, "find_game_package", lambda data_dir, game: Path("package"))
-    monkeypatch.setattr(unit_files, "read_package", lambda data_dir, package, prefix: files)
+    monkeypatch.setattr(unitdefs, "find_game_package", lambda data_dir, game: Path("package"))
+    monkeypatch.setattr(unitdefs, "read_package", lambda data_dir, package, prefix: files)
     return evaluation_unit_defs(Path("content"), "BAR test")
 
 
@@ -64,11 +64,9 @@ def test_legion_units_beyond_plain_literals_are_read(unit_defs):
     assert unit_defs["legeconv"].custom["energyconv_efficiency"] == 1 / 70
 
 
-def test_shared_parser_matches_evaluation_loader():
-    """The shared parser reads the same Legion definitions as evaluation_unit_defs and still
-    skips code expressions."""
+def test_shared_parser_matches_evaluation_loader(unit_defs):
     files = {path: text.encode() for path, text in FILES.items()}
-    assert set(read_unit_defs(files)) == {"legvp", "legavp", "legeconv", "armpw"}
+    assert set(read_unit_defs(files)) == set(unit_defs)
 
 
 def test_comments_and_quoted_strings_stay_as_written():
@@ -77,9 +75,7 @@ def test_comments_and_quoted_strings_stay_as_written():
 --[[ yardmap = [=[old]=], ]]
 return { armx = { name = "[[a]] = 1 / 2,", path = 'a\\\\b', tooltip = [==[say "a\\b"]==], } }
 """
-    plain_text = as_plain_literals(text)
-    assert plain_text.count("[[none]], ratio = 1 / 2,") == 1
-    assert parse_unit_file(plain_text)["armx"] == {
+    assert parse_unit_file(text)["armx"] == {
         "name": "[[a]] = 1 / 2,",
         "path": "a\\b",
         "tooltip": 'say "a\\b"',

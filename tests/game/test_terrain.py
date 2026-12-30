@@ -3,11 +3,13 @@ import struct
 import numpy as np
 import pytest
 
+from reason8.game import terrain
 from reason8.game.metal_spots import read_smf_metal_map
 from reason8.game.terrain import read_smf_heights
+from reason8.lua import LuaSyntaxError
 
 
-def test_smf_heights_include_the_last_corner_and_honor_mapinfo():
+def test_smf_heights_include_the_last_corner_and_honor_mapinfo(monkeypatch):
     header = bytearray(112)
     header[:16] = b"spring map file\0"
     struct.pack_into("<ii", header, 24, 4, 2)
@@ -16,8 +18,27 @@ def test_smf_heights_include_the_last_corner_and_honor_mapinfo():
 
     expected = np.array([[-10.5, 9.5, 29.5, 49.5, -10.5]] * 3, dtype=np.float32)
     np.testing.assert_array_equal(read_smf_heights(data), expected, strict=True)
-    overridden = read_smf_heights(data, "minHeight = -30,\nmaxHeight = 90,")
+
+    parse_calls = 0
+    real_parse = terrain.parse_mapinfo
+
+    def counting_parse(mapinfo: str, *, source: str | None = None):
+        nonlocal parse_calls
+        parse_calls += 1
+        return real_parse(mapinfo, source=source)
+
+    monkeypatch.setattr(terrain, "parse_mapinfo", counting_parse)
+    overridden = read_smf_heights(data, "return { smf = { minHeight = -30, maxHeight = 90 } }")
+    assert parse_calls == 1
     np.testing.assert_array_equal(overridden, [[-30, 10, 50, 90, -30]] * 3)
+    np.testing.assert_array_equal(read_smf_heights(data, "return {}"), expected, strict=True)
+
+    with pytest.raises(LuaSyntaxError):
+        read_smf_heights(data, "minHeight = -30,\nmaxHeight = 90,")
+    with pytest.raises(ValueError, match="finite number"):
+        read_smf_heights(data, "return { smf = { minHeight = true } }")
+    with pytest.raises(ValueError, match=r"ambiguous.*'maxHeight', 'maxheight'"):
+        read_smf_heights(data, "return { smf = { maxHeight = 10, maxheight = 20 } }")
 
 
 @pytest.mark.parametrize("read_map", [read_smf_heights, read_smf_metal_map])

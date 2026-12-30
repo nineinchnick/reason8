@@ -22,12 +22,14 @@ from __future__ import annotations
 import argparse
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from decimal import Decimal
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 from reason8.bot.installed_ais import played_installation
 from reason8.game.maps import Layout, load_map_list
+from reason8.lua import decode_lua_bytes, load_lua_table
 
 FRAMES_PER_MINUTE = 30 * 60
 SIDES = ("Armada", "Cortex", "Legion")
@@ -262,88 +264,93 @@ def installed_menu(engine_dir: Path, ai: str) -> dict[str, MenuOption]:
     menu = folder / "AIOptions.lua"
     if not menu.is_file():
         raise SystemExit(f"no AIOptions.lua of {ai} in {folder}: check --engine-dir")
-    return menu_options(menu.read_text(encoding="utf-8"))
+    source = str(menu)
+    return menu_options(decode_lua_bytes(menu.read_bytes(), source=source), source=source)
 
 
-def menu_options(menu: str) -> dict[str, MenuOption]:
+def menu_options(menu: str, *, source: str | None = None) -> dict[str, MenuOption]:
     """The options in the text of an ``AIOptions.lua`` by key, without the headings of its
     sections."""
-    entries = (entry for table in _lua_tables(menu) for entry in table.tables())
     return {
-        entry.fields["key"]: MenuOption(
-            entry.fields.get("type"), entry.values_offered(), entry.numbers_offered()
+        key: MenuOption(
+            entry.get("type") if isinstance(entry.get("type"), str) else None,
+            _values_offered(entry),
+            _numbers_offered(entry, source=source),
         )
-        for entry in entries
-        if "key" in entry.fields and entry.fields.get("type") != "section"
+        for key, entry in menu_option_entries(menu, source=source).items()
     }
 
 
-@dataclass
-class _LuaTable:
-    fields: dict[str, str | _LuaTable] = field(default_factory=dict)
-    items: list[str | _LuaTable] = field(default_factory=list)
+def menu_option_entries(menu: str, *, source: str | None = None) -> dict[str, dict[str, Any]]:
+    """Validated option tables of an ``AIOptions.lua`` indexed by key, excluding sections."""
+    table = load_lua_table(menu, source=source)
+    if table == {}:
+        return {}
+    if not isinstance(table, list):
+        message = "AIOptions.lua must return a list of option tables"
+        raise ValueError(f"{source}: {message}" if source else message)
+    options: dict[str, dict[str, Any]] = {}
+    for index, entry in enumerate(table, start=1):
+        if not isinstance(entry, dict):
+            message = f"AIOptions.lua entry {index} must be a table"
+            raise ValueError(f"{source}: {message}" if source else message)
+        key = entry.get("key")
+        if not isinstance(key, str) or not key:
+            message = f"AIOptions.lua entry {index} key must be a non-empty string"
+            raise ValueError(f"{source}: {message}" if source else message)
+        if entry.get("type") == "section":
+            continue
+        if key in options:
+            message = f"duplicate AIOptions.lua option key {key!r}"
+            raise ValueError(f"{source}: {message}" if source else message)
+        options[key] = entry
+    return options
 
-    def put(self, name: str | None, value: str | _LuaTable) -> None:
-        if name is None:
-            self.items.append(value)
+
+def _values_offered(entry: Mapping[str, Any]) -> tuple[str, ...]:
+    items = entry.get("items")
+    if not isinstance(items, list):
+        return ()
+    return tuple(
+        item["key"]
+        for item in items
+        if isinstance(item, Mapping) and isinstance(item.get("key"), str)
+    )
+
+
+def _numbers_offered(entry: Mapping[str, Any], *, source: str | None = None) -> NumberRange:
+    if entry.get("type") != "number":
+        return NumberRange()
+    names = {"def": "default", "min": "least", "max": "most", "step": "step"}
+    return NumberRange(
+        **{
+            name: _parse_menu_decimal(entry[key], key, source=source)
+            for key, name in names.items()
+            if key in entry
+        }
+    )
+
+
+def _parse_menu_decimal(raw: Any, key: str, *, source: str | None) -> Decimal:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        message = f"AIOptions.lua number field {key!r} must be numeric, got {raw!r}"
+        raise ValueError(f"{source}: {message}" if source else message)
+    try:
+        if type(raw) is int:
+            parsed = Decimal(raw)
+        elif isinstance(raw, float):
+            # Lua 5.1 numbers are IEEE-754 doubles, so expressions like 0.1 + 0.2 carry
+            # binary rounding noise that would break exact Decimal step checks.
+            parsed = Decimal(f"{raw:.12g}")
         else:
-            self.fields[name] = value
-
-    def tables(self) -> list[_LuaTable]:
-        return [item for item in self.items if isinstance(item, _LuaTable)]
-
-    def values_offered(self) -> tuple[str, ...]:
-        items = self.fields.get("items")
-        if not isinstance(items, _LuaTable):
-            return ()
-        return tuple(item.fields["key"] for item in items.tables() if "key" in item.fields)
-
-    def numbers_offered(self) -> NumberRange:
-        if self.fields.get("type") != "number":
-            return NumberRange()
-        names = {"def": "default", "min": "least", "max": "most", "step": "step"}
-        return NumberRange(
-            **{name: Decimal(self.fields[key]) for key, name in names.items() if key in self.fields}
-        )
-
-
-# As much of Lua as a menu uses. Comments and texts come first: what they hold does not count.
-_LUA_TOKEN = re.compile(
-    r"""(?P<comment>--\[(?P<comment_level>=*)\[.*?\](?P=comment_level)\]|--[^\n]*)"""
-    r"""|\[(?P<text_level>=*)\[(?P<long>.*?)\](?P=text_level)\]"""
-    r"""|'(?P<single>(?:\\.|[^'\\])*)'|"(?P<double>(?:\\.|[^"\\])*)\""""
-    r"""|(?P<word>-?[0-9]+(?:\.[0-9]+)?(?!\w)|\w+)|(?P<sign>[{}=,;])""",
-    re.S,
-)
-
-
-def _lua_tables(text: str) -> list[_LuaTable]:
-    """The outermost tables of a Lua file."""
-    file = _LuaTable()
-    open_tables = [file]
-    word = name = None
-    for token in _LUA_TOKEN.finditer(text):
-        if token["comment"] is not None:
-            continue
-        if token["word"] is not None and name is None:
-            word = token["word"]
-            continue
-        match token["sign"]:
-            case "=":
-                name = word
-                continue
-            case "{":
-                table = _LuaTable()
-                open_tables[-1].put(name, table)
-                open_tables.append(table)
-            case "}":
-                open_tables.pop()
-            case None:
-                texts = (token[group] for group in ("long", "single", "double", "word"))
-                open_tables[-1].put(name, next(text for text in texts if text is not None))
-        word = name = None
-    outermost = [*file.fields.values(), *file.items]
-    return [table for table in outermost if isinstance(table, _LuaTable)]
+            parsed = Decimal(raw)
+    except InvalidOperation as error:
+        message = f"AIOptions.lua number field {key!r} must be numeric, got {raw!r}"
+        raise ValueError(f"{source}: {message}" if source else message) from error
+    if not parsed.is_finite():
+        message = f"AIOptions.lua number field {key!r} must be finite, got {raw!r}"
+        raise ValueError(f"{source}: {message}" if source else message)
+    return parsed
 
 
 def team_game_layout(map_name: str, players: int = 8) -> Layout:

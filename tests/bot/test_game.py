@@ -354,3 +354,53 @@ def test_a_start_script_with_an_option_needs_the_engine_it_is_for(tmp_path, monk
     assert not out.exists()
     assert run(parser.parse_args([*command, "--engine-dir", str(tmp_path / "engine")])) == 0
     assert "mode=slow;" in out.read_text()
+
+
+def test_computed_float_default_and_step_validation(tmp_path):
+    computed_menu = (
+        "return {\n"
+        "  { key = 'gain', type = 'number', def = 0.1 + 0.2, min = 0, max = 1, step = 0.1 },\n"
+        "}\n"
+    )
+    install_menu(tmp_path, "Reason8", computed_menu)
+    assert parse_options(["gain=0.3"], engine_dir=tmp_path, ai="Reason8")["gain"] == "0.3"
+    assert parse_options(["gain=0.4"], engine_dir=tmp_path, ai="Reason8")["gain"] == "0.4"
+    with pytest.raises(SystemExit, match="expected a number"):
+        parse_options(["gain=0.35"], engine_dir=tmp_path, ai="Reason8")
+
+
+def test_malformed_ai_info_and_options_raise_lua_errors(tmp_path):
+    from reason8.bot.installed_ais import ai_folders, parse_ai_info
+    from reason8.lua import LuaSyntaxError
+
+    with pytest.raises(LuaSyntaxError):
+        menu_options("not valid lua {")
+    with pytest.raises(ValueError, match="must be numeric"):
+        menu_options("return { { key = 'cap', type = 'number', def = 'oops' } }")
+    with pytest.raises(ValueError, match="duplicate AIOptions.lua option key 'cap'"):
+        menu_options(
+            "return { { key = 'cap', type = 'number' }, { key = 'cap', type = 'number' } }"
+        )
+    with pytest.raises(ValueError, match="entry 1 must be a table"):
+        menu_options("return { 'not-a-table' }")
+
+    with pytest.raises(ValueError, match=r"info\.lua:.*duplicate AIInfo\.lua key 'version'"):
+        parse_ai_info(
+            "return { { key = 'shortName', value = 'X' }, "
+            "{ key = 'version', value = '1' }, { key = 'version', value = '2' } }",
+            source="info.lua",
+        )
+    with pytest.raises(ValueError, match=r"info\.lua:.*no non-empty 'version'"):
+        parse_ai_info(
+            "return { { key = 'shortName', value = 'X' }, { key = 'version', value = '' } }",
+            source="info.lua",
+        )
+
+    folder = tmp_path / "AI/Skirmish/Broken/0.1"
+    folder.mkdir(parents=True)
+    (folder / "AIInfo.lua").write_text("return { broken = ", encoding="utf-8")
+    with pytest.raises(LuaSyntaxError, match=r"AIInfo\.lua"):
+        ai_folders(tmp_path)
+    (folder / "AIInfo.lua").write_bytes(b"\xff\xfe")
+    with pytest.raises(LuaSyntaxError, match=r"AIInfo\.lua:.*invalid UTF-8 bytes"):
+        ai_folders(tmp_path)
