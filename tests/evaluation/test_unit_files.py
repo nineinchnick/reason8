@@ -40,7 +40,7 @@ return {
 }
 """,
     "units/armpw.lua": "return { armpw = { speed = 87, metalcost = 54, } }",
-    "units/armcode.lua": "return { armcode = { health = 10 * scale } }",
+    "units/armcode.lua": "return { armcode = { health = 10 * Spring.GetModOptions().scale } }",
 }
 
 

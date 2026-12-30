@@ -26,6 +26,17 @@ from typing import Any
 from reason8.game.package import find_game_package, game_packages, read_package
 
 UNITS_PREFIX = "units/"
+_COMMENTS_AND_STRINGS = re.compile(
+    r"""
+    --\[(?P<comment_level>=*)\[.*?\](?P=comment_level)\]
+    | --[^\n]*
+    | \[(?P<string_level>=*)\[.*?\](?P=string_level)\]
+    | "(?:\\.|[^"\\])*"
+    | '(?:\\.|[^'\\])*'
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+_RUNTIME_LUA = re.compile(r"\b(?:Spring|VFS|BAR|Script|UnitDefs)\s*[.:]|\blocal\b|\bfunction\b")
 
 
 class LuaSyntaxError(ValueError):
@@ -228,20 +239,28 @@ def build_task(unit: UnitDef) -> str | None:
 
 
 def read_unit_defs(files: Mapping[str, bytes]) -> dict[str, UnitDef]:
-    """Unit definitions out of the files of the game's ``units/`` folder. A file the parser
-    cannot read is skipped: BAR's unit files are plain table literals, but a few build
-    their table with code."""
+    """Unit definitions out of the files of the game's ``units/`` folder. Files that build
+    their table with runtime Lua (``Spring.*``, ``VFS.*``, ``BAR.*``, ``local``) are skipped;
+    a plain-literal file the parser cannot read raises `LuaSyntaxError` so new literal forms
+    are caught immediately."""
     units: dict[str, UnitDef] = {}
     for path, content in sorted(files.items()):
         if not path.lower().endswith(".lua"):
             continue
+        text = content.decode("utf-8", errors="replace")
         try:
-            parsed = parse_unit_file(content.decode("utf-8", errors="replace"))
-        except LuaSyntaxError:
-            continue
+            parsed = parse_unit_file(text)
+        except LuaSyntaxError as error:
+            if _uses_runtime_lua(text):
+                continue
+            raise LuaSyntaxError(f"{path}: {error}") from error
         for name, fields in parsed.items():
             units[name] = UnitDef(name, fields)
     return units
+
+
+def _uses_runtime_lua(text: str) -> bool:
+    return _RUNTIME_LUA.search(_COMMENTS_AND_STRINGS.sub(" ", text)) is not None
 
 
 def game_unit_defs(data_dir: Path, game: str) -> dict[str, UnitDef]:
