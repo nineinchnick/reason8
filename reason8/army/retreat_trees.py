@@ -9,6 +9,9 @@ from typing import Any
 import numpy as np
 
 TREES_FORMAT = "reason8.army-trees/1"
+WORKERS_FORMAT = "reason8.worker-retreat/1"
+WORKER_ROLES: tuple[str, ...] = ("commander", "ground", "rezbot", "air")
+WORKER_MODELS = {role: "commander" if role == "commander" else "builders" for role in WORKER_ROLES}
 OBJECTIVE = "binary:logistic"
 NODE_FIELDS = ("feature", "threshold", "left", "right", "default_left", "leaf")
 LARGEST_SINGLE = float(np.finfo(np.float32).max)
@@ -109,3 +112,66 @@ def _tree_problem(tree: Any) -> str | None:
 
 def _is_single(value: Any) -> bool:
     return type(value) in (int, float) and abs(value) <= LARGEST_SINGLE  # NaN is not
+
+
+def check_workers(retreat: Mapping, trees: dict, units: dict, classes: dict) -> None:
+    settings = retreat.get("workers")
+    if not isinstance(settings, dict) or settings.get("format") != WORKERS_FORMAT:
+        raise ValueError("Missing or unknown worker retreat format")
+    roles = check_worker_inputs(retreat, trees, units, classes)
+    models = trees.get("workers")
+    if (
+        settings.get("models") != WORKER_MODELS
+        or not isinstance(models, dict)
+        or set(models) != set(WORKER_MODELS.values())
+    ):
+        raise ValueError("Incomplete or inconsistent worker retreat bundle")
+    for name, document in models.items():
+        check_document(document)
+        if document.get("name") != name:
+            raise ValueError(f"Wrong worker retreat model for {name}")
+    cuts = settings.get("cuts")
+    if (
+        not isinstance(cuts, dict)
+        or not cuts.keys() <= roles
+        or any(not _is_single(cut) or not 0 < cut <= 1 for cut in cuts.values())
+    ):
+        raise ValueError("Invalid worker retreat cuts")
+
+
+def check_worker_inputs(retreat: Mapping, trees: dict, units: dict, classes: dict) -> set[str]:
+    check_document(trees)
+    if not isinstance(units, dict) or not isinstance(classes, dict):
+        raise ValueError("Invalid worker unit tables")
+    workers = units.get("workers")
+    if (
+        retreat.get("inputs") != list(INPUTS)
+        or not isinstance(workers, dict)
+        or not workers
+        or not isinstance(units.get("units"), dict)
+        or workers.keys() & units["units"].keys()
+    ):
+        raise ValueError("Incomplete or inconsistent worker retreat bundle")
+    roles = set()
+    for name, row in workers.items():
+        general = classes.get(name, {})
+        role = row.get("role") if isinstance(row, dict) else None
+        if (
+            not isinstance(general, dict)
+            or not isinstance(role, str)
+            or role not in WORKER_MODELS
+            or general.get("class") != ("commander" if role == "commander" else "builder")
+            or any(
+                not _is_single(row.get(key)) or row[key] < 0
+                for key in ("metal", "health", "speed", "range")
+            )
+            or not row["health"]
+            or not row["speed"]
+            or any(
+                not _is_single(general.get(key)) or row[key] != general[key]
+                for key in ("metal", "range")
+            )
+        ):
+            raise ValueError(f"Invalid retreat worker {name}")
+        roles.add(role)
+    return roles

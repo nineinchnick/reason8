@@ -76,3 +76,98 @@ def test_a_tree_the_library_would_refuse_is_not_evaluated(field, node, value, pr
 def test_a_document_the_library_would_refuse_is_not_evaluated(changes, problem):
     with pytest.raises(ValueError, match=problem):
         retreat_trees.tree_margins(DOCUMENT | changes, ROWS)
+
+
+def test_fight_checks_freeze_separate_cuts_and_exclude_whole_pullbacks():
+    import polars as pl
+
+    from tools.learned_retreat_fights import evaluate
+
+    tree = copy.deepcopy(TREE)
+    tree["threshold"][2] = 9
+    tree["leaf"] = [0, -4, 0, 0, 1]
+    document = DOCUMENT | {"name": "builders", "base_margin": 0, "trees": [tree]}
+    rows = pl.DataFrame(
+        {
+            "split": ["validation"] * 5 + ["test"],
+            "map": "Map",
+            "game": [1] * 5 + [2],
+            "frame": [30, 60, 30, 30, 60, 30],
+            "unit_id": 2,
+            "episode": [1, 1, 1, 2, 2, 1],
+            "from_frame": [0, 0, 20, 20, 20, 0],
+            "death_frame": [70, 70, None, 90, 90, 330],
+            "position_10s": False,
+            "order_10s": [False] * 4 + [True, False],
+            "health_pct": [90, 70, 30, 70, 70, 30],
+        }
+    ).with_columns(pl.lit(0).alias(key) for key in retreat_trees.INPUTS if key != "health_pct")
+    hits = pl.concat(
+        [
+            rows.with_columns(pl.lit(role).alias("class"), class_index=index)
+            for index, role in enumerate(("ground", "rezbot", "air"), 8)
+        ]
+    )
+    cuts, report = evaluate(document, hits, risk_frames=600)
+    assert cuts == {"ground": 0.5, "rezbot": 0.7}
+    ground = [r for r in report if r["class"] == "ground" and r["model"] == "builders" and r["map"]]
+    test, validation = ground
+    assert (validation["fights"], validation["fatal"], validation["caught"]) == (2, 1, 1)
+    assert validation["false_alarms"] == validation["warning_5s"] == 0
+    assert test["cut"] == 0.5 and test["caught"] == 0
+    with pytest.raises(ValueError, match="Wrong retreat model"):
+        evaluate(document | {"name": "commander"}, hits, risk_frames=600)
+
+
+@pytest.mark.parametrize(("margin", "expected"), [(-4, {}), (40, {"ground": 0.95})])
+def test_worker_cut_requires_a_catch_and_stays_below_one(margin, expected):
+    import polars as pl
+
+    from tools.learned_retreat_fights import evaluate
+
+    tree = TREE | {"leaf": [0, -4, 0, margin, margin]}
+    document = DOCUMENT | {"name": "builders", "base_margin": 0, "trees": [tree]}
+    rows = pl.DataFrame(
+        {
+            "split": "validation",
+            "map": "Map",
+            "class": "ground",
+            "game": 1,
+            "frame": 30,
+            "unit_id": [1, 2],
+            "episode": 1,
+            "from_frame": 0,
+            "death_frame": [300, None],
+            "position_10s": False,
+            "order_10s": False,
+            "health_pct": [90, 30],
+            **dict.fromkeys(retreat_trees.INPUTS[1:-1], 0),
+            "class_index": 8,
+        }
+    )
+    cuts, report = evaluate(document, rows, risk_frames=600)
+    assert cuts == expected
+    assert all(row["caught"] == 0 for row in report if row["model"] == "health")
+    assert all(row["cut"] < 1 for row in report if row["model"] == "builders")
+
+
+@pytest.mark.parametrize("cut", [True, 0, -0.5, 1.01, math.nan, math.inf])
+def test_worker_bundle_rejects_bad_cuts_and_mismatched_models(cut):
+    models = {k: DOCUMENT | {"name": k} for k in ("commander", "builders")}
+    trees = DOCUMENT | {"workers": models}
+    worker = {"role": "ground", "metal": 50, "range": 0, "health": 100, "speed": 50}
+    classes = {"ck": {**worker, "class": "builder"}}
+    units = {"units": {}, "workers": {"ck": worker}}
+    settings = {
+        "format": retreat_trees.WORKERS_FORMAT,
+        "models": retreat_trees.WORKER_MODELS,
+        "cuts": {"ground": cut},
+    }
+    entry = {"inputs": list(retreat_trees.INPUTS), "workers": settings}
+    with pytest.raises(ValueError, match="worker retreat cuts"):
+        retreat_trees.check_workers(entry, trees, units, classes)
+    settings["cuts"]["ground"] = 1
+    retreat_trees.check_workers(entry, trees, units, classes)
+    models["builders"] = models["commander"]
+    with pytest.raises(ValueError, match="Wrong worker retreat model"):
+        retreat_trees.check_workers(entry, trees, units, classes)

@@ -318,3 +318,22 @@ def test_verify_export_catches_tampered_retreat_file(tmp_path):
     (exported / "retreat_units.json").write_bytes(b'{"tampered": true}\n')
     with pytest.raises(ValueError, match="SHA-256 differs from manifest"):
         general_export.verify_export(exported)
+
+
+def test_worker_table_without_manifest_extension_cannot_be_carried(tmp_path):
+    source = tmp_path / "general"
+    _make_retreat_source(source)
+    path = source / "manifest.json"
+    manifest = json.loads(path.read_text())
+    classes = b"{}"
+    (source / "unit_classes.json").write_bytes(classes)
+    manifest["unit_classes"] = {
+        "file": "unit_classes.json",
+        "sha256": hashlib.sha256(classes).hexdigest(),
+    }
+    units = b'{"units": {}, "workers": {}}'
+    (source / "retreat_units.json").write_bytes(units)
+    manifest["retreat"]["units"]["sha256"] = hashlib.sha256(units).hexdigest()
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="Missing or unknown worker retreat format"):
+        general_export.verify_retreat_bundle(source)

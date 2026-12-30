@@ -111,6 +111,71 @@ def test_reused_ids_and_transfers_start_new_histories_in_each_result_folder(two_
     assert rows["away_10s"].to_list() == [None, None, 100.0] * 2
 
 
+@pytest.mark.parametrize("workers", [False, True])
+def test_unknown_hits_count_alone_and_alongside_enemy_damage(two_games, workers):
+    games, teams, kinds, args = two_games
+    if workers:
+        kinds = kinds.with_columns(
+            pl.col("class").replace({"assault": "builder"}),
+            worker_role=pl.Series(["ground", None, "commander"]),
+        )
+    for prefix in games["prefix"]:
+        if workers:
+            pl.read_parquet(f"{prefix}army_queues.parquet").write_parquet(f"{prefix}queues.parquet")
+        pl.DataFrame(
+            {
+                "frame": [30, 30, 30, 30, 90, 180],
+                "unit_id": 1,
+                "unit_def": "tank",
+                "team": [1, 1, 1, 1, 2, 1],
+                "attacker": [-1, 2, 3, 4, -1, -1],
+                "attacker_team": [-1, 3, 2, 99, -1, -1],
+                "damage": [10, 4, 8, 9, 7, 0],
+                "paralysis": [0, 0, 0, 0, 0, 5],
+            }
+        ).write_parquet(f"{prefix}unit_damage.parquet")
+
+    rows = data.run_batch(games, teams, kinds, args).sort("game", "frame")
+    expected = [(30, 0.14, 0.14), (90, 0.07, 0.07)]
+    assert rows.select("frame", "damage_1s_share", "damage_5s_share").rows() == expected * 2
+
+
+@pytest.mark.parametrize(
+    ("role", "class_index"), [("commander", 7), ("ground", 8), ("rezbot", 9), ("air", 10)]
+)
+def test_worker_hits_follow_builder_queues_and_ownership(two_games, tmp_path, role, class_index):
+    from tools.learned_retreat_train import moments
+
+    games, teams, kinds, args = two_games
+    kinds = kinds.with_columns(
+        pl.col("class").replace({"assault": "commander" if role == "commander" else "builder"}),
+        worker_role=pl.Series([role, None, "commander"]),
+    )
+    with pytest.raises(FileNotFoundError, match="state.queues.parquet"):
+        data.input_signature(games, teams, kinds)
+    for prefix in games["prefix"]:
+        pl.DataFrame(
+            {
+                "frame": 185,
+                "unit_id": 1,
+                "team": 1,
+                "change": "set",
+                "orders": [[{"command": 10, "params": [500, 0, 0]}]],
+            }
+        ).write_parquet(f"{prefix}queues.parquet")
+    rows = data.run_batch(games, teams, kinds, args)
+    for name, table in (("games", games), ("teams", teams), ("seconds-0000", rows)):
+        table.write_parquet(tmp_path / f"{name}.parquet")
+    hits = moments(tmp_path, workers=True, alive_2s=False).sort("game", "frame")
+    assert hits["from_frame"].to_list() == [0, 60, 120] * 2
+    assert hits["episode"].to_list() == [1] * 6
+    assert hits["class_index"].to_list() == [class_index] * 6
+    assert hits["side_army_units"].to_list() == [0] * 6
+    assert hits["order_10s"].to_list() == [False, False, True] * 2
+    assert hits["died_2s"].to_list() == [False, True, False] * 2
+    assert moments(tmp_path, workers=True).sort("game", "frame")["frame"].to_list() == [30, 180] * 2
+
+
 def test_transfer_into_observing_alliance_closes_visibility(tmp_path):
     folder = tmp_path / "games" / "map" / "001-a"
     folder.mkdir(parents=True)
@@ -256,7 +321,7 @@ def test_training_requires_complete_batches_and_unchanged_sources(tmp_path, monk
     prefix = str(tmp_path / "game.")
     games = pl.DataFrame({"game": [1, 2], "prefix": [prefix, prefix]})
     teams = pl.DataFrame({"game": [1, 2], "team": [0, 0]})
-    for name in data.TABLES:
+    for name in (*data.TABLES, "army_queues"):
         (tmp_path / f"game.{name}.parquet").touch()
     monkeypatch.setattr(data, "player_games", lambda args: (games, teams))
     extracted = []
@@ -267,7 +332,7 @@ def test_training_requires_complete_batches_and_unchanged_sources(tmp_path, monk
 
     monkeypatch.setattr(data, "run_batch", run_batch)
     kinds = pl.DataFrame({"unit_def": ["armamd"], "range": [0]})
-    monkeypatch.setattr(data, "kinds_table", lambda policy: kinds)
+    monkeypatch.setattr(data, "kinds_table", lambda policy, *, workers: kinds)
     folder = tmp_path / "players"
     command = ["players", str(folder), "--batch", "1"]
     data.main(command)
@@ -365,3 +430,30 @@ def test_player_games_use_the_selected_policy_and_state(tmp_path, monkeypatch):
     assert games.select("match_id", "prefix").rows() == [(1, str(folder / f"{replay}."))]
     assert data.training_kinds(out, policy=policy)["unit_def"].to_list() == ["tank"]
     assert searched == ["a game"]
+
+
+def test_worker_roles_use_flight_and_work_capabilities(tmp_path, monkeypatch):
+    from reason8.context.builders import builder_type_rows
+    from reason8.game.unitdefs import UnitDef
+
+    def unit(name, speed, **fields):
+        return UnitDef(name, {"speed": speed, "workertime": 10, **fields})
+
+    definitions = {
+        "com": unit("com", 20, customparams={"iscommander": True}),
+        "ship": unit("ship", 110, buildoptions=["tower"]),
+        "sub": unit("sub", 70, canresurrect=True),
+        "plane": unit("plane", 90, canfly=True, buildoptions=["tower"]),
+        "spy": unit("spy", 65, canassist=False),
+        "tower": unit("tower", 0),
+    }
+    policy = pl.DataFrame(builder_type_rows("v", definitions))
+    policy.write_parquet(tmp_path / "builder_types.parquet")
+    monkeypatch.setattr(data, "newest_unit_defs", lambda *args: definitions)
+    kinds = pl.DataFrame(
+        {"unit_def": list(definitions), "class": ["commander"] + ["builder"] * 5, "moves": True}
+    )
+    roles = data.worker_roles(kinds, tmp_path, tmp_path)["worker_role"]
+    assert roles.to_list() == ["commander", "ground", "rezbot", "air", None, None]
+    with pytest.raises(ValueError, match="Missing worker classes.*com"):
+        data.worker_roles(kinds.slice(1), tmp_path, tmp_path)
