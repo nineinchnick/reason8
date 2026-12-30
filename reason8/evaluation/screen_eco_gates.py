@@ -157,6 +157,7 @@ class GameHealth:
     governor_problems: tuple[str, ...] = ()
     latency_problems: tuple[str, ...] = ()
     unknown_event_kinds: tuple[tuple[str, int], ...] = ()
+    unknown_event_fields: tuple[tuple[str, int], ...] = ()
     played_options: dict[str, str] | None = None
 
 

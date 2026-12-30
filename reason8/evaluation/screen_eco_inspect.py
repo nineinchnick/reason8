@@ -50,6 +50,7 @@ class _EventHealthResult:
     governor_problems: tuple[str, ...]
     latency_problems: tuple[str, ...]
     unknown_event_kinds: tuple[tuple[str, int], ...]
+    unknown_event_fields: tuple[tuple[str, int], ...] = ()
 
 
 def inspect_stage_games(
@@ -181,6 +182,7 @@ def _empty_event_health() -> _EventHealthResult:
         governor_problems=(),
         latency_problems=(),
         unknown_event_kinds=(),
+        unknown_event_fields=(),
     )
 
 
@@ -356,6 +358,7 @@ def _inspect_one_game(
         governor_problems=ev.governor_problems,
         latency_problems=ev.latency_problems,
         unknown_event_kinds=ev.unknown_event_kinds,
+        unknown_event_fields=ev.unknown_event_fields,
         played_options=played_opts,
     )
 
@@ -402,6 +405,7 @@ def _read_event_health(
         return _empty_event_health()
 
     unknown = tuple(sorted((str(k), int(v)) for k, v in records.unknown_kinds.items()))
+    unknown_fields = tuple(sorted((str(k), int(v)) for k, v in records.unknown_fields.items()))
     bot_only = [e for e in records.events if e.team in our_teams]
     for ev in bot_only:
         if (
@@ -422,6 +426,7 @@ def _read_event_health(
         governor_problems=tuple(gov_probs),
         latency_problems=tuple(lat_probs),
         unknown_event_kinds=unknown,
+        unknown_event_fields=unknown_fields,
     )
 
 

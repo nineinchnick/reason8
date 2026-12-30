@@ -79,6 +79,7 @@ def test_a_file_reads_into_records_of_its_kinds():
 def test_unknown_kinds_fields_newer_versions_and_a_cut_line_are_left_out():
     found = events.read_file(EVENT_FILE)
     assert found.unknown_kinds == {"map_ping": 1}
+    assert found.unknown_fields == {"order.from_a_newer_library": 1}
     assert found.newer_lines == 1  # the line of schema 2
     assert found.bad_lines == 1  # the last line, cut off by a crash
     order = [event for event in found.events if event.kind == "order"][1]
@@ -245,6 +246,8 @@ def test_the_event_file_and_the_engine_log_give_the_same_check():
         "the event file is not read whole: 1 lines are damaged or cut off",
         "the event file is not read whole: 1 lines are of a newer schema than this check knows",
         "the event file is not read whole: this check does not know the kinds {'map_ping': 1}",
+        "the event file is not read whole: this check does not know the fields "
+        "{'order.from_a_newer_library': 1}",
     ]
     assert from_log["errors"] == []
     assert from_events["next_order_by_team"][1]["towers_on_fight"] == 1
@@ -542,3 +545,19 @@ def test_a_game_with_army_control_but_no_totals_is_invalid():
     ]
     found = check.check_events(events.GameEvents("events", [], records))
     assert found["errors"] == ["army control of team 2: no totals: the AI did not end cleanly"]
+
+
+def test_invalid_utf8_in_event_file_is_reported_not_replaced(tmp_path):
+    bad_file = tmp_path / "2026-12-01_12-00-00_1_Reason8.jsonl"
+    bad_file.write_bytes(
+        b'{"v":1,"frame":-1,"team":-1,"ai":-1,"kind":"file","short_name":"Reason8"}\n'
+        b'{"v":1,"frame":1,"team":0,"ai":0,"kind":"notice","code":"x","text":"\xff"}\n'
+        b'{"v":1,"frame":30,"team":0,"ai":0,"kind":"order_wait","unit":5,"frames":60}\n'
+    )
+    with pytest.raises(UnicodeDecodeError):
+        list(events.read_text_lines(bad_file))
+    parsed = events.read_file(bad_file)
+    assert parsed.bad_lines == 1
+    assert parsed.short_name == "Reason8"
+    assert [event.kind for event in parsed.events] == ["file", "order_wait"]
+    assert "1 lines are damaged or cut off" in events.unread(parsed)

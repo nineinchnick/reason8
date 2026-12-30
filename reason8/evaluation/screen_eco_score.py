@@ -961,12 +961,19 @@ def _populate_overflow(
 
 
 def _unknown_kind_warnings(game_health: Sequence[Any], *, prefix: str = "") -> list[str]:
-    return [
-        f"{prefix}Start `{g.start_id}`: unknown event kinds ignored by reader: "
-        + ", ".join(f"{k} ({n})" for k, n in g.unknown_event_kinds)
-        for g in game_health
-        if g.unknown_event_kinds
-    ]
+    warnings: list[str] = []
+    for g in game_health:
+        if g.unknown_event_kinds:
+            warnings.append(
+                f"{prefix}Start `{g.start_id}`: unknown event kinds ignored by reader: "
+                + ", ".join(f"{k} ({n})" for k, n in g.unknown_event_kinds)
+            )
+        if g.unknown_event_fields:
+            warnings.append(
+                f"{prefix}Start `{g.start_id}`: unknown event fields ignored by reader: "
+                + ", ".join(f"{k} ({n})" for k, n in g.unknown_event_fields)
+            )
+    return warnings
 
 
 def _format_seat_factory_summary(cand_arm: StageArmResult | None) -> str | None:
