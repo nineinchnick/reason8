@@ -1576,22 +1576,29 @@ def army_classes(data: Path, policy: Path) -> pl.DataFrame:
     return _with_builders(pl.read_parquet(path), policy)
 
 
+def aa_unit_defs(found: pl.DataFrame) -> set[str]:
+    """Unit names that count as anti-air in threat responses: ground AA, fighters,
+    anti-air ships and anti-air defences."""
+    return {
+        row["unit_def"]
+        for row in found.iter_rows(named=True)
+        if classes.is_antiair(row["class"], row["detail"])
+    }
+
+
 def unit_settings(data: Path, policy: Path) -> dict[str, Any]:
     unit_types = pl.read_parquet(policy / "unit_types.parquet")
     found = army_classes(data, policy)
     unit_class = {}
     class_of = {}
-    aa_defs = set()
     for row in found.iter_rows(named=True):
         kind = row["class"]
         unit_class[row["unit_def"]] = (kind, row["metal"] or 0.0, row["moves"], row["extractor"])
         class_of[row["unit_def"]] = kind
-        if row["detail"] in ("aa", "fighter") or row["class"] == classes.ANTIAIR:
-            aa_defs.add(row["unit_def"])
     return {
         "unit_class": unit_class,
         "class_of": class_of,
-        "aa_defs": aa_defs,
+        "aa_defs": aa_unit_defs(found),
         "vocabulary": unit_types.sort("type")["unit_def"].to_list(),
         "extractors": unit_types.filter("extractor")["unit_def"].to_list(),
         "spots": pl.read_parquet(policy / "metal_spots.parquet"),

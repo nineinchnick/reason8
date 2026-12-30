@@ -374,3 +374,117 @@ def test_reused_id_resets_history_but_a_transfer_keeps_it():
         (20, 1),
         (50, 0),
     ]
+
+
+def test_anti_air_ships_count_as_factory_aa_responses_and_in_report(capsys):
+    from reason8.analysis import army_report
+    from reason8.analysis import unit_classes as classes
+    from reason8.game.unitdefs import UnitDef
+
+    aa_ships = ("armaas", "corarch", "legnavyaaship", "leganavyaaship")
+    weapon = {"aa": {"range": 850, "weapontype": "MissileLauncher"}}
+    defs = {
+        **{
+            name: UnitDef(
+                name,
+                {
+                    "speed": 60,
+                    "movementclass": "BOAT4",
+                    "customparams": {"unitgroup": "aa"},
+                    "weapondefs": weapon,
+                },
+            )
+            for name in aa_ships
+        },
+        "armroy": UnitDef("armroy", {"speed": 60, "movementclass": "BOAT4", "weapondefs": weapon}),
+        "armrl": UnitDef("armrl", {"customparams": {"unitgroup": "aa"}, "weapondefs": weapon}),
+    }
+    class_table = pl.DataFrame(classes.class_rows(defs), schema=classes.SCHEMA)
+    aa_defs = army.aa_unit_defs(class_table)
+    assert set(aa_ships) <= aa_defs
+    assert "armrl" in aa_defs
+    assert "armroy" not in aa_defs
+
+    tables = {
+        name: pl.DataFrame([], schema=schema, orient="row") for name, schema in TIMELINES.items()
+    }
+    game = army.Game(
+        tables,
+        {0: 0, 1: 1},
+        {},
+        list(defs),
+        [],
+        pl.DataFrame(
+            schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+        ),
+        state={
+            "events": pl.DataFrame(
+                schema={"unit_id": pl.Int64, "kind": pl.String, "frame": pl.Int64}
+            ),
+            "visibility": pl.DataFrame(
+                schema={
+                    "frame": pl.Int64,
+                    "sense": pl.String,
+                    "entered": pl.Boolean,
+                    "unit_id": pl.Int64,
+                    "ally_team": pl.Int64,
+                }
+            ),
+        },
+    )
+    threat_frame = 200 * SECOND
+    episodes = pl.DataFrame(
+        {
+            "team": [0],
+            "kind": ["front"],
+            "frame": [threat_frame],
+            "x": [1000.0],
+            "z": [1000.0],
+            "unit_class": ["naval"],
+            "by_def": ["armbrawl"],
+            "events": [1],
+            "last_frame": [threat_frame],
+            "lost": [0],
+            "metal_lost": [0.0],
+            "metal_max": [0.0],
+        }
+    )
+    gestures = pl.DataFrame(
+        [
+            {
+                "frame": threat_frame + (index + 1) * SECOND,
+                "team": 0,
+                "n_army": 0,
+                "n_builder": 0,
+                "n_commander": 0,
+                "n_factory": 1,
+                "origin": army.CLICKED,
+                "target_x": None,
+                "target_z": None,
+                "units_x": 1000.0,
+                "units_z": 1000.0,
+                "command": "BUILD",
+                "target_kind": "none",
+                "build_class": classes.NAVAL,
+                "unit": ship,
+            }
+            for index, ship in enumerate((*aa_ships, "armroy"))
+        ]
+    )
+    responses = army.episode_responses(game, episodes, gestures, {0: 400 * SECOND}, aa_defs)
+    row = responses.row(0, named=True)
+    assert row["factory_army_60"] == 5
+    assert row["factory_aa_60"] == 4
+    assert row["defence_aa_60"] == 0
+    assert row["c_factory_aa_60"] == 0
+
+    report_frame = responses.with_columns(
+        pl.lit(classes.AIR).alias("by_class"),
+        pl.lit("mid").alias("skill_band"),
+        pl.col("answer_s").cast(pl.Float64),
+        pl.col("c_answer_s").cast(pl.Float64),
+    )
+    army_report.section_responses(report_frame)
+    output = capsys.readouterr().out
+    assert "| by aircraft" in output
+    assert "100.0% / 0.0%" in output
