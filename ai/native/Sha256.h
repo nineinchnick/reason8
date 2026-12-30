@@ -123,10 +123,20 @@ struct FileHash {
 
 inline FileHash HashFile(const std::string& path)
 {
-	std::ifstream file;
+	std::filesystem::path filePath;
 	try {
 		// the engine's paths are UTF-8; on Windows a narrow path is read in the code page
-		file.open(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+		filePath = std::filesystem::path(std::u8string(path.begin(), path.end()));
+	} catch (...) {
+		return {};
+	}
+	std::error_code statusError;
+	if (!std::filesystem::is_regular_file(filePath, statusError) || statusError) {
+		return {};
+	}
+	std::ifstream file;
+	try {
+		file.open(filePath, std::ios::binary);
 	} catch (...) {
 		return {};
 	}
@@ -139,14 +149,19 @@ inline FileHash HashFile(const std::string& path)
 	while (file) {
 		file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
 		const std::streamsize got = file.gcount();
-		hash.Add(reinterpret_cast<const unsigned char*>(buffer.data()), static_cast<std::size_t>(got));
-		bytes += got;
+		if (got > 0) {
+			hash.Add(reinterpret_cast<const unsigned char*>(buffer.data()), static_cast<std::size_t>(got));
+			bytes += got;
+		}
+	}
+	if (file.bad() || !file.eof()) {
+		return {};
 	}
 	return {hash.Hex(), bytes};
 }
 
 /* HashFile, once per path in the process: the AIs that share a model file
- * hash it once. */
+ * hash it once. Failed reads are not cached so a later retry can succeed. */
 inline FileHash HashOf(const std::string& path)
 {
 	static std::mutex mutex;
@@ -156,7 +171,11 @@ inline FileHash HashOf(const std::string& path)
 	if (found != hashes.end()) {
 		return found->second;
 	}
-	return hashes[path] = HashFile(path);
+	const FileHash result = HashFile(path);
+	if (!result.sha256.empty() && result.bytes >= 0) {
+		hashes.emplace(path, result);
+	}
+	return result;
 }
 
 }  // namespace reason8

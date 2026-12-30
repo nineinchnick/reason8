@@ -108,10 +108,33 @@ void TestSha256()
 	std::ofstream(path, std::ios::binary) << text;
 	reason8::Sha256 whole;
 	whole.Add(text);
-	const reason8::FileHash hash = reason8::HashFile(path.string());
+	const reason8::FileHash hash = reason8::HashFile(Utf8(path));
 	EXPECT(hash.bytes == 200000);
 	EXPECT(hash.sha256 == whole.Hex());
-	EXPECT(reason8::HashFile((folder / "missing").string()).bytes == -1);
+
+	const std::filesystem::path emptyFile = folder / "empty.bin";
+	std::ofstream(emptyFile, std::ios::binary);
+	const reason8::FileHash emptyHash = reason8::HashFile(Utf8(emptyFile));
+	EXPECT(emptyHash.bytes == 0);
+	EXPECT(emptyHash.sha256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+	// Directories and missing paths fail instead of hashing as 0 bytes.
+	const reason8::FileHash dirHash = reason8::HashFile(Utf8(folder));
+	EXPECT(dirHash.bytes == -1 && dirHash.sha256.empty());
+	const reason8::FileHash cachedDirHash = reason8::HashOf(Utf8(folder));
+	EXPECT(cachedDirHash.bytes == -1 && cachedDirHash.sha256.empty());
+
+	const std::filesystem::path lateFile = folder / "missing";
+	const reason8::FileHash missing = reason8::HashFile(Utf8(lateFile));
+	EXPECT(missing.bytes == -1 && missing.sha256.empty());
+	// HashOf must not cache a failed read.
+	const reason8::FileHash failedCached = reason8::HashOf(Utf8(lateFile));
+	EXPECT(failedCached.bytes == -1 && failedCached.sha256.empty());
+	std::ofstream(lateFile, std::ios::binary) << "abc";
+	const reason8::FileHash retried = reason8::HashOf(Utf8(lateFile));
+	EXPECT(retried.bytes == 3);
+	EXPECT(retried.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
 	std::filesystem::remove_all(folder);
 }
 
