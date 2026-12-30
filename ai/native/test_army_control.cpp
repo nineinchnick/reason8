@@ -146,6 +146,14 @@ SSkirmishAICallback Engine()
 	engine.Game_getMyAllyTeam = [](int) { return AllyTeamOf(TEAM); };
 	engine.Game_getTeams = [](int) { return GAIA + 1; };
 	engine.Game_getTeamAllyTeam = [](int, int team) { return AllyTeamOf(team); };
+	engine.Game_getPlayerTeam = [](int, int player) {
+		switch (player) {
+			case 0: return TEAM;
+			case 1: return ALLY;
+			case 2: return ENEMY;
+			default: return -1;
+		}
+	};
 	engine.Game_isAllied = [](int, int first, int second) { return first == second; };
 	engine.Game_getTeamResourceIncome = [](int, int, int) { return 10.f; };
 	engine.Game_getCategoryName = [](int, int, char*, int) {};
@@ -585,6 +593,39 @@ void CheckMalformedStartScriptRefusesGeneral()
 	EXPECT(EventsWith("notice", "team2 has invalid startposx") == 1);
 }
 
+/* Production ArmyMarker caps malformed relay notices at 10 per game (with the
+ * 10th noting suppression, 11th suppressed), ignores non-allied truncated points,
+ * and resets the allowance for the next game after release. */
+void CheckArmyMarkerRelaySuppressionAndReset()
+{
+	{
+		Game game;
+		// Non-allied / spectator truncated or malformed messages are ignored without consuming budget.
+		reason8::ArmyMarker(AI, "R8POINT1 2");
+		reason8::ArmyMarker(AI, "R8POINT1 3");
+		reason8::ArmyMarker(AI, "R8POINT1 2 nan 2 ");
+		for (int attempt = 0; attempt < 11; ++attempt) {
+			reason8::ArmyMarker(AI, "R8POINT1 0 nan 2 ");
+		}
+	}
+	EXPECT(EventsWith("notice", R"("code":"marker_relay_malformed")") == 10);
+	EXPECT(EventsWith("notice", "further malformed relay messages suppressed") == 1);
+	EXPECT(std::ranges::count_if(logged, [](const std::string& line) {
+		return line.find("malformed R8POINT1 marker relay message") != std::string::npos;
+	}) == 10);
+
+	// Next game starts with a fresh board and reports its first malformed relay message again.
+	{
+		Game game;
+		reason8::ArmyMarker(AI, "R8POINT1 0 nan 2 ");
+	}
+	EXPECT(EventsWith("notice", R"("code":"marker_relay_malformed")") == 1);
+	EXPECT(EventsWith("notice", "further malformed relay messages suppressed") == 0);
+	EXPECT(std::ranges::count_if(logged, [](const std::string& line) {
+		return line.find("malformed R8POINT1 marker relay message") != std::string::npos;
+	}) == 1);
+}
+
 }  // namespace
 
 /* The army's memory of the enemy (ArmyAnswers.cpp), which the general reads and corrects. */
@@ -619,6 +660,7 @@ int main(int argc, char** argv)
 	CheckANewUnitIsUnfinishedWhateverHadItsId();
 	CheckUnknownOnOffOptions();
 	CheckMalformedStartScriptRefusesGeneral();
+	CheckArmyMarkerRelaySuppressionAndReset();
 
 	std::filesystem::remove_all(aiFolder);
 	std::filesystem::remove_all(eventFolder);

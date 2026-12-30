@@ -25,6 +25,50 @@ namespace reason8::news {
 /* News older than this is dropped: the general reads at most the last 90 s. */
 constexpr int KEPT_FRAMES = 120 * 30;
 
+/* Recoil's MAX_PLAYERS (GlobalConstants.h, matching PingHost::SCRIPT_PLAYERS). */
+constexpr int MAX_RELAY_PLAYERS = 251;
+
+/* Cap malformed relay notices per ally-team board per game so a buggy widget
+ * cannot flood the engine log or event file. */
+constexpr int MAX_MALFORMED_NOTICES = 10;
+
+enum class ReceiveStatus {
+	IGNORED,
+	ACCEPTED,
+	MALFORMED,
+};
+
+enum class MalformedReason {
+	NONE,
+	MISSING_ARGUMENTS,
+	INVALID_PLAYER,
+	INVALID_COORDINATES,
+};
+
+inline const char* MalformedReasonText(MalformedReason reason)
+{
+	switch (reason) {
+		case MalformedReason::NONE: return "none";
+		case MalformedReason::MISSING_ARGUMENTS: return "missing arguments";
+		case MalformedReason::INVALID_PLAYER: return "invalid player id";
+		case MalformedReason::INVALID_COORDINATES: return "invalid or out-of-bounds coordinates";
+	}
+	return "unknown";
+}
+
+/* Safe ASCII description of a malformed relay message: never slices or echoes
+ * raw user payload bytes into engine logs or UTF-8 JSONL event files. */
+inline std::string DescribeMalformedRelay(std::string_view message, MalformedReason reason, bool suppressed)
+{
+	const std::string_view protocol = message.starts_with("R8RELAY1") ? "R8RELAY1" : "R8POINT1";
+	std::string text = "malformed " + std::string(protocol) + " marker relay message (" + MalformedReasonText(reason)
+		+ ", " + std::to_string(message.size()) + " bytes)";
+	if (suppressed) {
+		text += " (further malformed relay messages suppressed)";
+	}
+	return text;
+}
+
 struct Threat {
 	long id = 0;  // the order of posting, over all news of the board
 	int team = -1;
@@ -74,6 +118,7 @@ struct Point {
 
 struct Board {
 	int subscribers = 0;
+	int malformedNotices = 0;
 	std::deque<Threat> threats;
 	std::deque<Hurt> hurt;
 	std::deque<Ping> pings;
@@ -94,36 +139,71 @@ struct Board {
 		pending.push_back(std::move(point));
 	}
 
-	template <class Engine>
-	void Receive(const Engine& engine, int ai, std::string_view message)
+	bool TakeMalformedNotice(bool& suppressed)
 	{
+		if (malformedNotices >= MAX_MALFORMED_NOTICES) {
+			suppressed = true;
+			return false;
+		}
+		++malformedNotices;
+		suppressed = malformedNotices == MAX_MALFORMED_NOTICES;
+		return true;
+	}
+
+	template <class Engine>
+	ReceiveStatus Receive(const Engine& engine, int ai, std::string_view message, MalformedReason* reason = nullptr)
+	{
+		auto malformed = [reason](MalformedReason why) {
+			if (reason != nullptr) {
+				*reason = why;
+			}
+			return ReceiveStatus::MALFORMED;
+		};
+		if (reason != nullptr) {
+			*reason = MalformedReason::NONE;
+		}
 		if (message == "R8RELAY1 off") {
 			relayHost = -1;
 			pending.clear();
-			return;
+			return ReceiveStatus::ACCEPTED;
 		}
 		const bool start = message.starts_with("R8RELAY1 ");
-		if (!start && !message.starts_with("R8POINT1 ")) {
-			return;
+		const bool pointMessage = message.starts_with("R8POINT1 ");
+		if (!start && !pointMessage) {
+			if (message == "R8RELAY1" || message == "R8POINT1") {
+				return malformed(MalformedReason::MISSING_ARGUMENTS);
+			}
+			return ReceiveStatus::IGNORED;
 		}
 		message.remove_prefix(9);
 		int player = -1;
-		if (!Read(message, player, start) || player < 0 || player > 255) {
-			return;
+		const char* end = message.data() + message.size();
+		const auto [next, error] = std::from_chars(message.data(), end, player);
+		const bool hasTrailingSpace = next != end && *next == ' ';
+		if (error != std::errc{} || player < 0 || player >= MAX_RELAY_PLAYERS
+			|| (start ? next != end : (next != end && !hasTrailingSpace))) {
+			return malformed(MalformedReason::INVALID_PLAYER);
 		}
+		message.remove_prefix(static_cast<std::size_t>(next - message.data()) + (hasTrailingSpace ? 1 : 0));
+		// Check team and alliance before validating the rest of R8POINT1 so
+		// truncated or malformed points from enemies or spectators are ignored
+		// without consuming our notice budget.
 		const int team = engine.Game_getPlayerTeam(ai, player);
 		if (team < 0 || engine.Game_getTeamAllyTeam(ai, team) != engine.Game_getMyAllyTeam(ai)) {
-			return;
+			return ReceiveStatus::IGNORED;
 		}
 		if (start) {
 			relayHost = player;
-			return;
+			return ReceiveStatus::ACCEPTED;
+		}
+		if (!hasTrailingSpace) {
+			return malformed(MalformedReason::INVALID_COORDINATES);
 		}
 		Ping point{.team = team, .frame = engine.Game_getCurrentFrame(ai)};
 		if (!Read(message, point.x) || !Read(message, point.z)
 			|| !(point.x >= 0 && point.x < engine.Map_getWidth(ai) * 8)
 			|| !(point.z >= 0 && point.z < engine.Map_getHeight(ai) * 8)) {
-			return;
+			return malformed(MalformedReason::INVALID_COORDINATES);
 		}
 		point.help = AsksForHelp(message);
 		Prune(point.frame);
@@ -137,6 +217,7 @@ struct Board {
 			}
 		}
 		Add(pings, point);
+		return ReceiveStatus::ACCEPTED;
 	}
 
 	/* The id the next news will have: news with a lower one is posted. */

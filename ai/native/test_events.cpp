@@ -9,6 +9,7 @@
 #include "AiOptions.h"
 #include "Events.h"
 #include "Sha256.h"
+#include "TeamNews.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -151,6 +152,38 @@ void TestAiOptions()
 	EXPECT(!reason8::ParseOnOffOption("true", false, valid) && !valid);
 	EXPECT(reason8::ParseOnOffOption("OFF", true, valid) && !valid);
 	EXPECT(!reason8::ParseOnOffOption(" on", false, valid) && !valid);
+}
+
+/* Malformed relay notices describe protocol, reason, and byte length without
+ * copying or slicing raw user text, keeping JSONL output valid UTF-8 even when
+ * a multibyte UTF-8 sequence crosses byte 120 or invalid raw bytes are present. */
+void TestMalformedRelayNoticeUtf8()
+{
+	const std::filesystem::path folder = Folder();
+	const std::filesystem::path path = folder / "relay.jsonl";
+	EXPECT(events::OpenForTest(Utf8(path), 1 << 20));
+	// Place a 4-byte UTF-8 character across byte 120 and append invalid raw bytes.
+	std::string payload = "R8POINT1 1 nan 2 ";
+	payload.append(119 - payload.size(), 'a');
+	payload.append("\xF0\x9F\x9A\x80");
+	payload.append("\xFF\xFE\x80", 3);
+	const std::string text = reason8::news::DescribeMalformedRelay(
+		payload, reason8::news::MalformedReason::INVALID_COORDINATES, true);
+	{
+		Event line(1, 2, 100, Kind::notice);
+		line.Str("code", "marker_relay_malformed").Str("text", text);
+	}
+	events::CloseForTest();
+	const std::string content = Contents(path);
+	EXPECT(content.find("R8POINT1") != std::string::npos);
+	EXPECT(content.find("invalid or out-of-bounds coordinates") != std::string::npos);
+	EXPECT(content.find(std::to_string(payload.size()) + " bytes") != std::string::npos);
+	EXPECT(content.find("suppressed") != std::string::npos);
+	// Every byte written for this notice must be pure printable ASCII (plus newline).
+	for (unsigned char byte : content) {
+		EXPECT((byte >= 0x20 && byte <= 0x7E) || byte == '\n');
+	}
+	std::filesystem::remove_all(folder);
 }
 
 void TestQuoted()
@@ -365,6 +398,7 @@ int main()
 {
 	TestNumbers();
 	TestAiOptions();
+	TestMalformedRelayNoticeUtf8();
 	TestQuoted();
 	TestSha256();
 	TestLines();
