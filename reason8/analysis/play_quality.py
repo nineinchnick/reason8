@@ -118,10 +118,40 @@ LOWER_IS_BETTER = frozenset(
 )
 
 
+#: Metal extractors across Armada, Cortex and Legion (land, underwater, armed and
+#: older builds' ``armuwmex`` / ``coruwmex`` / ``legmext15`` / ``legmext2``). Excludes
+#: attached fortifier construction turrets (``legmohobpct``, ``legmohoconct``), which
+#: do not extract metal.
+EXTRACTOR_UNIT_DEFS = frozenset(
+    {
+        "armamex",
+        "armmex",
+        "armmoho",
+        "armshockwave",
+        "armuwmex",
+        "armuwmme",
+        "corexp",
+        "cormex",
+        "cormexp",
+        "cormoho",
+        "coruwmex",
+        "coruwmme",
+        "leganavalmex",
+        "legmex",
+        "legmext15",
+        "legmext2",
+        "legmoho",
+        "legmohobp",
+        "legmohocon",
+        "legmohoconin",
+    }
+)
+
+
 def is_extractor(unit_def: pl.Expr) -> pl.Expr:
-    """Metal extractors of every faction and tech level (``armmex``, ``cormoho``, ``legmext15``,
-    ``armamex``...)."""
-    return unit_def.str.contains(r"^(arm|cor|leg)(a?mex|moho|mext)")
+    """Metal extractors of every faction, tech level and terrain (land, underwater,
+    armed), excluding attached fortifier turrets."""
+    return unit_def.is_in(EXTRACTOR_UNIT_DEFS)
 
 
 # --- the scores of some games

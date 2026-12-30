@@ -1,14 +1,30 @@
 """Tests for `reason8 analysis play-quality` (small frames made by hand; no data needed)."""
 
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
 
 from reason8.analysis import play_quality as pq
+from reason8.game.package import game_packages
+from reason8.game.unitdefs import game_unit_defs
+from reason8.paths import data_dir, main_checkout
 
 SECOND = 30  # frames
+BENCHMARK_GAME = "Beyond All Reason test-32018-ad135b9"
+
+
+def _cached_bar_dir() -> Path | None:
+    candidates = [data_dir() / "bar"]
+    checkout = main_checkout()
+    if checkout is not None:
+        candidates.append(checkout / "data" / "bar")
+    for candidate in candidates:
+        if candidate.is_dir() and game_packages(candidate, {BENCHMARK_GAME}):
+            return candidate
+    return None
 
 
 def resources(rows):
@@ -88,15 +104,75 @@ def test_milestone_scores_take_the_nth_extractor_and_the_first_factory():
 
 
 def test_is_extractor():
-    names = pl.Series(["armmex", "cormoho", "legmext15", "armamex", "armmakr", "cormexp"])
-    assert pl.select(pq.is_extractor(pl.lit(names))).to_series().to_list() == [
-        True,
-        True,
-        True,
-        True,
-        False,
-        True,
+    included = [
+        "armmex",
+        "armamex",
+        "armmoho",
+        "armuwmme",
+        "armshockwave",
+        "cormex",
+        "corexp",
+        "cormoho",
+        "cormexp",
+        "coruwmme",
+        "legmex",
+        "legmext15",
+        "legmoho",
+        "legmohobp",
+        "legmohocon",
+        "legmohoconin",
+        "leganavalmex",
     ]
+    excluded = ["armmakr", "armexcalibur", "legmohobpct", "legmohoconct"]
+    names = pl.Series(included + excluded)
+    assert pl.select(pq.is_extractor(pl.lit(names))).to_series().to_list() == [
+        *([True] * len(included)),
+        *([False] * len(excluded)),
+    ]
+
+
+def test_milestone_scores_include_underwater_and_armed_mexes_and_exclude_fortifier_turrets():
+    def finished(frame, unit_def):
+        return {
+            "replay": "g",
+            "frame": frame,
+            "kind": "finished",
+            "unit_def": unit_def,
+            "team": 0,
+        }
+
+    events = pl.DataFrame(
+        [
+            finished(300, "corexp"),
+            finished(600, "armuwmme"),
+            finished(750, "legmohobpct"),  # attached fortifier turret: not an extractor
+            finished(810, "legmohoconct"),  # attached fortifier turret: not an extractor
+            finished(900, "coruwmme"),
+            finished(1200, "leganavalmex"),
+            finished(1500, "armshockwave"),
+        ]
+    ).with_columns(
+        pl.col("kind").cast(pl.Enum(["created", "finished", "destroyed", "given", "idle"]))
+    )
+    types = pl.DataFrame(
+        schema={"game": pl.String, "unit_def": pl.String, "builder_kind": pl.String}
+    )
+    games = pl.DataFrame({"replay": ["g"], "game": ["v"]})
+    row = pq.milestone_scores(events, types, games).row(0, named=True)
+    assert row["mex_3"] == 30
+    assert row["mexes_at_5"] == 5
+
+
+def test_cached_bar_roster_extractor_parity():
+    bar_dir = _cached_bar_dir()
+    if bar_dir is None:
+        pytest.skip(f"{BENCHMARK_GAME} not installed locally")
+    defs = game_unit_defs(bar_dir, BENCHMARK_GAME)
+    assert len(defs) == 933
+    names = pl.Series(sorted(defs))
+    matched = set(names.filter(pl.select(pq.is_extractor(pl.lit(names))).to_series()).to_list())
+    expected = {name for name, unit in defs.items() if unit.number("extractsmetal") > 0}
+    assert matched == expected
 
 
 def test_time_weighted_share_integrates_step_functions():
