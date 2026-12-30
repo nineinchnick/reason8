@@ -2,6 +2,7 @@
 
 #include "Governor.h"
 
+#include "AiOptions.h"
 #include "Budget.h"
 #include "Events.h"
 #include "Reason8Build.h"  // REASON8_ENGINE_TAG, written by ai/native/build.sh
@@ -686,16 +687,30 @@ void FollowConstruction(Governor& governor, int unitId)
 	}
 }
 
-Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner)
+Mode ParseCommandBudget(const char* value, bool& valid)
 {
-	const char* value = inner->SkirmishAI_OptionValues_getValueByKey(skirmishAIId, "command_budget");
-	if (value == nullptr || std::strcmp(value, "defer") == 0) {
+	if (value == nullptr || *value == '\0' || std::string_view(value) == "defer") {
+		valid = true;
 		return Mode::DEFER;
 	}
-	if (std::strcmp(value, "count") == 0) {
+	const std::string_view text(value);
+	if (text == "count") {
+		valid = true;
 		return Mode::COUNT;
 	}
-	return Mode::OFF;
+	if (text == "off") {
+		valid = true;
+		return Mode::OFF;
+	}
+	valid = false;
+	return Mode::DEFER;
+}
+
+Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner, bool& valid, std::string& rawValue)
+{
+	const char* value = inner->SkirmishAI_OptionValues_getValueByKey(skirmishAIId, "command_budget");
+	rawValue = value == nullptr ? "" : value;
+	return ParseCommandBudget(value, valid);
 }
 
 /* A directory or an empty file at the marker's path opens on Linux but holds
@@ -729,7 +744,8 @@ void OpenEvents(const Governor& governor, const std::string& running, const std:
 	start.engine = running;
 	start.builtFor = builtFor;
 	const char* option = inner->SkirmishAI_OptionValues_getValueByKey(id, "event_file");
-	start.wanted = option == nullptr || std::strcmp(option, "off") != 0;
+	bool validEventFile = true;
+	start.wanted = ParseOnOffOption(option, true, validEventFile);
 	if (start.wanted) {
 		char located[4096] = {0};
 		if (inner->DataDirs_Roots_locatePath(id, located, sizeof(located), events::DIRECTORY, true, true, true)) {
@@ -749,6 +765,42 @@ void OpenEvents(const Governor& governor, const std::string& running, const std:
 	}
 }
 
+struct OnOffOptionSpec {
+	const char* key;
+	const char* noticeCode;
+	bool defaultOn;
+};
+
+/* Emits one engine log line and one *_unknown notice per AI for each on/off
+ * option whose value is neither empty, "on", nor "off". Subsystems read the
+ * same options purely through ParseOnOffOption without repeating notices. */
+void ReportUnknownOnOffOptions(const Governor& governor, int frame)
+{
+	constexpr OnOffOptionSpec OPTIONS[] = {
+		{"event_file", "event_file_unknown", true},
+		{"log_inputs", "log_inputs_unknown", false},
+		{"reaction_delays", "reaction_delays_unknown", true},
+		{"team_pings", "team_pings_unknown", true},
+		{"share_builders", "share_builders_unknown", true},
+	};
+	const SSkirmishAICallback* inner = governor.inner;
+	const int id = governor.skirmishAIId;
+	for (const OnOffOptionSpec& spec : OPTIONS) {
+		const char* value = inner->SkirmishAI_OptionValues_getValueByKey(id, spec.key);
+		bool valid = true;
+		ParseOnOffOption(value, spec.defaultOn, valid);
+		if (valid) {
+			continue;
+		}
+		const std::string text = std::string("unknown value of the AI option ") + spec.key + ": " + value
+			+ "; playing as " + (spec.defaultOn ? "on" : "off");
+		inner->Log_log(id, ("Reason8 library: team " + std::to_string(governor.teamId) + ": " + text).c_str());
+		events::Event(id, governor.teamId, frame, events::Kind::notice)
+			.Str("code", spec.noticeCode)
+			.Str("text", text);
+	}
+}
+
 }  // namespace
 
 const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICallback* inner)
@@ -756,7 +808,9 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	Governor* governor = new Governor();
 	governor->skirmishAIId = skirmishAIId;
 	governor->inner = inner;
-	governor->mode = ModeFromOptions(skirmishAIId, inner);
+	bool validBudget = true;
+	std::string rawBudget;
+	governor->mode = ModeFromOptions(skirmishAIId, inner, validBudget, rawBudget);
 	governor->limitsOnly = IsLimitsOnly(skirmishAIId, inner);
 	governor->teamId = inner->SkirmishAI_getTeamId(skirmishAIId);
 	governors[skirmishAIId] = governor;
@@ -772,6 +826,14 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	inner->Log_log(skirmishAIId, library.c_str());
 	const int frame = inner->Game_getCurrentFrame(skirmishAIId);
 	OpenEvents(*governor, running, builtFor, frame);
+	ReportUnknownOnOffOptions(*governor, frame);
+	if (!validBudget) {
+		const std::string text = "unknown value of the AI option command_budget: " + rawBudget + "; playing as defer";
+		Log(*governor, text);
+		events::Event(skirmishAIId, governor->teamId, frame, events::Kind::notice)
+			.Str("code", "command_budget_unknown")
+			.Str("text", text);
+	}
 	if (!running.starts_with(builtFor)) {
 		const std::string mismatch = "Reason8 library: team " + std::to_string(governor->teamId)
 			+ ": engine mismatch, rebuild the library for engine " + running;

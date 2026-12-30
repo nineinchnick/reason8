@@ -24,6 +24,7 @@ constexpr int AI = 7, TEAMMATE = 8;
 constexpr int OWN_UNIT = 11, ENEMY_UNIT = 21;
 
 SSkirmishAICallback engine{};
+const char* reactionDelaysOption = nullptr;
 
 /* What RegisterLiveState does besides telling the scripts. */
 void StartGame(int skirmishAIId)
@@ -57,6 +58,24 @@ void CheckAReleasedAiLeavesNothingBehind()
 	EXPECT(reason8::states.empty() && reason8::contacts.empty());
 }
 
+void CheckReactionDelaysOption()
+{
+	StartGame(AI);
+
+	reactionDelaysOption = nullptr;
+	EXPECT(reason8::states.at(AI)->ReactionDelays());
+	reactionDelaysOption = "";
+	EXPECT(reason8::states.at(AI)->ReactionDelays());
+	reactionDelaysOption = "on";
+	EXPECT(reason8::states.at(AI)->ReactionDelays());
+	reactionDelaysOption = "off";
+	EXPECT(!reason8::states.at(AI)->ReactionDelays());
+	reactionDelaysOption = "maybe";
+	EXPECT(reason8::states.at(AI)->ReactionDelays());
+
+	reason8::ReleaseLiveState(AI);
+}
+
 }  // namespace
 
 namespace reason8 {
@@ -69,10 +88,14 @@ int main()
 {
 	engine.Game_getCurrentFrame = [](int) { return 90; };
 	engine.Game_getMyAllyTeam = [](int) { return 0; };
+	engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) -> const char* {
+		return std::strcmp(key, "reaction_delays") == 0 ? reactionDelaysOption : nullptr;
+	};
 	engine.Unit_getAllyTeam = [](int, int unit) { return unit == OWN_UNIT ? 0 : 1; };
 	engine.Unit_getDef = [](int, int unit) { return unit; };
 	engine.UnitDef_getName = [](int, int def) { return def == OWN_UNIT ? "armpw" : "corak"; };
 	CheckAReleasedAiLeavesNothingBehind();
+	CheckReactionDelaysOption();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_live_state: %d checks failed\n", failures);
 		return 1;

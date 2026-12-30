@@ -2,6 +2,7 @@
 
 #include "ArmyAnswers.h"
 
+#include "AiOptions.h"
 #include "ArmyControl.h"
 
 #include "Events.h"
@@ -187,7 +188,8 @@ public:
 		const SSkirmishAICallback* engine = Engine();
 		// read before the returns below: the memory logs its forgets in every mode it keeps
 		const char* logged = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
-		logInputs = logged != nullptr && std::strcmp(logged, "on") == 0;
+		bool validLogInputs = true;
+		logInputs = ParseOnOffOption(logged, false, validLogInputs);
 		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), ARMY_CONTROL_OPTION);
 		ArmyControlMode mode;
 		if (!ParseArmyControl(option, mode)) {
@@ -234,7 +236,8 @@ public:
 		classes = army::Classes::From(network->Classes());
 		const double skill = world->Skill();
 		const char* delays = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "reaction_delays");
-		if (delays != nullptr && std::strcmp(delays, "off") == 0) {
+		bool validDelays = true;
+		if (!ParseOnOffOption(delays, true, validDelays)) {
 			Log("no reaction delays (the AI option reaction_delays): the first answer to a threat waits for nothing");
 			Event(events::Kind::notice).Str("code", "no_reaction_delays").Str("text", "the AI option reaction_delays");
 		} else {

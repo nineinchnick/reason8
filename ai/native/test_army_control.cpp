@@ -67,9 +67,12 @@ struct Sent {
 	int topic = 0;
 };
 
-const char* const SCRIPT = "[GAME]\n{\n"
+const char* const DEFAULT_SCRIPT = "[GAME]\n{\n"
 	"[TEAM0] { AllyTeam=0; StartPosX=500; StartPosZ=600; }\n[TEAM1] { AllyTeam=0; StartPosX=900; StartPosZ=700; }\n"
 	"[TEAM2] { AllyTeam=1; StartPosX=2500; StartPosZ=3400; }\n[TEAM3] { AllyTeam=1; StartPosX=2100; StartPosZ=3300; }\n}\n";
+
+std::string scriptText = DEFAULT_SCRIPT;
+std::map<std::string, std::string> optionOverrides;
 
 int frame = 0;
 float metalIncome = 10.f;
@@ -102,6 +105,10 @@ const EngineUnit* UnitOf(int id)
 
 const char* Option(const char* key)
 {
+	const auto overrideIt = optionOverrides.find(key);
+	if (overrideIt != optionOverrides.end()) {
+		return overrideIt->second.c_str();
+	}
 	static const std::map<std::string, const char*> OPTIONS = {{"army_control", "general"}, {"general_retreat", "off"},
 		{"team_pings", "off"}, {"command_budget", "defer"}};
 	const auto found = OPTIONS.find(key);
@@ -135,7 +142,7 @@ SSkirmishAICallback Engine()
 		return true;
 	};
 	engine.Game_getCurrentFrame = [](int) { return frame; };
-	engine.Game_getSetupScript = [](int) { return SCRIPT; };
+	engine.Game_getSetupScript = [](int) { return scriptText.c_str(); };
 	engine.Game_getMyAllyTeam = [](int) { return AllyTeamOf(TEAM); };
 	engine.Game_getTeams = [](int) { return GAIA + 1; };
 	engine.Game_getTeamAllyTeam = [](int, int team) { return AllyTeamOf(team); };
@@ -527,6 +534,25 @@ void CheckANewUnitIsUnfinishedWhateverHadItsId()
 	}
 }
 
+/* Full Governor + GeneralController startup emits exactly one notice per invalid
+ * on/off option and keeps the safe default behavior. */
+void CheckUnknownOnOffOptions()
+{
+	optionOverrides = {{"log_inputs", "maybe"}, {"team_pings", "bogus"}, {"reaction_delays", "nope"}};
+	{
+		Game game;
+	}
+	optionOverrides.clear();
+	EXPECT(EventsWith("notice", R"("code":"log_inputs_unknown")") == 1);
+	EXPECT(EventsWith("notice", "unknown value of the AI option log_inputs: maybe; playing as off") == 1);
+	EXPECT(EventsWith("general_models", R"("log_inputs":false)") == 1);
+	EXPECT(EventsWith("notice", R"("code":"team_pings_unknown")") == 1);
+	EXPECT(EventsWith("notice", "unknown value of the AI option team_pings: bogus; playing as on") == 1);
+	EXPECT(EventsWith("pings_state", "the start script does not say who hosts the AI") == 1);
+	EXPECT(EventsWith("notice", R"("code":"reaction_delays_unknown")") == 1);
+	EXPECT(EventsWith("notice", "unknown value of the AI option reaction_delays: nope; playing as on") == 1);
+}
+
 }  // namespace
 
 /* The army's memory of the enemy (ArmyAnswers.cpp), which the general reads and corrects. */
@@ -559,6 +585,7 @@ int main(int argc, char** argv)
 	CheckAnEnemyGivenToTheTeamOrAnAllyIsForgottenAtOnce();
 	CheckAUnitCapturedFromAnAllyIsAnEnemyAtOnce();
 	CheckANewUnitIsUnfinishedWhateverHadItsId();
+	CheckUnknownOnOffOptions();
 
 	std::filesystem::remove_all(aiFolder);
 	std::filesystem::remove_all(eventFolder);

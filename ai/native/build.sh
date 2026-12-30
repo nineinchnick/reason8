@@ -177,6 +177,7 @@ barb_commit=$(git -C recoil rev-parse "$commit:AI/Skirmish/BARb")
 verify_commit "$barb" "$barb_commit"
 added_source_file=0
 native_sources=(
+	"$here/AiOptions.h"
 	"$here/Budget.h"
 	"$here/Governor.h"
 	"$here/Governor.cpp"

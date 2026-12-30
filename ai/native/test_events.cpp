@@ -6,6 +6,7 @@
  *
  * GPL-2.0-or-later. */
 
+#include "AiOptions.h"
 #include "Events.h"
 #include "Sha256.h"
 
@@ -112,6 +113,21 @@ void TestSha256()
 	EXPECT(hash.sha256 == whole.Hex());
 	EXPECT(reason8::HashFile((folder / "missing").string()).bytes == -1);
 	std::filesystem::remove_all(folder);
+}
+
+void TestAiOptions()
+{
+	bool valid = false;
+	EXPECT(reason8::ParseOnOffOption(nullptr, true, valid) && valid);
+	EXPECT(!reason8::ParseOnOffOption(nullptr, false, valid) && valid);
+	EXPECT(reason8::ParseOnOffOption("", true, valid) && valid);
+	EXPECT(!reason8::ParseOnOffOption("", false, valid) && valid);
+	EXPECT(reason8::ParseOnOffOption("on", false, valid) && valid);
+	EXPECT(!reason8::ParseOnOffOption("off", true, valid) && valid);
+	EXPECT(reason8::ParseOnOffOption("yes", true, valid) && !valid);
+	EXPECT(!reason8::ParseOnOffOption("true", false, valid) && !valid);
+	EXPECT(reason8::ParseOnOffOption("OFF", true, valid) && !valid);
+	EXPECT(!reason8::ParseOnOffOption(" on", false, valid) && !valid);
 }
 
 void TestQuoted()
@@ -325,6 +341,7 @@ void TestStartAndRelease()
 int main()
 {
 	TestNumbers();
+	TestAiOptions();
 	TestQuoted();
 	TestSha256();
 	TestLines();

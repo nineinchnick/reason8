@@ -32,7 +32,7 @@ DELIVERY_FRAMES = 2 * FRAMES_PER_SECOND
 FIRST_MINUTES_FRAMES = 2 * FRAMES_PER_MINUTE
 #: The band the bot plays (ADR 0004).
 DEFAULT_BAND = "30-40"
-#: The modes the governor logs; it plays an unknown ``command_budget`` as ``off``.
+#: The modes the governor logs; an unknown ``command_budget`` falls back to ``defer`` with a notice.
 GOVERNOR_MODES = ("off", "count", "defer")
 #: The caps and the counting the governor plays under (``BUDGET_REVISION`` of
 #: `ai/native/Budget.h`). Logs that name no revision are of the first.

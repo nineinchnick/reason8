@@ -2,6 +2,7 @@
 
 #include "LiveState.h"
 
+#include "AiOptions.h"
 #include "Events.h"
 #include "Governor.h"
 
@@ -55,11 +56,12 @@ public:
 	int FirstContactFrame() { return contacts[skirmishAIId].frame; }
 
 	/* Whether idle units wait a reaction delay: the AI option reaction_delays, on unless
-	 * it says "off". */
+	 * it says "off". Unknown values fail safe to on (reported once by Governor.cpp). */
 	bool ReactionDelays()
 	{
 		const char* value = Engine()->SkirmishAI_OptionValues_getValueByKey(skirmishAIId, "reaction_delays");
-		return value == nullptr || std::strcmp(value, "off") != 0;
+		bool valid = true;
+		return ParseOnOffOption(value, true, valid);
 	}
 
 	/* The events of the scripts: the state now, a unit's reaction delay, the
