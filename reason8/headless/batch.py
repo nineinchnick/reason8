@@ -36,7 +36,7 @@ from queue import SimpleQueue
 
 from reason8.headless import run as headless_run
 from reason8.headless import setup, tables
-from reason8.headless.state import STATE_SUFFIX, EndRecordError, state_path
+from reason8.headless.state import STATE_SUFFIX, StateFormatError, state_path
 from reason8.paths import require_partitioned
 from reason8.replays import sdfz
 
@@ -89,6 +89,8 @@ def play(replay: Path, target: Path, options: PlayOptions) -> dict:
             result["exit_code"] == 0
             and not result["timed_out"]
             and not result["desyncs"]
+            and not result.get("missing_state")
+            and not result.get("export_errors")
             and plain.is_file()
         )
         if result["ok"]:
@@ -189,7 +191,7 @@ def _submit_replays(
                 if needs_tables:
                     try:
                         tables.convert(target)
-                    except EndRecordError as error:
+                    except StateFormatError as error:
                         finished.put(
                             (replay, {"target": replay.name, "ok": False, "error": str(error)})
                         )

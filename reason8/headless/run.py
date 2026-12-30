@@ -167,6 +167,17 @@ def log_errors(infolog: Path, limit: int = 5) -> list[str]:
     return hits[:limit]
 
 
+def export_errors(infolog: Path) -> list[str]:
+    """Explicit `[R8] ERROR` lines logged by the state export widget."""
+    if not infolog.is_file():
+        return []
+    return [
+        line.strip()[:300]
+        for line in infolog.read_text(encoding="utf-8", errors="replace").splitlines()
+        if "[R8] ERROR" in line
+    ]
+
+
 DESYNC_PATTERN = re.compile(
     r"\[DESYNC WARNING\].*for frame-number (\d+)|Sync error for .* in frame (\d+)"
 )
@@ -216,7 +227,13 @@ class LaunchRequest:
 
 
 def parse_settings(items: Collection[str]) -> tuple[tuple[str, str], ...]:
-    return tuple((key, value) for key, _, value in (item.partition("=") for item in items))
+    parsed: list[tuple[str, str]] = []
+    for item in items:
+        key, separator, value = item.partition("=")
+        if not separator or not key:
+            raise ValueError(f"setting {item!r} must be in KEY=VALUE form")
+        parsed.append((key, value))
+    return tuple(parsed)
 
 
 def prepare(
@@ -352,6 +369,9 @@ def play(request: LaunchRequest) -> dict:
             os.sched_setaffinity(0, target_cpus)
         offer_pages_for_merging()
 
+    state = run_dir / STATE_FILE
+    # Clear any stale export from an earlier run sharing the same --run-dir.
+    state.unlink(missing_ok=True)
     start_time = time.monotonic()
     timed_out = False
     with (run_dir / "stdout.txt").open("w") as stdout_file:
@@ -366,12 +386,15 @@ def play(request: LaunchRequest) -> dict:
         )
         peak_threads = 0
         deadline = start_time + request.timeout
+        wait_error: str | None = None
         while True:
             try:
                 # wait4 gives the child's own CPU time and peak memory
                 pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-            except ChildProcessError:
-                pid, status, usage = process.pid, 0, None
+            except ChildProcessError as error:
+                wait_error = f"child process {process.pid} could not be awaited: {error}"
+                status, usage = None, None
+                break
             if pid:
                 break
             try:
@@ -388,7 +411,7 @@ def play(request: LaunchRequest) -> dict:
                 deadline = float("inf")
             time.sleep(0.5)
     wall_seconds = time.monotonic() - start_time
-    process.returncode = os.waitstatus_to_exitcode(status)
+    process.returncode = -1 if wait_error is not None else os.waitstatus_to_exitcode(status)
 
     infolog = run_dir / "infolog.txt"
     load_seconds, sim_seconds, frames = sim_window(infolog)
@@ -434,14 +457,26 @@ def play(request: LaunchRequest) -> dict:
     if state.is_file():
         result["state_file"] = str(state)
         result["state_bytes"] = state.stat().st_size
-    if process.returncode != 0 or frames <= 0:
-        result["errors"] = log_errors(infolog) or log_errors(run_dir / "stdout.txt")
-    if request.out and state.is_file():
+    errors: list[str] = []
+    if wait_error is not None:
+        errors.append(wait_error)
+    widget_errors = export_errors(infolog)
+    if widget_errors:
+        result["export_errors"] = widget_errors
+        errors.extend(widget_errors)
+    missing_state = bool(request.out and not state.is_file())
+    if missing_state:
+        result["missing_state"] = True
+        errors.append(f"requested state file {STATE_FILE} was not produced for --out {request.out}")
+    if process.returncode != 0 or frames <= 0 or errors:
+        errors.extend(log_errors(infolog) or log_errors(run_dir / "stdout.txt"))
+        result["errors"] = errors
+    if request.out and state.is_file() and not widget_errors:
         out_path = request.out
         out_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(state, out_path)
         result["state_file"] = str(out_path.resolve())
-    if process.returncode == 0 and not timed_out:
+    if process.returncode == 0 and not timed_out and not missing_state and not widget_errors:
         share_archive_cache(run_dir / "cache", cache)
     if not request.keep and not request.run_dir:
         shutil.rmtree(run_dir, ignore_errors=True)
@@ -507,6 +542,10 @@ def stop_windows_engine(run_dir: Path) -> None:
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], check=False)
 
 
+_LUA_COMMENT = re.compile(r"--\[(?P<level>=*)\[.*?\](?P=level)\]|--[^\n]*", re.S)
+_WIDGET_GET_INFO = re.compile(r"\bfunction\s+widget:GetInfo\s*\(\s*\)(.*?)\bend\b", re.S)
+
+
 def widget_config(widgets: Collection[Path]) -> str:
     """BAR's widget handler config (LuaUI/Config/BYAR.lua) with our widgets switched on.
 
@@ -515,13 +554,27 @@ def widget_config(widgets: Collection[Path]) -> str:
     """
     names = []
     for widget in widgets:
-        match = re.search(r'\bname\s*=\s*"([^"]+)"', widget.read_text(encoding="utf-8"))
-        if match:
-            names.append(match.group(1))
-    order = "".join(f'\t\t["{name}"] = {i + 1},\n' for i, name in enumerate(names))
+        stripped = _LUA_COMMENT.sub("", widget.read_text(encoding="utf-8"))
+        info_match = _WIDGET_GET_INFO.search(stripped)
+        if not info_match:
+            raise ValueError(f"{widget}: widget has no widget:GetInfo() function")
+        match = re.search(
+            r"""\bname\s*=\s*(?:"([^"]+)"|'([^']+)')""",
+            info_match.group(1),
+        )
+        if not match:
+            raise ValueError(f'{widget}: widget:GetInfo() has no matchable name = "..." entry')
+        names.append(match.group(1) or match.group(2))
+    order = "".join(
+        f'\t\t["{_escape_lua_string(name)}"] = {i + 1},\n' for i, name in enumerate(names)
+    )
     return (
         f"return {{\n\tallowUserWidgets = true,\n\tdata = {{}},\n\torder = {{\n{order}\t}},\n}}\n"
     )
+
+
+def _escape_lua_string(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def sim_window(infolog: Path) -> tuple[float, float, int]:
@@ -619,6 +672,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None = None) -> int:
+    try:
+        variables = parse_settings(args.var)
+        overrides = parse_settings(args.set)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     request = prepare(
         Path(args.target),
         data_dir=Path(args.data_dir),
@@ -628,16 +686,22 @@ def run(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None 
         out=Path(args.out) if args.out else None,
         timeout=args.timeout,
         cpu_affinity=cpu_affinity if cpu_affinity is not None else args.cpu_affinity,
-        variables=parse_settings(args.var),
+        variables=variables,
         speed=args.speed,
         threads=args.threads,
         snapshots=args.snapshots,
         snapshot_seconds=args.snapshot_seconds,
         max_frame=args.max_frame,
         extra_widgets=tuple(map(Path, args.widget)),
-        overrides=parse_settings(args.set),
+        overrides=overrides,
     )
     result = play(request)
     print(json.dumps(result, indent=1))
-    ok = result["exit_code"] == 0 and not result["timed_out"] and not result["desyncs"]
+    ok = (
+        result["exit_code"] == 0
+        and not result["timed_out"]
+        and not result["desyncs"]
+        and not result.get("missing_state")
+        and not result.get("export_errors")
+    )
     return 0 if ok else 1
