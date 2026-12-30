@@ -157,6 +157,12 @@ inline Footprint FootprintAt(float x, float z, int xSquares, int zSquares, int f
 		.halfZ = 4.f * static_cast<float>(sideways ? xSquares : zSquares)};
 }
 
+/* Whether two footprints share ground. Side by side they do not. */
+inline bool Overlap(const Footprint& one, const Footprint& other)
+{
+	return std::abs(one.x - other.x) < one.halfX + other.halfX && std::abs(one.z - other.z) < one.halfZ + other.halfZ;
+}
+
 /* Where a builder stands, and how far from there the middle of a structure can
  * be for it to work on it. */
 struct BuildReach {
@@ -184,9 +190,7 @@ struct BuildReach {
 inline bool IsWorkedOnFrom(const BuildReach& builder, const Footprint& ordered, const Footprint& standing,
 	bool isUnfinished, bool isDamaged)
 {
-	return (isUnfinished || isDamaged) && builder.Covers(standing.x, standing.z)
-		&& std::abs(ordered.x - standing.x) < ordered.halfX + standing.halfX
-		&& std::abs(ordered.z - standing.z) < ordered.halfZ + standing.halfZ;
+	return (isUnfinished || isDamaged) && builder.Covers(standing.x, standing.z) && Overlap(ordered, standing);
 }
 
 /* What is seen of a builder and the place or target of an order of its batch. */
