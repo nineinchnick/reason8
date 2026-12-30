@@ -280,7 +280,12 @@ cmake_options=(-G Ninja -Wno-dev
 	-DAI_TYPES=NATIVE "-DAI_EXCLUDE_REGEX=^(CppTestAI|CircuitAI|NullAI.*|.*Test.*)$"
 	-DBUILD_TESTING=OFF -DBUILD_spring-legacy=OFF -DBUILD_spring-headless=OFF
 	-DBUILD_spring-dedicated=OFF)
-cmake_options_stamp=$(printf '%s\n' "${cmake_options[@]}")
+cmake_options_stamp=$(
+	printf '%s\n' "${cmake_options[@]}"
+	for source_file in "${native_sources[@]}"; do
+		basename "$source_file"
+	done | LC_ALL=C sort
+)
 needs_cmake=0
 if [ ! -f build/build.ninja ] || [ "$added_source_file" = 1 ] ||
 	[ "$(cat build/.cmake_options 2>/dev/null)" != "$cmake_options_stamp" ]; then
@@ -297,7 +302,7 @@ if [ "$platform" = linux ]; then
 		cmake -S recoil -B build "${cmake_options[@]}" \
 			-DCMAKE_C_COMPILER=x86_64-conda-linux-gnu-gcc \
 			-DCMAKE_CXX_COMPILER=x86_64-conda-linux-gnu-g++ >/dev/null
-		printf '%s\n' "${cmake_options[@]}" >build/.cmake_options
+		printf '%s\n' "$cmake_options_stamp" >build/.cmake_options
 	fi
 	ninja -C build -j "$jobs" BARb
 	x86_64-conda-linux-gnu-strip --strip-unneeded -o "$library_name" \
@@ -308,18 +313,18 @@ else
 	# its MINGWLIBS the libraries; the image cannot execute .exe binaries).
 	# shellcheck disable=SC2016 # expanded in the container
 	"${container[@]}" bash -c 'set -e
-		here=$1 work_dir=$2 json_lib=$3 needs_cmake=$4
-		shift 4
+		here=$1 work_dir=$2 json_lib=$3 needs_cmake=$4 stamp=$5
+		shift 5
 		TEST_JOBS="${TEST_JOBS:-$JOBS}" "$here/test.sh" --windows \
 			"$work_dir" "$json_lib" x86_64-w64-mingw32-g++-posix
 		if [ "$needs_cmake" = 1 ]; then
 			cmake -S recoil -B build "$@" >/dev/null
-			printf "%s\n" "$@" >build/.cmake_options
+			printf "%s\n" "$stamp" >build/.cmake_options
 		fi
 		ninja -C build -j "$JOBS" BARb
 		x86_64-w64-mingw32-strip --strip-unneeded -o SkirmishAI.dll \
 			build/AI/Skirmish/BARb/data/SkirmishAI.dll' \
-		-- "$here" "$work_dir" "$json_lib" "$needs_cmake" "${cmake_options[@]}"
+		-- "$here" "$work_dir" "$json_lib" "$needs_cmake" "$cmake_options_stamp" "${cmake_options[@]}"
 fi
 
 # 5. what the library was built from. The hash of our library source files is
