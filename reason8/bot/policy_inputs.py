@@ -43,6 +43,10 @@ from reason8.paths import data_dir
 from reason8.policy import samples
 from reason8.replays.replay import CTRL_MULTIPLIER, SHIFT_MULTIPLIER, BuildOrder, Replay
 
+# NextOrder takes full snapshots every five seconds. Between them only units in
+# direct sight have position and health readings, from state format 8 on.
+SNAPSHOT_FRAMES = 150
+POSITION_FRAMES = 30
 UNIT_FIELDS = ("type", "side", "task", "dx", "dz", "health", "build", "age", "flags")
 FEATURE_FIELDS = ("dx", "dz", "metal", "energy", "wreck")
 V5_SCALAR_TOLERANCE = 1e-3
@@ -172,6 +176,8 @@ def compare(
     team: int,
     type_moves: np.ndarray,
     builder_types: Collection[int] = (),
+    *,
+    each_second: bool = False,
 ) -> dict[str, Any]:
     """Where the entities of a team's logged decisions (`lines`, its records or its log
     lines) differ from those of `game` at each decision's state frame, around the same
@@ -196,6 +202,7 @@ def compare(
         "spot_metal_equal": 0,
     }
     differences: dict[str, int] = {}
+    radar = _RadarObservations(game, team, each_second=each_second)
     for event in engine_log.records(lines, engine_log.next_order):
         if event.kind != "entities":
             continue
@@ -203,6 +210,7 @@ def compare(
         frame = event.frame
         logged = entities_of(event)
         view = game.at(frame - 1, team)
+        radar.apply(view.units, frame - 1)
         arrays = samples._empty(1)
         slots = samples.entity_arrays(view, logged["centre"], type_moves, arrays, 0)
         expected_units = {
@@ -309,6 +317,75 @@ def compare(
         "spot_states_equal_share": _share(totals["spot_states_equal"], totals["spots_matched"]),
         "spot_metal_equal_share": _share(totals["spot_metal_equal"], totals["spots_matched"]),
     }
+
+
+class _RadarObservations:
+    def __init__(self, game: entities.GameEntities, team: int, *, each_second: bool):
+        self.game = game
+        self.team = team
+        self.each_second = each_second
+        self.snapshots: dict[int, dict[int, tuple[bool, bool, float]]] = {}
+
+        # A transfer between enemies never tells SeenPlaces to forget the unit.
+        self.since = game.from_frame.copy()
+        enemy = (game.ally_team >= 0) & (game.ally_team != game.teams[team])
+        previous = {}
+        for row in np.argsort(game.from_frame, kind="stable"):
+            if not enemy[row]:
+                continue
+            unit = game.unit_id[row]
+            earlier = previous.get(unit)
+            if earlier is not None and game.until_frame[earlier] == game.from_frame[row]:
+                self.since[row] = self.since[earlier]
+            previous[unit] = row
+
+    def apply(self, units: Mapping[str, np.ndarray], frame: int) -> None:
+        radar = np.flatnonzero((units["side"] == entities.ENEMY) & ~units["in_sight"])
+        if not radar.size:
+            return
+
+        units["health"][radar] = np.nan
+        units["place_age"][radar] = 0
+        game = self.game
+        alive = np.flatnonzero((game.from_frame <= frame) & (frame < game.until_frame))
+        lives = dict(zip(game.unit_id[alive], alive, strict=True))
+        interval = POSITION_FRAMES if self.each_second else SNAPSHOT_FRAMES
+        for row in radar:
+            unit = units["unit_id"][row]
+            life = lives[unit]
+            placed = False
+            for at in range(frame - frame % interval, int(self.since[life]) - 1, -interval):
+                whole = at % SNAPSHOT_FRAMES == 0
+                reading = self._snapshot(at).get(unit)
+                if reading is None:
+                    if whole:
+                        break
+                    continue
+                in_sight, finished, health = reading
+                if not whole and not (in_sight and finished):
+                    continue
+                if not self.each_second and in_sight and finished and not game.moves[life]:
+                    continue
+                # A radar line refreshes the place but keeps the last health seen.
+                if not placed:
+                    units["place_age"][row] = frame - at
+                    placed = True
+                if in_sight:
+                    units["health"][row] = health
+                    break
+
+    def _snapshot(self, frame: int) -> dict[int, tuple[bool, bool, float]]:
+        if frame not in self.snapshots:
+            observed = self.game.units_at(frame, self.team)
+            self.snapshots[frame] = {
+                observed["unit_id"][row]: (
+                    observed["in_sight"][row],
+                    observed["finished"][row],
+                    observed["health"][row],
+                )
+                for row in np.flatnonzero(observed["side"] == entities.ENEMY)
+            }
+        return self.snapshots[frame]
 
 
 def errors(reports: Mapping[int, Mapping[str, Any]]) -> list[str]:
@@ -770,7 +847,14 @@ def compare_game(
     for team, found in by_team.items():
         entry: dict[str, Any] = {
             "state_format": formats[team],
-            **compare(found, games[formats[team]], team, type_moves, builder_types),
+            **compare(
+                found,
+                games[formats[team]],
+                team,
+                type_moves,
+                builder_types,
+                each_second=formats[team] >= tables.ARMY_FORMAT,
+            ),
         }
         if team in v5_teams and costs is not None and raw_game is not None:
             v5_result = compare_v5_scalars(

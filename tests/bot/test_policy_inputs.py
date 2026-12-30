@@ -68,6 +68,104 @@ def test_compare_counts_what_differs():
     assert found["spot_metal_equal_share"] == 1.0
 
 
+def _enemy_game(*, sight, moves=True, born=0, transfer=None):
+    rows = {
+        "units": [(0, 9, "enemy", 1, 400, 100, born, born, transfer, moves)],
+        "sight": [(0, 9, 0, *line) for line in sight],
+        "places": [(0, 9, 150, 400, 100, 75, 100)] if moves else [],
+        "positions": [(0, 9, 180, 400, 100, 60), (0, 9, 270, 400, 100, 40)] if moves else [],
+        "health": [] if moves else [(0, 9, 150, 100)],
+    }
+    if transfer is not None:
+        rows["units"].append((0, 9, "enemy", 2, 400, 100, transfer, born, None, moves))
+    tables = {
+        name: pl.DataFrame(rows.get(name, []), schema=schema, orient="row")
+        for name, schema in entities.TIMELINES.items()
+    }
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    return entities.GameEntities(
+        tables, {0: 0, 1: 1, 2: 1}, spots, ["enemy", entities.RADAR_BLIP], []
+    )
+
+
+def _contact(game, *, frame, health, age, each_second=True):
+    logged = events.make(
+        "entities",
+        frame,
+        0,
+        unit=7,
+        centre=[100, 100],
+        units=[[9, 1, 2, -1, 300, 0, health, 100, age, 11]],
+    )
+    return policy_inputs.compare(
+        [logged], game, 0, np.array([True, True]), each_second=each_second
+    )["unit_fields_equal"]
+
+
+@pytest.mark.parametrize("moves", [True, False], ids=["mobile", "structure"])
+def test_radar_shows_neither_current_health_nor_the_exports_latest_position(moves):
+    game = _enemy_game(sight=[("radar", 140, None)], moves=moves)
+    found = _contact(game, frame=290, health=255, age=69)
+    assert found["health"] == found["age"] == found["flags"] == 1
+    leaked = _contact(game, frame=290, health=40, age=9)
+    assert leaked["health"] == leaked["age"] == 0
+
+
+@pytest.mark.parametrize(("each_second", "health", "age"), [(True, 60, 54), (False, 75, 69)])
+def test_radar_retains_the_last_direct_reading_until_coverage_is_lost(each_second, health, age):
+    game = _enemy_game(sight=[("los", 120, 200), ("radar", 140, 295), ("radar", 310, None)])
+    found = _contact(game, frame=290, health=health, age=age, each_second=each_second)
+    assert found["health"] == found["age"] == 1
+    reacquired = _contact(game, frame=320, health=255, age=0, each_second=each_second)
+    assert reacquired["health"] == reacquired["age"] == 1
+
+
+def test_format_7_skips_finished_structures_in_direct_sight():
+    game = _enemy_game(sight=[("los", 120, 200), ("radar", 140, None)], moves=False)
+    found = _contact(game, frame=290, health=255, age=0, each_second=False)
+    assert found["health"] == found["age"] == 1
+
+
+def test_a_transfer_between_enemies_keeps_the_last_direct_reading():
+    game = _enemy_game(sight=[("los", 120, 200), ("radar", 140, None)], transfer=220)
+    found = _contact(game, frame=290, health=60, age=54)
+    assert found["health"] == found["age"] == 1
+
+
+def test_overlapping_radar_histories_read_each_snapshot_once(monkeypatch):
+    game = _enemy_game(sight=[("los", 120, 200), ("radar", 140, None)])
+    units_at = game.units_at
+    reads = []
+
+    def observed(frame, team):
+        reads.append(frame)
+        return units_at(frame, team)
+
+    monkeypatch.setattr(game, "units_at", observed)
+    decisions = [
+        events.make("entities", frame, 0, unit=7, centre=[100, 100], units=[])
+        for frame in (260, 290)
+    ]
+    policy_inputs.compare(decisions, game, 0, np.array([True, True]), each_second=True)
+    assert sorted(reads) == [180, 210, 240, 270]
+
+
+def test_a_new_radar_contact_does_not_inherit_the_previous_units_readings():
+    game = _enemy_game(sight=[("radar", 110, None)], born=200)
+    found = _contact(game, frame=290, health=255, age=0)
+    assert found["health"] == found["age"] == 1
+
+
+def test_a_logged_blip_cannot_hide_a_unit_in_direct_sight():
+    game = _enemy_game(sight=[("radar", 140, None), ("los", 200, None)])
+    found = _contact(game, frame=290, health=255, age=69)
+    assert found["health"] == found["age"] == found["flags"] == found["type"] == 0
+    correct = _contact(game, frame=290, health=40, age=9)
+    assert correct["health"] == correct["age"] == 1
+
+
 def test_compare_v5_scalars_verifies_all_five_with_parity():
     from reason8.context import factory_state
 
