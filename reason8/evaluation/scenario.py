@@ -51,7 +51,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from reason8.bot.game import _lua_tables, parse_options, played_installation
+from reason8.bot.game import menu_option_entries, parse_options, played_installation
 from reason8.evaluation.games import (
     _sha256,
     available_gigabytes,
@@ -116,6 +116,7 @@ from reason8.evaluation.unit_files import evaluation_unit_defs
 from reason8.evaluation.unit_roles import builder_build_power, is_combat_fighter
 from reason8.game.unitdefs import UnitDef
 from reason8.headless import run as headless_run
+from reason8.lua import decode_lua_bytes
 
 __all__ = [
     "ALL",
@@ -560,12 +561,15 @@ def _installed_default_army_control(engine_dir: Path, ai: str) -> str | None:
     menu_path = folder / "AIOptions.lua"
     if not menu_path.is_file():
         return None
-    for table in _lua_tables(menu_path.read_text(encoding="utf-8")):
-        for entry in table.tables():
-            if entry.fields.get("key") == ARMY_CONTROL:
-                default_value = entry.fields.get("def")
-                return default_value if isinstance(default_value, str) else None
-    return None
+    source = str(menu_path)
+    entries = menu_option_entries(
+        decode_lua_bytes(menu_path.read_bytes(), source=source), source=source
+    )
+    entry = entries.get(ARMY_CONTROL)
+    if entry is None:
+        return None
+    default_value = entry.get("def")
+    return default_value if isinstance(default_value, str) else None
 
 
 def _effective_army_control(options: Mapping[str, str], *, engine_dir: Path, ai: str) -> str | None:

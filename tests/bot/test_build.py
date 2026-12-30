@@ -34,6 +34,15 @@ def test_ai_identity_of_our_ai():
 def test_ai_identity_needs_both_keys():
     with pytest.raises(SystemExit):
         build.ai_identity("return { { key = 'shortName', value = 'X' } }")
+    with pytest.raises(SystemExit, match="duplicate"):
+        build.ai_identity(
+            "return { { key = 'shortName', value = 'X' }, "
+            "{ key = 'version', value = '1' }, { key = 'version', value = '2' } }"
+        )
+    with pytest.raises(SystemExit, match="non-empty 'shortName'"):
+        build.ai_identity(
+            "return { { key = 'shortName', value = '' }, { key = 'version', value = '1' } }"
+        )
 
 
 def write_rapid_package(data_dir: Path, game: str, files: dict[str, bytes]) -> None:
