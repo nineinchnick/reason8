@@ -51,7 +51,7 @@ def team_log(team=0, **started):
             "kind": "governor_mode",
             "mode": options["command_budget"],
             "band": "30-40",
-            "revision": 2,
+            "revision": budget.REVISION,
         },
         {"kind": "notice", "code": f"inputs_{options['log_inputs']}"},
         {
@@ -146,7 +146,7 @@ def test_the_settings_are_the_ones_the_library_made_of_the_options():
         "general_retreat_cut": 0.5,
         "general_retreat_cut_source": "option",
         "budget_band": "30-40",
-        "budget_revision": 2,
+        "budget_revision": budget.REVISION,
     }
 
 
@@ -184,7 +184,10 @@ def test_teams_that_all_started_otherwise_are_refused(requested, started, proble
         (changed("governor_mode", mode="off"), r"governed by .*'off'"),
         (changed("governor_mode", band="40 and up"), "40 and up"),
         (changed("governor_mode", revision=1), "30-40', 1"),
-        (changed("governor_mode", revision=2.0), "30-40', 2.0"),
+        (
+            changed("governor_mode", revision=float(budget.REVISION)),
+            rf"30-40', {budget.REVISION}\.0",
+        ),
         (without("army_control"), r"army_control records of \[\]"),
         (changed("army_control", mode="player"), r"army_control records of \['player'\]"),
         (without("general_models"), "the general is loaded for army_control=general alone"),

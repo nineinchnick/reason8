@@ -17,9 +17,9 @@
  *      and the rest are matched to the places left with the least total travel
  *      (GeneralInputs.h's Assign); every unit not in its cell, and not on its
  *      way there with the order it was given, gets an attack-move (FIGHT) to
- *      the cell's centre, all in one gesture: one action of the budget
- *      through the governor (ArmyControl::Give). Only nine-class
- *      models place scouts.
+ *      the cell's centre, all in one gesture (ArmyControl::Give). The
+ *      governor charges by destination cell. Only nine-class models place
+ *      scouts.
  *
  * Only a general trained on whole games plays: one trained up to a minute has
  * not learned what the time after it means.

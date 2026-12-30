@@ -322,7 +322,10 @@ void CheckAGeneralThatFailsForAMomentKeepsTheArmy()
 		game.Add(12);
 		game.AdvanceTo(frame + TICK);
 		EXPECT(game.Units() == (std::set<int>{10, 11, 12}));
-		EXPECT(AnySent(0, 12));
+		// The third destination cell needs the next action after the opening pair.
+		EXPECT(reason8::GovernorHolds(AI, 12));
+		game.AdvanceTo(frame + 4);
+		EXPECT(AnySent(frame, 12) && !reason8::GovernorHolds(AI, 12));
 	}
 	EXPECT(EventsWith("notice", "general_failed") == 4);
 	EXPECT(EventsWith("notice", "attempt 1 of 3") == 2 && EventsWith("notice", "attempt 2 of 3") == 2);

@@ -1,3 +1,5 @@
+from ctypes import c_float
+
 import polars as pl
 
 from reason8.analysis.apm import (
@@ -9,6 +11,7 @@ from reason8.analysis.apm import (
     budget_caps,
     day_apm,
     end_frames,
+    event_stream,
     game_apm,
     is_upkeep,
     measure,
@@ -18,7 +21,9 @@ from reason8.analysis.apm import (
     player_actions,
     report,
 )
+from reason8.paths import REPO_ROOT
 from reason8.replays import tables
+from reason8.replays.codes import command_record
 from reason8.replays.replay import FORMAT, Replay
 from tests import synthetic
 
@@ -214,6 +219,63 @@ def test_order_kind_leaves_out_parameters_and_units():
     insert = {"type": "cmd", "cmd": "INSERT", "cmd_id": 1, "opts": ["alt"], "inner": build}
     assert order_kind(insert) == "-3:armmex:32:128"
     assert order_kind({"type": "select", "units": [1]}) is None
+
+
+def test_destination_cells_match_the_native_counter_and_replay_tables(tmp_path):
+    source = (REPO_ROOT / "ai/native/test_budget.cpp").read_text(encoding="utf-8")
+    rows = source.split("DESTINATIONS = {\n")[1].split("\n};")[0].splitlines()
+    events = []
+    counter = ActionCounter()
+    for unit, row in enumerate(rows, start=1):
+        fields = row.strip().removeprefix("{").removesuffix("},").split(", ")
+        frame, command_id, options, insert_options = map(int, fields[:4])
+        x, z = (c_float(float(value.removesuffix("f"))).value for value in fields[4:6])
+        target_unit, counted = fields[6:]
+        params = [x] if target_unit == "true" else [x, 0, z]
+        if insert_options:
+            command = command_record(1, insert_options, [0, command_id, options, *params], [])
+        else:
+            # Keep raw Float32 values: command_record normalizes non-finite numbers to None.
+            command = command_record(command_id, options, [], []) | {"params": params}
+        event = widget(frame, 0, unit) | command | {"via": "AICOMMAND"}
+        events.append(event)
+        assert counter.command(frame, [unit], order_kind(event)) == (counted == "true"), row
+
+    assert replay_kinds(tmp_path, events) == [order_kind(event) for event in events]
+
+
+def test_only_single_recipient_right_button_batches_share_a_formation_key(tmp_path):
+    move = widget(10, 0, 1) | command_record(10, tables.RIGHT, [0, 0, 0], [])
+    for change in ({"units": [1, 2]}, {"via": "COMMAND"}, {"via": "AICOMMAND"}, {"opts": []}):
+        first = move | change
+        assert order_kind(first) != order_kind(first | {"params": [1024, 0, 0]})
+    assert order_kind(move) == order_kind(move | {"units": [2], "params": [4096, 0, 0]})
+
+    events = [
+        widget(10, 0, unit) | command_record(10, options, [x, 0, 0], [])
+        for options in (tables.RIGHT | tables.SHIFT, tables.SHIFT)
+        for unit, x in ((1, 0), (2, 4096))
+    ]
+    expected = ["10::48::formation", "10::48::formation", "10::32::0:0", "10::32::4:0"]
+    assert [order_kind(event) for event in events] == expected
+    assert replay_kinds(tmp_path, events) == expected
+
+
+def test_movement_uses_only_the_first_complete_ground_point(tmp_path):
+    fight = click(10, 0) | command_record(16, 0, [0, 1, 1024, 2048, 3, 4096], [])
+    assert order_kind(fight) == order_kind(fight | {"params": [0, 5, 1024]})
+    incomplete = ([], [42], [0, 1], [None, 1, 2], [0, 1, float("inf")], [float("nan"), 1, 2])
+    events = [fight | {"params": params} for params in incomplete]
+    expected = ["16::0:"] * len(events)
+    assert [order_kind(event) for event in events] == expected
+    assert replay_kinds(tmp_path, events) == expected
+
+
+def replay_kinds(tmp_path, events):
+    name = "2026-11-01_movement"
+    synthetic.write_tables(tmp_path, {name: make_replay(events)})
+    stream = event_stream(tables.open_source(tmp_path), [name]).collect()
+    return stream["kind"].to_list()
 
 
 def test_each_kind_of_order_in_a_frame_is_an_action():

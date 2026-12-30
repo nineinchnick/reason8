@@ -27,8 +27,8 @@ constexpr int LIVE = 7;
 
 // Five distinct orders at frame 0 are the whole opening burst: the one-second
 // window paces the last three. Then the minute window spaces out the actions.
-const std::vector<int> BURST = {0, 0, 5, 10, 15};
-constexpr int BURST_SPENT = 15;
+const std::vector<int> BURST = {0, 0, 4, 8, 13};
+constexpr int BURST_SPENT = 13;
 constexpr int SIXTH_ACTION = 82;
 constexpr int SEVENTH_ACTION = 164;
 constexpr int EIGHTH_ACTION = 246;
@@ -383,6 +383,13 @@ void CheckBuildRecovery()
 	assert(sent == observed && total.actions == 7 && total.actionFrames.back() == SEVENTH_ACTION);
 	assert(!governor.possibleWait.contains(LIVE));
 
+	// The requested point lies across a cell boundary. The reachable
+	// waypoint shares the action just spent, even with no tokens left.
+	BuildRecovery nearby{head, SEVENTH_ACTION + 7, 10, 20, 2048, -101};
+	nearby.TrySend(AI, 99);
+	assert(!nearby.tag && sent.back() == Delivery(SEVENTH_ACTION, 99, COMMAND_UNIT_CUSTOM));
+	assert(sent.size() == 9 && total.actions == 7);
+
 	AdvanceTo(SEVENTH_ACTION + 27);
 	BuildRecovery replaced{head, EIGHTH_ACTION + 7, 10, 20, 30, -101};
 	replaced.TrySend(AI, LIVE);
@@ -390,12 +397,12 @@ void CheckBuildRecovery()
 	++head;
 	AdvanceTo(EIGHTH_ACTION + 1);
 	replaced.TrySend(AI, LIVE);
-	assert(!replaced.tag && sent.size() == 8);
+	assert(!replaced.tag && sent.size() == 9);
 	const SUnitDestroyedEvent death{LIVE, -1, -1};
 	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &death);
 	BuildRecovery lost{head, EIGHTH_ACTION + 7, 10, 20, 30, -101};
 	lost.TrySend(AI, LIVE);
-	assert(!lost.tag && sent.size() == 8 && total.actions == 7);
+	assert(!lost.tag && sent.size() == 9 && total.actions == 7);
 	ReleaseGovernor(AI);
 }
 
@@ -1067,6 +1074,92 @@ void GiveCustom(int unit, int commandId, short options, std::vector<float> param
 		SCustomUnitCommand{unit, -1, options, INT_MAX, commandId, parameters.data(), int(parameters.size())});
 }
 
+void CheckDestinationCells()
+{
+	frame = 0;
+	sent.clear();
+	const auto engine = Engine();
+	InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	constexpr short right = UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY;
+	float first[] = {-1, 0, 1023};
+	float same[] = {-1024, 100, 0};
+	float across[] = {0, 0, 1023};
+	// A caller can set the right-button bit on unrelated orders.
+	Give(COMMAND_UNIT_MOVE, SMoveUnitCommand{1, -1, right, INT_MAX, first});
+	Give(COMMAND_UNIT_MOVE, SMoveUnitCommand{2, -1, right, INT_MAX, same});
+	Give(COMMAND_UNIT_MOVE, SMoveUnitCommand{3, -1, right, INT_MAX, across});
+	assert(total.actions == 2 && sent.size() == 3);
+	Give(COMMAND_UNIT_MOVE, SMoveUnitCommand{4, -1, right, INT_MAX, nullptr});
+	assert(GovernorHolds(AI, 4));
+	AdvanceTo(4);
+	assert(total.actions == 3 && !GovernorHolds(AI, 4));
+	ReleaseGovernor(AI);
+
+	for (int commandId : {CMD_MOVE, CMD_PATROL, CMD_FIGHT}) {
+		frame = 0;
+		sent.clear();
+		InstallGovernor(AI, &engine);
+		GiveCustom(1, CMD_INSERT, 0, {0, float(commandId), 0, 1, 0, 1023});
+		GiveCustom(2, CMD_INSERT, 0, {1, float(commandId), 0, 1, 0, 1024});
+		GiveCustom(3, CMD_INSERT, 0, {2, float(commandId), 0, 1, 0, 1024, 4096, 0, 4096});
+		assert(governors.at(AI)->throttle->Total().actions == 2 && sent.size() == 3);
+		GiveCustom(4, CMD_INSERT, 0, {0, float(commandId), 0, 1, 0});
+		assert(GovernorHolds(AI, 4));
+		ReleaseGovernor(AI);
+	}
+
+	frame = 0;
+	sent.clear();
+	auto count = Engine();
+	count.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+		return std::strcmp(key, "command_budget") == 0 ? "count" : "off";
+	};
+	InstallGovernor(AI, &count);
+	for (float* point : {first, same, across}) {
+		Give(COMMAND_UNIT_PATROL, SPatrolUnitCommand{1, -1, 0, INT_MAX, point});
+		Give(COMMAND_UNIT_FIGHT, SFightUnitCommand{2, -1, 0, INT_MAX, point});
+		GiveCustom(3, CMD_MOVE, 0, {point[0], point[1], point[2]});
+		Give(COMMAND_UNIT_MOVE, SMoveUnitCommand{4, -1, 0, INT_MAX, point});
+	}
+	assert(governors.at(AI)->throttle->Total().actions == 6);
+	ReleaseGovernor(AI);
+
+	for (int commandId : {CMD_MOVE, CMD_PATROL, CMD_FIGHT}) {
+		InstallGovernor(AI, &count);
+		const auto& tally = governors.at(AI)->throttle->Total();
+		for (float target : {1.0f, 2048.0f}) {
+			GiveCustom(1, commandId, 0, {target});
+			GiveCustom(2, CMD_INSERT, 0, {0, float(commandId), 0, target});
+		}
+		assert(tally.actions == 2);
+		GiveCustom(3, commandId, 0, {NAN, 0, 0});
+		GiveCustom(4, CMD_INSERT, 0, {0, float(commandId), 0, 0, 0, NAN});
+		assert(tally.actions == 2);
+		GiveCustom(5, commandId, 0, {1e20f, 0, 0});
+		GiveCustom(6, commandId, 0, {3e38f, 0, 0});
+		GiveCustom(7, CMD_INSERT, 0, {0, float(commandId), 0, 3e38f, 0, 0});
+		assert(tally.actions == 5);
+		ReleaseGovernor(AI);
+	}
+}
+
+void CheckInvalidInsertHeaders()
+{
+	const auto insertKind = [](std::vector<float> params) {
+		const SCustomUnitCommand insert{LIVE, -1, 0, INT_MAX, CMD_INSERT, params.data(), int(params.size())};
+		return KindOf(Common(COMMAND_UNIT_CUSTOM, insert), &insert);
+	};
+	const Kind incomplete = insertKind({});
+	assert(incomplete != UPKEEP);
+	for (float invalid : {NAN, INFINITY, -INFINITY, 2147483648.0f, -3e38f}) {
+		assert(insertKind({0, invalid, INTERNAL_OPTION}) == incomplete);
+		assert(insertKind({0, CMD_REMOVE, invalid}) == incomplete);
+		assert(insertKind({0, invalid, 0, 1, 0, 1}) == incomplete);
+		assert(insertKind({0, CMD_MOVE, invalid, 1, 0, 1}) == incomplete);
+	}
+}
+
 /* With the budget spent, upkeep still goes out at once and leaves no mark on
  * its unit: the like command a player clicks, a frame later, is held. */
 void CheckUpkeepIsFree()
@@ -1162,7 +1255,7 @@ void CheckModeNamesTheBudget()
 		ReleaseGovernor(AI);
 		std::ifstream lines(file);
 		const std::string text{std::istreambuf_iterator<char>(lines), {}};
-		assert(text.find(R"("kind":"governor_mode","mode":"defer","band":"30-40","revision":2})") != std::string::npos);
+		assert(text.find(R"("kind":"governor_mode","mode":"defer","band":"30-40","revision":3})") != std::string::npos);
 	};
 	check();
 	{
@@ -1240,6 +1333,8 @@ int main()
 	CheckSettingsThatCannotWait();
 	CheckKeptSettingBehindHeldOrder();
 	CheckStockpile();
+	CheckDestinationCells();
+	CheckInvalidInsertHeaders();
 	CheckUpkeepIsFree();
 	CheckOrdersToUnfinishedUnits();
 	CheckModeNamesTheBudget();

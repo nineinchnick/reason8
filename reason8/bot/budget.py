@@ -37,7 +37,7 @@ GOVERNOR_MODES = ("off", "count", "defer")
 #: The caps and the counting the governor plays under (``BUDGET_REVISION`` of
 #: `ai/native/Budget.h`). Logs that name no revision are of the first.
 LEGACY_REVISION = 1
-REVISION = 2
+REVISION = 3
 #: Recoil AI command topics and the corresponding replay commands for the settings
 #: BARb gives a newly finished unit: fire state, move state, on/off and auto repair.
 INITIAL_SETTINGS = {"52": 45, "53": 50, "62": 85, "76": 135}
@@ -66,6 +66,14 @@ def band_windows(
 #: ADR 0004's table: any 1 s, any 10 s, any 60 s, any 60 s in the first 2 minutes and any 5
 #: minutes.
 BANDS = {
+    "below 10": band_windows(4, 12, 18, 9, 78),
+    "10-20": band_windows(6, 28, 45, 19, 206),
+    "20-30": band_windows(7, 32, 59, 23, 275),
+    "30-40": band_windows(9, 33, 69, 27, 321),
+    "40 and up": band_windows(11, 40, 81, 30, 378),
+}
+#: Revision 2 grouped movement regardless of destination.
+REVISION_2_BANDS = {
     "below 10": band_windows(3, 12, 18, 8, 78),
     "10-20": band_windows(6, 28, 45, 19, 205),
     "20-30": band_windows(6, 32, 58, 22, 273),
@@ -75,7 +83,7 @@ BANDS = {
 #: The first revision counted upkeep and orders to unfinished units as actions. The governor
 #: only ever played the default band.
 LEGACY_BANDS = {DEFAULT_BAND: band_windows(14, 60, 90, 40, 250)}
-BANDS_BY_REVISION = {LEGACY_REVISION: LEGACY_BANDS, REVISION: BANDS}
+BANDS_BY_REVISION = {LEGACY_REVISION: LEGACY_BANDS, 2: REVISION_2_BANDS, REVISION: BANDS}
 
 
 def most_in_window(frames: Sequence[int], window: Window) -> tuple[int, int | None]:
@@ -279,7 +287,13 @@ def check_replay(
                 finished[record["team"]][record["u"]] = record["f"]
     errors, notes = [], []
     for team, found in governor.items():
-        if found["mode"] == "off" or found["revision"] != REVISION or "total" not in found:
+        # Revisions 2 and 3 log the same send counts even when charges differ.
+        if (
+            found["mode"] == "off"
+            or not is_whole(found["revision"])
+            or found["revision"] not in (2, REVISION)
+            or "total" not in found
+        ):
             continue
         sent = _successful_sends(found["total"])
         if sent is None:

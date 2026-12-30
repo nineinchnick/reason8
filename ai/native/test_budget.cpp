@@ -8,6 +8,7 @@
 #include "Budget.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -152,6 +153,75 @@ void UpkeepIsNoAction()
 	}
 }
 
+/* tests/analysis/test_apm.py also checks these rows against replay events
+ * and the parsed tables. Only the replay identifies a formation widget.
+ * Each frame starts with eligible recipients. */
+struct Destination {
+	int frame;
+	int commandId;
+	int options;
+	int insertOptions;
+	float x;
+	float z;
+	bool targetUnit;
+	bool isAction;
+};
+const std::vector<Destination> DESTINATIONS = {
+	{10, 10, 0, 0, 0, 0, false, true},
+	{10, 10, 0, 0, 1023, 1023, false, false},
+	{10, 10, 0, 0, 1024, 1023, false, true},
+	{20, 15, 0, 0, 1, 1023, false, true},
+	{20, 15, 0, 0, 1, 1024, false, true},
+	{30, 16, 0, 0, 1023, 1, false, true},
+	{30, 16, 0, 0, 1024, 1, false, true},
+	{40, 10, 16, 0, 0, 0, false, true},
+	{40, 10, 16, 0, 4096, 2048, false, true},
+	{40, 10, 32, 0, 0, 0, false, true},
+	{40, 10, 0, 32, 0, 0, false, true},
+	{40, 15, 32, 0, 0, 0, false, true},
+	{50, 10, 0, 32, -1, 0, false, true},
+	{50, 10, 0, 32, -1024, 0, false, false},
+	{50, 10, 0, 32, 0, 0, false, true},
+	{60, 16, 0, 0, 65536, -1024, false, true},
+	{60, 16, 0, 0, 65536, -1025, false, true},
+	{60, 16, 0, 0, 66560, -1025, false, true},
+	{70, 16, 4, 0, 1024, 0, false, false},
+	{70, 10, 0, 8, 1024, 0, false, false},
+	{80, -101, 0, 0, 0, 0, false, true},
+	{80, -101, 0, 0, 4096, 2048, false, false},
+	{90, 10, 0, 0, 1, 0, true, true},
+	{90, 10, 0, 0, 2048, 0, true, false},
+	{90, 15, 0, 0, 1, 0, true, true},
+	{90, 16, 0, 0, 1, 0, true, true},
+	{90, 10, 0, 32, 1, 0, true, true},
+	{90, 15, 0, 32, 1, 0, true, true},
+	{90, 16, 0, 32, 1, 0, true, true},
+	{90, 10, 0, 0, 1, 0, false, true},
+	{90, 10, 0, 0, NAN, 0, false, false},
+	{90, 10, 0, 0, 1, NAN, false, false},
+	{100, 10, 0, 0, 1e20f, 0, false, true},
+	{100, 10, 0, 0, 3e38f, 0, false, true},
+	{100, 10, 0, 0, 3e38f, 0, false, false},
+	{100, 10, 0, 0, 3e38f, -3e38f, false, true},
+};
+
+void CountsDestinationCells()
+{
+	static_assert(reason8::NonUpkeepKind(0) == 1);
+	ActionCounter counter({});
+	int unit = 0;
+	for (const auto& command : DESTINATIONS) {
+		const float point[] = {command.x, 0, command.z};
+		const int options = command.options | command.insertOptions;
+		const auto base = (static_cast<reason8::Kind>(command.commandId) << 16)
+			| (command.options << 8) | command.insertOptions;
+		const auto kind = reason8::IsUpkeep(command.commandId, options) ? reason8::UPKEEP
+			: reason8::WithDestination(base, command.commandId, command.targetUnit ? nullptr : point);
+		Expect(counter.Record(++unit, command.frame, kind) == command.isAction,
+			"destination at frame " + std::to_string(command.frame), __LINE__);
+	}
+}
+
 /* Upkeep is sent at once when no action fits, unless its unit has an earlier
  * command waiting: then it keeps its place. */
 void UpkeepPassesHeldOrders()
@@ -189,7 +259,7 @@ void SustainedRateMatchesWindowCap()
 {
 	// The burst is capped at 5 tokens, so the sustained refill reaches 98% of
 	// the 5-minute cap without ever hitting the sliding-window wall.
-	ActionCounter single({{5 * reason8::FRAMES_PER_MINUTE, 318, 0}});
+	ActionCounter single({{5 * reason8::FRAMES_PER_MINUTE, 321, 0}});
 	int burst = 0;
 	for (int unit = 1; unit <= 100 && single.Fits(0); ++unit) {
 		if (single.Record(unit, 0, MOVE + unit)) {
@@ -222,7 +292,7 @@ void SustainedRateMatchesWindowCap()
 			maxGap = std::max(maxGap, actions[i] - actions[i - 1]);
 		}
 	}
-	EXPECT(secondHalf >= 312 && secondHalf <= 318);
+	EXPECT(secondHalf == 316);
 	EXPECT(maxGap <= 82);  // the first two minutes refill 22 a minute
 	for (const Window& window : reason8::Band30To40()) {
 		std::size_t first = 0;
@@ -244,7 +314,7 @@ void BurstsStayUnderTheShortCaps()
 	constexpr int start = 10 * reason8::FRAMES_PER_MINUTE;
 	ActionCounter band(reason8::Band30To40());
 	std::vector<int> actions;
-	for (int frame = start; frame < start + reason8::FRAMES_PER_MINUTE; ++frame) {
+	for (int frame = start; frame < start + 5 * reason8::FRAMES_PER_MINUTE; ++frame) {
 		for (int unit = frame * 10; band.Fits(frame); ++unit) {
 			band.Record(unit, frame, MOVE + unit);
 			actions.push_back(frame);
@@ -256,7 +326,8 @@ void BurstsStayUnderTheShortCaps()
 	EXPECT(within(1) == 2);
 	EXPECT(within(reason8::FRAMES_PER_SECOND) == 6);
 	EXPECT(within(10 * reason8::FRAMES_PER_SECOND) == 15);
-	EXPECT(within(reason8::FRAMES_PER_MINUTE) == 67);
+	EXPECT(within(reason8::FRAMES_PER_MINUTE) == 68);
+	EXPECT(within(5 * reason8::FRAMES_PER_MINUTE) == 320);
 }
 
 void WindowEndsAtItsFrame()
@@ -677,6 +748,7 @@ int main()
 	AFinishedUnitsFirstCommandsAreFree();
 	AnUnfinishedUnitsCommandsAreFree();
 	UpkeepIsNoAction();
+	CountsDestinationCells();
 	UpkeepPassesHeldOrders();
 	HoldsAKindThatDoesNotFit();
 	PacesSpending();

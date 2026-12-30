@@ -6,7 +6,7 @@ from collections import Counter
 
 import pytest
 
-from reason8.bot import events
+from reason8.bot import budget, events
 from reason8.evaluation import scenario_events, scenario_measure, scenario_report
 from reason8.evaluation.scenario_events import (
     army_commander,
@@ -153,7 +153,9 @@ def _governor_ok_events(team: int, *, mode: str = "defer", actions: list[int] | 
             built_for="2026.09",
             options={"command_budget": mode, "army_control": "general"},
         ),
-        events.make("governor_mode", frame=0, team=team, mode=mode, band="30-40", revision=2),
+        events.make(
+            "governor_mode", frame=0, team=team, mode=mode, band="30-40", revision=budget.REVISION
+        ),
         events.make(
             "governor_minute",
             frame=1800,
@@ -728,9 +730,13 @@ def test_governor_ok_returns_none_when_off_or_count_and_checks_defer_windows(tmp
     # Effective mode "off" or "count" returns None (never 1.0) because no windows are enforced.
     all_off = [
         events.make("start", frame=0, team=1, engine="2026.09", built_for="2026.09", options={}),
-        events.make("governor_mode", frame=0, team=1, mode="off", band="30-40", revision=2),
+        events.make(
+            "governor_mode", frame=0, team=1, mode="off", band="30-40", revision=budget.REVISION
+        ),
         events.make("start", frame=0, team=2, engine="2026.09", built_for="2026.09", options={}),
-        events.make("governor_mode", frame=0, team=2, mode="off", band="30-40", revision=2),
+        events.make(
+            "governor_mode", frame=0, team=2, mode="off", band="30-40", revision=budget.REVISION
+        ),
     ]
     assert governor_ok(all_off, frozenset({1, 2})) is None
     assert governor_ok(all_off, frozenset({1, 2}), expected_mode="off") is None
@@ -758,12 +764,13 @@ def test_governor_ok_returns_none_when_off_or_count_and_checks_defer_windows(tmp
     )
     assert governor_ok(both_defer, frozenset({1, 2}), expected_mode="off") == 0.0
 
-    # Over budget (>8 actions in 1 s window for 30-40 band) fails
-    over_budget = [
-        *_governor_ok_events(1, mode="defer", actions=[100 + offset for offset in range(9)]),
-        *_governor_ok_events(2, mode="defer"),
-    ]
-    assert governor_ok(over_budget, frozenset({1, 2}), expected_mode="defer") == 0.0
+    # Only the team that exceeds the one-second cap breaks the budget.
+    for actions, expected in ((9, 1.0), (10, 0.0)):
+        burst = [
+            *_governor_ok_events(1, actions=list(range(100, 100 + actions))),
+            *_governor_ok_events(2),
+        ]
+        assert governor_ok(burst, frozenset({1, 2}), expected_mode="defer") == expected
 
     # Requested defer with no governor records fails (not None)
     assert governor_ok([], frozenset({1, 2}), expected_mode="defer") == 0.0
@@ -771,16 +778,22 @@ def test_governor_ok_returns_none_when_off_or_count_and_checks_defer_windows(tmp
     # Mixed modes across seats fails
     mixed_no_expected = [
         events.make("start", frame=0, team=1, engine="2026.09", built_for="2026.09", options={}),
-        events.make("governor_mode", frame=0, team=1, mode="off", band="30-40", revision=2),
+        events.make(
+            "governor_mode", frame=0, team=1, mode="off", band="30-40", revision=budget.REVISION
+        ),
         events.make("start", frame=0, team=2, engine="2026.09", built_for="2026.09", options={}),
-        events.make("governor_mode", frame=0, team=2, mode="defer", band="30-40", revision=2),
+        events.make(
+            "governor_mode", frame=0, team=2, mode="defer", band="30-40", revision=budget.REVISION
+        ),
         *_governor_ok_events(2, mode="defer")[2:],
     ]
     assert governor_ok(mixed_no_expected, frozenset({1, 2})) == 0.0
 
     # Duplicate governor_mode or governor_total fails
     duplicate_governor_mode = [
-        events.make("governor_mode", frame=0, team=1, mode="off", band="30-40", revision=2),
+        events.make(
+            "governor_mode", frame=0, team=1, mode="off", band="30-40", revision=budget.REVISION
+        ),
         *_governor_ok_events(1, mode="defer"),
     ]
     assert governor_ok(duplicate_governor_mode, frozenset({1}), expected_mode="defer") == 0.0

@@ -9,6 +9,7 @@
 #define REASON8_BUDGET_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -31,9 +32,9 @@ constexpr int FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND;
  * frames before, as in BAR's APM gadget and reason8.analysis.apm. */
 constexpr int SPAM_FRAMES = 7;
 
-/* A kind of order: the command, the unit it builds and its options, without
- * its parameters or units (Governor.cpp makes it from a command). Every kind
- * in a frame is one action, however many units or places it goes to. */
+/* A kind of order: the command, the unit it builds, its options and for
+ * movement the destination cell (Governor.cpp makes it from a command).
+ * Every kind in a frame is one action, however many units it goes to. */
 using Kind = std::uint64_t;
 
 /* The kind of every upkeep command: never an action, and no mark on its unit. */
@@ -42,7 +43,10 @@ constexpr Kind UPKEEP = 0;
 /* The engine's command ids, BAR's id for a builder's priority and the option
  * bits that tell upkeep. Governor.cpp checks them against the engine's own. */
 constexpr int REMOVE_COMMAND = 2;
+constexpr int MOVE_COMMAND = 10;
+constexpr int PATROL_COMMAND = 15;
 constexpr int FIGHT_COMMAND = 16;
+constexpr int DESTINATION_CELL_SIZE = 1024;
 constexpr int BUILD_PRIORITY_COMMAND = 34571;
 constexpr int FIGHT_ON_OPTION = 4;  // the engine's META_KEY
 constexpr int INTERNAL_OPTION = 8;
@@ -60,6 +64,25 @@ constexpr bool IsUpkeep(int commandId, int options)
 		|| (options & INTERNAL_OPTION) != 0;
 }
 
+constexpr Kind NonUpkeepKind(Kind hash)
+{
+	return hash == UPKEEP ? 1 : hash;
+}
+
+inline Kind WithDestination(Kind kind, int commandId, const float* point)
+{
+	if (kind == UPKEEP || (commandId != MOVE_COMMAND && commandId != PATROL_COMMAND && commandId != FIGHT_COMMAND)
+			|| !point || !std::isfinite(point[0]) || !std::isfinite(point[2])) {
+		return kind;
+	}
+	// Keep cells outside the map distinct. Even a finite float can exceed the range of an integer.
+	for (int axis : {0, 2}) {
+		const double cell = std::floor(static_cast<double>(point[axis]) / DESTINATION_CELL_SIZE);
+		kind = (kind ^ std::hash<double>{}(cell)) * 1099511628211ULL;
+	}
+	return NonUpkeepKind(kind);
+}
+
 struct Window {
 	int frames;      // length of the window
 	int cap;         // most actions in any window of that length
@@ -69,18 +92,18 @@ struct Window {
 /* Which caps and counting the governor plays under, logged with its mode.
  * Raise it when either changes: reason8/bot/budget.py keeps the caps of the
  * earlier ones, so that saved games are still checked against their own. */
-constexpr int BUDGET_REVISION = 2;
+constexpr int BUDGET_REVISION = 3;
 
 /* ADR 0004, skill band 30-40: any 1 s, any 10 s, any 60 s (27 in the first two
- * minutes, 68 after) and any 5 minutes. BARbLimited plays under the same. */
+ * minutes, 69 after) and any 5 minutes. BARbLimited plays under the same. */
 inline std::vector<Window> Band30To40()
 {
 	return {
-		{1 * FRAMES_PER_SECOND, 8, 0},
+		{1 * FRAMES_PER_SECOND, 9, 0},
 		{10 * FRAMES_PER_SECOND, 33, 0},
 		{FRAMES_PER_MINUTE, 27, 2 * FRAMES_PER_MINUTE},
-		{FRAMES_PER_MINUTE, 68, 0},
-		{5 * FRAMES_PER_MINUTE, 318, 0},
+		{FRAMES_PER_MINUTE, 69, 0},
+		{5 * FRAMES_PER_MINUTE, 321, 0},
 	};
 }
 

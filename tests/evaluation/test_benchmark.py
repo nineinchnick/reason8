@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 from reason8 import cli, paths
-from reason8.bot import build, events, promote, provenance
+from reason8.bot import budget, build, events, promote, provenance
 from reason8.evaluation import benchmark, games
 from reason8.evaluation import scoreboard as score
 from reason8.jobs import queue, stage
@@ -1032,7 +1032,7 @@ def test_the_report_names_what_every_team_played(scored, requested, played):
     assert candidate["sha256"].keys() > played
     assert candidate["options"] == requested
     settings = candidate["settings"]
-    assert settings["budget_revision"] == 2 and settings["batch_cap"] == 16
+    assert settings["budget_revision"] == budget.REVISION and settings["batch_cap"] == 16
     assert ("general_retreat_cut_source" in settings) == ("general" in played)
 
 

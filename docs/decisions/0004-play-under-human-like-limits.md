@@ -31,12 +31,30 @@ human command rates including bursts, reaction time and limited attention. It
 should win by decisions, not by speed or extra information. This holds for
 every model, including the ones improved by playing.
 
-**Actions.** One action is one kind of order in a frame: the command, the unit
-it builds and its options, to any number of units or places. A click to a
-selection, a dragged line of buildings and a formation move are one action
-each. As in BAR's own APM gadget, a command counts only if at least one of its
-units got no command in the 7 frames before, and orders to a unit that is
-still being built, or in the frame it is finished, don't count
+**Actions.** In each frame the player spends one action per kind of eligible
+order. The command, the unit it builds and its options distinguish kinds. A
+click to a selection or a dragged line of one building costs one action. Shift
+changes the kind. An `INSERT` keeps both sets of options and uses the inserted
+command's destination.
+
+**Movement.** For `MOVE`, `PATROL` and `FIGHT` with a ground destination,
+include the first point's cell on the army's 1,024-unit grid in the kind. Use
+`(floor(x / 1024), floor(z / 1024))` without clipping to the map. This keeps a
+group going to one place together and charges separately for orders across the
+map. Nearby points can fall on opposite sides of a cell boundary.
+
+**Formation drags.** A player's formation widget sends one order per unit and
+can split one drag across packets. In replays, group right-button `AICOMMANDS`
+rows with one recipient under one formation key in place of the cell, across
+packets of the same kind and frame. This estimates a drag. The live governor
+sees individual orders. Only a trusted generator that produces and logs a
+single drag could justify grouping them. Neither a right-button flag nor a
+shared plan proves one, so live orders pay by cell.
+
+**Eligibility.** At least one recipient must be past its finish frame and have
+gone at least 7 frames since its previous non-upkeep command. Orders in the
+same frame do not suppress each other. Even an uncharged order marks its units
+for later frames unless it is upkeep
 ([`apm.md`](../research/apm.md#what-counts-as-an-action)).
 
 **Upkeep is no action, for people and for the bot.** People leave some
@@ -56,29 +74,28 @@ to which unit. So one rule fits a player's replay and the bot
 command counts, also when a widget sends it: a formation move follows a drag
 of the player, and people click settings such as repeat and fire state too.
 
-**Budget.** The bot plays at a chosen skill band, by default 30-40, a strong
-player, and its actions stay within every window of that band's row at all
-times:
+**Budget.** Revision 3 uses these limits. Reason8 and `BARbLimited` play in
+the 30-40 band. The governor enforces every window of that row at all times.
 
 | skill band | any 1 s | any 10 s | any 60 s | any 60 s, first 2 min | any 5 min |
 | ---------- | ------: | -------: | -------: | --------------------: | --------: |
-| below 10   |       3 |       12 |       18 |                     8 |        78 |
-| 10-20      |       6 |       28 |       45 |                    19 |       205 |
-| 20-30      |       6 |       32 |       58 |                    22 |       273 |
-| 30-40      |       8 |       33 |       68 |                    27 |       318 |
-| 40 and up  |       9 |       38 |       79 |                    29 |       371 |
+| below 10   |       4 |       12 |       18 |                     9 |        78 |
+| 10-20      |       6 |       28 |       45 |                    19 |       206 |
+| 20-30      |       7 |       32 |       59 |                    23 |       275 |
+| 30-40      |       9 |       33 |       69 |                    27 |       321 |
+| 40 and up  |      11 |       40 |       81 |                    30 |       378 |
 
 Each cap covers nine in ten of the players' own values (the p90), rounded
 down. For 1 s and 10 s the value is the most actions in that window of a game.
 For 60 s it is the actions of each minute, over the game and over its first
 two minutes. For 5 min it is the actions of every running 5 minutes. The caps
-come from 180 clean 8v8 games, counted by exactly the bot's rule
+come from 180 clean 8v8 games with actual construction and finish frames
 ([`apm.md`](../research/apm.md#the-caps-of-the-budget)). The lowest band has 8
 player-games and is a rough guide.
 
-A cap on 5 minutes is not a target for the whole game: 318 is 64 a minute,
-while the busiest tenth of these players average 57 or more over a game.
-Compare the bot's game average with that figure as well.
+The 30-40 band allows 321 actions in 5 minutes, about 64 a minute. Compare the
+bot's game average with the busiest tenth of players as well. They average
+about 58 or more over a game.
 
 `BARbLimited` plays under the same budget and the same counting as Reason8, so
 a change of the caps changes both sides of a matched game.
@@ -110,7 +127,7 @@ commands over budget until an action fits
 ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md),
 [`command-governor.md`](../research/command-governor.md)). It also paces them:
 after a rest at most 6 actions go in a second and 15 in 10 seconds, well under
-the caps of 8 and 33
+the caps of 9 and 33
 ([what the pacing lets through](../research/command-governor.md#the-bursts-the-pacing-lets-through)).
 Builder and factory orders take priority over BARb's frequent army orders so
 the economy can keep working. Discarding an order usually leaves BARb
@@ -137,15 +154,16 @@ opening before the next sharing check
   ally team's sight or radar
   ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 - In every game, check the governor's log to account for every command and
-  verify each budget window. Cross-check the replay by counting the bot's
-  actions the same way as a player's.
+  verify each budget window against the revision the game logged. Check
+  successful sends against replay commands. Use replay action counts only as a
+  guide because delivery can split or join batches.
 - A model predicts one step, a drag or a click; how many orders it holds is
   learned with the budget.
 - The list of upkeep and the counting are written twice, in `Budget.h` and in
   `reason8/analysis/apm.py`. A test runs one table of commands through both. A
   new kind of upkeep needs a new count of people's actions and new caps.
-- A replay does not say when a unit was still being built, so a count from the
-  replay alone is a little higher than the governor's.
+- Without state, a replay can only approximate a unit's finish by its first
+  command. Use the actual finish frame when setting limits.
 - Games against `BARbLimited` compare only with games of the same caps.
 - Limits cost stock BARb built metal, so the fair opponent with the limits on
   is BARb under the same limits

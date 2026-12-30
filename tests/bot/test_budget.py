@@ -49,6 +49,9 @@ def test_c_plus_plus_tells_upkeep_by_the_same_commands():
     constants = dict(re.findall(r"constexpr int (\w+) = (\d+);", header))
     assert {
         "REMOVE_COMMAND": str(apm.REMOVE_COMMAND),
+        "MOVE_COMMAND": str(apm.MOVE_COMMAND),
+        "PATROL_COMMAND": str(apm.PATROL_COMMAND),
+        "DESTINATION_CELL_SIZE": str(apm.CELL_SIZE),
         "FIGHT_COMMAND": str(apm.FIGHT_COMMAND),
         "BUILD_PRIORITY_COMMAND": str(apm.BUILD_PRIORITY_COMMAND),
         "FIGHT_ON_OPTION": str(apm.META_OPTION),
@@ -369,6 +372,17 @@ def test_the_first_revisions_caps():
     assert caps == {"1 s": 14, "10 s": 60, "60 s, first 2 min": 40, "60 s": 90, "5 min": 250}
 
 
+def test_revision_three_allows_a_ninth_action_and_keeps_old_windows():
+    burst = [3600] * 9
+    previous = budget.windows_kept(burst, revision=2)
+    assert not previous["ok"]
+    assert [row["cap"] for name, row in previous.items() if name != "ok"] == [8, 33, 27, 68, 318]
+    current = budget.windows_kept(burst)
+    assert current["ok"]
+    assert [row["cap"] for name, row in current.items() if name != "ok"] == [9, 33, 27, 69, 321]
+    assert not budget.windows_kept(burst + [3601])["ok"]
+
+
 def test_a_revision_we_do_not_know_is_a_problem():
     checked = budget.governor_events(game_events(1, revision=99))[3]
     assert checked["problems"] == ["unknown budget revision 99: not checked"]
@@ -407,8 +421,17 @@ def move(frame, *, queued=False):
     }
 
 
-def test_replay_grouping_cannot_change_which_commands_arrived():
-    records = game_events(24, budget.REVISION)
+@pytest.mark.parametrize("revision", [2.0, float(budget.REVISION)])
+def test_replay_does_not_compare_sends_for_a_float_revision(revision):
+    governor = budget.governor_events(game_events(1, budget.REVISION))
+    assert budget.check_replay(governor, [], {}, quit_frame=None)[0]
+    governor[3]["revision"] = revision
+    assert budget.check_replay(governor, [], {}, quit_frame=None) == ([], [])
+
+
+@pytest.mark.parametrize("revision", [2, 3])
+def test_replay_grouping_cannot_change_which_commands_arrived(revision):
+    records = game_events(24, revision)
     for index in (1, 2):
         records[index] = replace(records[index], seen=49, sent_at_once=25, sent_later=24)
     commands = [move(1)]

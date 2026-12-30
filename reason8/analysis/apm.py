@@ -13,7 +13,7 @@ says, from the commands a player's units receive, on the rules of BAR's own APM 
 (``luarules/gadgets/game_apm_broadcast.lua``):
 
 - one action for each kind of order in a frame (`order_kind`: the command, the unit it
-  builds and its options, not its parameters or units), so dragging a line of buildings,
+  builds, its options and the destination cell for movement), so dragging a line of buildings,
   which sends many orders of one kind in one frame, is one action, while a move and a
   shift-queued move, or orders of different kinds to different units, are one each (the
   gadget counts at most one action a frame);
@@ -68,7 +68,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
-from functools import cache
+from functools import lru_cache
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -88,7 +88,11 @@ FRAMES_PER_MINUTE = 60 * GAME_SPEED
 
 #: Engine command ids, BAR's id for a builder's priority, and the bits of a command's options.
 REMOVE_COMMAND = 2
+MOVE_COMMAND = 10
+PATROL_COMMAND = 15
 FIGHT_COMMAND = 16
+MOVEMENT_COMMANDS = (MOVE_COMMAND, PATROL_COMMAND, FIGHT_COMMAND)
+CELL_SIZE = 1024
 BUILD_PRIORITY_COMMAND = 34571
 META_OPTION = 4
 INTERNAL_OPTION = 8
@@ -135,7 +139,7 @@ CAP_QUANTILE = 0.9
 FIRST_MINUTES = 2
 
 
-@cache
+@lru_cache(maxsize=4096)
 def is_upkeep(kind: str | None) -> bool:
     """Whether orders of a kind (`order_kind`) are the upkeep that players leave to widgets.
 
@@ -146,7 +150,7 @@ def is_upkeep(kind: str | None) -> bool:
     """
     if kind is None:
         return False
-    command_id, _, options, insert_options = kind.split(":")
+    command_id, _, options, insert_options, *_ = kind.split(":", 4)
     option_bits = int(options or 0) | int(insert_options or 0)
     if option_bits & INTERNAL_OPTION or command_id in UPKEEP_COMMANDS:
         return True
@@ -239,9 +243,9 @@ type EventRow = tuple[Any, ...]
 
 def order_kind(event: Mapping[str, Any]) -> str | None:
     """The kind of order of a command event: its command, unit to build and options, and
-    for an INSERT the inserted command's and the INSERT's own options; not its parameters
-    or units. A dragged line of one building is one kind, a move and a shift-queued move
-    are two. The same as `order_kind_column` of the command's row in the tables."""
+    for an INSERT both sets of options. Movement also distinguishes destination cells,
+    except for formation drags. A dragged line of one building is one kind, a move and a
+    shift-queued move are two. Mirrors `order_kind_column` for the replay tables."""
     if event.get("type") != "cmd":
         return None
     command = event
@@ -249,17 +253,24 @@ def order_kind(event: Mapping[str, Any]) -> str | None:
     if event.get("cmd") == "INSERT" and "inner" in event:
         command = event["inner"]
         insert_options = tables.option_bits(event.get("opts"))
-    return _kind_key(
-        command.get("cmd_id"),
-        command.get("unit"),
-        tables.option_bits(command.get("opts")),
-        insert_options,
-    )
-
-
-def _kind_key(command_id: Any, unit: Any, options: Any, insert_options: Any) -> str:
-    parts = (command_id, unit, options, insert_options)
-    return ":".join("" if part is None else str(part) for part in parts)
+    command_id = command.get("cmd_id")
+    options = tables.option_bits(command.get("opts"))
+    parts = (command_id, command.get("unit"), options, insert_options)
+    kind = ":".join("" if part is None else str(part) for part in parts)
+    params = command.get("params") or ()
+    if command_id not in MOVEMENT_COMMANDS or len(params) < 3:
+        return kind
+    x, z = params[0], params[2]
+    if x is None or z is None or not math.isfinite(x) or not math.isfinite(z):
+        return kind
+    # The formation widget splits a single drag across several AICOMMANDS packets.
+    if (
+        event.get("via") == "AICOMMANDS"
+        and options & tables.RIGHT
+        and len(event.get("units") or ()) == 1
+    ):
+        return f"{kind}:formation"
+    return f"{kind}:{math.floor(x / CELL_SIZE)}:{math.floor(z / CELL_SIZE)}"
 
 
 def order_kind_column() -> pl.Expr:
@@ -268,7 +279,26 @@ def order_kind_column() -> pl.Expr:
         pl.col(name).cast(pl.String).fill_null("")
         for name in ("command_id", "unit", "options", "insert_options")
     ]
-    return pl.concat_str(parts, separator=":").alias("kind")
+    kind = pl.concat_str(parts, separator=":")
+    x, z = (pl.col("params").list.get(i, null_on_oob=True) for i in (0, 2))
+    movement = pl.col("command_id").is_in(MOVEMENT_COMMANDS) & x.is_finite() & z.is_finite()
+    formation = (
+        (pl.col("via") == "AICOMMANDS")
+        & (pl.col("options") & tables.RIGHT != 0)
+        & (pl.col("units").list.len() == 1)
+    )
+    cells = [
+        (axis.cast(pl.Float64) / CELL_SIZE).floor().cast(pl.Int128, strict=False) for axis in (x, z)
+    ]
+    destination = (
+        pl.when(formation).then(pl.lit("formation")).otherwise(pl.concat_str(cells, separator=":"))
+    )
+    return (
+        pl.when(movement)
+        .then(pl.concat_str(kind, destination, separator=":"))
+        .otherwise(kind)
+        .alias("kind")
+    )
 
 
 def event_rows(events: Iterable[Mapping[str, Any]]) -> list[EventRow]:

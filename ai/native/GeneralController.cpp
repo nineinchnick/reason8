@@ -2173,8 +2173,8 @@ private:
 	}
 
 	/* Every unit to the middle of its cell (`cells`), as attack-moves in one
-	 * gesture: one action through the governor. A unit in its cell gets none,
-	 * nor one with the order to its cell still going. */
+	 * gesture. The governor charges by destination cell. A unit in its cell
+	 * gets none, nor one with the order to its cell still going. */
 	void Order(int frame, int decided, const std::vector<ArmyUnit>& army, const std::unordered_map<int, int>& cells,
 		ArmyControl& control, events::Event& decision)
 	{

@@ -213,8 +213,19 @@ bool Copy(int topic, const void* data, HeldCommand& held)
 	}
 }
 
+static_assert(MOVE_COMMAND == CMD_MOVE && PATROL_COMMAND == CMD_PATROL);
 static_assert(REMOVE_COMMAND == CMD_REMOVE && FIGHT_COMMAND == CMD_FIGHT);
 static_assert(FIGHT_ON_OPTION == META_KEY && INTERNAL_OPTION == UNIT_COMMAND_OPTION_INTERNAL_ORDER);
+
+bool HasInsertHeader(const SCustomUnitCommand& command)
+{
+	// Compare as doubles: INT_MAX rounds up to an out-of-range float.
+	const auto fitsInt = [](double value) {
+		return value >= std::numeric_limits<int>::min() && value <= std::numeric_limits<int>::max();
+	};
+	return command.cmdId == CMD_INSERT && command.params && command.params_size >= 3
+		&& fitsInt(command.params[1]) && fitsInt(command.params[2]);
+}
 
 /* Whether a unit command is upkeep (Budget.h). */
 bool IsUpkeepCommand(const UnitCommand& command, const void* data)
@@ -227,7 +238,7 @@ bool IsUpkeepCommand(const UnitCommand& command, const void* data)
 		return (options & INTERNAL_OPTION) != 0;
 	}
 	const auto* custom = static_cast<const SCustomUnitCommand*>(data);
-	if (custom->cmdId == CMD_INSERT && custom->params != nullptr && custom->params_size >= 3) {
+	if (HasInsertHeader(*custom)) {
 		return IsUpkeep(static_cast<int>(custom->params[1]), options | static_cast<int>(custom->params[2]));
 	}
 	return IsUpkeep(custom->cmdId, options);
@@ -236,27 +247,60 @@ bool IsUpkeepCommand(const UnitCommand& command, const void* data)
 /* The kind of order of a unit command (Budget.h): UPKEEP, or its topic and
  * options, the unit def of a build and the command id of a custom command, and
  * for an INSERT the inserted command's id and options, as the replay's commands
- * are told apart in reason8.analysis.apm.order_kind. */
+ * are told apart in reason8.analysis.apm.order_kind. A right-button flag
+ * alone cannot prove a formation drag in the live API. */
 Kind KindOf(const UnitCommand& command, const void* data)
 {
 	if (IsUpkeepCommand(command, data)) {
 		return UPKEEP;
 	}
 	std::int64_t parts[4] = {command.topic, command.options, 0, 0};
-	if (command.topic == COMMAND_UNIT_BUILD) {
-		parts[2] = static_cast<const SBuildUnitCommand*>(data)->toBuildUnitDefId;
-	} else if (command.topic == COMMAND_UNIT_CUSTOM) {
-		const auto* custom = static_cast<const SCustomUnitCommand*>(data);
-		parts[2] = custom->cmdId;
-		if (custom->cmdId == CMD_INSERT && custom->params != nullptr && custom->params_size >= 3) {
-			parts[3] = (static_cast<std::int64_t>(custom->params[1]) << 16) ^ static_cast<std::int64_t>(custom->params[2]);
+	int commandId = 0;
+	const float* point = nullptr;
+	switch (command.topic) {
+		case COMMAND_UNIT_BUILD:
+			parts[2] = static_cast<const SBuildUnitCommand*>(data)->toBuildUnitDefId;
+			break;
+		case COMMAND_UNIT_MOVE:
+			commandId = CMD_MOVE;
+			point = static_cast<const SMoveUnitCommand*>(data)->toPos_posF3;
+			break;
+		case COMMAND_UNIT_PATROL:
+			commandId = CMD_PATROL;
+			point = static_cast<const SPatrolUnitCommand*>(data)->toPos_posF3;
+			break;
+		case COMMAND_UNIT_FIGHT:
+			commandId = CMD_FIGHT;
+			point = static_cast<const SFightUnitCommand*>(data)->toPos_posF3;
+			break;
+		case COMMAND_UNIT_CUSTOM: {
+			const auto* custom = static_cast<const SCustomUnitCommand*>(data);
+			commandId = custom->cmdId;
+			parts[2] = commandId;
+			if (!custom->params || custom->params_size < 3) {
+				break;
+			}
+			point = custom->params;
+			if (HasInsertHeader(*custom)) {
+				commandId = static_cast<int>(custom->params[1]);
+				parts[3] = (static_cast<std::int64_t>(commandId) << 16) ^ static_cast<std::int64_t>(custom->params[2]);
+				point = custom->params_size >= 6 ? custom->params + 3 : nullptr;
+			}
+			break;
 		}
+		default:
+			break;
+	}
+	// Typed and custom movement orders have the same id in the replay.
+	if (commandId != 0 && command.topic != COMMAND_UNIT_CUSTOM) {
+		parts[0] = COMMAND_UNIT_CUSTOM;
+		parts[2] = commandId;
 	}
 	Kind kind = 1469598103934665603ULL;  // FNV-1a over the parts
 	for (std::int64_t part : parts) {
 		kind = (kind ^ static_cast<Kind>(part)) * 1099511628211ULL;
 	}
-	return kind;
+	return WithDestination(NonUpkeepKind(kind), commandId, point);
 }
 
 struct Governor {
@@ -842,23 +886,19 @@ void BuildRecovery::TrySend(int skirmishAIId, int unitId)
 	// SHIFT also prevents BuilderCAI from stopping a new project before
 	// it checks whether the tagged order still exists.
 	SCustomUnitCommand command{unitId, -1, UNIT_COMMAND_OPTION_SHIFT_KEY, deadline, CMD_INSERT, commandParameters, 6};
-	if (governor.throttle && (governor.throttle->Holds(unitId)
-		|| !governor.throttle->Fits(unitId, frame, KindOf(Common(COMMAND_UNIT_CUSTOM, command), &command)))) {
-		return;
-	}
 	// Recoil doesn't copy the INSERT deadline to the waypoint. Limit
 	// its distance to what this unit could travel in the original second.
 	const int def = engine->Unit_getDef(skirmishAIId, unitId);
 	const float reach = def > 0 ? engine->UnitDef_getSpeed(skirmishAIId, def) : 0.f;
-	const int buildTag = tag;
-	tag = 0;
 	if (reach <= 0.f) {
+		tag = 0;
 		return;
 	}
 	float position[3];
 	engine->Unit_getPos(skirmishAIId, unitId, position);
 	const float distance = std::hypot(x - position[0], z - position[2]);
 	if (distance <= 0.f) {
+		tag = 0;
 		return;
 	}
 	if (distance > reach) {
@@ -867,6 +907,12 @@ void BuildRecovery::TrySend(int skirmishAIId, int unitId)
 				+ (commandParameters[axis + 3] - position[axis]) * (reach / distance);
 		}
 	}
+	if (governor.throttle && (governor.throttle->Holds(unitId)
+		|| !governor.throttle->Fits(unitId, frame, KindOf(Common(COMMAND_UNIT_CUSTOM, command), &command)))) {
+		return;
+	}
+	const int buildTag = tag;
+	tag = 0;
 	if (GovernedHandleCommand(skirmishAIId, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_CUSTOM, &command) == 0) {
 		sentTag = buildTag;
 	}

@@ -16,7 +16,7 @@
  * until it answers nothing or has given three. A gesture's units are taken
  * from BARb's military manager (or from another answer) into a task of BARb's
  * player-controlled type for its threat, given the move or attack-move in one
- * frame (one action of the budget, through the governor), and handed back to
+ * frame (charged by destination cell through the governor), and handed back to
  * the manager's idle units when the threat closes (handed over to an open
  * threat joined with it, if there is one) or after ANSWER_LONGEST. The first
  * answer to a threat waits for a reaction delay drawn from players' times

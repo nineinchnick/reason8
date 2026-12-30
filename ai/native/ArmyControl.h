@@ -81,9 +81,8 @@ constexpr ArmyControlMode PlayedArmyControl(ArmyControlMode asked, bool generalR
 	return asked == ArmyControlMode::GENERAL && !generalReady ? ArmyControlMode::BARB : asked;
 }
 
-/* One kind of order to several units in one frame, each to its own place:
- * one action of the budget (ADR 0004), as a player's click to a selection or
- * a formation move. */
+/* One command to several units in one frame, each to its own place.
+ * The governor charges by destination cell (ADR 0004). */
 struct Gesture {
 	enum class Command { MOVE, ATTACK_MOVE };
 	struct Order {
