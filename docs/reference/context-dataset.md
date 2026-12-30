@@ -862,8 +862,19 @@ features
 
 spots
 : `spot`, `x`, `z`, `metal`, and `state`: 0 free, 1 the team's extractor on
-  it, 2 an ally's, 3 an enemy's the team has seen (an extractor within 80 map
-  units of the spot's middle, finished or not).
+  it, 2 an ally's, 3 an enemy's the team remembers. An extractor within 80 map
+  units of the spot's middle counts, finished or not.
+: Only direct sight identifies an enemy extractor. The whole ally team keeps
+  the mark until it sees the extractor die (radar suffices), takes it over,
+  recognises its id on another unit or sees the place empty. A gift between
+  enemies leaves the mark in place.
+: From state format 8, the first sight of the extractor's square at or after
+  its death and at least 150 frames after it left sight counts as seeing it
+  empty. The grid samples the centre of each square every 5 seconds. It can
+  miss a sighting at the exact place or show the centre in sight while the
+  extractor still stands out of sight. The samples keep a standing extractor
+  in that case. Without a grid, the mark ends with the owner's row as in
+  earlier datasets.
 
 A game takes 0.05 s to load and 0.5 ms per order to rebuild.
 

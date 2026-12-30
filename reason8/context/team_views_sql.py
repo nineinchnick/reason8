@@ -42,6 +42,7 @@ import polars as pl
 from reason8.context import entities
 from reason8.context.entities import FREE, NEVER, RADAR_BLIP, SPOT_RADIUS, TeamView
 from reason8.context.views_sql import SHARED_SQL, MomentRows, table_of
+from reason8.headless.army import SNAPSHOT_FRAMES
 from reason8.headless.tables import WORK_TASKS
 
 SQL_DIRECTORY = Path(__file__).parent / "sql" / "team_views"
@@ -58,7 +59,10 @@ QUERY_FILES = (
 )
 #: The timelines of the policy table the queries read, and the column that keeps the order
 #: of the rows of those a view lists in it.
-TIMELINES = ("units", "places", "positions", "health", "sight", "work", "features", "reclaim")
+TIMELINES = (
+    *("units", "places", "positions", "health", "coverage"),
+    *("sight", "work", "features", "reclaim"),
+)
 ROW_ORDER = {"units": "unit_order", "features": "feature_order", "reclaim": "reclaim_order"}
 #: The fields of the units and the features of a `TeamView`. A moment's entities come as
 #: `GameEntities.at` lists them: as the units and the features tables have them.
@@ -100,7 +104,11 @@ def set_numbering(
     )
     table_of(connection, "unit_types", unit_types)
     table_of(connection, "work_tasks", work_tasks)
-    for name, value in {"never_frame": int(NEVER), "radar_type": radar_type}.items():
+    for name, value in {
+        "never_frame": int(NEVER),
+        "radar_type": radar_type,
+        "snapshot_frames": SNAPSHOT_FRAMES,
+    }.items():
         connection.execute(f"set variable {name} = {int(value)}::integer")
     connection.execute(f"set variable spot_radius_squared = {float(SPOT_RADIUS**2)}::float")
 
@@ -184,6 +192,8 @@ def load_frames(
     loaded before."""
     set_numbering(connection, vocabulary, extractors)
     game = pl.lit(match_id, pl.Int64).alias("match_id")
+    if "coverage" not in timelines:
+        timelines = {**timelines, "coverage": pl.DataFrame(schema=entities.COVERAGE_SCHEMA)}
     frames = {name: timelines[name].with_columns(game) for name in TIMELINES}
     builds = timelines.get("builds", pl.DataFrame(schema=entities.BUILD_SCHEMA))
     frames["builds"] = builds.with_columns(game).select(list(entities.BUILD_SCHEMA))

@@ -8,7 +8,9 @@ import pytest
 from reason8.context import army_views_sql, team_views_sql, views_sql
 from reason8.context.entities import (
     BUILD_SCHEMA,
+    COVERAGE_SCHEMA,
     FEATURE_SCHEMA,
+    FREE,
     OWN,
     PLACE_SCHEMA,
     RECLAIM_SCHEMA,
@@ -375,3 +377,151 @@ def test_type_moves_of_scans_all_splits(tmp_path):
     )
     result = type_moves_of(tmp_path, ["armpw", "armfus", "corafus", "unseen_unit"])
     assert result.tolist() == [True, False, False, True]
+
+
+@pytest.mark.parametrize(
+    ("lines", "lit", "at_death", "at_600"),
+    [
+        ([("los", 300, 310)], [450, 600], TAKEN_ENEMY, FREE),
+        ([("los", 300, 310)], [], TAKEN_ENEMY, TAKEN_ENEMY),
+        ([("los", 300, 501)], [], FREE, FREE),
+        ([("los", 300, 310), ("radar", 500, 501)], [], FREE, FREE),
+        ([("los", 300, 500)], [600], TAKEN_ENEMY, TAKEN_ENEMY),
+        ([("los", 300, 310), ("los", 390, 451)], [600], TAKEN_ENEMY, TAKEN_ENEMY),
+        ([("los", 300, 450)], [600], TAKEN_ENEMY, FREE),
+        ([("los", 300, 310)], None, FREE, FREE),
+    ],
+    ids=[
+        "seen-empty",
+        "never-revisited",
+        "seen-death",
+        "radar-at-death",
+        "left-at-death",
+        "last-sight-too-recent",
+        "one-snapshot",
+        "legacy-without-grid",
+    ],
+)
+def test_spot_follows_what_the_ally_team_saw(lines, lit, at_death, at_600):
+    extractor = unit(40, "cormex", 2, 2000, 2000, False, from_frame=200, until=500)
+    sightings = [sight(40, 0, *line) for line in lines]
+    expected = {299: FREE, 300: TAKEN_ENEMY, 499: TAKEN_ENEMY, 500: at_death, 600: at_600}
+    check_spot([extractor], sightings, lit, expected)
+
+
+def test_spot_clears_when_coverage_lands_on_death_frame():
+    extractor = unit(40, "cormex", 2, 2000, 2000, False, from_frame=200, until=600)
+    sightings = [sight(40, 0, "los", 300, 310)]
+    check_spot([extractor], sightings, [600], {599: TAKEN_ENEMY, 600: FREE})
+
+
+def test_radar_alone_cannot_identify_an_extractor():
+    extractor = unit(40, "cormex", 2, 2000, 2000, False, until=500)
+    check_spot(
+        [extractor], [sight(40, 0, "radar", 300, 501)], [], {300: FREE, 499: FREE, 500: FREE}
+    )
+
+
+def test_an_unseen_upgrade_does_not_reveal_the_old_extractors_death():
+    # The coarse square was lit while the extractor still stood. The team never saw
+    # the replacement or the old extractor's death, as on Rosetta.
+    units = [
+        unit(40, "cormex", 2, 2000, 2000, False, until=800),
+        unit(41, "cormex", 2, 2000, 2000, False, from_frame=700, finished=800),
+    ]
+    check_spot(units, [sight(40, 0, "los", 300, 310)], [600], {600: TAKEN_ENEMY, 800: TAKEN_ENEMY})
+
+
+@pytest.mark.parametrize(
+    ("successor", "lines", "at_599", "at_600"),
+    [
+        (
+            unit(40, "cormex", 1, 2000, 2000, False, from_frame=500, until=650),
+            [],
+            TAKEN_ALLY,
+            TAKEN_ALLY,
+        ),
+        (unit(40, "armpw", 0, 100, 100, True, from_frame=600), [], TAKEN_ENEMY, FREE),
+        (
+            unit(40, "corak", 2, 100, 100, True, from_frame=550),
+            [sight(40, 0, "radar", 560, 640), sight(40, 0, "los", 650, 700)],
+            TAKEN_ENEMY,
+            TAKEN_ENEMY,
+        ),
+    ],
+    ids=["captured-then-lost", "friendly-reuse", "enemy-reuse-unseen-until-650"],
+)
+def test_the_old_mark_ends_when_the_team_recognises_the_id_again(successor, lines, at_599, at_600):
+    extractor = unit(40, "cormex", 2, 2000, 2000, False, until=500)
+    check_spot(
+        [extractor, successor],
+        [sight(40, 0, "los", 300, 310), *lines],
+        [],
+        {499: TAKEN_ENEMY, 599: at_599, 600: at_600, 650: FREE},
+    )
+
+
+@pytest.mark.parametrize(
+    ("until", "lines", "lit", "expected"),
+    [
+        (
+            700,
+            [sight(40, 0, "los", 300, 310), sight(40, 0, "radar", 400, 701)],
+            [600],
+            {500: TAKEN_ENEMY, 600: TAKEN_ENEMY, 700: FREE},
+        ),
+        (
+            700,
+            [sight(40, 0, "los", 300, 310)],
+            [600, 750],
+            {500: TAKEN_ENEMY, 600: TAKEN_ENEMY, 700: TAKEN_ENEMY, 750: FREE},
+        ),
+        (
+            None,
+            [sight(40, 0, "los", 300, 310)],
+            [600, 750],
+            {500: TAKEN_ENEMY, 600: TAKEN_ENEMY, 750: TAKEN_ENEMY},
+        ),
+    ],
+    ids=["seen-death", "unseen-death-then-lit", "survives-to-end"],
+)
+def test_a_transfer_between_enemies_does_not_end_the_extractor(until, lines, lit, expected):
+    units = [
+        unit(40, "cormex", 2, 2000, 2000, False, until=500),
+        unit(40, "cormex", 3, 2000, 2000, False, from_frame=500, until=until),
+    ]
+    check_spot(units, lines, lit, expected)
+
+
+def check_spot(units, sightings, lit, expected):
+    tables = timelines()
+    teams = {**TEAMS, 3: 1}
+    for name, rows in (("units", units), ("sight", sightings)):
+        tables[name] = pl.concat([tables[name], pl.DataFrame(rows, schema=tables[name].schema)])
+    if lit is None:
+        del tables["coverage"]
+    else:
+        # Square eight (three columns) holds spot 5. The other side sees it throughout.
+        tables["coverage"] = pl.DataFrame(
+            [
+                (1, side, frame, 1000, 3, "008" if side or frame in lit else "000", "fff")
+                for side in (0, 1)
+                for frame in (300, 450, 600, 750)
+            ],
+            schema=COVERAGE_SCHEMA,
+            orient="row",
+        )
+    game = GameEntities(tables, teams, SPOTS, VOCABULARY, EXTRACTORS)
+    moments = [(frame, team) for frame in expected for team in (0, 1)]
+    with views_sql.connect(memory_limit="1GB") as connection:
+        team_views_sql.load_frames(
+            connection, tables, teams, SPOTS, moments, VOCABULARY, EXTRACTORS
+        )
+        team_views_sql.run_queries(connection)
+        for source in (game, team_views_sql.GameViews(connection, 1)):
+            for frame, team in moments:
+                spots = source.at(frame, team).spots
+                state = expected[frame]
+                if state == TAKEN_ALLY and team == 1:
+                    state = TAKEN_OWN
+                assert spots["state"][spots["spot"] == 5].item() == state, (source, frame, team)
