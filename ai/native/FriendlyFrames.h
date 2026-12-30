@@ -81,6 +81,16 @@ inline int FriendlyUnitsAndFrames(const SSkirmishAICallback* engine, int ai, std
 	return friendly + NeutralFriendlyFrames(engine, ai, ids.subspan(friendly));
 }
 
+/* The living units of the team and its allies, frames just started among them. */
+inline std::vector<int> LivingFriendlyUnitsAndFrames(const SSkirmishAICallback* engine, int ai, int frame,
+	const DyingUnits& dying)
+{
+	std::vector<int> units;
+	const std::span<int> ids = RoomForAllUnits(engine, ai, units);
+	units.resize(KeepLiving(engine, ai, frame, dying, ids, FriendlyUnitsAndFrames(engine, ai, ids)));
+	return units;
+}
+
 /* The living frames that an order to help build can name within `radius` of
  * `position` besides the engine's friendly units there, found as BARb's
  * GetFriendlyUnitsIn finds those: by the distance in height too. Into `ids`;

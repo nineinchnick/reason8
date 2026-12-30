@@ -19,6 +19,8 @@ class CCircuitAI;
 
 namespace reason8 {
 
+class DyingUnits;
+
 class Sharer {
 public:
 	virtual ~Sharer() = default;
@@ -36,8 +38,9 @@ public:
 
 /* The sharing of an AI. `takeRole` is called when the AI takes the tech role
  * of its side, with the tech seat's position and role for the model's
- * inputs. */
-std::unique_ptr<Sharer> StartSharing(circuit::CCircuitAI* circuit,
+ * inputs. `dyingUnits`, the team's units it was told were destroyed, must
+ * outlive the sharer. */
+std::unique_ptr<Sharer> StartSharing(circuit::CCircuitAI* circuit, const DyingUnits& dyingUnits,
 	std::function<void(const std::string& position, const std::string& role)> takeRole);
 
 }  // namespace reason8
