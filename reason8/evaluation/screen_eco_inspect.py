@@ -607,10 +607,7 @@ def _inspect_governor_records(
             if type(ev.minute) is not int or ev.minute < 1:
                 probs.append(f"team {ev.team}: invalid governor_minute.minute={ev.minute!r}")
                 continue
-            fields = {"minute": ev.minute, "seen": ev.seen}
-        else:
-            fields = {}
-        key = bot_events.once_key(ev.kind, fields)
+        key = bot_events.once_key(ev.kind, ev.fields())
         if key is not None:
             if (ev.team, key) in seen_once:
                 probs.append(f"team {ev.team}: duplicate {ev.kind} record")

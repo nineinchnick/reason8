@@ -6,6 +6,7 @@
 #include "Budget.h"
 #include "Events.h"
 #include "Reason8Build.h"  // REASON8_ENGINE_TAG, written by ai/native/build.sh
+#include "UnifiedDifficulty.h"
 #include "UnitClasses.h"
 
 #include "ExternalAI/Interface/AISCommands.h"
@@ -260,6 +261,8 @@ Kind KindOf(const UnitCommand& command, const void* data)
 	return kind;
 }
 
+constexpr int NO_GESTURE = std::numeric_limits<int>::min();
+
 struct Governor {
 	int skirmishAIId = -1;
 	const SSkirmishAICallback* inner = nullptr;
@@ -279,6 +282,8 @@ struct Governor {
 	CommandObserver observer;                  // told of every unit command sent to the engine
 	CommandRejected rejected;
 	bool marking = false;                      // the commands given now are marked (MarkCommands)
+	bool soleControl = false;                  // a player gives every command (GiveSoleControl)
+	int gestureFrame = NO_GESTURE;             // when the player's last gesture started
 	bool checkEmptyWait = false;
 	std::unordered_set<int> possibleWait;
 	// unit under construction -> the last fire and move state given to it, kept until it is finished
@@ -628,9 +633,46 @@ Accounted AccountFor(Governor& governor, const UnitCommand& command, int frame)
 		.highPriority = command.topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, command.unitId)};
 }
 
+/* Whether a command that is not to one unit still changes what the team's units do or
+ * what its allies see. */
+bool ActsForTheTeam(int topic)
+{
+	switch (topic) {
+		case COMMAND_DRAWER_POINT_ADD:
+		case COMMAND_DRAWER_LINE_ADD:
+		case COMMAND_DRAWER_POINT_REMOVE:
+		case COMMAND_SEND_RESOURCES:
+		case COMMAND_SEND_UNITS:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/* A command of BARb's while a player has sole control: it goes nowhere. BARb's wrapper
+ * throws on any other answer than 0. */
+int KeepBack(Governor& governor, int toId, int commandId, int topic, void* data)
+{
+	HeldCommand held;
+	if (data == nullptr || !Copy(topic, data, held)) {
+		return ActsForTheTeam(topic)
+			? 0
+			: governor.inner->Engine_handleCommand(governor.skirmishAIId, toId, commandId, topic, data);
+	}
+	if (held.command.unitId >= 0 && governor.throttle) {
+		const int frame = governor.inner->Game_getCurrentFrame(governor.skirmishAIId);
+		const auto [recipient, highPriority] = AccountFor(governor, held.command, frame);
+		governor.throttle->WithdrawSubmission(recipient, highPriority);
+	}
+	return 0;
+}
+
 int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId, int topic, void* data)
 {
 	Governor& governor = *governors.at(skirmishAIId);
+	if (governor.soleControl) {
+		return KeepBack(governor, toId, commandId, topic, data);
+	}
 	HeldCommand held;
 	if (data == nullptr || !Copy(topic, data, held)) {
 		return governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
@@ -831,6 +873,18 @@ void ReportUnknownOnOffOptions(const Governor& governor, int frame)
 	}
 }
 
+/* Whose commands go to the engine: the ones of BARb and the models built on it, or
+ * the ones of a player in sole control. */
+void WriteMode(const Governor& governor, int frame, std::string_view band)
+{
+	static const char* MODES[] = {"off", "count", "defer"};
+	events::Event(governor.skirmishAIId, governor.teamId, frame, events::Kind::governor_mode)
+		.Str("mode", MODES[static_cast<int>(governor.mode)])
+		.Str("band", band)
+		.Int("revision", BUDGET_REVISION)
+		.Str("control", governor.soleControl ? "player" : "barb");
+}
+
 }  // namespace
 
 const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICallback* inner)
@@ -873,18 +927,79 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 			.Str("text", "rebuild the library for engine " + running);
 	}
 
-	static const char* MODES[] = {"off", "count", "defer"};
-	events::Event(skirmishAIId, governor->teamId, frame, events::Kind::governor_mode)
-		.Str("mode", MODES[static_cast<int>(governor->mode)])
-		.Str("band", "30-40")
-		.Int("revision", BUDGET_REVISION);
+	WriteMode(*governor, frame, unified::DEFAULT_DIFFICULTY.band);
 	std::memcpy(&governor->governed, inner, sizeof(SSkirmishAICallback));
 	governor->governed.Engine_handleCommand = GovernedHandleCommand;
 	if (governor->mode == Mode::OFF) {
 		return &governor->governed;  // every command passes at once, seen by the observer
 	}
-	governor->throttle = MakeThrottle(*governor, Band30To40());
+	governor->throttle = MakeThrottle(*governor, unified::WindowsOf(unified::DEFAULT_DIFFICULTY));
 	return &governor->governed;
+}
+
+void GiveSoleControl(int skirmishAIId, std::string_view band, const std::vector<Window>& windows)
+{
+	Governor& governor = *governors.at(skirmishAIId);
+	governor.soleControl = true;
+	if (governor.throttle) {
+		governor.throttle = MakeThrottle(governor, windows);
+	}
+	WriteMode(governor, governor.inner->Game_getCurrentFrame(skirmishAIId), band);
+}
+
+bool PlayerHasRoom(int skirmishAIId, int frame)
+{
+	const Governor& governor = *governors.at(skirmishAIId);
+	return !governor.throttle || governor.throttle->HasRoom(frame);
+}
+
+bool StartGesture(int skirmishAIId)
+{
+	Governor& governor = *governors.at(skirmishAIId);
+	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
+	if (!PlayerHasRoom(skirmishAIId, frame)) {
+		return false;
+	}
+	if (governor.throttle) {
+		CloseMinutes(governor, frame);
+		governor.throttle->Charge(frame);
+	}
+	governor.gestureFrame = frame;
+	return true;
+}
+
+bool SendPlayerCommand(int skirmishAIId, int topic, const void* data)
+{
+	Governor& governor = *governors.at(skirmishAIId);
+	HeldCommand held;
+	if (data == nullptr || !Copy(topic, data, held) || held.command.unitId < 0) {
+		return false;
+	}
+	held.marked = true;
+	const UnitCommand command = held.command;  // `held` is moved from below
+	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
+	const bool isAllowed = governor.gestureFrame == frame || KindOf(command, data) == UPKEEP;
+	if (!governor.throttle) {
+		return isAllowed && Send(governor, held) == 0;
+	}
+	const auto [recipient, highPriority] = AccountFor(governor, command, frame);
+	if (!isAllowed || governor.lostUnits.contains(command.unitId)) {
+		governor.throttle->WithdrawSubmission(recipient, highPriority);
+		return false;
+	}
+	return governor.throttle->SendCharged(std::move(held), recipient, highPriority) == 0;
+}
+
+bool SendPlayerPing(int skirmishAIId, float* position)
+{
+	const Governor& governor = *governors.at(skirmishAIId);
+	if (governor.gestureFrame != governor.inner->Game_getCurrentFrame(skirmishAIId)) {
+		return false;
+	}
+	SAddPointDrawCommand command{position, ""};
+	return governor.inner->Engine_handleCommand(
+			   skirmishAIId, COMMAND_TO_ID_ENGINE, -1, COMMAND_DRAWER_POINT_ADD, &command)
+		== 0;
 }
 
 void UpdateGovernor(int skirmishAIId, int frame)
@@ -963,6 +1078,9 @@ void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry)
 bool TransferFits(int skirmishAIId, int unitId, int frame)
 {
 	const Governor& governor = *governors.at(skirmishAIId);
+	if (governor.soleControl) {
+		return false;
+	}
 	const SStopUnitCommand stop{unitId, -1, 0, std::numeric_limits<int>::max()};
 	return !governor.throttle || governor.throttle->Fits(unitId, frame, KindOf(Common(COMMAND_UNIT_STOP, stop), &stop));
 }

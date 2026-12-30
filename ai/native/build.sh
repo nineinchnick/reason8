@@ -236,6 +236,7 @@ native_sources=(
 	"$here/RetreatOrders.h"
 	"$here/GeneralController.h"
 	"$here/GeneralController.cpp"
+	"$here/UnifiedDifficulty.h"
 	"$ort_dir/include/onnxruntime_c_api.h"
 	"$ort_dir/include/onnxruntime_error_code.h"
 	"$ort_dir/include/onnxruntime_ep_c_api.h"

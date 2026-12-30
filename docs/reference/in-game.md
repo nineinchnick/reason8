@@ -302,7 +302,8 @@ What happens to a held command
     earlier order when the one that ended gave no command, as a wait does.
 
   The logic is in `Budget.h`, which knows nothing of the engine, and
-  `test_budget.cpp` tests it before every build.
+  `test_budget.cpp` tests it before every build. The caps are in
+  `UnifiedDifficulty.h`.
 
 What it keeps from costing actions
 

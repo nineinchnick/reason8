@@ -6,6 +6,7 @@
  * GPL-2.0-or-later. */
 
 #include "Budget.h"
+#include "UnifiedDifficulty.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -16,6 +17,8 @@
 using reason8::ActionCounter;
 using reason8::Throttle;
 using reason8::Window;
+using reason8::unified::DEFAULT_DIFFICULTY;
+using reason8::unified::WindowsOf;
 
 namespace {
 
@@ -185,6 +188,27 @@ void PacesSpending()
 	EXPECT(!counter.Fits(51));
 }
 
+/* A gesture is one action, however soon it follows on another to the same unit and
+ * whatever commands it holds. */
+void ChargesWholeGestures()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{300, 8, 0}}, sent, frame);
+	for (int gesture = 1; gesture <= 2; ++gesture) {
+		EXPECT(throttle.HasRoom(frame));
+		throttle.Charge(frame);
+		for (int order = 0; order < 3; ++order) {
+			EXPECT(throttle.SendCharged(order) == 0);
+		}
+		EXPECT(throttle.Total().actions == gesture && throttle.Total().sentAtOnce == 3 * gesture);
+		++frame;
+	}
+	EXPECT(!throttle.HasRoom(frame) && throttle.HasRoom(50));
+	EXPECT((throttle.Total().actionFrames == std::vector<int>{0, 1}));
+	EXPECT(throttle.Total().seen == 6 && throttle.Total().deferred == 0 && throttle.Held() == 0);
+}
+
 void SustainedRateMatchesWindowCap()
 {
 	// The burst is capped at 5 tokens, so the sustained refill reaches 98% of
@@ -199,9 +223,9 @@ void SustainedRateMatchesWindowCap()
 	EXPECT(burst == 5);
 	EXPECT(!single.Fits(0));
 
-	// Under continuous load on Band30To40, minutes 5-10 sustain ~63 a minute
+	// Under continuous load on the default band, minutes 5-10 sustain ~63 a minute
 	// with zero multi-second sliding-window stalls and every window cap held.
-	ActionCounter band(reason8::Band30To40());
+	ActionCounter band(WindowsOf(DEFAULT_DIFFICULTY));
 	std::vector<int> actions;
 	int unit = 0;
 	for (int frame = 0; frame < 10 * reason8::FRAMES_PER_MINUTE; ++frame) {
@@ -224,7 +248,7 @@ void SustainedRateMatchesWindowCap()
 	}
 	EXPECT(secondHalf >= 312 && secondHalf <= 318);
 	EXPECT(maxGap <= 82);  // the first two minutes refill 22 a minute
-	for (const Window& window : reason8::Band30To40()) {
+	for (const Window& window : WindowsOf(DEFAULT_DIFFICULTY)) {
 		std::size_t first = 0;
 		for (std::size_t last = 0; last < actions.size(); ++last) {
 			while (actions[first] <= actions[last] - window.frames) {
@@ -242,7 +266,7 @@ void SustainedRateMatchesWindowCap()
 void BurstsStayUnderTheShortCaps()
 {
 	constexpr int start = 10 * reason8::FRAMES_PER_MINUTE;
-	ActionCounter band(reason8::Band30To40());
+	ActionCounter band(WindowsOf(DEFAULT_DIFFICULTY));
 	std::vector<int> actions;
 	for (int frame = start; frame < start + reason8::FRAMES_PER_MINUTE; ++frame) {
 		for (int unit = frame * 10; band.Fits(frame); ++unit) {
@@ -478,7 +502,7 @@ void StaysWithinTheBandUnderLoad()
 	// BARb-like load: a command to one of 60 units every other frame for 10 minutes
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle(reason8::Band30To40(), sent, frame);
+	auto throttle = MakeThrottle(WindowsOf(DEFAULT_DIFFICULTY), sent, frame);
 	ActionCounter check({});
 	std::vector<int> actions;
 	for (frame = 0; frame < 10 * reason8::FRAMES_PER_MINUTE; ++frame) {
@@ -496,7 +520,7 @@ void StaysWithinTheBandUnderLoad()
 			actions.push_back(sent.frames[index]);
 		}
 	}
-	for (const Window& window : reason8::Band30To40()) {
+	for (const Window& window : WindowsOf(DEFAULT_DIFFICULTY)) {
 		std::size_t first = 0;
 		for (std::size_t last = 0; last < actions.size(); ++last) {
 			while (actions[first] <= actions[last] - window.frames) {
@@ -680,6 +704,7 @@ int main()
 	UpkeepPassesHeldOrders();
 	HoldsAKindThatDoesNotFit();
 	PacesSpending();
+	ChargesWholeGestures();
 	SustainedRateMatchesWindowCap();
 	BurstsStayUnderTheShortCaps();
 	WindowEndsAtItsFrame();

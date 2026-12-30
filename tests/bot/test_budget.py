@@ -31,17 +31,18 @@ def test_bands_are_adr_0004s_table():
         }
 
 
-def test_c_plus_plus_budget_is_the_default_band():
-    header = (NATIVE / "Budget.h").read_text(encoding="utf-8")
-    body = header.split("Band30To40()")[1].split("};")[0]
-    windows = [
-        (int(seconds) * {"FRAMES_PER_SECOND": 30, "FRAMES_PER_MINUTE": 1800}[unit], int(cap))
-        for seconds, unit, cap in re.findall(r"\{(\d+) \* (\w+), (\d+),", body)
-    ]
-    windows += [(1800, int(cap)) for cap in re.findall(r"\{FRAMES_PER_MINUTE, (\d+),", body)]
-    expected = {(window.frames, window.cap) for window in budget.BANDS[budget.DEFAULT_BAND]}
-    assert set(windows) == expected
-    assert f"constexpr int BUDGET_REVISION = {budget.REVISION};" in header
+def test_c_plus_plus_has_the_same_bands():
+    header = (NATIVE / "UnifiedDifficulty.h").read_text(encoding="utf-8")
+    rows = header.split("DIFFICULTIES[] = {")[1].split("\n};")[0]
+    bands = {}
+    for band, caps in re.findall(r'"band_\w+", "([^"]+)", [\d.]+f, ([\d, ]+)', rows):
+        second, ten_seconds, opening, minute, five_minutes = map(int, caps.strip(", ").split(", "))
+        bands[band] = budget.band_windows(second, ten_seconds, minute, opening, five_minutes)
+    assert bands == budget.BANDS
+    default = re.search(r"DEFAULT_DIFFICULTY = \*FindDifficulty\(\"band_30_40\"\)", header)
+    assert default and budget.DEFAULT_BAND == "30-40"
+    revision = f"constexpr int BUDGET_REVISION = {budget.REVISION};"
+    assert revision in (NATIVE / "Budget.h").read_text(encoding="utf-8")
 
 
 def test_c_plus_plus_tells_upkeep_by_the_same_commands():

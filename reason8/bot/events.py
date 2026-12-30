@@ -90,7 +90,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     ),
     "factory_counts": ("file", "unit_types"),
     "start_position": ("map", "x", "z", "position", "role", "usual_spots", "distance", "reach"),
-    "governor_mode": ("mode", "band", "revision"),
+    "governor_mode": ("mode", "band", "revision", "control"),
     "governor_minute": (
         "minute",
         "part",
@@ -616,6 +616,9 @@ def once_key(kind: str, fields: Mapping) -> tuple | None:
     """What a team writes one record of kind `kind` for, or None when it may write many.
     A reader that keeps the last record would let a second one hide the first."""
     match kind:
+        # the library writes a second one as the unified player takes over
+        case "governor_mode" if fields.get("control") == "player":
+            return kind, "player"
         case "start" | "governor_mode" | "governor_total":
             return (kind,)
         case "control_totals" | "general_times" | "general_retreats":

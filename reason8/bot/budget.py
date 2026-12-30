@@ -5,9 +5,10 @@ one for each kind of order in a frame, and a command counts only if one of its u
 command in the 7 frames before. Upkeep that people leave to widgets
 (`reason8.analysis.apm.is_upkeep`) and orders to a unit still being built are no actions. A
 skill band allows at most so many actions in any 1, 10 and 60 seconds (fewer in the first two
-minutes) and in any 5 minutes. `ai/native/Budget.h` keeps the same table for the 30-40 band,
-the one Reason8 and BARbLimited play. A saved game is checked against the caps it was played
-under, which the governor's log names by their revision (`BANDS_BY_REVISION`).
+minutes) and in any 5 minutes. `ai/native/UnifiedDifficulty.h` keeps the same table. Reason8
+and BARbLimited play the 30-40 band, and the unified player the band its manifest names. A
+saved game is checked against the caps it was played under, which the governor's log names by
+their revision (`BANDS_BY_REVISION`).
 
 `check_replay` compares successful sends with the replay's commands, and `mode_problems`
 the governor's mode with the one a run was meant to play.
@@ -110,6 +111,7 @@ def new_team() -> dict:
         "mode": None,
         "band": None,
         "revision": LEGACY_REVISION,
+        "control": None,
         "engine_built_for": None,
         "engine_running": None,
         "minutes": [],
@@ -137,7 +139,7 @@ def read_event(teams: dict[int, dict], event: Event) -> None:
     if event.kind == "start":
         team["engine_built_for"], team["engine_running"] = event.built_for, event.engine
     elif event.kind == "governor_mode":
-        team["mode"], team["band"] = event.mode, event.band
+        team["mode"], team["band"], team["control"] = event.mode, event.band, event.control
         if event.revision is not None:
             team["revision"] = event.revision
         if not is_whole(team["revision"]):  # a JSON true or 2.0 would find the caps of 1 or 2
@@ -187,6 +189,7 @@ def check_team(team: dict) -> dict:
     result: dict = {
         "mode": team["mode"],
         "revision": team["revision"],
+        "control": team["control"],
         "engine_built_for": team["engine_built_for"],
         "engine_running": team["engine_running"],
     }

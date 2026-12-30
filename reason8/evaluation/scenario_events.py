@@ -188,10 +188,7 @@ def governor_ok(
     for event in bot_only:
         if event.kind not in _GOVERNOR_EVENT_KINDS:
             continue
-        fields = (
-            {"minute": event.minute, "seen": event.seen} if event.kind == "governor_minute" else {}
-        )
-        key = bot_events.once_key(event.kind, fields)
+        key = bot_events.once_key(event.kind, event.fields())
         if key is not None:
             team_key = (event.team, key)
             if team_key in seen_once:
