@@ -1,18 +1,20 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "tag": "small",
   "onnx_file": "small.onnx",
-  "onnx_sha256": "13a1e38b68c0af60b84b908586a3f1c4bcc84e3cd2a104bfb8d2411a9b25fdc6",
+  "onnx_sha256": "84b45efea912f03e04862382ed30f4fe39fd5e7e18118d30dac446e70a28f61e",
   "dims": {
-    "global_f": 40,
+    "global_f": 42,
     "grid": 12,
     "minimap_c": 15,
     "mem_steps": 16,
     "mem_f": 21,
     "n_own": 64,
-    "own_f": 20,
+    "own_f": 23,
     "n_tgt": 64,
-    "tgt_f": 15
+    "tgt_f": 15,
+    "vp_grid": 16,
+    "vp_c": 6
   },
   "delay_edges_frames": [
     3,

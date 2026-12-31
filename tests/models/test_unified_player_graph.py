@@ -19,16 +19,18 @@ WIND = 11  # its share of 25 names the action
 METAL_SHARE = 2  # of the storage: over a half the camera jumps
 METAL_EXCESS = 5  # 0: sharp action logits (deterministic); ~1.0: soft logits for retry sampling
 ENERGY_SHARE = 7  # over a half the last selection is kept
-PRESENT_OWN = 19
+PRESENT_OWN = 22
 PRESENT_TARGET = 14
 INPUTS = {
-    "global_x": (TensorProto.FLOAT, [1, 40]),
+    "global_x": (TensorProto.FLOAT, [1, 42]),
     "minimap": (TensorProto.FLOAT, [1, 12, 12, 15]),
+    "vp_grid": (TensorProto.FLOAT, [1, 16, 16, 6]),
     "mem": (TensorProto.FLOAT, [1, 16, 21]),
-    "own_feat": (TensorProto.FLOAT, [1, 64, 20]),
+    "own_feat": (TensorProto.FLOAT, [1, 64, 23]),
     "own_def": (TensorProto.INT64, [1, 64]),
     "tgt_feat": (TensorProto.FLOAT, [1, 64, 15]),
     "tgt_def": (TensorProto.INT64, [1, 64]),
+    "chosen_sel": (TensorProto.FLOAT, [1, 64]),
     "chosen_act": (TensorProto.INT64, [1]),
 }
 
@@ -65,9 +67,11 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
             helper.make_node("Mul", [f"{name}_over", constant(f"{name}_scale", 1000.0)], [name])
         )
 
-    def by_slot(name: str, source: str, present: int, slots: int, absent: float) -> None:
+    def by_slot(
+        name: str, source: str, present: int, slots: int, absent: float, step: float = 0.01
+    ) -> None:
         there = column(source, f"{name}_there", present)
-        falling = constant(f"{name}_falling", (absent - np.arange(slots) / 100)[None])
+        falling = constant(f"{name}_falling", (absent - np.arange(slots) * step)[None])
         nodes.append(
             helper.make_node(
                 "Mul", [there, constant(f"{name}_worth", 1 - absent)], [f"{name}_raised"]
@@ -80,7 +84,7 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
     answer("cam_cell_logits", first(144, 13))
     answer("cam_dist_logits", first(distances, 2))
     over_a_half("keep_sel_logit", ENERGY_SHARE)
-    by_slot("seed_logits", "own_feat", PRESENT_OWN, 64, -10000.0)
+    by_slot("seed_logits", "own_feat", PRESENT_OWN, 64, -10000.0, step=50.0)
     by_slot("sel_logits", "own_feat", PRESENT_OWN, 64, -1.0)
     wind = column("global_x", "wind", WIND)
     nodes.append(helper.make_node("Mul", [wind, constant("wind_scale", 25.0)], ["asked"]))
@@ -93,13 +97,15 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
     nodes.append(helper.make_node("Sub", [constant("sharp_base", 50.0), "drop"], ["sharpness"]))
     nodes.append(helper.make_node("Mul", ["distance", "sharpness"], ["scaled_distance"]))
     nodes.append(helper.make_node("Neg", ["scaled_distance"], ["act_logits"]))
-    answer("shift_logit", [-1.0])
+    answer("shift_logit", [-100.0])
     answer("built_logits", -np.arange(unit_defs)[None])
     answer("tbldg_logits", first(unit_defs, 3))
     answer("pt1", [[0.5, 0.5]])
     answer("pt2", [[0.6, 0.5]])
     answer("log_r", [0.0])
     by_slot("tgt_logits", "tgt_feat", PRESENT_TARGET, 64, -10000.0)
+    answer("pt1_grid_logits", first(257, 256))
+    answer("pt1_cell_off", [[0.5, 0.5]])
 
     outputs = {
         "delay_logits": [1, delays],
@@ -117,6 +123,8 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
         "pt2": [1, 2],
         "log_r": [1],
         "tgt_logits": [1, 64],
+        "pt1_grid_logits": [1, 257],
+        "pt1_cell_off": [1, 2],
     }
     graph = helper.make_graph(
         nodes,

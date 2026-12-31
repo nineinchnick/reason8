@@ -101,6 +101,8 @@ private:
 			{"global_f", GLOBAL_FEATURES},
 			{"grid", GRID},
 			{"minimap_c", MINIMAP_CHANNELS},
+			{"vp_grid", VP_GRID},
+			{"vp_c", VP_CHANNELS},
 			{"mem_steps", MEMORY_STEPS},
 			{"mem_f", MEMORY_FEATURES},
 			{"n_own", OWN_SLOTS},

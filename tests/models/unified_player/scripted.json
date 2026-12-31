@@ -1,18 +1,20 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "tag": "scripted",
   "onnx_file": "scripted.onnx",
-  "onnx_sha256": "33001de11f64cb292cd34a56803c0888b974696ee831e94d936f1029f017e599",
+  "onnx_sha256": "310c4c05dc9c299adca237f8e549399186d4a6cfb2ca25e41e5277f7d08497c9",
   "dims": {
-    "global_f": 40,
+    "global_f": 42,
     "grid": 12,
     "minimap_c": 15,
     "mem_steps": 16,
     "mem_f": 21,
     "n_own": 64,
-    "own_f": 20,
+    "own_f": 23,
     "n_tgt": 64,
-    "tgt_f": 15
+    "tgt_f": 15,
+    "vp_grid": 16,
+    "vp_c": 6
   },
   "delay_edges_frames": [
     3,

@@ -60,11 +60,13 @@ public:
 		const std::vector<OnnxModel::Input> tensors = {
 			OnnxModel::Tensor("global_x", inputs.globals, {1, GLOBAL_FEATURES}),
 			OnnxModel::Tensor("minimap", inputs.minimap, {1, GRID, GRID, MINIMAP_CHANNELS}),
+			OnnxModel::Tensor("vp_grid", inputs.vpGrid, {1, VP_GRID, VP_GRID, VP_CHANNELS}),
 			OnnxModel::Tensor("mem", inputs.memory, {1, MEMORY_STEPS, MEMORY_FEATURES}),
 			OnnxModel::Tensor("own_feat", inputs.ownFeatures, {1, OWN_SLOTS, OWN_FEATURES}),
 			OnnxModel::Tensor("own_def", inputs.ownDefs, {1, OWN_SLOTS}),
 			OnnxModel::Tensor("tgt_feat", inputs.targetFeatures, {1, TARGET_SLOTS, TARGET_FEATURES}),
 			OnnxModel::Tensor("tgt_def", inputs.targetDefs, {1, TARGET_SLOTS}),
+			OnnxModel::Tensor("chosen_sel", inputs.chosenSelection, {1, OWN_SLOTS}),
 			OnnxModel::Tensor("chosen_act", chosenAction, {1}),
 		};
 		struct Answer {
@@ -89,6 +91,8 @@ public:
 			{"pt2", &Outputs::secondPoint, 2},
 			{"log_r", &Outputs::logRadius, 1},
 			{"tgt_logits", &Outputs::target, TARGET_SLOTS},
+			{"pt1_grid_logits", &Outputs::pointGrid, VP_CELLS},
+			{"pt1_cell_off", &Outputs::pointOffset, 2},
 		};
 		std::vector<std::string> names;
 		for (const Answer& answer : answers) {

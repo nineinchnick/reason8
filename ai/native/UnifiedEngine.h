@@ -102,14 +102,19 @@ private:
 	SeenUnit ReadUnit(int id) const
 	{
 		const float most = engine->Unit_getMaxHealth(ai, id);
+		const int unitTeam = engine->Unit_getTeam(ai, id);
+		const int queueLen = unitTeam == team && engine->Unit_getCurrentCommands != nullptr
+			? std::max(0, engine->Unit_getCurrentCommands(ai, id))
+			: 0;
 		return {
 			.id = id,
 			.type = engine->Unit_getDef(ai, id),
-			.team = engine->Unit_getTeam(ai, id),
+			.team = unitTeam,
 			.place = PlaceOf(id),
 			// an aircraft shot down has less than none while it falls
 			.health = most > 0.f ? std::max(0.f, engine->Unit_getHealth(ai, id) / most) : 0.f,
 			.built = engine->Unit_isBeingBuilt(ai, id) ? engine->Unit_getBuildProgress(ai, id) : 1.f,
+			.queueLen = queueLen,
 		};
 	}
 
@@ -227,12 +232,15 @@ public:
 	bool IsExtractor(int type) const override { return extractorDefs.contains(type); }
 
 	/* Unclaimed metal spots: no own, allied, or seen-enemy extractor within the map's
-	 * extractor radius (matching MetalSpots::Takes), and no pending own builder blueprint
-	 * queued there (matching BAR's build ghosts). */
-	std::vector<Point> FreeMetalSpots(const Board& board) const
+	 * extractor radius (matching MetalSpots::Takes), no pending own builder blueprint
+	 * queued there, and no in-flight extractor order sent within the engine's round-trip. */
+	std::vector<Point> FreeMetalSpots(const Board& board, std::span<const Point> inFlight = {}) const
 	{
 		const float claimRadius = spots.ExtractorRadius();
 		std::vector<Point> claimed;
+		for (const Point& pending : inFlight) {
+			claimed.push_back({OnBuildGrid(pending.x), OnBuildGrid(pending.z)});
+		}
 		for (const std::vector<SeenUnit>* units : {&board.own, &board.allies, &board.enemies}) {
 			for (const SeenUnit& unit : *units) {
 				if (IsExtractor(unit.type)) {

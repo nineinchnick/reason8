@@ -68,7 +68,12 @@ struct SeenUnit {
 	Point place;
 	float health = 1.f;  // of its full health
 	float built = 1.f;   // of its construction
+	int queueLen = 0;    // own unit's current command queue length
+	bool isRepeating = false;
 };
+
+/* Half-span of the local 16x16 viewport grid around the camera center. */
+inline float ViewportHalf(float distance) { return std::clamp(distance * 0.55f, 500.f, 4000.f); }
 
 /* An enemy known from radar alone: neither its type nor its health is known. */
 struct Blip {
@@ -186,13 +191,14 @@ public:
 		enemyTier = composition.enemyTier;
 	}
 
-	/* Fills the units the player may select and what they may point at, as seen from
-	 * `view`. */
+	/* Fills the units the player may select, what they may point at, and the local
+	 * 16x16 viewport occupancy grid, as seen from `view`. */
 	Slots FillCloseUp(const Board& board, const Camera& view, Inputs& inputs) const
 	{
 		Slots slots;
 		FillOwnUnits(board, view, inputs, slots);
 		FillTargets(board, view, inputs, slots);
+		FillViewportGrid(board, view, inputs);
 		return slots;
 	}
 
@@ -254,6 +260,8 @@ private:
 		int army = 0;
 		int aircraft = 0;
 		int factories = 0;
+		int idleBuilders = 0;
+		int idleFactories = 0;
 		std::vector<Point> tierTwoFactories;
 		std::optional<Point> commander;
 	};
@@ -294,7 +302,7 @@ private:
 		Composition composition;
 		for (const SeenUnit& unit : board.own) {
 			const UnitTraits& traits = book->Of(unit.type);
-			Count(traits, unit.place, composition);
+			Count(traits, unit, composition);
 			++inputs.Minimap(map.Cell(unit.place), OwnChannel(traits));
 		}
 		for (const SeenUnit& unit : board.allies) {
@@ -395,6 +403,8 @@ private:
 			flag(!composition.tierTwoFactories.empty()),
 			flag(composition.commander.has_value()),
 			flag(commandsNearTierTwo),
+			Log(composition.idleBuilders) / 4.f,
+			Log(composition.idleFactories) / 3.f,
 		};
 		std::ranges::copy(values, inputs.globals.begin());
 	}
@@ -417,11 +427,14 @@ private:
 			const auto selected = lastSelected.find(unit.id);
 			const float recency = selected == lastSelected.end() ? 0.f : std::exp(-(board.frame - selected->second) / 900.f);
 			const bool isWorker = traits.role == Role::BUILDER || traits.role == Role::RESURRECTOR;
+			const bool isFinished = Percent(unit.built) >= UNHURT;
+			const bool isIdle = unit.queueLen == 0 && isFinished && !traits.isTurret;
+			const bool isIdleEco = isIdle && (traits.isFactory || isWorker || traits.role == Role::COMMANDER);
 			const auto flag = [](bool holds) { return holds ? 1.f : 0.f; };
 			candidates.push_back({
 				.priority = 4.5f * flag(wasLast) + 3.8f * flag(traits.isFactory) + 3.2f * flag(traits.role == Role::COMMANDER)
-					+ 3.f * flag(isShown) + 2.f * flag(isHit) + 1.5f * flag(isGrouped) + 1.2f * flag(isWorker) + recency
-					- Distance(unit.place, view.place) / 6000.f,
+					+ 3.f * flag(isShown) + 2.f * flag(isHit) + 1.5f * flag(isGrouped) + 1.2f * flag(isWorker)
+					+ 1.f * flag(isIdleEco) + recency - Distance(unit.place, view.place) / 6000.f,
 				.slot = unit.id,
 				.vocabularyId = traits.vocabularyId,
 				.features = {
@@ -432,7 +445,7 @@ private:
 					flag(isShown),
 					HealthInSamples(unit, traits),
 					flag(isHit),
-					flag(Percent(unit.built) >= UNHURT),
+					flag(isFinished),
 					flag(wasLast),
 					flag(lastSelectedType == unit.type),
 					recency,
@@ -444,6 +457,9 @@ private:
 					flag(traits.role == Role::AIRCRAFT),
 					flag(traits.role == Role::ARTILLERY),
 					flag(traits.role == Role::ARMY),
+					flag(isIdle),
+					Log(static_cast<float>(unit.queueLen)) / 3.f,
+					flag(traits.isFactory && unit.isRepeating),
 					1.f,
 				},
 			});
@@ -548,6 +564,52 @@ private:
 		slots.targets = FillSlots(candidates, TARGET_SLOTS, inputs.targetFeatures, inputs.targetDefs);
 	}
 
+	/* Local 16x16 viewport occupancy grid (strictly gated by viewport visibility). */
+	void FillViewportGrid(const Board& board, const Camera& view, Inputs& inputs) const
+	{
+		std::ranges::fill(inputs.vpGrid, 0.f);
+		const float half = ViewportHalf(view.distance);
+		const float span = 2.f * half;
+		const float originX = view.place.x - half;
+		const float originZ = view.place.z - half;
+		const auto addPoint = [&](Point place, int channel) {
+			if (!Shows(view, place)) {
+				return;
+			}
+			const float u = (place.x - originX) / span;
+			const float v = (place.z - originZ) / span;
+			if (u < 0.f || u >= 1.f || v < 0.f || v >= 1.f) {
+				return;
+			}
+			const int gx = static_cast<int>(u * VP_GRID);
+			const int gz = static_cast<int>(v * VP_GRID);
+			++inputs.VpGrid(gz * VP_GRID + gx, channel);
+		};
+		for (const SeenUnit& unit : board.own) {
+			addPoint(unit.place, book->Of(unit.type).isStatic ? 0 : 2);
+		}
+		for (const SeenUnit& unit : board.allies) {
+			if (book->Of(unit.type).isStatic) {
+				addPoint(unit.place, 1);
+			}
+		}
+		for (const SeenUnit& unit : board.enemies) {
+			addPoint(unit.place, 3);
+		}
+		for (const Blip& blip : board.blips) {
+			addPoint(blip.place, 3);
+		}
+		for (const Point& spot : board.freeMetalSpots) {
+			addPoint(spot, 4);
+		}
+		for (const SeenFeature& feature : board.features) {
+			addPoint(feature.place, 5);
+		}
+		for (float& value : inputs.vpGrid) {
+			value = std::log1p(value);
+		}
+	}
+
 	/* The features near the camera's place, the best by metal for the distance when
 	 * there are many. */
 	static std::vector<const SeenFeature*> BestFeatures(const Board& board, const Camera& view, float reach)
@@ -648,20 +710,27 @@ private:
 		return first;
 	}
 
-	static void Count(const UnitTraits& traits, Point place, Composition& composition)
+	static void Count(const UnitTraits& traits, const SeenUnit& unit, Composition& composition)
 	{
 		composition.ownTier = std::max(composition.ownTier, traits.tier);
+		const bool isIdle = unit.queueLen == 0 && Percent(unit.built) >= UNHURT && !traits.isTurret;
 		if (traits.isFactory) {
 			++composition.factories;
+			if (isIdle) {
+				++composition.idleFactories;
+			}
 			if (traits.isTierTwoFactory) {
-				composition.tierTwoFactories.push_back(place);
+				composition.tierTwoFactories.push_back(unit.place);
 			}
 			return;
+		}
+		if (isIdle && (traits.role == Role::BUILDER || traits.role == Role::RESURRECTOR || traits.role == Role::COMMANDER)) {
+			++composition.idleBuilders;
 		}
 		switch (traits.role) {
 			case Role::BUILDER: ++composition.builders; break;
 			case Role::RESURRECTOR: ++composition.resurrectors; break;
-			case Role::COMMANDER: composition.commander = place; break;
+			case Role::COMMANDER: composition.commander = unit.place; break;
 			case Role::AIRCRAFT: ++composition.aircraft; break;
 			case Role::ARMY:
 			case Role::ARTILLERY: ++composition.army; break;

@@ -189,9 +189,12 @@ private:
 		}
 		Point wanted = decision.point;
 		if (rules.IsExtractor(plan.builtType)) {
-			if (const std::optional<Point> spot = PointedMetalSite(decision)) {
-				wanted = *spot;
+			const std::optional<Point> spot = PointedMetalSite(decision);
+			if (!spot) {
+				plan.nothing = "no metal spot in view";
+				return;
 			}
+			wanted = *spot;
 		}
 		const Facing facing = FacingAt(wanted);
 		const std::optional<Point> site = rules.SiteAt(plan.builtType, wanted, facing, board);

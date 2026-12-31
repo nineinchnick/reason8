@@ -89,7 +89,7 @@ void TestManifest(const std::string& network)
 	EXPECT(manifest.difficulty == DEFAULT_DIFFICULTY);
 
 	const std::pair<const char*, std::function<void(Json::Value&)>> refused[] = {
-		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = 3; }},
+		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = 4; }},
 		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = true; }},
 		{"schema_version", [](Json::Value& changed) { changed.removeMember("schema_version"); }},
 		{"onnx_sha256", [](Json::Value& changed) { changed.removeMember("onnx_sha256"); }},
@@ -217,11 +217,17 @@ Inputs InputsOf(const Json::Value& vector)
 	};
 	read("global_x", inputs.globals);
 	read("minimap", inputs.minimap);
+	read("vp_grid", inputs.vpGrid);
 	read("mem", inputs.memory);
 	read("own_feat", inputs.ownFeatures);
 	read("own_def", inputs.ownDefs);
 	read("tgt_feat", inputs.targetFeatures);
 	read("tgt_def", inputs.targetDefs);
+	if (vector.isMember("chosen_sel")) {
+		read("chosen_sel", inputs.chosenSelection);
+	} else {
+		std::ranges::fill(inputs.chosenSelection, -1.f);
+	}
 	inputs.chosenAction = vector.isMember("chosen_act") ? vector["chosen_act"].asInt64() : -1;
 	return inputs;
 }
@@ -245,6 +251,8 @@ void TestParity(const UnifiedModel& model, const std::string& network)
 		{"pt2", &Outputs::secondPoint},
 		{"log_r", &Outputs::logRadius},
 		{"tgt_logits", &Outputs::target},
+		{"pt1_grid_logits", &Outputs::pointGrid},
+		{"pt1_cell_off", &Outputs::pointOffset},
 	};
 	const Json::Value vectors = ReadDocument(network + "_vectors.json");
 	EXPECT(vectors.size() >= 3);
@@ -550,13 +558,14 @@ void TestOwnUnits()
 	game.board.own = {Unit(3, PAWN, {100.f, 100.f}), hurt, frame, solar, Unit(7, COMMANDER, {6000.f, 3000.f})};
 	game.state.Hit(990, 4, PAWN, hurt.place);
 	const Slots slots = game.Look();
-	// factory 3.8 + shown 3 - 200 / 6000; commander 3.2 + 3; hurt army 3 + 2; far army; no solar
-	EXPECT((slots.units == std::vector<int>{5, 7, 4, 3}));
-	EXPECT((game.inputs.ownDefs[0] == 2 && game.inputs.ownDefs[1] == 1 && game.inputs.ownDefs[4] == 0));
-	EXPECT(game.Own(0, 7) == 0.f && game.Own(0, 14) == 1.f && game.Own(1, 7) == 1.f && game.Own(1, 15) == 1.f);
+	// idle commander 3.2 + shown 3 + idleEco 1; unfinished factory 3.8 + shown 3 - 200 / 6000; hurt army 3 + 2; far army; no solar
+	EXPECT((slots.units == std::vector<int>{7, 5, 4, 3}));
+	EXPECT((game.inputs.ownDefs[0] == 1 && game.inputs.ownDefs[1] == 2 && game.inputs.ownDefs[4] == 0));
+	EXPECT(game.Own(0, 7) == 1.f && game.Own(0, 15) == 1.f && game.Own(0, 19) == 1.f
+		&& game.Own(1, 7) == 0.f && game.Own(1, 14) == 1.f && game.Own(1, 19) == 0.f);
 	EXPECT_NEAR(game.Own(2, 5), 0.4);
 	EXPECT(game.Own(2, 4) == 1.f && game.Own(2, 6) == 1.f && game.Own(2, 18) == 1.f && game.Own(2, 17) == 0.f);
-	EXPECT(game.Own(3, 4) == 0.f && game.Own(3, 6) == 0.f && game.Own(3, 19) == 1.f && game.Own(4, 19) == 0.f);
+	EXPECT(game.Own(3, 4) == 0.f && game.Own(3, 6) == 0.f && game.Own(3, 22) == 1.f && game.Own(4, 22) == 0.f);
 	// hurt units, buildings, and healthy mobile own units are targets; finished buildings stay unhurt
 	std::vector<int> targets;
 	for (const Target& target : slots.targets) {
@@ -654,7 +663,7 @@ void TestMoreUnitsThanSlots()
 	const Slots slots = game.Look();
 	// camera opens on the mean (x=6050.5), so slots fill outwards from the center
 	EXPECT(slots.units.size() == OWN_SLOTS && slots.units.front() == 50);
-	EXPECT(game.Own(OWN_SLOTS - 1, 19) == 1.f);
+	EXPECT(game.Own(OWN_SLOTS - 1, 22) == 1.f);
 }
 
 // ---- the answers ---------------------------------------------------------------------
@@ -847,6 +856,101 @@ void TestCamera()
 	EXPECT(jump && jump->place == (Point{1500.f, 750.f}) && jump->distance == 2100.f && jump->direction == now.direction);
 }
 
+/* Viewport occupancy grid only sees on-screen entities, and own units carry idle/queue/repeat state. */
+void TestViewportGridAndUnitState()
+{
+	Game game;
+	const Point center = {4000.f, 4000.f};
+	// Inside the 1,210-elmo vp_grid half-span (dz = +1,100) yet outside Shows(view, ...).
+	const Point offScreen = {4000.f, 5100.f};
+	EXPECT(!Shows(game.state.LastCamera(), offScreen));
+	SeenUnit idleCom = Unit(1, COMMANDER, center);
+	idleCom.queueLen = 0;
+	SeenUnit busyBuilder = Unit(2, BUILDER, center);
+	busyBuilder.queueLen = 3;
+	SeenUnit idleFac = Unit(3, BOT_LAB, center);
+	idleFac.queueLen = 0;
+	idleFac.isRepeating = false;
+	SeenUnit repFac = Unit(4, BOT_LAB, center);
+	repFac.queueLen = 2;
+	repFac.isRepeating = true;
+	game.board.own = {idleCom, busyBuilder, idleFac, repFac, Unit(5, SOLAR, center), Unit(6, SOLAR, offScreen)};
+	game.board.allies
+		= {{.id = 10, .type = SOLAR, .team = 1, .place = center}, {.id = 11, .type = SOLAR, .team = 1, .place = offScreen}};
+	game.board.enemies
+		= {{.id = 20, .type = PAWN, .team = 9, .place = center}, {.id = 21, .type = PAWN, .team = 9, .place = offScreen}};
+	game.board.freeMetalSpots = {center, offScreen};
+	game.board.features = {{.id = 30, .place = center, .metal = 50.f}, {.id = 31, .place = offScreen, .metal = 50.f}};
+	const Slots slots = game.Look();
+	// global_x[40] = log1p(1 idle builder/commander) / 4, [41] = log1p(1 idle factory) / 3
+	EXPECT_NEAR(game.inputs.globals[40], std::log1p(1.f) / 4.f);
+	EXPECT_NEAR(game.inputs.globals[41], std::log1p(1.f) / 3.f);
+	const auto slotOf = [&](int id) {
+		return static_cast<int>(std::ranges::find(slots.units, id) - slots.units.begin());
+	};
+	EXPECT(game.Own(slotOf(1), 19) == 1.f && game.Own(slotOf(1), 20) == 0.f && game.Own(slotOf(1), 21) == 0.f);
+	EXPECT(game.Own(slotOf(2), 19) == 0.f);
+	EXPECT_NEAR(game.Own(slotOf(2), 20), std::log1p(3.f) / 3.f);
+	EXPECT(game.Own(slotOf(3), 19) == 1.f && game.Own(slotOf(3), 21) == 0.f);
+	EXPECT(game.Own(slotOf(4), 19) == 0.f && game.Own(slotOf(4), 21) == 1.f);
+	// Center cell (gx=8, gz=8) has on-screen counts; off-screen entities contribute zero anywhere in vpGrid.
+	const int midCell = 8 * VP_GRID + 8;
+	EXPECT_NEAR(game.inputs.VpGrid(midCell, 0), std::log1p(3.f));  // 2 labs + 1 solar (not offScreen solar)
+	EXPECT_NEAR(game.inputs.VpGrid(midCell, 1), std::log1p(1.f));  // 1 ally solar
+	EXPECT_NEAR(game.inputs.VpGrid(midCell, 2), std::log1p(2.f));  // commander + builder
+	EXPECT_NEAR(game.inputs.VpGrid(midCell, 3), std::log1p(1.f));  // 1 enemy
+	EXPECT_NEAR(game.inputs.VpGrid(midCell, 4), std::log1p(1.f));  // 1 free metal spot
+	EXPECT_NEAR(game.inputs.VpGrid(midCell, 5), std::log1p(1.f));  // 1 feature
+	float totalOther = 0.f;
+	for (int cell = 0; cell < VP_GRID * VP_GRID; ++cell) {
+		if (cell == midCell) {
+			continue;
+		}
+		for (int ch = 0; ch < VP_CHANNELS; ++ch) {
+			totalOther += game.inputs.VpGrid(cell, ch);
+		}
+	}
+	EXPECT(totalOther == 0.f);
+}
+
+/* Sampling keep_sel/seed/shift breaks sticky loops, and ViewportPoint maps cells accurately. */
+void TestSampledSelectionAndGridPoint()
+{
+	Game game;
+	const Point center = {4000.f, 4000.f};
+	game.board.own = {Unit(1, COMMANDER, center), Unit(2, BOT_LAB, center)};
+	game.Do(10, ActionKind::MOVE, {1});
+	const Slots slots = game.Look();
+	const Camera view = game.state.LastCamera();
+	Outputs outputs = NoAnswers();
+	outputs.keepSelection = {0.2f};  // ~55% prob: deterministic > 0 would stick forever
+	outputs.seed[0] = 0.f;
+	outputs.seed[1] = 0.f;
+	outputs.selection[0] = 1.f;
+	outputs.selection[1] = -1.f;
+	outputs.pointOffset = {0.f, 0.f};
+	Random random(7);
+	int kept = 0;
+	int switched = 0;
+	bool sawDiffers = false;
+	for (int i = 0; i < 60; ++i) {
+		const SampledSelection sel
+			= DecisionReader(outputs, slots, game.board, game.state, game.book, view).SampleSelection(1.f, random);
+		kept += sel.keepsSelection;
+		switched += !sel.keepsSelection;
+		sawDiffers |= sel.needsRecondition;
+	}
+	EXPECT(kept > 5 && switched > 5 && sawDiffers);
+	// Switching to a new selection always reconditions even when matching Pass 1's default slot.
+	outputs.keepSelection = {-100.f};
+	const SampledSelection switchSel
+		= DecisionReader(outputs, slots, game.board, game.state, game.book, view).SampleSelection(0.f, random);
+	EXPECT(!switchSel.keepsSelection && switchSel.needsRecondition);
+	const Point mapped = ViewportPoint(8 * VP_GRID + 8, outputs.pointOffset, view, MAP);
+	EXPECT_NEAR(mapped.x, view.place.x);
+	EXPECT_NEAR(mapped.z, view.place.z);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -882,6 +986,8 @@ int main(int argc, char** argv)
 	TestAllOfAKindOnTheScreen();
 	TestPauses();
 	TestCamera();
+	TestViewportGridAndUnitState();
+	TestSampledSelectionAndGridPoint();
 	TestDrawnAnswers();
 	if (failures > 0) {
 		std::fprintf(stderr, "test_unified_player: %d checks failed\n", failures);

@@ -400,6 +400,11 @@ void TestExtractorMetalSpotPointer()
 	decision.secondPoint = {4150.f, 4000.f};
 	const Plan emptyDragT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
 	EXPECT(emptyDragT1.orders.empty() && !emptyDragT1.nothing.empty());
+	// Single extractor build with no eligible metal target returns empty instead of raw-point fallback.
+	decision.action = ActionKind::BUILD_STRUCTURE;
+	decision.targets = {{.kind = TargetKind::OWN, .id = 2, .type = T1_MEX, .place = {4096.f, 4000.f}}};
+	const Plan emptySingleT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(emptySingleT1.orders.empty() && emptySingleT1.nothing == "no metal spot in view");
 	// Switching built choice to T2_MEX makes the own T1_MEX a valid upgrade target.
 	decision.secondPoint = {4500.f, 4000.f};
 	outputs.built = {0.f, 0.f, 0.f, 9.f};  // T2_MEX

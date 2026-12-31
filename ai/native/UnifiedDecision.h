@@ -124,18 +124,59 @@ inline std::optional<Camera> DrawCameraJump(const Outputs& outputs, std::span<co
 	return camera;
 }
 
+/* Draws an index from raw logits at `temperature` (<= 0 falls back to argmax). */
+inline std::size_t DrawCategory(std::span<const float> scores, float temperature, Random& random)
+{
+	if (scores.empty()) {
+		return 0;
+	}
+	if (temperature <= 0.f) {
+		return Likeliest(scores);
+	}
+	const std::vector<double> shares = Probabilities(scores, temperature);
+	return std::discrete_distribution<std::size_t>(shares.begin(), shares.end())(random);
+}
+
+/* Draws a Bernoulli decision from a single logit at `temperature`. */
+inline bool DrawBernoulli(float logit, float temperature, Random& random)
+{
+	if (temperature <= 0.f) {
+		return logit > 0.f;
+	}
+	const float scores[] = {0.f, logit};
+	return DrawCategory(scores, temperature, random) == 1;
+}
+
 /* Draws an action kind at `temperature` to avoid deterministic fixed-point loops. */
 inline ActionKind DrawAction(std::span<const float> scores, float temperature, Random& random)
 {
 	if (scores.empty()) {
 		return ActionKind::OTHER_SPECIAL;
 	}
-	if (temperature <= 0.f) {
-		return static_cast<ActionKind>(Likeliest(scores));
-	}
-	const std::vector<double> shares = Probabilities(scores, temperature);
-	return static_cast<ActionKind>(std::discrete_distribution<std::size_t>(shares.begin(), shares.end())(random));
+	return static_cast<ActionKind>(DrawCategory(scores, temperature, random));
 }
+
+/* Converts a 16x16 viewport grid cell and sub-cell offset back to map coordinates. */
+inline Point ViewportPoint(int cell, std::span<const float> offset, const Camera& view, const MapInfo& map)
+{
+	const float half = ViewportHalf(view.distance);
+	const float span = 2.f * half;
+	const int gx = cell % VP_GRID;
+	const int gz = cell / VP_GRID;
+	const float ox = offset.size() >= 1 ? std::clamp(offset[0], 0.f, 1.f) : 0.5f;
+	const float oz = offset.size() >= 2 ? std::clamp(offset[1], 0.f, 1.f) : 0.5f;
+	return map.Clamp({
+		(view.place.x - half) + (static_cast<float>(gx) + ox) / static_cast<float>(VP_GRID) * span,
+		(view.place.z - half) + (static_cast<float>(gz) + oz) / static_cast<float>(VP_GRID) * span,
+	});
+}
+
+struct SampledSelection {
+	bool keepsSelection = false;
+	std::vector<int> units;
+	std::vector<float> slotMask = std::vector<float>(OWN_SLOTS, 0.f);
+	bool needsRecondition = false;
+};
 
 /* Mixes up the scores of what to build and at what, so that the best of each is a draw
  * as often as the network says at `temperature`: a player whose click did nothing chooses
@@ -160,18 +201,81 @@ public:
 	{
 	}
 
-	Decision Read(std::optional<ActionKind> chosenAction = std::nullopt) const
+	/* Samples keep_sel and (when switching) seed from the network's distribution so the
+	 * player never gets trapped in a sticky-selection loop. */
+	SampledSelection SampleSelection(float temperature, Random& random) const
+	{
+		SampledSelection result;
+		if (slots.units.empty()) {
+			return result;
+		}
+		const bool hasPrev
+			= std::ranges::any_of(slots.units, [this](int unit) { return state.LastSelection().contains(unit); });
+		const bool defaultKeep = hasPrev && outputs.keepSelection.front() > 0.f;
+		const std::size_t defaultSeed = Likeliest(std::span(outputs.seed).first(slots.units.size()));
+
+		result.keepsSelection = hasPrev && DrawBernoulli(outputs.keepSelection.front(), temperature, random);
+		if (result.keepsSelection) {
+			result.units = LastSelection();
+			for (std::size_t s = 0; s < slots.units.size(); ++s) {
+				if (state.LastSelection().contains(slots.units[s])) {
+					result.slotMask[s] = 1.f;
+				}
+			}
+		} else {
+			const std::size_t seedSlot
+				= DrawCategory(std::span(outputs.seed).first(slots.units.size()), temperature, random);
+			std::vector<int> picked;
+			if (seedSlot == defaultSeed) {
+				for (std::size_t s = 0; s < slots.units.size(); ++s) {
+					if (outputs.selection[s] > 0.f) {
+						picked.push_back(slots.units[s]);
+						result.slotMask[s] = 1.f;
+					}
+				}
+				if (picked.empty()) {
+					picked.push_back(slots.units[seedSlot]);
+					result.slotMask[seedSlot] = 1.f;
+				}
+			} else {
+				picked.push_back(slots.units[seedSlot]);
+				result.slotMask[seedSlot] = 1.f;
+			}
+			result.units = WithAllOfItsKind(std::move(picked));
+		}
+		// Inside the graph, Pass 1 matches a binary chosen_sel mask identically only when
+		// both Pass 1 and the sampled draw kept the previous selection (otherwise Pass 1
+		// pooled fractional sigmoid selection weights instead of the binary mask).
+		result.needsRecondition = !(result.keepsSelection && defaultKeep);
+		return result;
+	}
+
+	Decision Read(std::optional<ActionKind> chosenAction = std::nullopt,
+		const SampledSelection* sampledSelection = nullptr, std::optional<bool> sampledShift = std::nullopt,
+		std::optional<int> sampledGridCell = std::nullopt) const
 	{
 		const MapInfo& map = state.Map();
 		Decision decision;
 		decision.action = chosenAction ? *chosenAction : static_cast<ActionKind>(Likeliest(outputs.action));
-		decision.shift = outputs.shift.front() > 0.f;
+		decision.shift = sampledShift ? *sampledShift : (outputs.shift.front() > 0.f);
 		if (decision.action != ActionKind::PING) {
-			decision.keepsSelection = KeepsSelection();
-			decision.units = decision.keepsSelection ? LastSelection() : NewSelection();
+			if (sampledSelection != nullptr) {
+				decision.keepsSelection = sampledSelection->keepsSelection;
+				decision.units = sampledSelection->units;
+			} else {
+				decision.keepsSelection = KeepsSelection();
+				decision.units = decision.keepsSelection ? LastSelection() : NewSelection();
+			}
 		}
 		decision.point = map.Clamp({outputs.point[0] * map.width, outputs.point[1] * map.height});
 		decision.secondPoint = map.Clamp({outputs.secondPoint[0] * map.width, outputs.secondPoint[1] * map.height});
+		if (sampledGridCell && *sampledGridCell >= 0 && *sampledGridCell < VP_GRID * VP_GRID && HasPlace(decision.action)) {
+			const Point gridPoint = ViewportPoint(*sampledGridCell, outputs.pointOffset, view, map);
+			const float dx = gridPoint.x - decision.point.x;
+			const float dz = gridPoint.z - decision.point.z;
+			decision.point = gridPoint;
+			decision.secondPoint = map.Clamp({decision.secondPoint.x + dx, decision.secondPoint.z + dz});
+		}
 		decision.logRadius
 			= std::min(outputs.logRadius.front(), std::log(std::hypot(map.width, map.height) / 1000.f));
 		decision.radius = 1000.f * std::exp(decision.logRadius);

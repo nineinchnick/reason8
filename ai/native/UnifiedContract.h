@@ -14,15 +14,18 @@
 
 namespace reason8::unified {
 
-constexpr int SCHEMA_VERSION = 2;
+constexpr int SCHEMA_VERSION = 3;
 
-constexpr int GLOBAL_FEATURES = 40;
+constexpr int GLOBAL_FEATURES = 42;
 constexpr int GRID = 12;  // cells of the minimap and of the camera's places, each way
 constexpr int MINIMAP_CHANNELS = 15;
+constexpr int VP_GRID = 16;  // local viewport spatial grid, each way
+constexpr int VP_CHANNELS = 6;
+constexpr int VP_CELLS = VP_GRID * VP_GRID + 1;  // 0..255 in viewport, 256 outside
 constexpr int MEMORY_STEPS = 16;
 constexpr int MEMORY_FEATURES = 21;
 constexpr int OWN_SLOTS = 64;
-constexpr int OWN_FEATURES = 20;
+constexpr int OWN_FEATURES = 23;
 constexpr int TARGET_SLOTS = 64;
 constexpr int TARGET_FEATURES = 15;
 
@@ -184,15 +187,19 @@ constexpr bool HasRadius(ActionKind action)
 struct Inputs {
 	std::vector<float> globals = std::vector<float>(GLOBAL_FEATURES);
 	std::vector<float> minimap = std::vector<float>(GRID * GRID * MINIMAP_CHANNELS);
+	std::vector<float> vpGrid = std::vector<float>(VP_GRID * VP_GRID * VP_CHANNELS);
 	std::vector<float> memory = std::vector<float>(MEMORY_STEPS * MEMORY_FEATURES);
 	std::vector<float> ownFeatures = std::vector<float>(OWN_SLOTS * OWN_FEATURES);
 	std::vector<std::int64_t> ownDefs = std::vector<std::int64_t>(OWN_SLOTS);
 	std::vector<float> targetFeatures = std::vector<float>(TARGET_SLOTS * TARGET_FEATURES);
 	std::vector<std::int64_t> targetDefs = std::vector<std::int64_t>(TARGET_SLOTS);
+	std::vector<float> chosenSelection = std::vector<float>(OWN_SLOTS, -1.f);  // [0] < 0: use model's selection
 	std::int64_t chosenAction = -1;  // -1: argmax action, 0..ACTION_KINDS-1: condition heads on this action
 
 	float& Minimap(int cell, int channel) { return minimap[cell * MINIMAP_CHANNELS + channel]; }
 	float Minimap(int cell, int channel) const { return minimap[cell * MINIMAP_CHANNELS + channel]; }
+	float& VpGrid(int cell, int channel) { return vpGrid[cell * VP_CHANNELS + channel]; }
+	float VpGrid(int cell, int channel) const { return vpGrid[cell * VP_CHANNELS + channel]; }
 };
 
 /* The network's answers, as raw scores but for the two points (shares of the map's
@@ -213,6 +220,8 @@ struct Outputs {
 	std::vector<float> secondPoint;
 	std::vector<float> logRadius;
 	std::vector<float> target;
+	std::vector<float> pointGrid;
+	std::vector<float> pointOffset;
 };
 
 }  // namespace reason8::unified

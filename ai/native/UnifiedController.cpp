@@ -193,6 +193,7 @@ private:
 	{
 		const Clock::time_point start = Clock::now();
 		const Board board = ReadBoard(frame);
+		std::ranges::fill(inputs.chosenSelection, -1.f);
 		inputs.chosenAction = -1;
 		state.FillOverview(board, inputs);
 		if (!Run(frame)) {
@@ -212,6 +213,7 @@ private:
 	{
 		const Clock::time_point start = Clock::now();
 		const Board board = ReadBoard(frame);
+		std::ranges::fill(inputs.chosenSelection, -1.f);
 		inputs.chosenAction = -1;
 		state.FillOverview(board, inputs);
 		Camera view = state.LastCamera();
@@ -220,8 +222,8 @@ private:
 			LookAgain(frame);
 			return;
 		}
-		const std::optional<Camera> jump = DrawCameraJump(outputs, Contract().distanceEdges, state.Map(), view,
-			Contract().difficulty.samplingTemperature, random);
+		const float temp = Contract().difficulty.samplingTemperature;
+		const std::optional<Camera> jump = DrawCameraJump(outputs, Contract().distanceEdges, state.Map(), view, temp, random);
 		if (jump) {
 			view = *jump;
 			slots = state.FillCloseUp(board, view, inputs);
@@ -230,7 +232,14 @@ private:
 				return;
 			}
 		}
-		const float temp = Contract().difficulty.samplingTemperature;
+		const SampledSelection sampledSel = DecisionReader(outputs, slots, board, state, book, view).SampleSelection(temp, random);
+		if (sampledSel.needsRecondition) {
+			inputs.chosenSelection = sampledSel.slotMask;
+			if (!Run(frame)) {
+				LookAgain(frame);
+				return;
+			}
+		}
 		const ActionKind argmaxAction = static_cast<ActionKind>(Likeliest(outputs.action));
 		const ActionKind sampledAction = DrawAction(outputs.action, temp, random);
 		if (sampledAction != argmaxAction) {
@@ -243,7 +252,10 @@ private:
 		if (isBlocked) {
 			DrawAnswers(outputs, temp, random);
 		}
-		Decision decision = DecisionReader(outputs, slots, board, state, book, view).Read(sampledAction);
+		const bool sampledShift = DrawBernoulli(outputs.shift.front(), temp, random);
+		const int sampledCell = static_cast<int>(DrawCategory(outputs.pointGrid, temp, random));
+		Decision decision = DecisionReader(outputs, slots, board, state, book, view)
+								.Read(sampledAction, &sampledSel, sampledShift, sampledCell);
 		const Plan plan = MakePlan(board, decision);
 		if (!plan.orders.empty() && plan.orders.front().kind == OrderKind::BUILD) {
 			decision.point = plan.orders.front().place;
@@ -288,8 +300,23 @@ private:
 
 	Board ReadBoard(int frame)
 	{
+		const int cutoff = frame - 45;
+		std::erase_if(recentExtractors,
+			[cutoff](const auto& entry) { return entry.first < cutoff; });
+		std::vector<Point> pending;
+		pending.reserve(recentExtractors.size());
+		for (const auto& [orderedAt, place] : recentExtractors) {
+			(void)orderedAt;
+			pending.push_back(place);
+		}
 		Board board = reader.Read(frame, dying);
-		board.freeMetalSpots = Rules().FreeMetalSpots(board);
+		const EngineRules& gameRules = Rules();
+		for (SeenUnit& unit : board.own) {
+			if (book.Of(unit.type).isFactory) {
+				unit.isRepeating = gameRules.Repeats(unit.id).value_or(false);
+			}
+		}
+		board.freeMetalSpots = gameRules.FreeMetalSpots(board, pending);
 		return board;
 	}
 
@@ -307,16 +334,24 @@ private:
 	int Give(const Plan& plan, int frame)
 	{
 		int given = 0;
-		const auto count = [&](bool taken) { ++(taken ? given : ordersRefused); };
 		for (const Order& order : plan.orders) {
-			count(sender.Send(order));
-		}
-		if (plan.ping && sender.Ping(*plan.ping)) {
-			news::Point point{.team = team, .frame = frame, .x = plan.ping->x, .z = plan.ping->z, .label = ""};
-			if (point.ClampToMap(engine->Map_getWidth(ai), engine->Map_getHeight(ai))) {
-				news::Of(allyTeam).Sent(std::move(point));
+			const bool taken = sender.Send(order);
+			++(taken ? given : ordersRefused);
+			if (taken && order.kind == OrderKind::BUILD && Rules().IsExtractor(order.builtType)) {
+				recentExtractors.emplace_back(frame, order.place);
 			}
-			++given;
+		}
+		if (plan.ping) {
+			const bool taken = sender.Ping(*plan.ping);
+			if (taken) {
+				news::Point point{.team = team, .frame = frame, .x = plan.ping->x, .z = plan.ping->z, .label = ""};
+				if (point.ClampToMap(engine->Map_getWidth(ai), engine->Map_getHeight(ai))) {
+					news::Of(allyTeam).Sent(std::move(point));
+				}
+				++given;
+			} else {
+				++ordersRefused;
+			}
 		}
 		ordersGiven += given;
 		return given;
@@ -431,6 +466,7 @@ private:
 	std::vector<UnitType> types;
 	UnitBook book;
 	PlayerState state;
+	std::vector<std::pair<int, Point>> recentExtractors;
 	std::optional<EngineRules> rules;  // from the first decision on, when the game has placed the metal
 	DyingUnits dying;
 	Random random;

@@ -203,11 +203,12 @@ Json::Value FirstTry(ActionKind action, Game& game)
 	return decisions.empty() ? Json::Value() : decisions.front();
 }
 
-/* The game takes an extractor only where it covers a metal spot, and none on one that has
- * another. The player's place is taken or refused, never moved to a spot. */
+/* The game takes an extractor only on an eligible visible metal spot, never falling back
+ * to raw coordinates or same-tier occupied spots, and reserves accepted in-flight sites
+ * without creating phantom reservations when the engine refuses an order. */
 void TestExtractors()
 {
-	// the scripted network wants the lowest id a builder can build: of these the lab
+	// the scripted network wants the lowest id a builder can build: of these the extractor
 	engine.UnitDef_getBuildOptions = [](int, int type, int* options, int) {
 		if (options != nullptr && type == BUILDER) {
 			options[0] = EXTRACTOR;
@@ -225,17 +226,49 @@ void TestExtractors()
 	};
 	const auto isBuilt = [](const Json::Value& decision) { return decision["given"].asInt() == 1; };
 	const auto isRefused = [](const Json::Value& decision) {
-		return decision["given"].asInt() == 0 && decision["nothing"] == "the building cannot stand there";
+		return decision["given"].asInt() == 0 && decision["nothing"] == "no metal spot in view";
 	};
 	EXPECT(isBuilt(firstTry({{4000.f, 4000.f}}, std::nullopt)));
 	EXPECT(isBuilt(firstTry({{4064.f, 4000.f}, {6000.f, 6000.f}}, std::nullopt)));
 	// A visible free metal spot enters target slots so the network points right at it;
-	// a far spot outside target reach is never relocated to.
+	// a far spot outside target reach or an already-occupied same-tier spot is refused.
 	EXPECT(isBuilt(firstTry({{4160.f, 4000.f}}, std::nullopt)));
 	EXPECT(isRefused(firstTry({{7500.f, 4000.f}}, std::nullopt)));
 	EXPECT(isRefused(firstTry({}, std::nullopt)));
-	EXPECT(isBuilt(firstTry({{4000.f, 4000.f}}, 4000.f)));  // to upgrade it
+	EXPECT(isRefused(firstTry({{4000.f, 4000.f}}, 4000.f)));
 	EXPECT(isRefused(firstTry({{4000.f, 4000.f}}, 4016.f)));
+
+	// An accepted extractor order reserves the spot for 45 frames and cannot be bypassed.
+	{
+		Game game;
+		SetBase();
+		world.spots = {{4000.f, 4000.f}};
+		EXPECT(game.FirstGesture(ActionKind::BUILD_STRUCTURE).size() == 1);
+		game.Play(15);
+		const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+		EXPECT(decisions.size() >= 2 && isRefused(decisions[1]));
+	}
+	// A refused extractor order does not reserve the spot on the retry 4 frames later.
+	{
+		Game game;
+		SetBase();
+		world.spots = {{4000.f, 4000.f}};
+		static int refusesLeft = 0;
+		refusesLeft = 1;
+		const auto defaultHandle = engine.Engine_handleCommand;
+		engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
+			if (topic == COMMAND_UNIT_BUILD && refusesLeft > 0) {
+				--refusesLeft;
+				return -1;
+			}
+			world.commands.push_back(ReadCommand(topic, data));
+			return 0;
+		};
+		EXPECT(game.FirstGesture(ActionKind::BUILD_STRUCTURE).size() == 1);
+		engine.Engine_handleCommand = defaultHandle;
+		const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+		EXPECT(decisions.size() == 2 && decisions[0]["given"].asInt() == 0 && isBuilt(decisions[1]));
+	}
 	engine = Engine();
 }
 
