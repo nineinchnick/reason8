@@ -89,7 +89,7 @@ void TestManifest(const std::string& network)
 	EXPECT(manifest.difficulty == DEFAULT_DIFFICULTY);
 
 	const std::pair<const char*, std::function<void(Json::Value&)>> refused[] = {
-		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = 4; }},
+		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = 5; }},
 		{"schema_version", [](Json::Value& changed) { changed["schema_version"] = true; }},
 		{"schema_version", [](Json::Value& changed) { changed.removeMember("schema_version"); }},
 		{"onnx_sha256", [](Json::Value& changed) { changed.removeMember("onnx_sha256"); }},
@@ -230,6 +230,7 @@ Inputs InputsOf(const Json::Value& vector)
 		std::ranges::fill(inputs.chosenSelection, -1.f);
 	}
 	inputs.chosenAction = vector.isMember("chosen_act") ? vector["chosen_act"].asInt64() : -1;
+	inputs.chosenBuilt = vector.isMember("chosen_built") ? vector["chosen_built"].asInt64() : -1;
 	return inputs;
 }
 
@@ -930,7 +931,9 @@ void TestSampledSelectionAndGridPoint()
 	outputs.seed[1] = 0.f;
 	outputs.selection[0] = 1.f;
 	outputs.selection[1] = -1.f;
-	outputs.pointOffset = {0.f, 0.f};
+	outputs.pointOffset.assign(VP_OFF_VALUES, 0.5f);
+	outputs.pointOffset[(8 * VP_GRID + 8) * 2] = 0.f;
+	outputs.pointOffset[(8 * VP_GRID + 8) * 2 + 1] = 0.f;
 	Random random(7);
 	int kept = 0;
 	int switched = 0;

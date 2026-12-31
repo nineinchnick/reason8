@@ -94,6 +94,43 @@ struct Plan {
 	bool IsEmpty() const { return orders.empty() && !ping; }
 };
 
+/* Draws one legal building or unit vocabulary id at `temperature` among options the
+ * selected units can actually build or produce. Returns 0 when none is legal. */
+inline int SampleBuiltChoice(const Board& board, const UnitBook& book, const GameRules& rules,
+	std::span<const int> selectedUnits, std::span<const float> builtScores, bool isBuilding, float temperature,
+	Random& random)
+{
+	const std::unordered_set<int> selected(selectedUnits.begin(), selectedUnits.end());
+	std::unordered_set<int> builderTypes;
+	for (const SeenUnit& unit : board.own) {
+		if (selected.contains(unit.id)) {
+			builderTypes.insert(unit.type);
+		}
+	}
+	if (builderTypes.empty()) {
+		return 0;
+	}
+	std::vector<int> legalIds;
+	std::vector<float> legalScores;
+	for (std::size_t id = 1; id < builtScores.size(); ++id) {
+		if (builtScores[id] <= IMPOSSIBLE) {
+			continue;
+		}
+		const std::optional<int> type = book.TypeOf(static_cast<int>(id));
+		if (!type || book.Of(*type).isStatic != isBuilding) {
+			continue;
+		}
+		if (std::ranges::any_of(builderTypes, [&](int builder) { return rules.CanBuild(builder, *type); })) {
+			legalIds.push_back(static_cast<int>(id));
+			legalScores.push_back(builtScores[id]);
+		}
+	}
+	if (legalIds.empty()) {
+		return 0;
+	}
+	return legalIds[DrawCategory(legalScores, temperature, random)];
+}
+
 class OrderPlanner {
 public:
 	OrderPlanner(const Board& board, const UnitBook& book, const MapInfo& map, const GameRules& rules)
@@ -373,8 +410,8 @@ private:
 		}
 	}
 
-	/* Sets the likeliest type that a selected unit can build, a building or a unit,
-	 * and returns the units that can. */
+	/* Sets the chosen (or likeliest) type that a selected unit can build, a building or a
+	 * unit, and returns the units that can. */
 	std::vector<const SeenUnit*> ChooseBuilt(const Decision& decision, const Outputs& outputs, bool isBuilding)
 	{
 		const std::vector<const SeenUnit*> units = Selected(decision);
@@ -382,13 +419,22 @@ private:
 		for (const SeenUnit* unit : units) {
 			types.insert(unit->type);
 		}
-		float best = IMPOSSIBLE;
-		for (std::size_t id = 1; id < outputs.built.size(); ++id) {
-			const std::optional<int> type = book.TypeOf(static_cast<int>(id));
-			if (outputs.built[id] > best && type && book.Of(*type).isStatic == isBuilding
+		if (decision.chosenBuiltId > 0) {
+			const std::optional<int> type = book.TypeOf(decision.chosenBuiltId);
+			if (type && book.Of(*type).isStatic == isBuilding
 				&& std::ranges::any_of(types, [&](int builder) { return rules.CanBuild(builder, *type); })) {
-				best = outputs.built[id];
 				plan.builtType = *type;
+			}
+		}
+		if (plan.builtType == 0) {
+			float best = IMPOSSIBLE;
+			for (std::size_t id = 1; id < outputs.built.size(); ++id) {
+				const std::optional<int> type = book.TypeOf(static_cast<int>(id));
+				if (outputs.built[id] > best && type && book.Of(*type).isStatic == isBuilding
+					&& std::ranges::any_of(types, [&](int builder) { return rules.CanBuild(builder, *type); })) {
+					best = outputs.built[id];
+					plan.builtType = *type;
+				}
 			}
 		}
 		if (plan.builtType == 0) {
@@ -408,7 +454,16 @@ private:
 		}
 		if (target.kind == TargetKind::OWN && target.type != plan.builtType) {
 			const UnitTraits& existing = book.Of(target.type);
-			return existing.isExtractor && book.Of(plan.builtType).extractsMetal > existing.extractsMetal;
+			if (!existing.isExtractor || book.Of(plan.builtType).extractsMetal <= existing.extractsMetal) {
+				return false;
+			}
+			const Point snapped = {std::floor((target.place.x + 4.f) / 8.f) * 8.f,
+				std::floor((target.place.z + 4.f) / 8.f) * 8.f};
+			return std::ranges::none_of(board.pendingExtractors, [&](Point pending) {
+				const Point pendingSnapped
+					= {std::floor((pending.x + 4.f) / 8.f) * 8.f, std::floor((pending.z + 4.f) / 8.f) * 8.f};
+				return pendingSnapped == snapped;
+			});
 		}
 		return false;
 	}

@@ -22,7 +22,7 @@ ENERGY_SHARE = 7  # over a half the last selection is kept
 PRESENT_OWN = 22
 PRESENT_TARGET = 14
 INPUTS = {
-    "global_x": (TensorProto.FLOAT, [1, 42]),
+    "global_x": (TensorProto.FLOAT, [1, 50]),
     "minimap": (TensorProto.FLOAT, [1, 12, 12, 15]),
     "vp_grid": (TensorProto.FLOAT, [1, 16, 16, 6]),
     "mem": (TensorProto.FLOAT, [1, 16, 21]),
@@ -33,6 +33,7 @@ INPUTS = {
     "chosen_seed": (TensorProto.INT64, [1]),
     "chosen_sel": (TensorProto.FLOAT, [1, 64]),
     "chosen_act": (TensorProto.INT64, [1]),
+    "chosen_built": (TensorProto.INT64, [1]),
 }
 
 
@@ -106,7 +107,7 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
     answer("log_r", [0.0])
     by_slot("tgt_logits", "tgt_feat", PRESENT_TARGET, 64, -10000.0)
     answer("pt1_grid_logits", first(257, 256))
-    answer("pt1_cell_off", [[0.5, 0.5]])
+    answer("pt1_cell_off", np.full((1, 256, 2), 0.5, dtype=np.float32))
 
     outputs = {
         "delay_logits": [1, delays],
@@ -125,7 +126,7 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
         "log_r": [1],
         "tgt_logits": [1, 64],
         "pt1_grid_logits": [1, 257],
-        "pt1_cell_off": [1, 2],
+        "pt1_cell_off": [1, 256, 2],
     }
     graph = helper.make_graph(
         nodes,

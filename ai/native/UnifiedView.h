@@ -56,6 +56,7 @@ struct UnitTraits {
 	float extractsMetal = 0.f;
 	bool isTierTwoFactory = false;
 	bool alertsAsCommander = false;
+	int ecoClass = 0;  // 0=other, 1=t1_mex, 2=t2_mex, 3=t1_en, 4=t2_en, 5=conv, 6=nano, 7=def
 
 	/* Whether the player ever selects it: a building without orders of its own is
 	 * only a target. */
@@ -94,6 +95,7 @@ public:
 			unit.extractsMetal = type.extractsMetal;
 			unit.isTierTwoFactory = ContainsAny(name, TIER_TWO_FACTORY_NAMES);
 			unit.alertsAsCommander = Contains(name, COMMANDER_NAME);
+			unit.ecoClass = EcoClassOf(name, unit);
 			unit.role = RoleOf(type, unit, name);
 			unit.tier = tierThree.contains(type.id) || ContainsAny(name, GANTRY_NAMES) ? 3
 				: tierTwo.contains(type.id)                                            ? 2
@@ -125,12 +127,41 @@ private:
 	static constexpr auto GANTRY_NAMES = std::to_array<std::string_view>({"shltx", "gant"});
 	static constexpr auto TIER_TWO_FACTORY_NAMES
 		= std::to_array<std::string_view>({"alab", "avp", "aap", "asy", "alabt2", "avpt2"});
+	static constexpr auto TIER_TWO_MEX_NAMES = std::to_array<std::string_view>({"moho", "uwmme", "advmex", "t2mex"});
+	static constexpr auto TIER_ONE_ENERGY_NAMES = std::to_array<std::string_view>({"win", "sol", "tide", "geo"});
+	static constexpr auto TIER_TWO_ENERGY_NAMES = std::to_array<std::string_view>({"fus", "ageo"});
+	static constexpr auto CONVERTER_NAMES = std::to_array<std::string_view>({"makr", "mmkr", "fmkr", "econv"});
+	static constexpr auto UTILITY_STATIC_NAMES = std::to_array<std::string_view>(
+		{"rad", "jamt", "eyes", "stor", "drag", "fort", "mine", "gate", "targ", "sd", "amd", "fmd", "silo", "juno"});
 	static constexpr auto RESURRECTORS = std::to_array<std::string_view>(
 		{"armrectr", "cornecro", "legrezbot", "armrecl", "correcl", "legnavyrezsub"});
 	static constexpr auto AIRCRAFT_NAMES = std::to_array<std::string_view>({"fig", "hawk", "vamp", "brawler", "kam",
 		"bomber", "gunship", "lich", "peep", "fink", "blade", "pheon", "atorp", "seap", "air"});
 	static constexpr auto ARTILLERY_NAMES = std::to_array<std::string_view>({"arty", "ham", "thud", "mart", "trem",
 		"merl", "dipl", "cat", "vanguard", "sniper", "starlight", "rocket", "milo", "banish", "rock", "storm"});
+
+	static int EcoClassOf(std::string_view name, const UnitTraits& unit)
+	{
+		if (unit.isExtractor) {
+			return ContainsAny(name, TIER_TWO_MEX_NAMES) ? 2 : 1;
+		}
+		if (unit.isTurret) {
+			return 6;
+		}
+		if (!unit.isStatic || unit.isFactory) {
+			return 0;
+		}
+		if (ContainsAny(name, TIER_TWO_ENERGY_NAMES)) {
+			return 4;
+		}
+		if (ContainsAny(name, TIER_ONE_ENERGY_NAMES) && !Contains(name, "ageo")) {
+			return 3;
+		}
+		if (ContainsAny(name, CONVERTER_NAMES)) {
+			return 5;
+		}
+		return ContainsAny(name, UTILITY_STATIC_NAMES) ? 0 : 7;
+	}
 
 	static Role RoleOf(const UnitType& type, const UnitTraits& unit, std::string_view name)
 	{

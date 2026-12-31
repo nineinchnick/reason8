@@ -100,6 +100,7 @@ struct Board {
 	std::vector<SeenFeature> features;
 	std::vector<Point> vents;           // where geothermal plants can stand
 	std::vector<Point> freeMetalSpots;  // unclaimed metal spots (no friendly or seen-enemy extractor)
+	std::vector<Point> pendingExtractors;  // own queued/in-flight extractor build sites
 	std::vector<Point> queuedBuilds;    // own queued/in-flight building blueprints (green ghosts on screen)
 };
 
@@ -263,6 +264,13 @@ private:
 		int factories = 0;
 		int idleBuilders = 0;
 		int idleFactories = 0;
+		int tierOneMexes = 0;
+		int tierTwoMexes = 0;
+		int tierOneEnergy = 0;
+		int tierTwoEnergy = 0;
+		int converters = 0;
+		int nanos = 0;
+		int defenses = 0;
 		std::vector<Point> tierTwoFactories;
 		std::optional<Point> commander;
 	};
@@ -406,6 +414,14 @@ private:
 			flag(commandsNearTierTwo),
 			Log(composition.idleBuilders) / 4.f,
 			Log(composition.idleFactories) / 3.f,
+			Log(composition.tierOneMexes) / 4.f,
+			Log(composition.tierTwoMexes) / 3.f,
+			Log(composition.tierOneEnergy) / 5.f,
+			Log(composition.tierTwoEnergy) / 3.f,
+			Log(composition.converters) / 4.f,
+			Log(composition.nanos) / 4.f,
+			Log(composition.defenses) / 4.f,
+			Log(static_cast<float>(board.queuedBuilds.size())) / 4.f,
 		};
 		std::ranges::copy(values, inputs.globals.begin());
 	}
@@ -717,6 +733,16 @@ private:
 	static void Count(const UnitTraits& traits, const SeenUnit& unit, Composition& composition)
 	{
 		composition.ownTier = std::max(composition.ownTier, traits.tier);
+		switch (traits.ecoClass) {
+			case 1: ++composition.tierOneMexes; break;
+			case 2: ++composition.tierTwoMexes; break;
+			case 3: ++composition.tierOneEnergy; break;
+			case 4: ++composition.tierTwoEnergy; break;
+			case 5: ++composition.converters; break;
+			case 6: ++composition.nanos; break;
+			case 7: ++composition.defenses; break;
+			default: break;
+		}
 		const bool isIdle = unit.queueLen == 0 && Percent(unit.built) >= UNHURT && !traits.isTurret;
 		if (traits.isFactory) {
 			++composition.factories;

@@ -231,22 +231,13 @@ public:
 
 	bool IsExtractor(int type) const override { return extractorDefs.contains(type); }
 
-	/* Unclaimed metal spots: no own, allied, or seen-enemy extractor within the map's
-	 * extractor radius (matching MetalSpots::Takes), no pending own builder blueprint
-	 * queued there, and no in-flight extractor order sent within the engine's round-trip. */
-	std::vector<Point> FreeMetalSpots(const Board& board, std::span<const Point> inFlight = {}) const
+	/* Own queued and in-flight extractor build sites (used to prevent duplicate
+	 * placements on free spots and duplicate T2 upgrades on standing T1 extractors). */
+	std::vector<Point> PendingExtractorSites(const Board& board, std::span<const Point> inFlight = {}) const
 	{
-		const float claimRadius = spots.ExtractorRadius();
-		std::vector<Point> claimed;
+		std::vector<Point> pendingSites;
 		for (const Point& pending : inFlight) {
-			claimed.push_back({OnBuildGrid(pending.x), OnBuildGrid(pending.z)});
-		}
-		for (const std::vector<SeenUnit>* units : {&board.own, &board.allies, &board.enemies}) {
-			for (const SeenUnit& unit : *units) {
-				if (IsExtractor(unit.type)) {
-					claimed.push_back({OnBuildGrid(unit.place.x), OnBuildGrid(unit.place.z)});
-				}
-			}
+			pendingSites.push_back({OnBuildGrid(pending.x), OnBuildGrid(pending.z)});
 		}
 		if (engine->Unit_getCurrentCommands != nullptr && engine->Unit_CurrentCommand_getId != nullptr
 			&& engine->Unit_CurrentCommand_getParams != nullptr) {
@@ -259,8 +250,25 @@ public:
 					}
 					float params[4] = {};
 					if (engine->Unit_CurrentCommand_getParams(ai, unit.id, index, params, 4) >= 3) {
-						claimed.push_back({OnBuildGrid(params[0]), OnBuildGrid(params[2])});
+						pendingSites.push_back({OnBuildGrid(params[0]), OnBuildGrid(params[2])});
 					}
+				}
+			}
+		}
+		return pendingSites;
+	}
+
+	/* Unclaimed metal spots: no own, allied, or seen-enemy extractor within the map's
+	 * extractor radius (matching MetalSpots::Takes), and none of the already-collected
+	 * `pendingSites` (queued + in-flight extractor blueprints). */
+	std::vector<Point> FreeMetalSpotsFromPending(const Board& board, std::span<const Point> pendingSites) const
+	{
+		const float claimRadius = spots.ExtractorRadius();
+		std::vector<Point> claimed(pendingSites.begin(), pendingSites.end());
+		for (const std::vector<SeenUnit>* units : {&board.own, &board.allies, &board.enemies}) {
+			for (const SeenUnit& unit : *units) {
+				if (IsExtractor(unit.type)) {
+					claimed.push_back({OnBuildGrid(unit.place.x), OnBuildGrid(unit.place.z)});
 				}
 			}
 		}
@@ -273,6 +281,11 @@ public:
 			}
 		}
 		return freeSpots;
+	}
+
+	std::vector<Point> FreeMetalSpots(const Board& board, std::span<const Point> inFlight = {}) const
+	{
+		return FreeMetalSpotsFromPending(board, PendingExtractorSites(board, inFlight));
 	}
 
 	/* Own queued and in-flight building blueprint positions (matching the green ghosts

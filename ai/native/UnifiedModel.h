@@ -58,6 +58,7 @@ public:
 	{
 		const std::vector<std::int64_t> chosenSeed = {inputs.chosenSeed};
 		const std::vector<std::int64_t> chosenAction = {inputs.chosenAction};
+		const std::vector<std::int64_t> chosenBuilt = {inputs.chosenBuilt};
 		const std::vector<OnnxModel::Input> tensors = {
 			OnnxModel::Tensor("global_x", inputs.globals, {1, GLOBAL_FEATURES}),
 			OnnxModel::Tensor("minimap", inputs.minimap, {1, GRID, GRID, MINIMAP_CHANNELS}),
@@ -70,6 +71,7 @@ public:
 			OnnxModel::Tensor("chosen_seed", chosenSeed, {1}),
 			OnnxModel::Tensor("chosen_sel", inputs.chosenSelection, {1, OWN_SLOTS}),
 			OnnxModel::Tensor("chosen_act", chosenAction, {1}),
+			OnnxModel::Tensor("chosen_built", chosenBuilt, {1}),
 		};
 		struct Answer {
 			const char* name;
@@ -94,7 +96,7 @@ public:
 			{"log_r", &Outputs::logRadius, 1},
 			{"tgt_logits", &Outputs::target, TARGET_SLOTS},
 			{"pt1_grid_logits", &Outputs::pointGrid, VP_CELLS},
-			{"pt1_cell_off", &Outputs::pointOffset, 2},
+			{"pt1_cell_off", &Outputs::pointOffset, VP_OFF_VALUES},
 		};
 		std::vector<std::string> names;
 		for (const Answer& answer : answers) {

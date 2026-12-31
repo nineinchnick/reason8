@@ -14,14 +14,15 @@
 
 namespace reason8::unified {
 
-constexpr int SCHEMA_VERSION = 3;
+constexpr int SCHEMA_VERSION = 4;
 
-constexpr int GLOBAL_FEATURES = 42;
+constexpr int GLOBAL_FEATURES = 50;
 constexpr int GRID = 12;  // cells of the minimap and of the camera's places, each way
 constexpr int MINIMAP_CHANNELS = 15;
 constexpr int VP_GRID = 16;  // local viewport spatial grid, each way
 constexpr int VP_CHANNELS = 6;
 constexpr int VP_CELLS = VP_GRID * VP_GRID + 1;  // 0..255 in viewport, 256 outside
+constexpr int VP_OFF_VALUES = VP_GRID * VP_GRID * 2;  // per-cell (ox, oz) sub-cell offsets
 constexpr int MEMORY_STEPS = 16;
 constexpr int MEMORY_FEATURES = 21;
 constexpr int OWN_SLOTS = 64;
@@ -196,6 +197,7 @@ struct Inputs {
 	std::int64_t chosenSeed = -1;  // -1: argmax seed, 0..OWN_SLOTS-1: condition sel_logits on this seed slot
 	std::vector<float> chosenSelection = std::vector<float>(OWN_SLOTS, -1.f);  // [0] < 0: use model's selection
 	std::int64_t chosenAction = -1;  // -1: argmax action, 0..ACTION_KINDS-1: condition heads on this action
+	std::int64_t chosenBuilt = -1;   // -1: argmax built, 0..defs-1: condition shift/place/target on this unit/building
 
 	float& Minimap(int cell, int channel) { return minimap[cell * MINIMAP_CHANNELS + channel]; }
 	float Minimap(int cell, int channel) const { return minimap[cell * MINIMAP_CHANNELS + channel]; }

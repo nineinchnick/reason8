@@ -1,10 +1,10 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "tag": "small",
   "onnx_file": "small.onnx",
-  "onnx_sha256": "5880fc8067f9f0183f68fc300477ea30054f1527d274423e7eee8486f8c883eb",
+  "onnx_sha256": "7efed46dbc3f2af3534288599e7d8e0c74c5cdd164a96cc1efc64785fbefe3de",
   "dims": {
-    "global_f": 42,
+    "global_f": 50,
     "grid": 12,
     "minimap_c": 15,
     "mem_steps": 16,

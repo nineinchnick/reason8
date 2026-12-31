@@ -411,6 +411,36 @@ void TestExtractorMetalSpotPointer()
 	decision.action = ActionKind::BUILD_STRUCTURE;
 	const Plan upgradeT2 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
 	EXPECT(upgradeT2.orders.size() == 1 && upgradeT2.orders[0].place == (Point{4096.f, 4000.f}));
+	// A pending extractor upgrade queued at the same snapped site hides it from duplicate upgrades
+	// without suppressing a nearby second T1_MEX within extraction radius.
+	board.pendingExtractors = {{4096.f, 4000.f}};
+	decision.targets = {
+		{.kind = TargetKind::OWN, .id = 2, .type = T1_MEX, .place = {4096.3f, 3999.8f}},
+	};
+	const Plan dupUpgradeT2 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(dupUpgradeT2.orders.empty() && dupUpgradeT2.nothing == "no metal spot in view");
+	decision.targets.push_back({.kind = TargetKind::OWN, .id = 3, .type = T1_MEX, .place = {4160.f, 4000.f}});
+	const Plan nearbyUpgradeT2 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(nearbyUpgradeT2.orders.size() == 1 && nearbyUpgradeT2.orders[0].place == (Point{4160.f, 4000.f}));
+	decision.targets.resize(1);
+	board.pendingExtractors.clear();
+	// chosenBuiltId forces OrderPlanner to build the sampled type instead of argmax.
+	decision.chosenBuiltId = 3;  // T2_MEX
+	outputs.built = {0.f, 0.f, 9.f, 1.f};  // argmax is T1_MEX, sampled is T2_MEX
+	const Plan chosenT2 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	EXPECT(chosenT2.orders.size() == 1 && chosenT2.builtType == T2_MEX && chosenT2.orders[0].place == (Point{4096.f, 4000.f}));
+	// SampleBuiltChoice draws only among legal static/mobile options for the selected units.
+	Random rng(11);
+	int sawT1 = 0;
+	int sawT2 = 0;
+	outputs.built = {IMPOSSIBLE - 1000.f, IMPOSSIBLE - 1000.f, 1.f, 1.f};
+	for (int i = 0; i < 60; ++i) {
+		const int picked = SampleBuiltChoice(board, book, rules, decision.units, outputs.built, true, 1.f, rng);
+		EXPECT(picked == 2 || picked == 3);
+		sawT1 += picked == 2;
+		sawT2 += picked == 3;
+	}
+	EXPECT(sawT1 > 5 && sawT2 > 5);
 }
 
 }  // namespace

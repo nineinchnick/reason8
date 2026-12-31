@@ -196,6 +196,7 @@ private:
 		inputs.chosenSeed = -1;
 		std::ranges::fill(inputs.chosenSelection, -1.f);
 		inputs.chosenAction = -1;
+		inputs.chosenBuilt = -1;
 		state.FillOverview(board, inputs);
 		if (!Run(frame)) {
 			LookAgain(frame);
@@ -217,6 +218,7 @@ private:
 		inputs.chosenSeed = -1;
 		std::ranges::fill(inputs.chosenSelection, -1.f);
 		inputs.chosenAction = -1;
+		inputs.chosenBuilt = -1;
 		state.FillOverview(board, inputs);
 		Camera view = state.LastCamera();
 		Slots slots = state.FillCloseUp(board, view, inputs);
@@ -259,15 +261,27 @@ private:
 				return;
 			}
 		}
+		int sampledBuilt = 0;
+		const bool isBuildAction = sampledAction == ActionKind::BUILD_STRUCTURE || sampledAction == ActionKind::BUILD_DRAG;
+		if (isBuildAction || sampledAction == ActionKind::PRODUCE_UNIT) {
+			sampledBuilt = SampleBuiltChoice(
+				board, book, Rules(), sampledSel.units, outputs.built, isBuildAction, temp, random);
+			const int graphArgmaxBuilt = static_cast<int>(Likeliest(outputs.built));
+			if (sampledBuilt > 0 && sampledBuilt != graphArgmaxBuilt) {
+				inputs.chosenBuilt = static_cast<std::int64_t>(sampledBuilt);
+				if (!Run(frame)) {
+					LookAgain(frame);
+					return;
+				}
+			}
+		}
 		if (isBlocked) {
 			DrawAnswers(outputs, temp, random);
-		} else if (sampledAction == ActionKind::PRODUCE_UNIT) {
-			DrawBuilt(outputs, temp, random);
 		}
-		const bool sampledShift = DrawBernoulli(outputs.shift.front(), temp, random);
+		const bool sampledShift = DrawBernoulli(outputs.shift.front(), temp > 0.f ? 1.f : 0.f, random);
 		const int sampledCell = static_cast<int>(DrawCategory(outputs.pointGrid, temp, random));
 		Decision decision = DecisionReader(outputs, slots, board, state, book, view)
-								.Read(sampledAction, &sampledSel, sampledShift, sampledCell);
+								.Read(sampledAction, &sampledSel, sampledShift, sampledCell, sampledBuilt);
 		const Plan plan = MakePlan(board, decision);
 		if (!plan.orders.empty() && plan.orders.front().kind == OrderKind::BUILD) {
 			decision.point = plan.orders.front().place;
@@ -313,21 +327,19 @@ private:
 	Board ReadBoard(int frame)
 	{
 		const int cutoff = frame - 45;
-		std::erase_if(recentExtractors, [cutoff](const auto& entry) { return entry.first < cutoff; });
-		std::erase_if(recentBuilds, [cutoff](const auto& entry) { return entry.first < cutoff; });
+		std::erase_if(recentExtractors, [cutoff](const PendingBuild& entry) { return entry.frame < cutoff; });
+		std::erase_if(recentBuilds, [cutoff](const PendingBuild& entry) { return entry.frame < cutoff; });
 		const int orderCutoff = frame - 35;
 		std::erase_if(recentOrderedUnits, [orderCutoff](const auto& entry) { return entry.first < orderCutoff; });
 		std::vector<Point> pendingExt;
 		pendingExt.reserve(recentExtractors.size());
-		for (const auto& [orderedAt, place] : recentExtractors) {
-			(void)orderedAt;
-			pendingExt.push_back(place);
+		for (const PendingBuild& entry : recentExtractors) {
+			pendingExt.push_back(entry.place);
 		}
 		std::vector<Point> pendingBuilds;
 		pendingBuilds.reserve(recentBuilds.size());
-		for (const auto& [orderedAt, place] : recentBuilds) {
-			(void)orderedAt;
-			pendingBuilds.push_back(place);
+		for (const PendingBuild& entry : recentBuilds) {
+			pendingBuilds.push_back(entry.place);
 		}
 		std::unordered_map<int, int> inFlightByUnit;
 		for (const auto& [orderedAt, unitId] : recentOrderedUnits) {
@@ -344,7 +356,8 @@ private:
 				unit.isRepeating = gameRules.Repeats(unit.id).value_or(false);
 			}
 		}
-		board.freeMetalSpots = gameRules.FreeMetalSpots(board, pendingExt);
+		board.pendingExtractors = gameRules.PendingExtractorSites(board, pendingExt);
+		board.freeMetalSpots = gameRules.FreeMetalSpotsFromPending(board, board.pendingExtractors);
 		board.queuedBuilds = gameRules.QueuedBuildSites(board, pendingBuilds);
 		return board;
 	}
@@ -369,16 +382,20 @@ private:
 			if (!taken) {
 				continue;
 			}
+			const bool isToggle = order.kind == OrderKind::SET_REPEAT || order.kind == OrderKind::WAIT
+				|| order.kind == OrderKind::SELF_DESTRUCT;
+			if (order.kind == OrderKind::STOP || (!order.queued && !isToggle)) {
+				DropPendingBuilds(order.unitId);
+			}
 			if (order.kind == OrderKind::STOP) {
 				std::erase_if(recentOrderedUnits, [id = order.unitId](const auto& entry) { return entry.second == id; });
-			} else if (order.kind != OrderKind::SET_REPEAT && order.kind != OrderKind::WAIT
-				&& order.kind != OrderKind::SELF_DESTRUCT) {
+			} else if (!isToggle) {
 				recentOrderedUnits.emplace_back(frame, order.unitId);
 			}
 			if (order.kind == OrderKind::BUILD) {
-				recentBuilds.emplace_back(frame, order.place);
+				recentBuilds.push_back({.frame = frame, .unitId = order.unitId, .place = order.place});
 				if (Rules().IsExtractor(order.builtType)) {
-					recentExtractors.emplace_back(frame, order.place);
+					recentExtractors.push_back({.frame = frame, .unitId = order.unitId, .place = order.place});
 				}
 			}
 		}
@@ -422,9 +439,16 @@ private:
 		state.Hit(Frame(), event.unit, engine->Unit_getDef(ai, event.unit), reader.PlaceOf(event.unit));
 	}
 
+	void DropPendingBuilds(int unitId)
+	{
+		std::erase_if(recentBuilds, [unitId](const PendingBuild& entry) { return entry.unitId == unitId; });
+		std::erase_if(recentExtractors, [unitId](const PendingBuild& entry) { return entry.unitId == unitId; });
+	}
+
 	void ForgetUnit(int unitId)
 	{
 		state.Forget(unitId);
+		DropPendingBuilds(unitId);
 		std::erase_if(recentOrderedUnits, [unitId](const auto& entry) { return entry.second == unitId; });
 	}
 
@@ -513,8 +537,14 @@ private:
 	std::vector<UnitType> types;
 	UnitBook book;
 	PlayerState state;
-	std::vector<std::pair<int, Point>> recentExtractors;
-	std::vector<std::pair<int, Point>> recentBuilds;
+	struct PendingBuild {
+		int frame = 0;
+		int unitId = 0;
+		Point place;
+	};
+
+	std::vector<PendingBuild> recentExtractors;
+	std::vector<PendingBuild> recentBuilds;
 	std::vector<std::pair<int, int>> recentOrderedUnits;
 	std::optional<EngineRules> rules;  // from the first decision on, when the game has placed the metal
 	DyingUnits dying;

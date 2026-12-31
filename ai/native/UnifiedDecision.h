@@ -35,6 +35,7 @@ struct Decision {
 	ActionKind action = ActionKind::OTHER_SPECIAL;
 	bool shift = false;
 	bool keepsSelection = false;
+	int chosenBuiltId = 0;  // vocabulary id sampled for BUILD_STRUCTURE / BUILD_DRAG / PRODUCE_UNIT (0 = argmax)
 	std::vector<int> units;  // selected, none for a map ping
 	Point point;
 	Point secondPoint;
@@ -106,24 +107,6 @@ inline float DistanceOf(std::size_t bucket, std::span<const float> edges)
 	return (edges[bucket - 1] + edges[bucket]) / 2.f;
 }
 
-/* Where the player looks for the next gesture; nullopt to leave the camera. */
-inline std::optional<Camera> DrawCameraJump(const Outputs& outputs, std::span<const float> distanceEdges,
-	const MapInfo& map, const Camera& now, float temperature, Random& random)
-{
-	const auto draw = [&](std::span<const float> scores) {
-		const std::vector<double> shares = Probabilities(scores, temperature);
-		return std::discrete_distribution<std::size_t>(shares.begin(), shares.end())(random);
-	};
-	const float stayOrJump[] = {0.f, outputs.cameraJump.front()};
-	if (draw(stayOrJump) == 0) {
-		return std::nullopt;
-	}
-	Camera camera = now;
-	camera.place = map.CellCentre(static_cast<int>(draw(outputs.cameraCell)));
-	camera.distance = DistanceOf(draw(outputs.cameraDistance), distanceEdges);
-	return camera;
-}
-
 /* Draws an index from raw logits at `temperature` (<= 0 falls back to argmax). */
 inline std::size_t DrawCategory(std::span<const float> scores, float temperature, Random& random)
 {
@@ -147,6 +130,19 @@ inline bool DrawBernoulli(float logit, float temperature, Random& random)
 	return DrawCategory(scores, temperature, random) == 1;
 }
 
+/* Where the player looks for the next gesture; nullopt to leave the camera. */
+inline std::optional<Camera> DrawCameraJump(const Outputs& outputs, std::span<const float> distanceEdges,
+	const MapInfo& map, const Camera& now, float temperature, Random& random)
+{
+	if (!DrawBernoulli(outputs.cameraJump.front(), temperature > 0.f ? 1.f : 0.f, random)) {
+		return std::nullopt;
+	}
+	Camera camera = now;
+	camera.place = map.CellCentre(static_cast<int>(DrawCategory(outputs.cameraCell, temperature, random)));
+	camera.distance = DistanceOf(DrawCategory(outputs.cameraDistance, temperature, random), distanceEdges);
+	return camera;
+}
+
 /* Draws an action kind at `temperature` to avoid deterministic fixed-point loops. */
 inline ActionKind DrawAction(std::span<const float> scores, float temperature, Random& random)
 {
@@ -156,15 +152,23 @@ inline ActionKind DrawAction(std::span<const float> scores, float temperature, R
 	return static_cast<ActionKind>(DrawCategory(scores, temperature, random));
 }
 
-/* Converts a 16x16 viewport grid cell and sub-cell offset back to map coordinates. */
+/* Converts a 16x16 viewport grid cell and per-cell sub-cell offset map back to map coordinates. */
 inline Point ViewportPoint(int cell, std::span<const float> offset, const Camera& view, const MapInfo& map)
 {
 	const float half = ViewportHalf(view.distance);
 	const float span = 2.f * half;
 	const int gx = cell % VP_GRID;
 	const int gz = cell / VP_GRID;
-	const float ox = offset.size() >= 1 ? std::clamp(offset[0], 0.f, 1.f) : 0.5f;
-	const float oz = offset.size() >= 2 ? std::clamp(offset[1], 0.f, 1.f) : 0.5f;
+	float ox = 0.5f;
+	float oz = 0.5f;
+	const std::size_t base = static_cast<std::size_t>(cell) * 2;
+	if (cell >= 0 && base + 1 < offset.size()) {
+		ox = std::clamp(offset[base], 0.f, 1.f);
+		oz = std::clamp(offset[base + 1], 0.f, 1.f);
+	} else if (offset.size() == 2) {
+		ox = std::clamp(offset[0], 0.f, 1.f);
+		oz = std::clamp(offset[1], 0.f, 1.f);
+	}
 	return map.Clamp({
 		(view.place.x - half) + (static_cast<float>(gx) + ox) / static_cast<float>(VP_GRID) * span,
 		(view.place.z - half) + (static_cast<float>(gz) + oz) / static_cast<float>(VP_GRID) * span,
@@ -232,7 +236,8 @@ public:
 		const bool defaultKeep = hasPrev && outputs.keepSelection.front() > 0.f;
 		const std::size_t defaultSeed = Likeliest(std::span(outputs.seed).first(slots.units.size()));
 
-		result.keepsSelection = hasPrev && DrawBernoulli(outputs.keepSelection.front(), temperature, random);
+		result.keepsSelection
+			= hasPrev && DrawBernoulli(outputs.keepSelection.front(), temperature > 0.f ? 1.f : 0.f, random);
 		if (result.keepsSelection) {
 			result.units = LastSelection();
 			for (std::size_t s = 0; s < slots.units.size(); ++s) {
@@ -287,12 +292,13 @@ public:
 
 	Decision Read(std::optional<ActionKind> chosenAction = std::nullopt,
 		const SampledSelection* sampledSelection = nullptr, std::optional<bool> sampledShift = std::nullopt,
-		std::optional<int> sampledGridCell = std::nullopt) const
+		std::optional<int> sampledGridCell = std::nullopt, int chosenBuiltId = 0) const
 	{
 		const MapInfo& map = state.Map();
 		Decision decision;
 		decision.action = chosenAction ? *chosenAction : static_cast<ActionKind>(Likeliest(outputs.action));
 		decision.shift = sampledShift ? *sampledShift : (outputs.shift.front() > 0.f);
+		decision.chosenBuiltId = chosenBuiltId;
 		if (decision.action != ActionKind::PING) {
 			if (sampledSelection != nullptr) {
 				decision.keepsSelection = sampledSelection->keepsSelection;
