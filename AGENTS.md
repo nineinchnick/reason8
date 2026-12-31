@@ -156,6 +156,20 @@ evaluation funnel.
   slice (e.g. 600 games, 3 epochs) and a 1-game `bot check --state` before
   full-dataset or multi-seed trainings, and run Tier 1–2 screening (scenarios
   and 10-minute games) before a full 20-game confirmation.
+- **Validate conditional heads on their trigger slice and spread.** Before a
+  GPU run longer than 15 minutes or exporting a model for live play, score
+  every conditionally invoked head strictly on the held-out rows where it
+  fires in live play (such as camera destination when jumping, unit selection
+  when switching, drag vector on drags, and unit type on production) and
+  compare predicted versus human magnitude and spread (drag length, group
+  size, camera jump rate) instead of relying on aggregate loss alone.
+- **Run a Game-1 distribution diff before scaling.** After the first live game
+  of a new model or input contract, compare its live gesture and economy
+  distributions against human replays (camera jump rate and same-cell
+  collapses, combat group sizes, buildings per drag, shift share by action,
+  longest repeated-action streak, duplicate builds within 30 s, queue wipes
+  after builds, opening unit mix, and early metal or energy stalls) before
+  launching multi-game benchmarks or another full training run.
 - **Measure before fixing.** When the bot's inputs or behaviour differ from
   what it was trained on, first measure what the difference changes in its
   decisions, with a line named beforehand. Write code only for what crosses
