@@ -94,7 +94,7 @@ public:
 			case EVENT_UNIT_CREATED: {
 				const int unit = static_cast<const SUnitCreatedEvent*>(data)->unit;
 				dying.Forget(unit);
-				state.Forget(unit);
+				ForgetUnit(unit);
 				break;
 			}
 			case EVENT_UNIT_FINISHED: KeepTurretAtWork(static_cast<const SUnitFinishedEvent*>(data)->unit); break;
@@ -103,14 +103,14 @@ public:
 			case EVENT_UNIT_DESTROYED: {
 				const int unit = static_cast<const SUnitDestroyedEvent*>(data)->unit;
 				dying.Destroyed(unit, Frame());
-				state.Forget(unit);
+				ForgetUnit(unit);
 				break;
 			}
 			case EVENT_UNIT_GIVEN: Given(*static_cast<const SUnitGivenEvent*>(data)); break;
 			case EVENT_UNIT_CAPTURED: {
 				const auto& captured = *static_cast<const SUnitCapturedEvent*>(data);
 				if (captured.oldTeamId == team) {
-					state.Forget(captured.unitId);
+					ForgetUnit(captured.unitId);
 				}
 				break;
 			}
@@ -251,6 +251,8 @@ private:
 		}
 		if (isBlocked) {
 			DrawAnswers(outputs, temp, random);
+		} else if (sampledAction == ActionKind::PRODUCE_UNIT) {
+			DrawBuilt(outputs, temp, random);
 		}
 		const bool sampledShift = DrawBernoulli(outputs.shift.front(), temp, random);
 		const int sampledCell = static_cast<int>(DrawCategory(outputs.pointGrid, temp, random));
@@ -301,22 +303,39 @@ private:
 	Board ReadBoard(int frame)
 	{
 		const int cutoff = frame - 45;
-		std::erase_if(recentExtractors,
-			[cutoff](const auto& entry) { return entry.first < cutoff; });
-		std::vector<Point> pending;
-		pending.reserve(recentExtractors.size());
+		std::erase_if(recentExtractors, [cutoff](const auto& entry) { return entry.first < cutoff; });
+		std::erase_if(recentBuilds, [cutoff](const auto& entry) { return entry.first < cutoff; });
+		const int orderCutoff = frame - 35;
+		std::erase_if(recentOrderedUnits, [orderCutoff](const auto& entry) { return entry.first < orderCutoff; });
+		std::vector<Point> pendingExt;
+		pendingExt.reserve(recentExtractors.size());
 		for (const auto& [orderedAt, place] : recentExtractors) {
 			(void)orderedAt;
-			pending.push_back(place);
+			pendingExt.push_back(place);
+		}
+		std::vector<Point> pendingBuilds;
+		pendingBuilds.reserve(recentBuilds.size());
+		for (const auto& [orderedAt, place] : recentBuilds) {
+			(void)orderedAt;
+			pendingBuilds.push_back(place);
+		}
+		std::unordered_map<int, int> inFlightByUnit;
+		for (const auto& [orderedAt, unitId] : recentOrderedUnits) {
+			(void)orderedAt;
+			++inFlightByUnit[unitId];
 		}
 		Board board = reader.Read(frame, dying);
 		const EngineRules& gameRules = Rules();
 		for (SeenUnit& unit : board.own) {
+			if (const auto found = inFlightByUnit.find(unit.id); found != inFlightByUnit.end()) {
+				unit.queueLen = std::max(unit.queueLen, found->second);
+			}
 			if (book.Of(unit.type).isFactory) {
 				unit.isRepeating = gameRules.Repeats(unit.id).value_or(false);
 			}
 		}
-		board.freeMetalSpots = gameRules.FreeMetalSpots(board, pending);
+		board.freeMetalSpots = gameRules.FreeMetalSpots(board, pendingExt);
+		board.queuedBuilds = gameRules.QueuedBuildSites(board, pendingBuilds);
 		return board;
 	}
 
@@ -337,8 +356,20 @@ private:
 		for (const Order& order : plan.orders) {
 			const bool taken = sender.Send(order);
 			++(taken ? given : ordersRefused);
-			if (taken && order.kind == OrderKind::BUILD && Rules().IsExtractor(order.builtType)) {
-				recentExtractors.emplace_back(frame, order.place);
+			if (!taken) {
+				continue;
+			}
+			if (order.kind == OrderKind::STOP) {
+				std::erase_if(recentOrderedUnits, [id = order.unitId](const auto& entry) { return entry.second == id; });
+			} else if (order.kind != OrderKind::SET_REPEAT && order.kind != OrderKind::WAIT
+				&& order.kind != OrderKind::SELF_DESTRUCT) {
+				recentOrderedUnits.emplace_back(frame, order.unitId);
+			}
+			if (order.kind == OrderKind::BUILD) {
+				recentBuilds.emplace_back(frame, order.place);
+				if (Rules().IsExtractor(order.builtType)) {
+					recentExtractors.emplace_back(frame, order.place);
+				}
 			}
 		}
 		if (plan.ping) {
@@ -381,11 +412,17 @@ private:
 		state.Hit(Frame(), event.unit, engine->Unit_getDef(ai, event.unit), reader.PlaceOf(event.unit));
 	}
 
+	void ForgetUnit(int unitId)
+	{
+		state.Forget(unitId);
+		std::erase_if(recentOrderedUnits, [unitId](const auto& entry) { return entry.second == unitId; });
+	}
+
 	/* Every AI of the receiving side is told of a unit that comes from another side. */
 	void Given(const SUnitGivenEvent& event)
 	{
 		if (event.newTeamId == team || event.oldTeamId == team) {
-			state.Forget(event.unitId);
+			ForgetUnit(event.unitId);
 		}
 		if (event.newTeamId == team) {
 			dying.Forget(event.unitId);
@@ -467,6 +504,8 @@ private:
 	UnitBook book;
 	PlayerState state;
 	std::vector<std::pair<int, Point>> recentExtractors;
+	std::vector<std::pair<int, Point>> recentBuilds;
+	std::vector<std::pair<int, int>> recentOrderedUnits;
 	std::optional<EngineRules> rules;  // from the first decision on, when the game has placed the metal
 	DyingUnits dying;
 	Random random;

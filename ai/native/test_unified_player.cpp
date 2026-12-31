@@ -880,6 +880,7 @@ void TestViewportGridAndUnitState()
 	game.board.enemies
 		= {{.id = 20, .type = PAWN, .team = 9, .place = center}, {.id = 21, .type = PAWN, .team = 9, .place = offScreen}};
 	game.board.freeMetalSpots = {center, offScreen};
+	game.board.queuedBuilds = {center, offScreen};
 	game.board.features = {{.id = 30, .place = center, .metal = 50.f}, {.id = 31, .place = offScreen, .metal = 50.f}};
 	const Slots slots = game.Look();
 	// global_x[40] = log1p(1 idle builder/commander) / 4, [41] = log1p(1 idle factory) / 3
@@ -895,7 +896,7 @@ void TestViewportGridAndUnitState()
 	EXPECT(game.Own(slotOf(4), 19) == 0.f && game.Own(slotOf(4), 21) == 1.f);
 	// Center cell (gx=8, gz=8) has on-screen counts; off-screen entities contribute zero anywhere in vpGrid.
 	const int midCell = 8 * VP_GRID + 8;
-	EXPECT_NEAR(game.inputs.VpGrid(midCell, 0), std::log1p(3.f));  // 2 labs + 1 solar (not offScreen solar)
+	EXPECT_NEAR(game.inputs.VpGrid(midCell, 0), std::log1p(4.f));  // 2 labs + 1 solar + 1 queued blueprint (not offScreen)
 	EXPECT_NEAR(game.inputs.VpGrid(midCell, 1), std::log1p(1.f));  // 1 ally solar
 	EXPECT_NEAR(game.inputs.VpGrid(midCell, 2), std::log1p(2.f));  // commander + builder
 	EXPECT_NEAR(game.inputs.VpGrid(midCell, 3), std::log1p(1.f));  // 1 enemy
@@ -949,6 +950,19 @@ void TestSampledSelectionAndGridPoint()
 	const Point mapped = ViewportPoint(8 * VP_GRID + 8, outputs.pointOffset, view, MAP);
 	EXPECT_NEAR(mapped.x, view.place.x);
 	EXPECT_NEAR(mapped.z, view.place.z);
+	// DrawBuilt samples among legal unit defs while leaving IMPOSSIBLE entries masked out.
+	int pickedA = 0;
+	int pickedB = 0;
+	for (int i = 0; i < 60; ++i) {
+		Outputs trial = NoAnswers();
+		trial.built = {IMPOSSIBLE - 1000.f, 1.0f, 0.9f, IMPOSSIBLE - 1000.f};
+		DrawBuilt(trial, 1.f, random);
+		EXPECT(trial.built[0] <= IMPOSSIBLE && trial.built[3] <= IMPOSSIBLE);
+		const std::size_t best = Likeliest(trial.built);
+		pickedA += (best == 1);
+		pickedB += (best == 2);
+	}
+	EXPECT(pickedA > 5 && pickedB > 5);
 }
 
 }  // namespace

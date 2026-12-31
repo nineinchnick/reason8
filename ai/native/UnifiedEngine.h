@@ -275,6 +275,39 @@ public:
 		return freeSpots;
 	}
 
+	/* Own queued and in-flight building blueprint positions (matching the green ghosts
+	 * BAR shows on screen so the viewport grid reflects pending placements). */
+	std::vector<Point> QueuedBuildSites(const Board& board, std::span<const Point> inFlight = {}) const
+	{
+		std::vector<Point> sites;
+		const auto addUnique = [&](Point raw) {
+			const Point snapped = {OnBuildGrid(raw.x), OnBuildGrid(raw.z)};
+			if (std::ranges::find(sites, snapped) == sites.end()) {
+				sites.push_back(snapped);
+			}
+		};
+		for (const Point& pending : inFlight) {
+			addUnique(pending);
+		}
+		if (engine->Unit_getCurrentCommands != nullptr && engine->Unit_CurrentCommand_getId != nullptr
+			&& engine->Unit_CurrentCommand_getParams != nullptr) {
+			for (const SeenUnit& unit : board.own) {
+				const int commands = engine->Unit_getCurrentCommands(ai, unit.id);
+				for (int index = 0; index < commands; ++index) {
+					const int cmdId = engine->Unit_CurrentCommand_getId(ai, unit.id, index);
+					if (cmdId >= 0) {
+						continue;
+					}
+					float params[4] = {};
+					if (engine->Unit_CurrentCommand_getParams(ai, unit.id, index, params, 4) >= 3) {
+						addUnique({params[0], params[2]});
+					}
+				}
+			}
+		}
+		return sites;
+	}
+
 	std::optional<Point> SiteAt(int builtType, Point wanted, Facing facing, const Board& board) const override
 	{
 		const BuildingShape shape = ShapeOf(builtType, facing);

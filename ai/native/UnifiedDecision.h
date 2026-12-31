@@ -178,6 +178,22 @@ struct SampledSelection {
 	bool needsRecondition = false;
 };
 
+/* Samples among legal built choices via Gumbel-max at `temperature`, keeping masked
+ * (<= IMPOSSIBLE) entries ineligible. Prevents argmax lock-in on factory production and
+ * structure builds. */
+inline void DrawBuilt(Outputs& outputs, float temperature, Random& random)
+{
+	if (temperature <= 0.f) {
+		return;
+	}
+	std::extreme_value_distribution<float> noise(0.f, temperature);
+	for (float& score : outputs.built) {
+		if (score > IMPOSSIBLE) {
+			score += noise(random);
+		}
+	}
+}
+
 /* Mixes up the scores of what to build and at what, so that the best of each is a draw
  * as often as the network says at `temperature`: a player whose click did nothing chooses
  * again. Action sampling is handled via `DrawAction` and conditioned through `chosen_act`. */

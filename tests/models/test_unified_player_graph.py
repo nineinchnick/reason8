@@ -98,7 +98,7 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
     nodes.append(helper.make_node("Mul", ["distance", "sharpness"], ["scaled_distance"]))
     nodes.append(helper.make_node("Neg", ["scaled_distance"], ["act_logits"]))
     answer("shift_logit", [-100.0])
-    answer("built_logits", -np.arange(unit_defs)[None])
+    answer("built_logits", -25.0 * np.arange(unit_defs)[None])
     answer("tbldg_logits", first(unit_defs, 3))
     answer("pt1", [[0.5, 0.5]])
     answer("pt2", [[0.6, 0.5]])

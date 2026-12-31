@@ -100,6 +100,7 @@ struct Board {
 	std::vector<SeenFeature> features;
 	std::vector<Point> vents;           // where geothermal plants can stand
 	std::vector<Point> freeMetalSpots;  // unclaimed metal spots (no friendly or seen-enemy extractor)
+	std::vector<Point> queuedBuilds;    // own queued/in-flight building blueprints (green ghosts on screen)
 };
 
 /* What the player did at one frame, for the memory of it. */
@@ -587,6 +588,9 @@ private:
 		};
 		for (const SeenUnit& unit : board.own) {
 			addPoint(unit.place, book->Of(unit.type).isStatic ? 0 : 2);
+		}
+		for (const Point& site : board.queuedBuilds) {
+			addPoint(site, 0);
 		}
 		for (const SeenUnit& unit : board.allies) {
 			if (book->Of(unit.type).isStatic) {
