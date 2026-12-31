@@ -193,6 +193,7 @@ struct Inputs {
 	std::vector<std::int64_t> ownDefs = std::vector<std::int64_t>(OWN_SLOTS);
 	std::vector<float> targetFeatures = std::vector<float>(TARGET_SLOTS * TARGET_FEATURES);
 	std::vector<std::int64_t> targetDefs = std::vector<std::int64_t>(TARGET_SLOTS);
+	std::int64_t chosenSeed = -1;  // -1: argmax seed, 0..OWN_SLOTS-1: condition sel_logits on this seed slot
 	std::vector<float> chosenSelection = std::vector<float>(OWN_SLOTS, -1.f);  // [0] < 0: use model's selection
 	std::int64_t chosenAction = -1;  // -1: argmax action, 0..ACTION_KINDS-1: condition heads on this action
 

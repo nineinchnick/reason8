@@ -223,6 +223,7 @@ Inputs InputsOf(const Json::Value& vector)
 	read("own_def", inputs.ownDefs);
 	read("tgt_feat", inputs.targetFeatures);
 	read("tgt_def", inputs.targetDefs);
+	inputs.chosenSeed = vector.isMember("chosen_seed") ? vector["chosen_seed"].asInt64() : -1;
 	if (vector.isMember("chosen_sel")) {
 		read("chosen_sel", inputs.chosenSelection);
 	} else {
@@ -946,7 +947,41 @@ void TestSampledSelectionAndGridPoint()
 	outputs.keepSelection = {-100.f};
 	const SampledSelection switchSel
 		= DecisionReader(outputs, slots, game.board, game.state, game.book, view).SampleSelection(0.f, random);
-	EXPECT(!switchSel.keepsSelection && switchSel.needsRecondition);
+	EXPECT(!switchSel.keepsSelection && switchSel.needsRecondition && !switchSel.needsSeedPass);
+	// Sampling a non-default seed inside Pass 1's selected group keeps the whole group without a seed pass;
+	// sampling a seed outside Pass 1's group requests a chosen_seed pass, which ExpandSeedSelection expands.
+	outputs.seed[0] = 100.f;
+	outputs.seed[1] = 100.f;  // defaultSeed = 0; temp=1 draws both 0 and 1
+	outputs.selection[0] = 1.f;
+	outputs.selection[1] = 1.f;
+	bool sawNonDefaultInGroup = false;
+	for (int i = 0; i < 40; ++i) {
+		const SampledSelection inGroup
+			= DecisionReader(outputs, slots, game.board, game.state, game.book, view).SampleSelection(1.f, random);
+		EXPECT(!inGroup.needsSeedPass && inGroup.units.size() == 2);
+		sawNonDefaultInGroup |= (inGroup.seedSlot == 1);
+	}
+	EXPECT(sawNonDefaultInGroup);
+	outputs.seed[0] = 100.f;
+	outputs.seed[1] = 100.f;
+	outputs.selection[0] = 1.f;
+	outputs.selection[1] = -1.f;
+	bool sawSeedPass = false;
+	for (int i = 0; i < 40; ++i) {
+		const SampledSelection draw
+			= DecisionReader(outputs, slots, game.board, game.state, game.book, view).SampleSelection(1.f, random);
+		if (draw.needsSeedPass) {
+			sawSeedPass = true;
+			EXPECT(draw.seedSlot == 1 && draw.needsRecondition);
+			Outputs seedOuts = outputs;
+			seedOuts.selection[0] = -1.f;
+			seedOuts.selection[1] = 1.f;
+			const SampledSelection expanded
+				= DecisionReader(seedOuts, slots, game.board, game.state, game.book, view).ExpandSeedSelection(draw.seedSlot);
+			EXPECT(!expanded.needsSeedPass && expanded.units == std::vector<int>{2});
+		}
+	}
+	EXPECT(sawSeedPass);
 	const Point mapped = ViewportPoint(8 * VP_GRID + 8, outputs.pointOffset, view, MAP);
 	EXPECT_NEAR(mapped.x, view.place.x);
 	EXPECT_NEAR(mapped.z, view.place.z);

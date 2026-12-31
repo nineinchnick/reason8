@@ -30,6 +30,7 @@ INPUTS = {
     "own_def": (TensorProto.INT64, [1, 64]),
     "tgt_feat": (TensorProto.FLOAT, [1, 64, 15]),
     "tgt_def": (TensorProto.INT64, [1, 64]),
+    "chosen_seed": (TensorProto.INT64, [1]),
     "chosen_sel": (TensorProto.FLOAT, [1, 64]),
     "chosen_act": (TensorProto.INT64, [1]),
 }

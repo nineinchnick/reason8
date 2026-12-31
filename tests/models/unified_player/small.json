@@ -2,7 +2,7 @@
   "schema_version": 3,
   "tag": "small",
   "onnx_file": "small.onnx",
-  "onnx_sha256": "84b45efea912f03e04862382ed30f4fe39fd5e7e18118d30dac446e70a28f61e",
+  "onnx_sha256": "5880fc8067f9f0183f68fc300477ea30054f1527d274423e7eee8486f8c883eb",
   "dims": {
     "global_f": 42,
     "grid": 12,

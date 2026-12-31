@@ -193,6 +193,7 @@ private:
 	{
 		const Clock::time_point start = Clock::now();
 		const Board board = ReadBoard(frame);
+		inputs.chosenSeed = -1;
 		std::ranges::fill(inputs.chosenSelection, -1.f);
 		inputs.chosenAction = -1;
 		state.FillOverview(board, inputs);
@@ -213,6 +214,7 @@ private:
 	{
 		const Clock::time_point start = Clock::now();
 		const Board board = ReadBoard(frame);
+		inputs.chosenSeed = -1;
 		std::ranges::fill(inputs.chosenSelection, -1.f);
 		inputs.chosenAction = -1;
 		state.FillOverview(board, inputs);
@@ -232,7 +234,15 @@ private:
 				return;
 			}
 		}
-		const SampledSelection sampledSel = DecisionReader(outputs, slots, board, state, book, view).SampleSelection(temp, random);
+		SampledSelection sampledSel = DecisionReader(outputs, slots, board, state, book, view).SampleSelection(temp, random);
+		if (sampledSel.needsSeedPass) {
+			inputs.chosenSeed = static_cast<std::int64_t>(sampledSel.seedSlot);
+			if (!Run(frame)) {
+				LookAgain(frame);
+				return;
+			}
+			sampledSel = DecisionReader(outputs, slots, board, state, book, view).ExpandSeedSelection(sampledSel.seedSlot);
+		}
 		if (sampledSel.needsRecondition) {
 			inputs.chosenSelection = sampledSel.slotMask;
 			if (!Run(frame)) {

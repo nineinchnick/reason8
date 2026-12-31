@@ -175,6 +175,8 @@ struct SampledSelection {
 	bool keepsSelection = false;
 	std::vector<int> units;
 	std::vector<float> slotMask = std::vector<float>(OWN_SLOTS, 0.f);
+	bool needsSeedPass = false;
+	std::size_t seedSlot = 0;
 	bool needsRecondition = false;
 };
 
@@ -241,28 +243,45 @@ public:
 		} else {
 			const std::size_t seedSlot
 				= DrawCategory(std::span(outputs.seed).first(slots.units.size()), temperature, random);
-			std::vector<int> picked;
-			if (seedSlot == defaultSeed) {
-				for (std::size_t s = 0; s < slots.units.size(); ++s) {
-					if (outputs.selection[s] > 0.f) {
-						picked.push_back(slots.units[s]);
-						result.slotMask[s] = 1.f;
-					}
-				}
-				if (picked.empty()) {
-					picked.push_back(slots.units[seedSlot]);
-					result.slotMask[seedSlot] = 1.f;
-				}
+			result.seedSlot = seedSlot;
+			if (seedSlot == defaultSeed || outputs.selection[seedSlot] > 0.f) {
+				result = ExpandSeedSelection(seedSlot);
 			} else {
-				picked.push_back(slots.units[seedSlot]);
-				result.slotMask[seedSlot] = 1.f;
+				// Sampled a unit outside Pass 1's group: re-run with chosen_seed so
+				// sel_logits expands the full learned army/builder group around seedSlot.
+				result.needsSeedPass = true;
+				result.needsRecondition = true;
+				return result;
 			}
-			result.units = WithAllOfItsKind(std::move(picked));
 		}
 		// Inside the graph, Pass 1 matches a binary chosen_sel mask identically only when
 		// both Pass 1 and the sampled draw kept the previous selection (otherwise Pass 1
 		// pooled fractional sigmoid selection weights instead of the binary mask).
 		result.needsRecondition = !(result.keepsSelection && defaultKeep);
+		return result;
+	}
+
+	/* Reads the full unit group conditioned on `seedSlot` from `outputs.selection`. */
+	SampledSelection ExpandSeedSelection(std::size_t seedSlot) const
+	{
+		SampledSelection result;
+		result.seedSlot = seedSlot;
+		result.needsRecondition = true;
+		if (slots.units.empty() || seedSlot >= slots.units.size()) {
+			return result;
+		}
+		std::vector<int> picked;
+		for (std::size_t s = 0; s < slots.units.size(); ++s) {
+			if (outputs.selection[s] > 0.f) {
+				picked.push_back(slots.units[s]);
+				result.slotMask[s] = 1.f;
+			}
+		}
+		if (picked.empty()) {
+			picked.push_back(slots.units[seedSlot]);
+			result.slotMask[seedSlot] = 1.f;
+		}
+		result.units = WithAllOfItsKind(std::move(picked));
 		return result;
 	}
 

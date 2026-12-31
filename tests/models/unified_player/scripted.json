@@ -2,7 +2,7 @@
   "schema_version": 3,
   "tag": "scripted",
   "onnx_file": "scripted.onnx",
-  "onnx_sha256": "621fbee6655f5c6399a59fd3b0a7393d2be645af74ce09266de4b0a8cf875294",
+  "onnx_sha256": "e1550272f63062ad8768a096bc75a3cadb98b9349cf44580577c92394eb030b1",
   "dims": {
     "global_f": 42,
     "grid": 12,
