@@ -562,6 +562,34 @@ def test_ambiguous_settings_need_a_late_finish_without_delivered_settings():
     assert compare_replay(records, [delivered], quit_frame=900, state=[finish])[0]
 
 
+def test_upkeep_turret_fight_explains_a_late_missing_fight_only_inside_the_window():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], frame=900, seen=2, sent_at_once=2)
+    records[1] = replace(records[1], part=True)
+    records[2] = replace(records[2], by_topic={"42": 1, "44": 1})
+    finish = {"t": "finished", "f": 890, "team": 3, "u": 5}
+    # A missing FIGHT with a unit finished in the delivery window is noted, not an error.
+    assert compare_replay(records, [move(25)], quit_frame=900, state=[finish])[1]
+    # Without a late finish, or with a finish outside the window or another team, it still fails.
+    assert compare_replay(records, [move(25)], quit_frame=900)[0]
+    for wrong in ({"f": 840}, {"f": 901}, {"team": 4}):
+        assert compare_replay(records, [move(25)], quit_frame=900, state=[finish | wrong])[0]
+    # If that unit's FIGHT already reached the replay, an unrelated missing command still fails.
+    delivered_fight = move(895) | {"cmd_id": 16}
+    assert compare_replay(records, [delivered_fight], quit_frame=900, state=[finish])[0]
+
+
+def test_unified_decision_orders_count_in_forced_shutdown_window():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], frame=900, seen=4, sent_at_once=4)
+    records[1] = replace(records[1], part=True, action_frames=[855])
+    assert compare_replay(records, [move(25)], quit_frame=900)[0]
+    records.append(make("unified_decision", 855, 3, given=2))
+    assert compare_replay(records, [move(25)], quit_frame=900)[1]
+
+
 def test_an_unrelated_governor_error_preserves_the_replay_diagnostic():
     records = game_events(2, budget.REVISION)
     records[-1] = replace(records[-1], not_governed=1)
