@@ -4,6 +4,8 @@ import argparse
 import os
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -204,6 +206,31 @@ def test_share_archive_cache_creates_the_shared_cache_and_keeps_an_equal_one(tmp
 
     assert (shared_cache / "ArchiveCache22.lua").read_text(encoding="utf-8") == "maps = 8\n"
     assert (shared_cache / "ArchiveCache22.lua").stat().st_mtime_ns == written - 10**9
+
+
+def test_share_archive_cache_from_threads_finishing_together(tmp_path, monkeypatch):
+    shared_cache = tmp_path / "shared" / "cache"
+    run_caches = [tmp_path / f"run{number}" / "cache" for number in range(4)]
+    for run_cache in run_caches:
+        run_cache.mkdir(parents=True)
+        (run_cache / "ArchiveCache22.lua").write_text("maps and games")
+    all_copied = threading.Barrier(len(run_caches), timeout=10)
+    copy2 = shutil.copy2
+
+    def copy_and_wait_for_the_others(source, destination):
+        copy2(source, destination)
+        all_copied.wait()
+
+    monkeypatch.setattr(run.shutil, "copy2", copy_and_wait_for_the_others)
+    with ThreadPoolExecutor(len(run_caches)) as threads:
+        shares = [
+            threads.submit(run.share_archive_cache, cache, shared_cache) for cache in run_caches
+        ]
+        for share in shares:
+            share.result()
+
+    assert [path.name for path in shared_cache.iterdir()] == ["ArchiveCache22.lua"]
+    assert (shared_cache / "ArchiveCache22.lua").read_text() == "maps and games"
 
 
 def test_share_archive_cache_without_a_run_cache_changes_nothing(tmp_path):

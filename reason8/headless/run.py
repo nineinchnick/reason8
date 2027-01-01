@@ -37,6 +37,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -497,7 +498,7 @@ def share_archive_cache(run_cache: Path, shared_cache: Path) -> None:
         if target.is_file() and filecmp.cmp(updated, target, shallow=False):
             continue
         shared_cache.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(f".{target.name}.{os.getpid()}")
+        partial = target.with_name(f".{target.name}.{os.getpid()}-{threading.get_ident()}")
         shutil.copy2(updated, partial)
         os.replace(partial, target)
 
