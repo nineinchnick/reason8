@@ -41,6 +41,9 @@ REVISION = 2
 #: Recoil AI command topics and the corresponding replay commands for the settings
 #: BARb gives a newly finished unit: fire state, move state, on/off and auto repair.
 INITIAL_SETTINGS = {"52": 45, "53": 50, "62": 85, "76": 135}
+#: Recoil AI command topic and replay command id for the upkeep FIGHT given to a newly
+#: finished construction turret (which spends no player action).
+TURRET_UPKEEP_FIGHT = ("44", 16)
 
 
 @dataclass(frozen=True)
@@ -365,6 +368,7 @@ def _cut_short(
     settings = _missing_settings(total, commands, finished)
     size = len(INITIAL_SETTINGS)
     remaining = missing - min(settings, missing // size) * size
+    remaining -= min(remaining, _missing_turret_fights(total, commands, finished))
     if not remaining:
         return True
     if not charges:
@@ -380,6 +384,32 @@ def _cut_short(
         elif event.kind == "control_gesture" and is_whole(event.given) and event.given > 0:
             orders += event.given
     return remaining <= charges + orders
+
+
+def _missing_turret_fights(
+    total: Event, commands: Sequence[dict], finished: Mapping[int, int]
+) -> int:
+    # KeepTurretAtWork sends a free FIGHT when a construction turret finishes; at forced
+    # shutdown it can still be in transit even though the seat spent no player action.
+    if not finished:
+        return 0
+    topics = total.by_topic
+    if not isinstance(topics, dict) or not all(is_whole(value) for value in topics.values()):
+        return 0
+    topic, cmd_id = TURRET_UPKEEP_FIGHT
+    missing_fights = topics.get(topic, 0) - sum(
+        command.get("cmd_id") == cmd_id for command in commands
+    )
+    if missing_fights <= 0:
+        return 0
+    delivered = {
+        unit
+        for command in commands
+        if command.get("cmd_id") == cmd_id
+        for unit in command.get("units", ())
+        if unit in finished and command["frame"] >= finished[unit]
+    }
+    return min(missing_fights, len(finished) - len(delivered))
 
 
 def _missing_settings(total: Event, commands: Sequence[dict], finished: Mapping[int, int]) -> int:
