@@ -304,17 +304,85 @@ void TestTargets()
 	EXPECT(table.Make(ActionKind::GUARD_TARGET, {PAWN_LEFT}).IsEmpty());
 }
 
-/* The network names no circle, unit or teammate for these: the library adds none. */
+/* The network names no unit or teammate for these: the library adds none. */
 void TestWhatTheNetworkDoesNotSay()
 {
-	for (const ActionKind action : {ActionKind::AREA_RECLAIM_TYPE, ActionKind::AREA_GUARD, ActionKind::SHARE_UNITS,
-			 ActionKind::OTHER_SPECIAL}) {
+	for (const ActionKind action : {ActionKind::AREA_GUARD, ActionKind::SHARE_UNITS, ActionKind::OTHER_SPECIAL}) {
 		Table table;
 		table.outputs.targetBuilding[3] = 1.f;
 		table.decision.targets = {ALLY_TARGET, SOLAR_TARGET};
 		const Plan plan = table.Make(action, {CK, COM});
 		EXPECT(plan.IsEmpty() && plan.nothing.starts_with("the network does not"));
 	}
+}
+
+/* AREA_RECLAIM_TYPE reclaims every own static building of the predicted type inside the
+ * circle in deterministic distance/id order, ignoring other types, outside buildings,
+ * non-own units, and self-reclaim (tracking queued state per reclaimer). */
+void TestAreaReclaimType()
+{
+	Table table;
+	table.board.own.push_back(Unit(31, SOLAR, {4080.f, 4000.f}));
+	table.board.own.push_back(Unit(32, SOLAR, {4020.f, 4000.f}));
+	table.board.own.push_back(Unit(45, SOLAR, {4000.f, 4050.f}));  // tied at dist 50
+	table.board.own.push_back(Unit(44, SOLAR, {4000.f, 3950.f}));  // lower id wins tie
+	table.board.allies.push_back(Unit(34, SOLAR, {4010.f, 4000.f}, NEAR_ALLY));  // ally, not own
+	table.decision.point = {4000.f, 4000.f};
+	table.decision.radius = 200.f;
+	table.outputs.targetBuilding[3] = 5.f;  // SOLAR
+	const Plan plan = table.Make(ActionKind::AREA_RECLAIM_TYPE, {CK, PAWN_LEFT});
+	// Existing SOLAR_NEAR is at 100, SOLAR_FAR at 300 (outside radius); 32@20, 44@50, 45@50, 31@80.
+	EXPECT(plan.orders.size() == 5);
+	EXPECT(AllAre(plan, OrderKind::RECLAIM_UNIT));
+	EXPECT(plan.orders[0].unitId == CK && plan.orders[0].target == 32 && !plan.orders[0].queued);
+	EXPECT(plan.orders[1].unitId == CK && plan.orders[1].target == 44 && plan.orders[1].queued);
+	EXPECT(plan.orders[2].unitId == CK && plan.orders[2].target == 45 && plan.orders[2].queued);
+	EXPECT(plan.orders[3].unitId == CK && plan.orders[3].target == 31 && plan.orders[3].queued);
+	EXPECT(plan.orders[4].unitId == CK && plan.orders[4].target == SOLAR_NEAR && plan.orders[4].queued);
+
+	// Shift queues the first order as well.
+	const Plan shifted = table.Make(ActionKind::AREA_RECLAIM_TYPE, {CK}, true);
+	EXPECT(shifted.orders.size() == 5 && shifted.orders[0].queued);
+
+	// Absent predicted type MUST return empty even when another own static building stands inside the circle.
+	table.decision.point = {3000.f, 3000.f};  // LAB stands here, no SOLAR inside radius
+	const Plan wrongTypeAbsent = table.Make(ActionKind::AREA_RECLAIM_TYPE, {CK});
+	EXPECT(wrongTypeAbsent.IsEmpty() && !wrongTypeAbsent.nothing.empty());
+
+	// Per-reclaimer queued state when a static reclaimer skips itself as the nearest target.
+	enum TurretType { STATIC_TURRET = 301 };
+	const std::vector<UnitType> types = {
+		{BUILDER, "armck", false, 100.f, {}},
+		{STATIC_TURRET, "armnanotc", true, 200.f, {}},
+	};
+	const std::unordered_map<std::string, int> vocab = {{"armck", 1}, {"armnanotc", 2}};
+	class TurretRules : public FlatMap {
+	public:
+		bool IsAble(int type, Ability ability) const override
+		{
+			return ability == Ability::RECLAIM && (type == BUILDER || type == STATIC_TURRET);
+		}
+	};
+	const UnitBook book(types, vocab);
+	TurretRules rules;
+	Board board;
+	board.own = {Unit(1, BUILDER, {4000.f, 4100.f}), Unit(2, STATIC_TURRET, {4000.f, 4000.f}),
+		Unit(3, STATIC_TURRET, {4050.f, 4000.f})};
+	Outputs outputs;
+	outputs.targetBuilding = {0.f, 0.f, 9.f};  // STATIC_TURRET
+	Decision decision;
+	decision.action = ActionKind::AREA_RECLAIM_TYPE;
+	decision.units = {1, 2};
+	decision.point = {4000.f, 4000.f};
+	decision.radius = 200.f;
+	decision.shift = false;
+	const Plan selfSkip = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
+	// Target 2 (dist 0): builder 1 reclaims 2 (queued=false); turret 2 skips itself.
+	// Target 3 (dist 50): builder 1 queues 3 (queued=true); turret 2's first order is NOT queued (queued=false).
+	EXPECT(selfSkip.orders.size() == 3);
+	EXPECT(selfSkip.orders[0].unitId == 1 && selfSkip.orders[0].target == 2 && !selfSkip.orders[0].queued);
+	EXPECT(selfSkip.orders[1].unitId == 1 && selfSkip.orders[1].target == 3 && selfSkip.orders[1].queued);
+	EXPECT(selfSkip.orders[2].unitId == 2 && selfSkip.orders[2].target == 3 && !selfSkip.orders[2].queued);
 }
 
 void TestTheRest()
@@ -348,9 +416,10 @@ void TestEveryActionStaysWithTheSelection()
 	}
 }
 
-/* An extractor build uses the network's pointed metal spot; a dragged extractor row only
- * builds on spots strictly inside the drag box; own extractors are only targeted for a
- * higher-output upgrade (e.g. T2 moho over T1 mex), never same-type or downgrade. */
+/* An extractor build uses the network's pointed metal spot; a dragged extractor row
+ * builds on eligible spots inside the Area-Mex circle (radius Distance(point, end) +
+ * ExtractorRadius()); own extractors are only targeted for a higher-output upgrade
+ * (e.g. T2 moho over T1 mex), never same-type or downgrade. */
 void TestExtractorMetalSpotPointer()
 {
 	enum MexType { MEX_BUILDER = 201, T1_MEX, T2_MEX };
@@ -371,6 +440,7 @@ void TestExtractorMetalSpotPointer()
 			return type == MEX_BUILDER && (built == T1_MEX || built == T2_MEX);
 		}
 		bool IsExtractor(int built) const override { return built == T1_MEX || built == T2_MEX; }
+		float ExtractorRadius() const override { return 80.f; }
 	};
 	const UnitBook book(types, vocab);
 	MexRules rules;
@@ -381,23 +451,25 @@ void TestExtractorMetalSpotPointer()
 	Decision decision;
 	decision.units = {1};
 	decision.point = {4000.f, 4000.f};
-	decision.secondPoint = {4500.f, 4000.f};
+	decision.secondPoint = {4496.f, 4000.f};  // circle radius = 496 + 80 = 576
 	decision.targets = {
 		{.kind = TargetKind::OWN, .id = 2, .type = T1_MEX, .place = {4096.f, 4000.f}},
 		{.kind = TargetKind::METAL_SPOT, .id = 0, .place = {4224.f, 4000.f}},
-		{.kind = TargetKind::METAL_SPOT, .id = 1, .place = {4480.f, 4000.f}},
-		{.kind = TargetKind::METAL_SPOT, .id = 2, .place = {4520.f, 4000.f}},  // outside drag box
+		{.kind = TargetKind::METAL_SPOT, .id = 1, .place = {4000.f, 4560.f}},  // off-axis inside circle (dist 560)
+		{.kind = TargetKind::METAL_SPOT, .id = 2, .place = {4576.f, 4000.f}},  // exact radius (dist 576)
+		{.kind = TargetKind::METAL_SPOT, .id = 3, .place = {4592.f, 4000.f}},  // outside circle (dist 592)
 	};
 	decision.action = ActionKind::BUILD_STRUCTURE;
 	const Plan singleT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
 	EXPECT(singleT1.orders.size() == 1 && singleT1.orders[0].place == (Point{4224.f, 4000.f}));
 	decision.action = ActionKind::BUILD_DRAG;
 	const Plan dragT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
-	EXPECT(dragT1.orders.size() == 2 && dragT1.orders[0].place == (Point{4224.f, 4000.f})
-		&& dragT1.orders[1].place == (Point{4480.f, 4000.f}) && !dragT1.orders[0].queued && dragT1.orders[1].queued);
-	// Dragging an extractor across a box with no eligible spot returns an empty plan (no grid fallback).
+	EXPECT(dragT1.orders.size() == 3 && dragT1.orders[0].place == (Point{4000.f, 4560.f})
+		&& dragT1.orders[1].place == (Point{4224.f, 4000.f}) && dragT1.orders[2].place == (Point{4576.f, 4000.f})
+		&& !dragT1.orders[0].queued && dragT1.orders[1].queued && dragT1.orders[2].queued);
+	// Dragging an extractor across a circle with no eligible spot returns an empty plan (no grid fallback).
 	decision.point = {4000.f, 4000.f};
-	decision.secondPoint = {4150.f, 4000.f};
+	decision.secondPoint = {4100.f, 4000.f};  // radius = 180 < 224
 	const Plan emptyDragT1 = OrderPlanner(board, book, MAP, rules).Make(decision, outputs);
 	EXPECT(emptyDragT1.orders.empty() && !emptyDragT1.nothing.empty());
 	// Single extractor build with no eligible metal target returns empty instead of raw-point fallback.
@@ -455,6 +527,7 @@ int main()
 	TestFactories();
 	TestTargets();
 	TestWhatTheNetworkDoesNotSay();
+	TestAreaReclaimType();
 	TestTheRest();
 	TestEveryActionStaysWithTheSelection();
 	if (failures > 0) {

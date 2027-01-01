@@ -198,10 +198,22 @@ public:
 	EngineRules(const SSkirmishAICallback* engine, int ai, const std::vector<UnitType>& types, const KnownGround& ground)
 		: engine(engine), ai(ai), metal(engine->getResourceByName(ai, "Metal")), ground(ground), spots(ReadMetalSpots())
 	{
+		bool hasExtractor = false;
 		for (const UnitType& type : types) {
 			buildOptions[type.id] = {type.buildOptions.begin(), type.buildOptions.end()};
+			if (type.isStatic) {
+				staticDefs.insert(type.id);
+			}
 			if (type.extractsMetal > 0.f) {
 				extractorDefs.insert(type.id);
+				const BuildingShape shape = ShapeOf(type.id, Facing::SOUTH);
+				const Point half = shape.HalfSides();
+				const float minHalf = std::min(half.x, half.z);
+				if (!hasExtractor || minHalf < extractorHalf) {
+					extractorHalf = minHalf;
+					extractorShape = shape;
+					hasExtractor = true;
+				}
 			}
 		}
 	}
@@ -230,6 +242,7 @@ public:
 	}
 
 	bool IsExtractor(int type) const override { return extractorDefs.contains(type); }
+	float ExtractorRadius() const override { return spots.ExtractorRadius(); }
 
 	/* Own queued and in-flight extractor build sites (used to prevent duplicate
 	 * placements on free spots and duplicate T2 upgrades on standing T1 extractors). */
@@ -259,24 +272,43 @@ public:
 	}
 
 	/* Unclaimed metal spots: no own, allied, or seen-enemy extractor within the map's
-	 * extractor radius (matching MetalSpots::Takes), and none of the already-collected
-	 * `pendingSites` (queued + in-flight extractor blueprints). */
+	 * extractor radius (matching MetalSpots::Takes), no own, allied, or seen-enemy
+	 * standing static building overlapping the spot's footprint, and none of the
+	 * already-collected `pendingSites` (queued + in-flight extractor blueprints). */
 	std::vector<Point> FreeMetalSpotsFromPending(const Board& board, std::span<const Point> pendingSites) const
 	{
 		const float claimRadius = spots.ExtractorRadius();
 		std::vector<Point> claimed(pendingSites.begin(), pendingSites.end());
+		struct BlockedBox {
+			Point place;
+			Point half;
+		};
+		std::vector<BlockedBox> coveredBoxes;
 		for (const std::vector<SeenUnit>* units : {&board.own, &board.allies, &board.enemies}) {
 			for (const SeenUnit& unit : *units) {
 				if (IsExtractor(unit.type)) {
 					claimed.push_back({OnBuildGrid(unit.place.x), OnBuildGrid(unit.place.z)});
+				} else if (staticDefs.contains(unit.type)) {
+					const Facing facing = engine->Unit_getBuildingFacing != nullptr
+						? static_cast<Facing>(std::clamp(engine->Unit_getBuildingFacing(ai, unit.id), 0, 3))
+						: Facing::SOUTH;
+					const BuildingShape shape = ShapeOf(unit.type, facing);
+					const Point half = shape.HalfSides();
+					const Point snapped = SiteFor(shape, unit.place);
+					coveredBoxes.push_back({snapped, {half.x + extractorHalf, half.z + extractorHalf}});
 				}
 			}
 		}
 		std::vector<Point> freeSpots;
 		for (const MetalSpot& spot : spots.All()) {
-			const bool taken = std::ranges::any_of(
+			const bool takenByExtractor = std::ranges::any_of(
 				claimed, [&](Point place) { return Distance(spot.place, place) <= claimRadius; });
-			if (!taken) {
+			const Point snappedSpot = SiteFor(extractorShape, spot.place);
+			const bool coveredByStatic = std::ranges::any_of(coveredBoxes, [&](const BlockedBox& box) {
+				return std::abs(snappedSpot.x - box.place.x) < box.half.x
+					&& std::abs(snappedSpot.z - box.place.z) < box.half.z;
+			});
+			if (!takenByExtractor && !coveredByStatic) {
 				freeSpots.push_back(spot.place);
 			}
 		}
@@ -412,6 +444,9 @@ private:
 	int metal;
 	const KnownGround& ground;
 	MetalSpots spots;
+	BuildingShape extractorShape = {.columns = 4, .rows = 4};
+	float extractorHalf = METAL_SQUARE;
+	std::unordered_set<int> staticDefs;
 	std::unordered_set<int> extractorDefs;
 	std::unordered_map<int, std::unordered_set<int>> buildOptions;  // by unit type
 };

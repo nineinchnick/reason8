@@ -17,7 +17,7 @@ namespace {
 
 /* The actions the network does not say enough about to order anything. */
 constexpr ActionKind WITHOUT_AN_ORDER[]
-	= {ActionKind::AREA_RECLAIM_TYPE, ActionKind::AREA_GUARD, ActionKind::SHARE_UNITS, ActionKind::OTHER_SPECIAL};
+	= {ActionKind::AREA_GUARD, ActionKind::SHARE_UNITS, ActionKind::OTHER_SPECIAL};
 
 /* Every other action reaches the engine through the struct of its own topic, with what the
  * player chose in it. */
@@ -48,6 +48,7 @@ void TestCommands()
 		{ActionKind::AREA_REPAIR, COMMAND_UNIT_CUSTOM, workers, CMD_REPAIR, 1000.f},
 		{ActionKind::AREA_RECLAIM, COMMAND_UNIT_RECLAIM_AREA, workers, -1, 1000.f},
 		{ActionKind::AREA_RESURRECT, COMMAND_UNIT_RESURRECT_AREA, {REZ}, -1, 1000.f},
+		{ActionKind::AREA_RECLAIM_TYPE, COMMAND_UNIT_RECLAIM_UNIT, workers, SUN},
 		{ActionKind::REPAIR_TARGET, COMMAND_UNIT_REPAIR, workers, SOLDIER},
 		{ActionKind::RECLAIM_TARGET, COMMAND_UNIT_RECLAIM_FEATURE, workers, WRECK},
 		{ActionKind::RECLAIM_OWN_BUILDING, COMMAND_UNIT_RECLAIM_UNIT, workers, SUN},
@@ -231,12 +232,96 @@ void TestExtractors()
 	EXPECT(isBuilt(firstTry({{4000.f, 4000.f}}, std::nullopt)));
 	EXPECT(isBuilt(firstTry({{4064.f, 4000.f}, {6000.f, 6000.f}}, std::nullopt)));
 	// A visible free metal spot enters target slots so the network points right at it;
-	// a far spot outside target reach or an already-occupied same-tier spot is refused.
-	EXPECT(isBuilt(firstTry({{4160.f, 4000.f}}, std::nullopt)));
+	// a far spot outside target reach, a spot covered by a standing static building
+	// (SUN at 4100,4100 or LAB at 4200,4000), or an occupied same-tier spot is refused.
+	EXPECT(isBuilt(firstTry({{4096.f, 4000.f}}, std::nullopt)));
+	EXPECT(isRefused(firstTry({{4100.f, 4100.f}}, std::nullopt)));
+	EXPECT(isRefused(firstTry({{4160.f, 4000.f}}, std::nullopt)));
 	EXPECT(isRefused(firstTry({{7500.f, 4000.f}}, std::nullopt)));
 	EXPECT(isRefused(firstTry({}, std::nullopt)));
 	EXPECT(isRefused(firstTry({{4000.f, 4000.f}}, 4000.f)));
 	EXPECT(isRefused(firstTry({{4000.f, 4000.f}}, 4016.f)));
+
+	// Allied and visible-enemy static buildings hide covered metal spots; radar-only enemies do not.
+	{
+		Game game;
+		SetBase();
+		world.spots = {{4000.f, 4000.f}};
+		world.units[FRIEND] = {.type = SOLAR, .team = ALLY, .x = 4000.f, .z = 4000.f};
+		EXPECT(isRefused(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+	}
+	{
+		Game game;
+		SetBase();
+		world.spots = {{4000.f, 4000.f}};
+		world.units[FOE] = {.type = SOLAR, .team = ENEMY, .x = 4000.f, .z = 4000.f};
+		EXPECT(isRefused(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+	}
+	{
+		Game game;
+		SetBase();
+		world.spots = {{4000.f, 4000.f}};
+		world.units[DOT] = {.type = SOLAR, .team = ENEMY, .x = 4000.f, .z = 4000.f, .onRadarOnly = true};
+		EXPECT(isBuilt(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+		EXPECT(world.asked.empty());
+	}
+	// Rotated rectangular footprint swaps X/Z half-sides according to Unit_getBuildingFacing.
+	{
+		const auto defaultX = engine.UnitDef_getXSize;
+		const auto defaultZ = engine.UnitDef_getZSize;
+		const auto defaultFacing = engine.Unit_getBuildingFacing;
+		engine.UnitDef_getXSize = [](int, int type) { return type == SOLAR ? 12 : 8; };  // half 48 along X when SOUTH
+		engine.UnitDef_getZSize = [](int, int type) { return type == SOLAR ? 4 : 8; };   // half 16 along Z when SOUTH
+		engine.Unit_getBuildingFacing = [](int, int) { return 1; };  // EAST: halfX=16 (+32=48), halfZ=48 (+32=80)
+		{
+			Game game;
+			SetBase();
+			world.units[SUN] = {.type = SOLAR, .team = TEAM, .x = 4000.f, .z = 4000.f};
+			world.spots = {{4032.f, 4000.f}};  // dx=32 < 48 -> overlapping along X
+			EXPECT(isRefused(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+		}
+		{
+			Game game;
+			SetBase();
+			world.units[SUN] = {.type = SOLAR, .team = TEAM, .x = 4000.f, .z = 4000.f};
+			world.spots = {{4048.f, 4000.f}};  // dx=48 == 48 -> exact edge contact along X
+			EXPECT(isBuilt(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+		}
+		{
+			Game game;
+			SetBase();
+			world.units[SUN] = {.type = SOLAR, .team = TEAM, .x = 4000.f, .z = 4000.f};
+			world.spots = {{4000.f, 4064.f}};  // dz=64 < 80 -> overlapping along Z
+			EXPECT(isRefused(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+		}
+		{
+			Game game;
+			SetBase();
+			world.units[SUN] = {.type = SOLAR, .team = TEAM, .x = 4000.f, .z = 4000.f};
+			world.spots = {{4000.f, 4080.f}};  // dz=80 == 80 -> exact edge contact along Z
+			EXPECT(isBuilt(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+		}
+		// Spot at x=4040 (single metal square at col 252, center 4040) snaps via SiteFor to 4048 -> valid edge contact.
+		{
+			const auto defaultMetal = engine.Map_getResourceMapRaw;
+			engine.Map_getResourceMapRaw = [](int, int, short* amounts, int most) {
+				constexpr int columns = 500;
+				if (amounts != nullptr) {
+					std::fill_n(amounts, most, short{0});
+					amounts[250 * columns + 252] = 40;  // center = (252.5*16, 250.5*16) = (4040, 4008)
+				}
+				return columns * columns;
+			};
+			Game game;
+			SetBase();
+			world.units[SUN] = {.type = SOLAR, .team = TEAM, .x = 4000.f, .z = 4000.f};
+			EXPECT(isBuilt(FirstTry(ActionKind::BUILD_STRUCTURE, game)));
+			engine.Map_getResourceMapRaw = defaultMetal;
+		}
+		engine.UnitDef_getXSize = defaultX;
+		engine.UnitDef_getZSize = defaultZ;
+		engine.Unit_getBuildingFacing = defaultFacing;
+	}
 
 	// An accepted extractor order reserves the spot for 45 frames and cannot be bypassed.
 	{

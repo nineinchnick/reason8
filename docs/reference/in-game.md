@@ -1833,8 +1833,8 @@ command of its own.
   repeat one blocked try forever.
 - **What the network does not say.** The library faces buildings towards the
   middle of the map, makes one unit per click (five with shift) and labels no
-  pings. The network does not say who gets shared units, whom to guard in an
-  area or which types to reclaim in one, so those three actions give nothing.
+  pings. The network does not say who gets shared units or whom to guard in an
+  area, so those two actions give nothing.
 - **Construction turrets.** One with nothing to do gets a standing order to
   work on what is around it, as BAR players' turrets do. It costs no action.
 - **Its other options.** `team_pings=off` stops its pings and `command_budget`

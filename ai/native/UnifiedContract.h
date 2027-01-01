@@ -138,8 +138,7 @@ constexpr Purpose PurposeOf(ActionKind action)
 	return Purpose::OTHER;
 }
 
-/* Whether the samples give a command its place on the ground. AREA_RECLAIM_TYPE is not
- * among them: its circle is not in the samples, though the network answers one. */
+/* Whether the samples give a command its place on the ground. */
 constexpr bool HasPlace(ActionKind action)
 {
 	switch (action) {
@@ -155,13 +154,13 @@ constexpr bool HasPlace(ActionKind action)
 		case ActionKind::AREA_REPAIR:
 		case ActionKind::AREA_RECLAIM:
 		case ActionKind::AREA_RESURRECT:
+		case ActionKind::AREA_RECLAIM_TYPE:
 		case ActionKind::AREA_GUARD:
 		case ActionKind::PING:
 			return true;
 		case ActionKind::ATTACK_TARGET:
 		case ActionKind::PRODUCE_UNIT:
 		case ActionKind::FACTORY_REPEAT:
-		case ActionKind::AREA_RECLAIM_TYPE:
 		case ActionKind::REPAIR_TARGET:
 		case ActionKind::RECLAIM_TARGET:
 		case ActionKind::RECLAIM_OWN_BUILDING:
@@ -181,7 +180,8 @@ constexpr bool HasPlace(ActionKind action)
 constexpr bool HasRadius(ActionKind action)
 {
 	return action == ActionKind::AREA_ATTACK || action == ActionKind::AREA_REPAIR || action == ActionKind::AREA_RECLAIM
-		|| action == ActionKind::AREA_RESURRECT || action == ActionKind::AREA_GUARD;
+		|| action == ActionKind::AREA_RESURRECT || action == ActionKind::AREA_RECLAIM_TYPE
+		|| action == ActionKind::AREA_GUARD;
 }
 
 /* The network's inputs, each flattened row by row, for a batch of one. */

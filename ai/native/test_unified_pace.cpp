@@ -115,6 +115,11 @@ void TestBlockedTries()
 		Game game;
 		SetBase();
 		world.canBuild = false;
+		if (action == ActionKind::AREA_RECLAIM_TYPE) {
+			// Place the predicted building type outside the circle so the try gives nothing and retries.
+			world.units[SUN].x = 7000.f;
+			world.units[SUN].z = 7000.f;
+		}
 		world.energy = 1000.f;  // over a half of the storage: the network keeps its last selection
 		world.wind = static_cast<float>(action);
 		world.commands.clear();

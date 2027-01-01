@@ -38,6 +38,8 @@ public:
 	virtual bool IsAble(int type, Ability ability) const = 0;
 	virtual bool CanBuild(int type, int builtType) const = 0;
 	virtual bool IsExtractor(int builtType) const { (void)builtType; return false; }
+	/* The map's extractor radius (Map_getExtractorRadius), in map units. */
+	virtual float ExtractorRadius() const { return 0.f; }
 	/* The place on the build grid under `wanted`; nullopt when the building cannot stand
 	 * there as far as the team knows, with what is on the `board`. */
 	virtual std::optional<Point> SiteAt(int builtType, Point wanted, Facing facing, const Board& board) const = 0;
@@ -177,9 +179,7 @@ private:
 			case ActionKind::SELF_DESTRUCT:
 				return ToAble(Ability::SELF_DESTRUCT, {.kind = OrderKind::SELF_DESTRUCT, .queued = decision.shift}, decision);
 			case ActionKind::PING: plan.ping = decision.point; return;
-			case ActionKind::AREA_RECLAIM_TYPE:
-				plan.nothing = "the network does not learn the circle to reclaim a type in";
-				return;
+			case ActionKind::AREA_RECLAIM_TYPE: return ReclaimTypeInArea(decision, outputs);
 			case ActionKind::AREA_GUARD: plan.nothing = "the network does not say whom to guard in a circle"; return;
 			case ActionKind::SHARE_UNITS: plan.nothing = "the network does not say who gets the units"; return;
 			case ActionKind::OTHER_SPECIAL: plan.nothing = "the network does not say which special command"; return;
@@ -246,8 +246,9 @@ private:
 	}
 
 	/* A row of buildings side by side, as the game's build menu lays them along a
-	 * dragged line: what cannot stand in it is left out. For extractors, place only on
-	 * eligible metal spots strictly inside the dragged rectangle, ordered along the drag. */
+	 * dragged line: what cannot stand in it is left out. For extractors, place on every
+	 * eligible metal spot inside the Area-Mex circle centered at decision.point with
+	 * radius Distance(point, secondPoint) + ExtractorRadius(), ordered along the drag. */
 	void BuildRow(const Decision& decision, const Outputs& outputs)
 	{
 		const std::vector<const SeenUnit*> builders = ChooseBuilt(decision, outputs, true);
@@ -258,15 +259,12 @@ private:
 		const Point end = decision.secondPoint;
 		if (rules.IsExtractor(plan.builtType)) {
 			std::vector<Point> spots;
-			const float minX = std::min(start.x, end.x);
-			const float maxX = std::max(start.x, end.x);
-			const float minZ = std::min(start.z, end.z);
-			const float maxZ = std::max(start.z, end.z);
+			const float radius = Distance(decision.point, end) + rules.ExtractorRadius();
 			for (const Target& target : decision.targets) {
 				if (!IsEligibleMetalTarget(target)) {
 					continue;
 				}
-				if (target.place.x < minX || target.place.x > maxX || target.place.z < minZ || target.place.z > maxZ) {
+				if (Distance(target.place, decision.point) > radius) {
 					continue;
 				}
 				if (std::ranges::none_of(spots, [&](Point seen) { return Distance(seen, target.place) < 16.f; })) {
@@ -343,6 +341,59 @@ private:
 			}
 			now = now.value_or(*repeats);
 			plan.orders.push_back({.kind = OrderKind::SET_REPEAT, .unitId = unit->id, .repeats = !*now});
+		}
+	}
+
+	/* Reclaims every own static building of the network's predicted type that stands
+	 * inside the circle (e.g. clearing old wind turbines to make room for an AFUS).
+	 * Chooses the predicted type first so another building inside the circle is never
+	 * reclaimed in its place. */
+	void ReclaimTypeInArea(const Decision& decision, const Outputs& outputs)
+	{
+		std::vector<const SeenUnit*> reclaimers;
+		for (const SeenUnit* unit : Selected(decision)) {
+			if (rules.IsAble(unit->type, Ability::RECLAIM)) {
+				reclaimers.push_back(unit);
+			}
+		}
+		if (reclaimers.empty()) {
+			return;
+		}
+		int chosenType = 0;
+		float best = IMPOSSIBLE;
+		for (std::size_t id = 1; id < outputs.targetBuilding.size(); ++id) {
+			const std::optional<int> type = book.TypeOf(static_cast<int>(id));
+			if (outputs.targetBuilding[id] > best && type && book.Of(*type).isStatic) {
+				best = outputs.targetBuilding[id];
+				chosenType = *type;
+			}
+		}
+		if (chosenType == 0) {
+			plan.nothing = "no building type to reclaim";
+			return;
+		}
+		std::vector<const SeenUnit*> targets;
+		for (const SeenUnit& unit : board.own) {
+			if (unit.type == chosenType && Distance(unit.place, decision.point) <= decision.radius) {
+				targets.push_back(&unit);
+			}
+		}
+		std::ranges::sort(targets, {}, [&](const SeenUnit* unit) {
+			return std::pair(Distance(unit->place, decision.point), unit->id);
+		});
+		std::unordered_set<int> started;
+		for (const SeenUnit* target : targets) {
+			for (const SeenUnit* reclaimer : reclaimers) {
+				if (reclaimer->id == target->id) {
+					continue;
+				}
+				const bool queued = decision.shift || !started.insert(reclaimer->id).second;
+				plan.orders.push_back({.kind = OrderKind::RECLAIM_UNIT, .unitId = reclaimer->id, .queued = queued,
+					.place = target->place, .target = target->id});
+			}
+		}
+		if (plan.orders.empty()) {
+			plan.nothing = "no building of that type inside the circle";
 		}
 	}
 
