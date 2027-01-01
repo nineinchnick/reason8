@@ -308,11 +308,12 @@ inline Board& Of(int allyTeam)
 	return Boards()[allyTeam];
 }
 
-/* Forgets every board, when the process's last AI is released: a next game in
- * the same process starts at frame 0 and must not read this one's news. */
+/* Forgets the boards nobody reads, when the process's last army model is released: a
+ * next game in the same process starts at frame 0 and must not read this one's news. A
+ * unified player still at play keeps its board, and erases it as it goes. */
 inline void Clear()
 {
-	Boards().clear();
+	std::erase_if(Boards(), [](const auto& entry) { return entry.second.subscribers == 0; });
 }
 
 }  // namespace reason8::news

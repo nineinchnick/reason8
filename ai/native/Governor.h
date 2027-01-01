@@ -6,10 +6,14 @@
 #define REASON8_GOVERNOR_H
 
 #include <functional>
+#include <string_view>
+#include <vector>
 
 struct SSkirmishAICallback;
 
 namespace reason8 {
+
+struct Window;
 
 /* Returns the callback the AI should use instead of `inner`: a copy whose
  * Engine_handleCommand goes through the governor. The AI option
@@ -47,9 +51,34 @@ struct BuildRecovery {
 void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry);
 
 /* Recoil sends a STOP inside a one-unit transfer. Check before reserving
- * the recipient. SendTransfer returns true only for an accepted request. */
+ * the recipient. SendTransfer returns true only for an accepted request. Neither
+ * goes while a player has sole control: the units are the player's. */
 bool TransferFits(int skirmishAIId, int unitId, int frame);
 bool SendTransfer(int skirmishAIId, int unitId, int recipient);
+
+/* Gives the units to a player that sends its own commands with SendPlayerCommand and
+ * SendPlayerPing, within `windows`, the caps of `band`, when the AI option
+ * `command_budget` is "defer". From then on the governor keeps back every other command
+ * of the AI to its units, its gifts and its map drawings, and holds nothing for later.
+ * Call right after InstallGovernor. */
+void GiveSoleControl(int skirmishAIId, std::string_view band, const std::vector<Window>& windows);
+
+/* Whether the budget has room for one more gesture of the player at `frame`. */
+bool PlayerHasRoom(int skirmishAIId, int frame);
+
+/* Starts a gesture of the player: one action of the budget, whatever its commands are
+ * and however soon it follows on the last (ADR 0004). False, and nothing charged,
+ * without room for it. What the player then sends in this frame belongs to it. */
+bool StartGesture(int skirmishAIId);
+
+/* Sends one command of the gesture just started, with its topic's own struct, at once.
+ * Upkeep needs no gesture. False when it was not sent, as it belongs to no gesture or
+ * the unit is lost, or when the engine refused it: it is not tried again. */
+bool SendPlayerCommand(int skirmishAIId, int topic, const void* data);
+
+/* Marks a place on the map for the team as the gesture just started; false when it was
+ * not sent, as for SendPlayerCommand. */
+bool SendPlayerPing(int skirmishAIId, float* position);
 
 /* Before the AI handles a unit event, withdraw unsent commands on loss or
  * id reuse, mark a newly finished unit's settings free for this frame and

@@ -182,7 +182,7 @@ The file and the AIs:
   options that were set: `command_budget`, `reaction_delays`, `skill`,
   `batch_cap`, `army_control`, `general_retreat`, `general_retreat_cut`,
   `general_explore`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `event_file`, `unified_player`).
 
 `notice`
 : A message with `code` and `text`. Diagnostic notices include `no_model`,
@@ -234,7 +234,11 @@ The command governor
 : `mode` (`defer`, `count`, `off`), `band` and `revision`, which caps and
   counting of the budget the library plays under. Older files have no
   `revision`: they are of the first, and the reader checks them against its
-  caps.
+  caps. `control` says whose commands go out: `barb` for BARb and the models
+  that play beside it, `player` for the
+  [unified player](in-game.md#the-unified-player) alone. That one takes over
+  after the first record, so its games have a second one with the band it
+  plays in.
 
 `governor_minute`
 : A game minute: `minute` (from 1), `part` (the last one, cut short), the
@@ -686,3 +690,38 @@ The bot's own control of the whole army, with the AI option
   moves. The threat keeps the big fight of its opening, moved with it: the
   training measures a threat once.
   `reason8.bot.general_inputs.threat_openings` reads them as a table.
+
+### Unified player
+
+Written when one network plays the whole team
+([`in-game.md`](in-game.md#the-unified-player)). A network that cannot be read
+leaves the notice `unified_player_failed`, and the first run of it that fails
+leaves `unified_player_run_failed`. Both fail `reason8 bot check`.
+
+`unified_model`
+: At the start: the network's `tag` and the `sha256` of its graph, the
+  `difficulty` it plays at with its `skill` and `temperature`, and the most
+  actions in one second, ten seconds, a minute of the opening, a minute and
+  five minutes (`cap_1s`, `cap_10s`, `cap_60s_opening`, `cap_60s`, `cap_5m`).
+
+`unified_decision`
+: One selection with one command: the `action`, whether it is added to the
+  units' queues (`shift`), whether the last selection is kept
+  (`keeps_selection`) and the `units` selected.
+: The camera it was decided from (`camera_x`, `camera_z`, `camera_distance`)
+  and whether the player moved it there first (`camera_jumped`).
+: What the action needs of these: the place (`x`, `z`) and `radius`, the unit
+  type to build (`built`) and the `target`, as the id the command carries.
+: What became of it: the commands made of it (`orders`) and those the engine
+  took (`given`), and `decision_ms`, the time from reading the game to the
+  last command.
+: `nothing` when there was no command to give, and why. Such a try is no
+  action. A further try that fails for the same reason is counted but not
+  logged again.
+
+`unified_times`
+: At the end: the `decisions` that gave commands or a ping, each one action,
+  the tries that gave none (`empty`), commands taken and refused (`orders`,
+  `refused`), pauses drawn (`pauses`), runs of the network that failed
+  (`failed_runs`), and `median_ms`, `p99_ms` and `max_ms` over every pause and
+  decision.

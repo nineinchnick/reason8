@@ -5,9 +5,10 @@ one for each kind of order in a frame, and a command counts only if one of its u
 command in the 7 frames before. Upkeep that people leave to widgets
 (`reason8.analysis.apm.is_upkeep`) and orders to a unit still being built are no actions. A
 skill band allows at most so many actions in any 1, 10 and 60 seconds (fewer in the first two
-minutes) and in any 5 minutes. `ai/native/Budget.h` keeps the same table for the 30-40 band,
-the one Reason8 and BARbLimited play. A saved game is checked against the caps it was played
-under, which the governor's log names by their revision (`BANDS_BY_REVISION`).
+minutes) and in any 5 minutes. `ai/native/UnifiedDifficulty.h` keeps the same table. Reason8
+and BARbLimited play the 30-40 band, and the unified player the band its manifest names. A
+saved game is checked against the caps it was played under, which the governor's log names by
+their revision (`BANDS_BY_REVISION`).
 
 `check_replay` compares successful sends with the replay's commands, and `mode_problems`
 the governor's mode with the one a run was meant to play.
@@ -41,6 +42,9 @@ REVISION = 2
 #: Recoil AI command topics and the corresponding replay commands for the settings
 #: BARb gives a newly finished unit: fire state, move state, on/off and auto repair.
 INITIAL_SETTINGS = {"52": 45, "53": 50, "62": 85, "76": 135}
+#: Recoil AI command topic and replay command id for the upkeep FIGHT given to a newly
+#: finished construction turret (which spends no player action).
+TURRET_UPKEEP_FIGHT = ("44", 16)
 
 
 @dataclass(frozen=True)
@@ -110,6 +114,7 @@ def new_team() -> dict:
         "mode": None,
         "band": None,
         "revision": LEGACY_REVISION,
+        "control": None,
         "engine_built_for": None,
         "engine_running": None,
         "minutes": [],
@@ -137,7 +142,7 @@ def read_event(teams: dict[int, dict], event: Event) -> None:
     if event.kind == "start":
         team["engine_built_for"], team["engine_running"] = event.built_for, event.engine
     elif event.kind == "governor_mode":
-        team["mode"], team["band"] = event.mode, event.band
+        team["mode"], team["band"], team["control"] = event.mode, event.band, event.control
         if event.revision is not None:
             team["revision"] = event.revision
         if not is_whole(team["revision"]):  # a JSON true or 2.0 would find the caps of 1 or 2
@@ -187,6 +192,7 @@ def check_team(team: dict) -> dict:
     result: dict = {
         "mode": team["mode"],
         "revision": team["revision"],
+        "control": team["control"],
         "engine_built_for": team["engine_built_for"],
         "engine_running": team["engine_running"],
     }
@@ -206,8 +212,10 @@ def check_team(team: dict) -> dict:
         return result
     result["total"] = total
     outcomes = ("sent_at_once", "sent_later", "collapsed", "withdrawn", "expired", "dropped")
+    tally_fields = ("seen", *outcomes, "failed", "actions")
     for tally in [*team["minutes"], total]:
-        for name in ("sent_at_once", "sent_later", "failed"):
+        required = (*tally_fields, "held") if tally is total else tally_fields
+        for name in required:
             count = tally.get(name)
             if not is_whole(count) or count < 0:
                 problems.append(f"invalid governor count {name}={count!r}")
@@ -215,10 +223,7 @@ def check_team(team: dict) -> dict:
                 return result
         if tally["failed"] > tally["sent_later"]:
             problems.append(f"{tally['failed']} failures among {tally['sent_later']} delayed sends")
-    sums = {
-        name: sum(minute.get(name, 0) for minute in team["minutes"])
-        for name in ("seen", *outcomes, "failed", "actions")
-    }
+    sums = {name: sum(minute[name] for minute in team["minutes"]) for name in tally_fields}
     accounted = sum(total[name] for name in outcomes) + total["held"]
     if accounted != total["seen"]:
         problems.append(f"{total['seen']} commands seen, {accounted} accounted for")
@@ -227,6 +232,7 @@ def check_team(team: dict) -> dict:
     if total["dropped"]:
         problems.append(f"{total['dropped']} commands dropped")
     action_frames = [frame for _, frames in team["frame_lists"] for frame in frames]
+    result["action_frames"] = action_frames
     if len(action_frames) != total["actions"]:
         problems.append(f"{len(action_frames)} action frames logged for {total['actions']} actions")
     problems += minute_problems(team["minutes"], team["frame_lists"])
@@ -365,6 +371,7 @@ def _cut_short(
     settings = _missing_settings(total, commands, finished)
     size = len(INITIAL_SETTINGS)
     remaining = missing - min(settings, missing // size) * size
+    remaining -= min(remaining, _missing_turret_fights(total, commands, finished))
     if not remaining:
         return True
     if not charges:
@@ -377,9 +384,39 @@ def _cut_short(
             continue
         if event.kind == "order":
             orders += 1
-        elif event.kind == "control_gesture" and is_whole(event.given) and event.given > 0:
+        elif (
+            event.kind in ("control_gesture", "unified_decision")
+            and is_whole(event.given)
+            and event.given > 0
+        ):
             orders += event.given
     return remaining <= charges + orders
+
+
+def _missing_turret_fights(
+    total: Event, commands: Sequence[dict], finished: Mapping[int, int]
+) -> int:
+    # KeepTurretAtWork sends a free FIGHT when a construction turret finishes; at forced
+    # shutdown it can still be in transit even though the seat spent no player action.
+    if not finished:
+        return 0
+    topics = total.by_topic
+    if not isinstance(topics, dict) or not all(is_whole(value) for value in topics.values()):
+        return 0
+    topic, cmd_id = TURRET_UPKEEP_FIGHT
+    missing_fights = topics.get(topic, 0) - sum(
+        command.get("cmd_id") == cmd_id for command in commands
+    )
+    if missing_fights <= 0:
+        return 0
+    delivered = {
+        unit
+        for command in commands
+        if command.get("cmd_id") == cmd_id
+        for unit in command.get("units", ())
+        if unit in finished and command["frame"] >= finished[unit]
+    }
+    return min(missing_fights, len(finished) - len(delivered))
 
 
 def _missing_settings(total: Event, commands: Sequence[dict], finished: Mapping[int, int]) -> int:

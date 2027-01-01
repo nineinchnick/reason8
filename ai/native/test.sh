@@ -2,9 +2,10 @@
 # Compile and run the tests of the parts of the library that need no engine:
 # the command budget, the choice, the bot's own orders, the event file, the
 # army's state and pings, the sharing of builders, the learned retreat's
-# inputs, the runner of ONNX graphs, and the neural policy, army model and
-# general against their test vectors (tests/models). build.sh runs it with the
-# compiler of the library before every build, CI with the system's compiler.
+# inputs, the runner of ONNX graphs, the unified player, and the neural policy,
+# army model and general against their test vectors (tests/models). build.sh
+# runs it with the compiler of the library before every build, CI with the
+# system's compiler.
 #
 #   ai/native/test.sh [--windows] <work dir> <json lib> <compiler> [option ...]
 #
@@ -15,6 +16,10 @@
 #
 # Set TEST_RECOIL_DIR to the absolute path of a staged Linux recoil tree to
 # include tests using the engine headers and BARb's generated Reason8Build.h.
+#
+# Set TEST_UNIFIED_NETWORK to the absolute path of a player network without its
+# ending to check that one too: PATH.json is its manifest and
+# PATH_vectors.json its test vectors.
 #
 # --windows is for a compiler that makes Windows programs (MinGW): they are
 # linked statically, and run only where Windows programs run (WSL).
@@ -81,6 +86,7 @@ cmake_args=(
 	"-DORT_INCLUDE=$ort_dir/include"
 	"-DOUTPUT_DIR=$work_dir"
 	"-DFIXTURE_ROOT=$fixture_root"
+	"-DUNIFIED_NETWORK=${TEST_UNIFIED_NETWORK:-}"
 	"-DTEST_POLICY_ASAN_OPTIONS=${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
 )
 if [ -n "$cxx_flags" ]; then

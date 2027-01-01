@@ -43,6 +43,10 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      data and never committed, so `reason8 policy train` and
      `reason8 policy export` make it first. `--limits-only` installs none, so
      BARb decides every order.
+     With --unified-player, the unified player's manifest instead, to
+     reason8/unified_player.json, and its ONNX graph beside it: one network
+     plays the whole team (ADR 0006). The other models are then installed
+     only when named, for games with the AI option unified_player=off.
      script/<profile>/reason8/live_state.as is generated for the library: it
      reads the live state from ours, and says "unknown" (-1) with the stock one.
 
@@ -69,7 +73,7 @@ import json
 import re
 import shutil
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from reason8.bot import library as native
 from reason8.bot.factory_counts import counts_text
@@ -112,6 +116,8 @@ ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0
 ARMY_GENERAL_MANIFEST = "manifest.json"
 # the test vectors stay out of the AI folder: only the build's checks read them
 ARMY_GENERAL_VECTORS = "vectors"
+UNIFIED_PLAYER = "reason8/unified_player.json"  # its graph lies beside it, as the manifest names it
+UNIFIED_PLAYER_SCHEMA = 4
 ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/army-general-file.md)
 ARMY_GENERAL_FORMAT = "reason8.army-general/3"
 LIMITS_ONLY_NAME = "BARbLimited"
@@ -362,6 +368,7 @@ def assemble(
     policy: Path | None = None,
     army_model: Path | None = None,
     army_general: Path | None = None,
+    unified_player: Path | None = None,
 ) -> tuple[dict[str, bytes], dict]:
     """(files of the AI folder by relative path, facts about the build).
 
@@ -375,7 +382,8 @@ def assemble(
     the army model's file, with which our library answers threats when a game sets
     `army_control=threats` (None: a game cannot ask for that). `army_general` holds the
     general and its retreat model, and has the army unless a game sets `army_control` (None:
-    BARb's military manager has it).
+    BARb's military manager has it). `unified_player` is the manifest of the network that
+    plays the whole team, which needs no other model.
     """
     files: dict[str, bytes] = {}
 
@@ -455,7 +463,7 @@ def assemble(
     factory_counts_path = source_dir / FACTORY_COUNTS_NAME
     if not limits_only and factory_counts_path.is_file():
         files[FACTORY_COUNTS] = counts_text(read_optional(factory_counts_path)).encode("utf-8")
-    if policy is None and not limits_only:
+    if policy is None and unified_player is None and not limits_only:
         raise SystemExit("no policy: the bot is built from a policy file (or --limits-only)")
     policy_facts = None
     if policy is not None and not limits_only:
@@ -467,6 +475,12 @@ def assemble(
         content = army_model.read_bytes()
         files[ARMY_MODEL] = content
         army_facts = {"name": army_model.stem, "bytes": len(content), "sha256": sha256(content)}
+    unified_facts = None
+    if unified_player is not None and not limits_only:
+        unified_files, unified_facts = unified_player_files(unified_player)
+        if taken := sorted(unified_files.keys() & files.keys()):
+            raise SystemExit(f"{unified_player}: {', '.join(taken)} is another file of the AI")
+        files.update(unified_files)
     live_state = library is not None and library.live_state
     files[f"script/{profile}/{LIVE_STATE}"] = live_state_script(live_state).encode("utf-8")
 
@@ -484,12 +498,14 @@ def assemble(
         "reactions_sha256": file_sha256(reactions_path),
         "next_order_sha256": file_sha256(next_order_path),
         "factory_counts_sha256": file_sha256(factory_counts_path),
-        # the neural policy, or None with --limits-only
+        # the neural policy, or None with --limits-only or the unified player alone
         "policy": policy_facts,
         # the army model for army_control=threats, or None
         "army_model": army_facts,
         # the army's general, or None
         "army_general": general_facts,
+        # the network that plays the whole team, or None
+        "unified_player": unified_facts,
         "usual_metal_spot_positions": len(next_order.get("metal_spots", [])),
         "positions_with_role": sum(
             (row["map"], row["position"]) in (roles or {})
@@ -549,6 +565,46 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
         except ValueError as error:
             raise SystemExit(f"{directory}: {error}") from error
     return files, {"name": directory.name, "format": ARMY_GENERAL_FORMAT, "files": listed}
+
+
+def unified_player_files(manifest_path: Path) -> tuple[dict[str, bytes], dict]:
+    """The unified player's manifest and the graph it names beside it, checked by its hash.
+    The library reads the rest of the manifest and refuses what it cannot play."""
+    if not manifest_path.is_file():
+        raise SystemExit(f"no unified player at {manifest_path}")
+    manifest_bytes = manifest_path.read_bytes()
+    try:
+        manifest = json.loads(manifest_bytes)
+    except ValueError as error:
+        raise SystemExit(f"{manifest_path}: no JSON: {error}") from error
+    if not isinstance(manifest, Mapping):
+        raise SystemExit(f"{manifest_path}: no JSON object")
+    version = manifest.get("schema_version")
+    if type(version) is not int or version != UNIFIED_PLAYER_SCHEMA:
+        raise SystemExit(
+            f"{manifest_path}: schema_version {version!r}, not {UNIFIED_PLAYER_SCHEMA}"
+        )
+    texts = {key: manifest.get(key) for key in ("tag", "onnx_file", "onnx_sha256")}
+    if missing := [key for key, text in texts.items() if not isinstance(text, str) or not text]:
+        raise SystemExit(f"{manifest_path}: {', '.join(missing)} is no text")
+    name = texts["onnx_file"]
+    if PurePosixPath(name).name != name or PureWindowsPath(name).name != name:
+        raise SystemExit(f"{manifest_path}: onnx_file {name!r} is not a file beside it")
+    installed = f"{PurePosixPath(UNIFIED_PLAYER).parent}/{name}"
+    if installed == UNIFIED_PLAYER:
+        raise SystemExit(f"{manifest_path}: onnx_file {name!r} is the manifest's own name")
+    graph_path = manifest_path.parent / name
+    if not graph_path.is_file():
+        raise SystemExit(f"{manifest_path}: missing model file {name}")
+    graph = graph_path.read_bytes()
+    if sha256(graph) != texts["onnx_sha256"]:
+        raise SystemExit(f"{graph_path}: SHA-256 differs from the manifest")
+    files = {UNIFIED_PLAYER: manifest_bytes, installed: graph}
+    listed = {
+        PurePosixPath(path).name: {"bytes": len(content), "sha256": sha256(content)}
+        for path, content in files.items()
+    }
+    return files, {"name": texts["tag"], "files": listed}
 
 
 def holds_learned_retreat(manifest: bytes) -> bool:
@@ -628,6 +684,16 @@ def build(args: argparse.Namespace) -> dict:
         cache_dir=Path(args.library_cache).resolve() if args.library_cache else None,
         engine_commit=args.engine_commit,
     )
+    # The unified player needs no other model: with it only the ones that were named go in.
+    installs_others = args.unified_player is None
+    policy = army_model = army_general = None
+    if not args.limits_only:
+        if args.policy or installs_others:
+            policy = find_policy(args.policy)
+        if args.army_model or installs_others:
+            army_model = find_army_model(args.army_model)
+        if args.army_general or installs_others:
+            army_general = find_army_general(args.army_general)
     files, facts = assemble(
         base_ai_dir=engine_dir / BASE_AI,
         game_side=read_package(data_dir, package, GAME_SIDE_PREFIX),
@@ -638,9 +704,10 @@ def build(args: argparse.Namespace) -> dict:
         library=library,
         short_name=args.short_name,
         roles=position_roles(load_map_list()),
-        policy=None if args.limits_only else find_policy(args.policy),
-        army_model=None if args.limits_only else find_army_model(args.army_model),
-        army_general=None if args.limits_only else find_army_general(args.army_general),
+        policy=policy,
+        army_model=army_model,
+        army_general=army_general,
+        unified_player=Path(args.unified_player).resolve() if args.unified_player else None,
     )
     facts = {"engine": engine_dir.name, "game": args.game, **facts}
 
@@ -694,24 +761,28 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--short-name", help="install the AI under this short name")
     parser.add_argument(
         "--policy",
-        default=models.policy,
         help="the neural policy the bot plays, required: a name in <data dir>/models/ "
-        "(default %(default)s) or a .r8onnx file, written by `reason8 policy "
-        "export` (--limits-only needs none)",
+        f"(default {models.policy}) or a .r8onnx file, written by `reason8 policy "
+        "export` (--limits-only and --unified-player need none)",
     )
     parser.add_argument(
         "--army-model",
-        default=models.army_model,
         help="the army model, which answers threats with the army: a name in "
         "<data dir>/models/ (army_v6 finds its .r8army file) or a .r8army file; "
-        f"'{NO_MODEL}' disables it (default '%(default)s')",
+        f"'{NO_MODEL}' disables it (default '{models.army_model}')",
     )
     parser.add_argument(
         "--army-general",
-        default=_shipped_general_choice(models.army_general),
         help="the army's general: a name in <data dir>/models/ (army_general_v4 finds its "
         "folder) or a folder written by `python -m tools.export_army_general`; "
         f"'{NO_MODEL}' disables it (default '{models.army_general}')",
+    )
+    parser.add_argument(
+        "--unified-player",
+        metavar="MANIFEST",
+        help="the network that plays the whole team: its manifest (.json), with the ONNX "
+        "graph it names beside it. Installs --policy, --army-model and --army-general only "
+        "when they are given",
     )
     parser.add_argument(
         "--allow-base-drift",

@@ -71,19 +71,6 @@ struct Window {
  * earlier ones, so that saved games are still checked against their own. */
 constexpr int BUDGET_REVISION = 2;
 
-/* ADR 0004, skill band 30-40: any 1 s, any 10 s, any 60 s (27 in the first two
- * minutes, 68 after) and any 5 minutes. BARbLimited plays under the same. */
-inline std::vector<Window> Band30To40()
-{
-	return {
-		{1 * FRAMES_PER_SECOND, 8, 0},
-		{10 * FRAMES_PER_SECOND, 33, 0},
-		{FRAMES_PER_MINUTE, 27, 2 * FRAMES_PER_MINUTE},
-		{FRAMES_PER_MINUTE, 68, 0},
-		{5 * FRAMES_PER_MINUTE, 318, 0},
-	};
-}
-
 /* Which commands count as actions, and whether one more fits the budget.
  *
  * A command counts when no command of its kind has counted in its frame yet,
@@ -171,19 +158,25 @@ public:
 		markedThisFrame.insert(unitId);
 		if (counted) {
 			countedKinds.insert(kind);
-			actionFrames.push_back(frame);
-			while (!actionFrames.empty() && actionFrames.front() <= frame - longest) {
-				actionFrames.pop_front();
-			}
-			for (std::size_t index = 0; index < windows.size(); ++index) {
-				if (Applies(windows[index], frame)) {
-					Bucket& bucket = buckets[index];
-					bucket.tokens = bucket.At(frame) - 1.0;
-					bucket.frame = frame;
-				}
-			}
+			Charge(frame);
 		}
 		return counted;
+	}
+
+	/* Records one action at `frame`, whatever commands it sends. */
+	void Charge(int frame)
+	{
+		actionFrames.push_back(frame);
+		while (!actionFrames.empty() && actionFrames.front() <= frame - longest) {
+			actionFrames.pop_front();
+		}
+		for (std::size_t index = 0; index < windows.size(); ++index) {
+			if (Applies(windows[index], frame)) {
+				Bucket& bucket = buckets[index];
+				bucket.tokens = bucket.At(frame) - 1.0;
+				bucket.frame = frame;
+			}
+		}
 	}
 
 private:
@@ -339,6 +332,30 @@ public:
 	bool Fits(int unitId, int frame, Kind kind) const
 	{
 		return !counter.Counts(unitId, frame, kind) || counter.Fits(frame);
+	}
+
+	/* Whether a whole gesture fits at `frame`: one action, however its commands
+	 * would be counted one by one. */
+	bool HasRoom(int frame) const { return counter.Fits(frame); }
+
+	void Charge(int frame)
+	{
+		counter.Charge(frame);
+		CountAction(frame);
+	}
+
+	/* Sends a command that a charged gesture holds, or upkeep: at once and
+	 * uncounted. Returns the engine's result. */
+	int SendCharged(Payload payload, int recipient = 0, bool highPriority = false)
+	{
+		const SplitKey key{recipient, highPriority};
+		Count([&key](Tally& tally) {
+			++tally.seen;
+			++tally.sentAtOnce;
+			++tally.split[key].seen;
+			++tally.split[key].sent;
+		});
+		return send(payload);
 	}
 
 	bool RecordTransferStop(int unitId, int frame, Kind kind, int recipient = 0, bool highPriority = false)
@@ -560,12 +577,17 @@ private:
 	{
 		const bool counted = counter.Record(unitId, frame, kind);
 		if (counted) {
-			Count([frame](Tally& tally) {
-				++tally.actions;
-				tally.actionFrames.push_back(frame);
-			});
+			CountAction(frame);
 		}
 		return counted;
+	}
+
+	void CountAction(int frame)
+	{
+		Count([frame](Tally& tally) {
+			++tally.actions;
+			tally.actionFrames.push_back(frame);
+		});
 	}
 
 	int Dispatch(int unitId, int frame, Kind kind, Payload& payload, bool* countedOut = nullptr)

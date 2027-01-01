@@ -143,7 +143,7 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    `models/`, by default the [shipped choice](shipped-models.md). It is built
    from players' data and never committed. `reason8_build.json` records its
    name, size and SHA-256. Without it the build stops, unless `--limits-only`
-   builds BARbLimited;
+   builds BARbLimited or `--unified-player` is given;
 6. an optional experimental army model (`--army-model`), copied to
    `reason8/army.r8army`. The AI option `army_control=threats` enables it in a
    game;
@@ -151,7 +151,10 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    `reason8/army_general/` with its manifest, unit-class and map tables, and
    optional learned retreat trees. In a build that holds one, `general` is the
    default of the AI option `army_control`. Any other build keeps `barb`.
-   Learned retreat is on by default only when the general has the trees.
+   Learned retreat is on by default only when the general has the trees;
+8. the [unified player](#the-unified-player) (`--unified-player MANIFEST`),
+   its manifest copied to `reason8/unified_player.json` and its graph beside
+   it. The models of steps 5 to 7 then go in only when they are named.
 
 The generated tables are rows of strings that the scripts split on read.
 
@@ -302,7 +305,8 @@ What happens to a held command
     earlier order when the one that ended gave no command, as a wait does.
 
   The logic is in `Budget.h`, which knows nothing of the engine, and
-  `test_budget.cpp` tests it before every build.
+  `test_budget.cpp` tests it before every build. The caps are in
+  `UnifiedDifficulty.h`.
 
 What it keeps from costing actions
 
@@ -438,9 +442,10 @@ Our changes to BARb's own files
 
   - `AIExport.cpp`, a few lines: install and release the governor, call it on
     every update and unit-finished event, and pass the engine's events to the
-    live state, the next order and the army. An AI that resigned gets only the
-    governor's calls and its teammates' map markers. At the end it frees what
-    the library keeps of the AI;
+    live state, the next order and the army, or to the
+    [unified player](#the-unified-player) alone. An AI that resigned gets only
+    the governor's calls and its teammates' map markers. At the end it frees
+    what the library keeps of the AI;
   - `InitScript.cpp`: register the live state and the next order;
   - `OrderEvents.patch`: pass structure finishes and player commands from
     `CircuitAI.cpp`, and intercept movement recovery in `UnitTask.cpp`;
@@ -1792,6 +1797,67 @@ check those files. Packing also checks for incomplete games, changed
 calculations and overlap between training and validation. A checkpoint belongs
 to its pack of games.
 
+### The unified player
+
+When the AI's folder holds `reason8/unified_player.json`, one network plays
+the whole team
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
+It moves the camera, selects units and gives them one command, then pauses and
+looks again. BARb still loads its scripts and finds the metal spots, but it
+hears of nothing that happens in the game, and the governor keeps back any
+command of its own.
+
+- **When it plays.** The AI option `unified_player` is `auto` by default: the
+  player is on when the folder holds the manifest. `on` also reports a missing
+  one. `off` leaves the game to the other models. A manifest or graph that
+  does not fit the library, or whose SHA-256 differs, writes the notice
+  `unified_player_failed`, and the other models play.
+- **No waiting queue.** The player decides only when the action budget has
+  room, from the game as it is then. A command goes out in that frame or not
+  at all.
+- **What an action is.** Every selection with its command costs one action,
+  however many units and commands it holds: a dragged row of buildings, a ping
+  and a repeated click on the same units each cost one.
+- **How strong it is.** The skill, the sampling temperature and the caps of
+  every band of [ADR 0004](../decisions/0004-play-under-human-like-limits.md)
+  are in `ai/native/UnifiedDifficulty.h`. The manifest's `difficulty_default`
+  names a band and can lower its caps, never raise them.
+- **Where a building goes.** On the building grid under the place the network
+  chose, or nowhere. Where the team can see, the engine says whether it fits.
+  Elsewhere the ground as the game began and the buildings the team knows of
+  decide. An extractor must cover a free metal spot from there.
+- **When a try gives nothing**, because a site is blocked, there is no target
+  or no selected unit can do it, it costs no action and the player does not
+  remember it. It looks again after the shortest time between two clicks and
+  draws its action, unit type and target by their chances, so that it does not
+  repeat one blocked try forever.
+- **What the network does not say.** The library faces buildings towards the
+  middle of the map, makes one unit per click (five with shift) and labels no
+  pings. The network does not say who gets shared units or whom to guard in an
+  area, so those two actions give nothing.
+- **Construction turrets.** One with nothing to do gets a standing order to
+  work on what is around it, as BAR players' turrets do. It costs no action.
+- **Its other options.** `team_pings=off` stops its pings and `command_budget`
+  works as before. `army_control` has no effect, and `eval scenario` refuses a
+  game that asked for one. `eval scoreboard` and `eval screen-eco` cannot
+  score its games yet.
+
+To build an AI with it, give the network's manifest. The build checks the
+graph's hash and installs no other model unless one is named:
+
+```sh
+uv run reason8 bot build --data-dir data/bar --game "$GAME" \
+    --unified-player data/models/unified_player_v1/unified_player_v1.json \
+    --engine-copy data/bar/engine-variants/unified
+```
+
+Where the code is, in `ai/native`: `UnifiedManifest.h` and `UnifiedModel.h`
+read the manifest and run the graph, `UnifiedState.h` makes its inputs,
+`UnifiedDecision.h` reads its answers and `UnifiedOrders.h` turns them into
+commands. `UnifiedGround.h` and `UnifiedMetal.h` say where a building fits.
+`UnifiedEngine.h`, `UnifiedGround.h` and `UnifiedController.cpp` are the only
+parts that talk to the engine.
+
 ### Receiving allied points on a trusted host
 
 Use this temporary relay only in a controlled game. **Every Lua widget on the
@@ -2147,6 +2213,14 @@ the `log`. Per team it reports:
   also compares the cut with the manifest's and evaluates the folder's trees
   on every logged row. A risk off by more than 0.0001 fails. The library and
   the file agree within 0.0000002 in saved games.
+
+`unified_player_by_team`, `unified_times_by_team`
+: The [unified player's](#the-unified-player) decisions by action, those that
+  gave no command and why, and the network's times. The check fails when a
+  command waited for the budget, when another model played too, when the
+  player went over the caps of its own manifest, when the network could not be
+  read or run, or when records of the player or the governor are missing or
+  damaged. With `--max-decision-ms` it also fails on a slower decision.
 
 `log_size_by_team`
 : Each team's lines in the engine log, their bytes and the bytes per game

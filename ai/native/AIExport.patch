@@ -1,7 +1,7 @@
 diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 --- a/src/AIExport.cpp
 +++ b/src/AIExport.cpp
-@@ -9,6 +9,11 @@
+@@ -9,6 +9,12 @@
  
  #include "circuit/CircuitAI.h"
  #include "util/Profiler.h"
@@ -10,21 +10,24 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +#include "Governor.h"  // Reason8
 +#include "LiveState.h"  // Reason8
 +#include "NextOrder.h"  // Reason8
++#include "UnifiedController.h"  // Reason8
  
  #include <stdexcept>
  #include <map>
-@@ -38,6 +43,7 @@
+@@ -38,6 +44,8 @@
  	try {
  		circuit::CProfiler::GetInstance().InitNames(skirmishAIId);
  
 +		innerCallback = reason8::InstallGovernor(skirmishAIId, innerCallback);  // Reason8
++		reason8::InstallUnifiedPlayer(skirmishAIId);  // Reason8: before BARb's scripts start the army's models
  		springai::OOAICallback* clb = springai::WrappOOAICallback::GetInstance(innerCallback, skirmishAIId);
  		circuit::CCircuitAI* ai = new circuit::CCircuitAI(clb);
  
-@@ -61,8 +67,12 @@
+@@ -61,8 +69,13 @@
  		circuit::CCircuitAI* ai = myAIs[skirmishAIId];
  		myAIs.erase(skirmishAIId);
  
++		reason8::ReleaseUnifiedPlayer(skirmishAIId);  // Reason8
 +		reason8::ReleaseArmy(skirmishAIId);  // Reason8: the army's totals, its tasks freed before the AI
  		delete ai;
  		delete clb;
@@ -34,7 +37,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +87,75 @@
+@@ -77,6 +90,79 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -46,6 +49,10 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +		// Reason8: an AI that resigned still gets events, and BARb has freed its managers and units
 +		if (!myAIs[skirmishAIId]->IsInitialized())
 +			return myAIs[skirmishAIId]->HandleEvent(topic, data);
++		if (reason8::UnifiedPlayerOn(skirmishAIId) && topic != EVENT_RELEASE) {  // Reason8: one network plays alone
++			reason8::UnifiedPlayerEvent(skirmishAIId, topic, data);
++			return 0;
++		}
 +		if (topic == EVENT_UPDATE) {  // Reason8: the model's economy
 +			reason8::NextOrderUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
 +			reason8::ArmyUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);

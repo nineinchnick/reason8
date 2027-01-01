@@ -31,17 +31,18 @@ def test_bands_are_adr_0004s_table():
         }
 
 
-def test_c_plus_plus_budget_is_the_default_band():
-    header = (NATIVE / "Budget.h").read_text(encoding="utf-8")
-    body = header.split("Band30To40()")[1].split("};")[0]
-    windows = [
-        (int(seconds) * {"FRAMES_PER_SECOND": 30, "FRAMES_PER_MINUTE": 1800}[unit], int(cap))
-        for seconds, unit, cap in re.findall(r"\{(\d+) \* (\w+), (\d+),", body)
-    ]
-    windows += [(1800, int(cap)) for cap in re.findall(r"\{FRAMES_PER_MINUTE, (\d+),", body)]
-    expected = {(window.frames, window.cap) for window in budget.BANDS[budget.DEFAULT_BAND]}
-    assert set(windows) == expected
-    assert f"constexpr int BUDGET_REVISION = {budget.REVISION};" in header
+def test_c_plus_plus_has_the_same_bands():
+    header = (NATIVE / "UnifiedDifficulty.h").read_text(encoding="utf-8")
+    rows = header.split("DIFFICULTIES[] = {")[1].split("\n};")[0]
+    bands = {}
+    for band, caps in re.findall(r'"band_\w+", "([^"]+)", [\d.]+f, ([\d, ]+)', rows):
+        second, ten_seconds, opening, minute, five_minutes = map(int, caps.strip(", ").split(", "))
+        bands[band] = budget.band_windows(second, ten_seconds, minute, opening, five_minutes)
+    assert bands == budget.BANDS
+    default = re.search(r"DEFAULT_DIFFICULTY = \*FindDifficulty\(\"band_30_40\"\)", header)
+    assert default and budget.DEFAULT_BAND == "30-40"
+    revision = f"constexpr int BUDGET_REVISION = {budget.REVISION};"
+    assert revision in (NATIVE / "Budget.h").read_text(encoding="utf-8")
 
 
 def test_c_plus_plus_tells_upkeep_by_the_same_commands():
@@ -559,6 +560,34 @@ def test_ambiguous_settings_need_a_late_finish_without_delivered_settings():
         assert compare_replay(records, [move(25)], quit_frame=900, state=[finish | wrong])[0]
     delivered = move(860) | {"cmd_id": 45}
     assert compare_replay(records, [delivered], quit_frame=900, state=[finish])[0]
+
+
+def test_upkeep_turret_fight_explains_a_late_missing_fight_only_inside_the_window():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], frame=900, seen=2, sent_at_once=2)
+    records[1] = replace(records[1], part=True)
+    records[2] = replace(records[2], by_topic={"42": 1, "44": 1})
+    finish = {"t": "finished", "f": 890, "team": 3, "u": 5}
+    # A missing FIGHT with a unit finished in the delivery window is noted, not an error.
+    assert compare_replay(records, [move(25)], quit_frame=900, state=[finish])[1]
+    # Without a late finish, or with a finish outside the window or another team, it still fails.
+    assert compare_replay(records, [move(25)], quit_frame=900)[0]
+    for wrong in ({"f": 840}, {"f": 901}, {"team": 4}):
+        assert compare_replay(records, [move(25)], quit_frame=900, state=[finish | wrong])[0]
+    # If that unit's FIGHT already reached the replay, an unrelated missing command still fails.
+    delivered_fight = move(895) | {"cmd_id": 16}
+    assert compare_replay(records, [delivered_fight], quit_frame=900, state=[finish])[0]
+
+
+def test_unified_decision_orders_count_in_forced_shutdown_window():
+    records = game_events(1, budget.REVISION)
+    for index in (1, 2):
+        records[index] = replace(records[index], frame=900, seen=4, sent_at_once=4)
+    records[1] = replace(records[1], part=True, action_frames=[855])
+    assert compare_replay(records, [move(25)], quit_frame=900)[0]
+    records.append(make("unified_decision", 855, 3, given=2))
+    assert compare_replay(records, [move(25)], quit_frame=900)[1]
 
 
 def test_an_unrelated_governor_error_preserves_the_replay_diagnostic():

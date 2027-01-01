@@ -9,6 +9,7 @@ set(RECOIL_DIR "" CACHE PATH "Optional Recoil tree with the generated BARb build
 set(ORT_INCLUDE "" CACHE PATH "ONNX Runtime include directory")
 set(OUTPUT_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "Directory for test executables")
 set(FIXTURE_ROOT "" CACHE STRING "Model fixture directory as seen by the test executables")
+set(UNIFIED_NETWORK "" CACHE STRING "Optional second player network for test_unified_player, a path without its ending")
 set(TEST_POLICY_ASAN_OPTIONS "detect_leaks=0" CACHE STRING "ASAN_OPTIONS for test_policy")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -91,6 +92,22 @@ add_native_test(test_army_state USES_JSON ARGS "${FIXTURE_ROOT}/army_losses.json
 add_native_test(test_enemy_sightings USES_JSON)
 add_native_test(test_team_pings)
 add_native_test(test_script_starts USES_JSON)
+add_native_test(
+	test_unified_player
+	USES_JSON
+	SOURCES "${NATIVE_DIR}/OnnxPolicy.cpp"
+	ARGS "${FIXTURE_ROOT}/unified_player/small"
+)
+set(TESTS_WITH_ONNX_RUNTIME test_unified_player)
+if(UNIFIED_NETWORK)
+	add_test(
+		NAME test_unified_player_on_another_network
+		COMMAND test_unified_player "${UNIFIED_NETWORK}"
+		WORKING_DIRECTORY "${OUTPUT_DIR}"
+	)
+	list(APPEND TESTS_WITH_ONNX_RUNTIME test_unified_player_on_another_network)
+endif()
+add_native_test(test_unified_orders)
 
 if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	function(add_engine_test target)
@@ -108,6 +125,20 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_engine_test(test_live_state USES_JSON SOURCES "${NATIVE_DIR}/Events.cpp")
 	# AngelScript casts each method it binds to one common type.
 	target_compile_options(test_live_state PRIVATE -Wno-cast-function-type)
+
+	foreach(target test_unified_controller test_unified_pace)
+		add_engine_test(
+			${target}
+			USES_JSON
+			SOURCES
+				"${NATIVE_DIR}/Events.cpp"
+				"${NATIVE_DIR}/OnnxPolicy.cpp"
+				"${NATIVE_DIR}/UnifiedController.cpp"
+			ARGS "${FIXTURE_ROOT}/unified_player/scripted.json"
+		)
+		target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+	endforeach()
+	add_engine_test(test_unified_ground)
 
 	# These run our files that use BARb's own on small stand-ins for them
 	# (BarbFakes.h), so BARb's sources are not among their include folders.
@@ -139,21 +170,28 @@ if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		ARGS "${FIXTURE_ROOT}/army_general"
 	)
 
-	# BARb's own file with AIExport.patch on it, as build.sh leaves it. A copy,
-	# because an include in quotes looks next to the file first.
-	foreach(file AIExport.cpp AIExport.h)
-		configure_file("${RECOIL_DIR}/AI/Skirmish/BARb/src/${file}" "${CMAKE_BINARY_DIR}/patched/${file}" COPYONLY)
-	endforeach()
-	add_barb_test(test_ai_export USES_JSON SOURCES "${CMAKE_BINARY_DIR}/patched/AIExport.cpp")
-	target_include_directories(test_ai_export PRIVATE "${CMAKE_BINARY_DIR}/patched")
+	# BARb's own file with the AIExport.patch of this checkout on it: another
+	# checkout may have left its patch in the shared engine tree. A copy, because an
+	# include in quotes looks next to the file first.
+	set(PATCHED_DIR "${CMAKE_BINARY_DIR}/patched")
+	add_custom_command(
+		OUTPUT "${PATCHED_DIR}/src/AIExport.cpp"
+		COMMAND
+			bash "${CMAKE_CURRENT_LIST_DIR}/patched_ai_export.sh" "${RECOIL_DIR}/AI/Skirmish/BARb"
+			"${NATIVE_DIR}/AIExport.patch" "${PATCHED_DIR}"
+		DEPENDS "${NATIVE_DIR}/AIExport.patch" "${CMAKE_CURRENT_LIST_DIR}/patched_ai_export.sh"
+		VERBATIM
+	)
+	add_barb_test(test_ai_export USES_JSON SOURCES "${PATCHED_DIR}/src/AIExport.cpp")
+	target_include_directories(test_ai_export PRIVATE "${PATCHED_DIR}/src")
 	target_compile_definitions(test_ai_export PRIVATE BUILDING_AI BUILDING_SKIRMISH_AI)
-	set(ENGINE_TESTS_WITH_ONNX_RUNTIME test_army_control)
+	list(APPEND TESTS_WITH_ONNX_RUNTIME test_army_control test_unified_controller test_unified_pace)
 endif()
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
 set_tests_properties(
 	test_policy test_onnx_model test_onnx_model_on_another_graph test_army_general
-	${ENGINE_TESTS_WITH_ONNX_RUNTIME}
+	${TESTS_WITH_ONNX_RUNTIME}
 	PROPERTIES ENVIRONMENT "ASAN_OPTIONS=${TEST_POLICY_ASAN_OPTIONS}"
 )

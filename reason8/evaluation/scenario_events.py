@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from reason8.bot import budget
+from reason8.bot import budget, unified_player
 from reason8.bot import events as bot_events
 from reason8.bot.check import FAILED_ARMY_NOTICES
+from reason8.bot.events import is_finite_number
 
 #: The AI option that says who commands the army, and its value for BARb's military manager.
 ARMY_CONTROL, BARB_CONTROL = "army_control", "barb"
+#: Who has the army when the unified player plays the whole team, whatever `ARMY_CONTROL` says.
+UNIFIED_CONTROL = "unified"
 DEFAULT_AI = "Reason8"
 #: Stock AIs ship without our library, so they have no army_control option and write no records.
 STOCK_AIS = frozenset(
@@ -39,6 +41,7 @@ _MAX_MS_KINDS = frozenset(
         "decision_times",
         "army_times",
         "army_totals",
+        "unified_times",
     }
 )
 _EVENT_MS_KINDS = frozenset(
@@ -49,12 +52,10 @@ _EVENT_MS_KINDS = frozenset(
         "gesture",
     }
 )
+#: What each record calls the time of its own decision.
+_EVENT_MS_FIELDS = dict.fromkeys(_EVENT_MS_KINDS, "ms") | {"unified_decision": "decision_ms"}
+_FAILED_NOTICES = FAILED_ARMY_NOTICES | unified_player.FAILED_NOTICES
 _SUMMARY_ONLY_NOTICE_CODES = ("no_event_file", "event_file")
-
-
-def is_finite_number(value: object) -> bool:
-    """True for finite ints and floats, excluding booleans."""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def load_events(
@@ -106,9 +107,7 @@ def army_problems(
     """Why the game does not show that the controller the AI option ``army_control`` asked for
     had the army. `options` are those the game was started with; the event file also has the
     build's defaults."""
-    failures = [
-        event.text for event in records.of_kind("notice") if event.code in FAILED_ARMY_NOTICES
-    ]
+    failures = [event.text for event in records.of_kind("notice") if event.code in _FAILED_NOTICES]
     if failures:
         return failures
     selected = sorted(set(teams)) if teams is not None else []
@@ -145,8 +144,11 @@ def army_problems(
 
 
 def army_commander(records: bot_events.GameEvents) -> str:
-    """The value of ``army_control`` that played. The library reports every controller that
-    takes the army, so the army of a game without such a report was BARb's."""
+    """The value of ``army_control`` that played, or `UNIFIED_CONTROL`. The library reports
+    every controller that takes the army, so the army of a game without such a report was
+    BARb's."""
+    if any(records.of_kind("unified_model")):
+        return UNIFIED_CONTROL
     for event in records.events:
         if event.kind == "army_control" and isinstance(event.mode, str):
             return event.mode
@@ -188,10 +190,7 @@ def governor_ok(
     for event in bot_only:
         if event.kind not in _GOVERNOR_EVENT_KINDS:
             continue
-        fields = (
-            {"minute": event.minute, "seen": event.seen} if event.kind == "governor_minute" else {}
-        )
-        key = bot_events.once_key(event.kind, fields)
+        key = bot_events.once_key(event.kind, event.fields())
         if key is not None:
             team_key = (event.team, key)
             if team_key in seen_once:
@@ -283,8 +282,8 @@ def _event_duration_ms(event: bot_events.Event) -> float | None:
     if event.kind in _MAX_MS_KINDS:
         raw_duration = getattr(event, "max_ms", None)
         return float(raw_duration) if is_finite_number(raw_duration) else None
-    if event.kind in _EVENT_MS_KINDS:
-        raw_duration = getattr(event, "ms", None)
+    if (field := _EVENT_MS_FIELDS.get(event.kind)) is not None:
+        raw_duration = getattr(event, field, None)
         return float(raw_duration) if is_finite_number(raw_duration) else None
     return None
 
@@ -298,6 +297,8 @@ def _team_general_decisions(
     summary_events = [event for event in team_events if event.kind == "general_times"]
     if not team_events or len(summary_events) > 1:
         return None
+    if any(event.kind == "unified_model" for event in team_events):
+        return sum(event.kind == "general_decision" for event in team_events)
     minute_events = [event for event in team_events if event.kind == "general_minute"]
     if any(
         not bot_events.is_whole(event.decisions) or event.decisions < 0 for event in minute_events
@@ -375,9 +376,40 @@ def _single_army_problems(
     }
     if any(event.kind == "model" and event.role == "army" for event in records.events):
         observed_modes.add("threats")
+    played = army_commander(records)
+    if played == UNIFIED_CONTROL:
+        observed_modes.add(UNIFIED_CONTROL)
     if len(observed_modes) > 1:
         return [f"{UNPROVEN}: conflicting army_control records {sorted(observed_modes)}"], None
-    played = army_commander(records)
+    recorded_unified = [
+        start_options["unified_player"]
+        for start_options in recorded_starts
+        if "unified_player" in start_options
+    ]
+    requested_unified = options.get("unified_player")
+    if len(set(recorded_unified)) > 1:
+        return [f"{UNPROVEN}: conflicting unified_player start records {recorded_unified}"], None
+    if (
+        requested_unified is not None
+        and recorded_unified
+        and requested_unified != recorded_unified[0]
+    ):
+        message = (
+            f"{UNPROVEN}: unified_player={requested_unified} was asked for, "
+            f"start record shows {recorded_unified[0]}"
+        )
+        return [message], None
+    asked_unified = (
+        requested_unified
+        if requested_unified is not None
+        else (recorded_unified[0] if recorded_unified else None)
+    )
+    if asked_unified == "on" and played != UNIFIED_CONTROL:
+        return [f"{UNPROVEN}: unified_player=on was asked for, the records show {played}"], None
+    if asked_unified == "off" and played == UNIFIED_CONTROL:
+        return [f"{UNPROVEN}: unified_player=off was asked for, the records show {played}"], None
+    if played == UNIFIED_CONTROL and requested_controller is None:
+        asked = UNIFIED_CONTROL  # the start record's army_control is a default without effect
     must_have_records = require_evidence or ai not in STOCK_AIS
     if must_have_records and not records.events:
         return [f"{UNPROVEN}: no records for this seat"], None

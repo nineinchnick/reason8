@@ -90,7 +90,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     ),
     "factory_counts": ("file", "unit_types"),
     "start_position": ("map", "x", "z", "position", "role", "usual_spots", "distance", "reach"),
-    "governor_mode": ("mode", "band", "revision"),
+    "governor_mode": ("mode", "band", "revision", "control"),
     "governor_minute": (
         "minute",
         "part",
@@ -471,6 +471,48 @@ KINDS: dict[str, tuple[str, ...]] = {
     "payment_sent": ("unit_kind", "unit_def", "to", "to_role", "metal", "stored"),
     "payment_not_sent": ("unit_kind", "unit_def", "to", "metal"),
     "payment_seen": ("unit_kind", "payer", "by", "sent", "received", "price"),
+    "unified_model": (
+        "tag",
+        "sha256",
+        "difficulty",
+        "skill",
+        "temperature",
+        "cap_1s",
+        "cap_10s",
+        "cap_60s_opening",
+        "cap_60s",
+        "cap_5m",
+    ),
+    "unified_decision": (
+        "action",
+        "shift",
+        "keeps_selection",
+        "units",
+        "camera_x",
+        "camera_z",
+        "camera_distance",
+        "camera_jumped",
+        "x",
+        "z",
+        "radius",
+        "built",
+        "target",
+        "orders",
+        "given",
+        "nothing",
+        "decision_ms",
+    ),
+    "unified_times": (
+        "decisions",
+        "empty",
+        "orders",
+        "refused",
+        "pauses",
+        "failed_runs",
+        "median_ms",
+        "p99_ms",
+        "max_ms",
+    ),
     "release": ("lines", "bytes", "flushes", "write_ms", "emit_ms", "dropped"),
     "capped": ("bytes",),
 }
@@ -616,9 +658,14 @@ def once_key(kind: str, fields: Mapping) -> tuple | None:
     """What a team writes one record of kind `kind` for, or None when it may write many.
     A reader that keeps the last record would let a second one hide the first."""
     match kind:
+        # the library writes a second one as the unified player takes over
+        case "governor_mode" if fields.get("control") == "player":
+            return kind, "player"
         case "start" | "governor_mode" | "governor_total":
             return (kind,)
         case "control_totals" | "general_times" | "general_retreats":
+            return (kind,)
+        case "unified_model" | "unified_times":
             return (kind,)
         case "decision_times" if fields.get("final"):
             return (kind,)
@@ -999,6 +1046,17 @@ def is_number(value: Any) -> bool:
 
 def is_whole(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_finite_number(value: object) -> bool:
+    """True for finite ints and floats, excluding booleans and whole numbers no float holds.
+    JSON readers take NaN and infinity too."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def same_value(actual: object, wanted: str | float) -> bool:

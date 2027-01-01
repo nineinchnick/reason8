@@ -23,6 +23,7 @@ REPORTED_OPTIONS = (
     "share_builders",
     "log_inputs",
     "event_file",
+    "unified_player",
 )
 #: The options only older libraries had and report.
 LEGACY_OPTIONS = ("clamp_game_time",)
@@ -49,6 +50,7 @@ KNOWN_VALUES = {
     "share_builders": ("on", "off"),
     "log_inputs": ("on", "off"),
     "event_file": ("on", "off"),
+    "unified_player": ("auto", "on", "off"),
 }
 #: What the library plays when the option is empty or not there.
 EMPTY_MEANS = {
@@ -58,6 +60,7 @@ EMPTY_MEANS = {
     "team_pings": "on",
     "share_builders": "on",
     "event_file": "on",
+    "unified_player": "auto",
 }
 #: The most orders of a batch without the option (``BATCH_CAP`` of
 #: ``ai/native/NextOrder.cpp``), and with any.

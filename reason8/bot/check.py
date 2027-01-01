@@ -93,6 +93,13 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   with the manifest's too, and the trees are evaluated again on every logged row: a risk off
   by more than 0.0001 is an error.
 
+Unified player: with the unified player (ADR 0006), per team the decisions by action, the
+  ones that gave no command and why, and the network's times (`reason8.bot.unified_player`).
+  --max-decision-ms limits its slowest decision. A command that waited for the budget, a
+  decision of another model, an unknown action, missing or damaged records of the governor or
+  of the totals and a network that could not be read or run are errors. The team passes when
+  the network made a decision.
+
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
   the limits held back, and the fights that were over and big
@@ -158,6 +165,7 @@ from reason8.bot import (
     next_order,
     policy_inputs,
     team_pings,
+    unified_player,
 )
 from reason8.bot.events import Event
 from reason8.context import inputs_and_answers
@@ -217,10 +225,13 @@ def check_replay(
     replay: Replay,
     ai_short_name: str,
     model_orders: Mapping[int, Mapping] | None = None,
+    unified: Mapping[int, Mapping] | None = None,
 ) -> list[dict]:
     """One result per team that the AI played. A team in `model_orders` (the
     `reason8.bot.next_order.summary` of its log) had the model decide its builders' next
-    orders: it matches when the model decided some.
+    orders: it matches when the model decided some. A team in `unified` (the
+    `reason8.bot.unified_player.summary` of its log) had the unified player decide all of
+    them, and matches when that made a decision.
 
     A lobby that leaves an AI's faction on random writes ``Random`` into the replay, and the
     game picks the side at the start. The side of the first unit the team ordered is then
@@ -237,6 +248,11 @@ def check_replay(
         if isinstance(model_orders, str):  # not checked, and why
             result["next_order"] = model_orders
             result["matches"] = None  # no evidence either way
+            results.append(result)
+            continue
+        if found := (unified or {}).get(ai["teamId"]):
+            result["next_order"] = None
+            result["matches"] = found["decisions"] > 0
             results.append(result)
             continue
         team_orders = (model_orders or {}).get(ai["teamId"])
@@ -401,6 +417,8 @@ RECORD_CHECKS = (
     "control_by_team",
     "general_times_by_team",
     "general_retreats_by_team",
+    "unified_times_by_team",
+    "unified_player_by_team",
 )
 
 #: The fields of the bot's own army control at the end of a game (``control_totals``).
@@ -464,6 +482,20 @@ def repeated_records(records: Iterable[Event]) -> list[str]:
     ]
 
 
+def slowest_decision_problems(event: events.Event, limit_ms: float | None) -> list[str]:
+    """Whether the slowest decision of a record of times kept the limit. Nothing compares
+    with a NaN, so a time that is no number is a problem of its own; older logs of the
+    general have none."""
+    slowest, what = event.max_ms, f"{event.kind} of team {event.team}: slowest decision took"
+    if slowest is None and event.kind != "unified_times":
+        return []
+    if not events.is_finite_number(slowest) or slowest < 0:
+        return [f"{what} {slowest!r}, no time"]
+    if limit_ms is not None and slowest > limit_ms:
+        return [f"{what} {slowest:.1f} ms (limit {limit_ms:.1f} ms)"]
+    return []
+
+
 def check_events(game: events.GameEvents, max_decision_ms: float | None = None) -> dict:
     """What the library did, per team, from its records (`reason8.bot.events`): the
     governor, the live state, the reaction delays waited out, the model's orders and the
@@ -477,7 +509,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     no_waits: Counter[int] = Counter()
     control: dict[int, dict] = {}
     control_teams: set[int] = set()
-    timings = {"general_times": {}, "general_retreats": {}}
+    timings = {"general_times": {}, "general_retreats": {}, "unified_times": {}}
     for event in game.events:
         if damage := builder_records.damage(event):
             errors.append(damage)
@@ -493,6 +525,8 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
             team_pings.count_event(ping_teams, event)
         if event.kind == "notice" and event.code in FAILED_ARMY_NOTICES:
             errors.append(f"army of team {event.team}: {event.text}"[:300])
+        if event.kind == "notice" and event.code in unified_player.FAILED_NOTICES:
+            errors.append(f"unified player of team {event.team}: {event.text}"[:300])
         if event.kind == "state":
             state_lines.setdefault(event.team, []).append(live_state.from_event(event))
         if event.kind == "reaction_wait":
@@ -506,15 +540,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
             control_teams.add(event.team)
         if event.kind in timings:
             timings[event.kind][event.team] = event.fields()
-            if (
-                max_decision_ms is not None
-                and event.max_ms is not None
-                and event.max_ms > max_decision_ms
-            ):
-                errors.append(
-                    f"{event.kind} of team {event.team}: slowest decision took "
-                    f"{event.max_ms:.1f} ms (limit {max_decision_ms:.1f} ms)"
-                )
+            errors += slowest_decision_problems(event, max_decision_ms)
     army = {team: army_answers.summary(counts) for team, counts in sorted(army_teams.items())}
     for team, found in army.items():
         if found["never_returned"]:
@@ -529,6 +555,16 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     governor = budget.governor_events(game.events)
     for team, checked in governor.items():
         errors += [f"governor of team {team}: {problem}" for problem in checked["problems"]]
+    unified = {
+        team: found
+        for team, records in sorted(game.by_team().items())
+        if (found := unified_player.summary(records)) is not None
+    }
+    for team, found in unified.items():
+        errors += [
+            f"unified player of team {team}: {problem}"
+            for problem in unified_player.problems(found, governor.get(team))
+        ]
     if game.capped:
         errors.append("the event file reached its size cap: the counts end there")
     next_order_by_team = {
@@ -561,6 +597,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
         "pings_by_team": pings,
         "pings": team_pings.total(pings) if pings else None,
         "control_by_team": dict(sorted(control.items())),
+        "unified_player_by_team": unified,
         **{f"{kind}_by_team": dict(sorted(teams.items())) for kind, teams in timings.items()},
         # teams whose AI said it logs no inputs (the AI option log_inputs off)
         "inputs_off_teams": sorted(
@@ -684,8 +721,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--max-decision-ms",
         type=float,
         default=None,
-        help="fail when a builder slow_decision (logged at >= 50 ms), army placement "
-        "or retreat check exceeds this many milliseconds",
+        help="fail when a builder slow_decision (logged at >= 50 ms), army placement, "
+        "retreat check or decision of the unified player exceeds this many milliseconds",
     )
     parser.add_argument(
         "--governor",
@@ -730,8 +767,13 @@ def run(args: argparse.Namespace) -> int:
         engine_log=args.engine_log,
     )
     log = check_infolog(args.infolog, args.ai, played, game, max_decision_ms=args.max_decision_ms)
-    teams = check_replay(Replay(document), args.ai, model_orders=log["next_order_by_team"])
     reason = not_checked(game)
+    teams = check_replay(
+        Replay(document),
+        args.ai,
+        model_orders=log["next_order_by_team"],
+        unified=None if reason else log["unified_player_by_team"],
+    )
     by_team = {} if reason else game.by_team()
     if reason:
         requested = {

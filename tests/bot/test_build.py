@@ -21,6 +21,7 @@ from reason8.openings import contact
 from reason8.paths import REPO_ROOT
 
 SOURCE = REPO_ROOT / "ai" / "Reason8"
+UNIFIED_PLAYER = REPO_ROOT / "tests" / "models" / "unified_player"
 
 
 def test_ai_identity_of_our_ai():
@@ -571,6 +572,92 @@ def test_a_limits_only_build_needs_no_model_files(tmp_path, monkeypatch, capsys)
         cli.main(command)
 
 
+def test_a_build_with_the_unified_player_needs_no_other_model(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path / "data"))
+    inputs = make_inputs(tmp_path, hashlib.sha256(b"// stock factory\n").hexdigest())
+    engine_dir = tmp_path / "recoil_test"
+    shutil.copytree(inputs["base_ai_dir"], engine_dir / build.BASE_AI)
+    monkeypatch.setattr(build, "find_engine", lambda data_dir, engine: engine_dir)
+    monkeypatch.setattr(build, "find_game_package", lambda data_dir, game: tmp_path / "game")
+    monkeypatch.setattr(build, "read_package", lambda *_: inputs["game_side"])
+    command = ["bot", "build", "--data-dir", "bar", "--game", "test", "--library", "stock"]
+    command += ["--source", str(inputs["source_dir"]), "--skirmish-dir", str(tmp_path / "ai")]
+    command += ["--unified-player", str(UNIFIED_PLAYER / "scripted.json")]
+
+    assert cli.main(command) == 0
+    facts = json.loads(capsys.readouterr().out)
+    assert facts["policy"] is facts["army_model"] is facts["army_general"] is None
+    installed = Path(facts["ai_dir"]) / "reason8"
+    manifest = (installed / "unified_player.json").read_bytes()
+    graph = (installed / "scripted.onnx").read_bytes()
+    assert manifest == (UNIFIED_PLAYER / "scripted.json").read_bytes()
+    assert graph == (UNIFIED_PLAYER / "scripted.onnx").read_bytes()
+    assert facts["unified_player"] == {
+        "name": "scripted",
+        "files": {
+            "unified_player.json": {"bytes": len(manifest), "sha256": build.sha256(manifest)},
+            "scripted.onnx": {"bytes": len(graph), "sha256": build.sha256(graph)},
+        },
+    }
+    # a model that is named goes in too, for games that turn the unified player off
+    assert cli.main([*command, "--policy", str(inputs["policy"])]) == 0
+    facts = json.loads(capsys.readouterr().out)
+    assert facts["policy"]["name"] == "neural_policy_v9" and facts["unified_player"] is not None
+    assert facts["army_general"] is None
+
+
+def test_the_library_finds_the_unified_player_where_the_build_puts_it():
+    header = (REPO_ROOT / "ai" / "native" / "UnifiedController.h").read_text(encoding="utf-8")
+    assert f'UNIFIED_PLAYER_MANIFEST = "{build.UNIFIED_PLAYER}"' in header
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ({"schema_version": 5}, "schema_version 5, not 4"),
+        ({"schema_version": True}, "schema_version True, not 4"),
+        ({"tag": ""}, "tag is no text"),
+        ({"onnx_file": 3}, "onnx_file is no text"),
+        ({"onnx_file": "../scripted.onnx"}, "is not a file beside it"),
+        ({"onnx_file": "sub\\scripted.onnx"}, "is not a file beside it"),
+        ({"onnx_file": "unified_player.json"}, "is the manifest's own name"),
+        ({"onnx_file": "other.onnx"}, "missing model file other.onnx"),
+        ({"onnx_sha256": "00" * 32}, "SHA-256 differs from the manifest"),
+    ],
+)
+def test_a_unified_player_that_is_not_what_its_manifest_says_stops_the_build(
+    tmp_path, changed, message
+):
+    manifest = json.loads((UNIFIED_PLAYER / "scripted.json").read_text())
+    shutil.copy(UNIFIED_PLAYER / "scripted.onnx", tmp_path)
+    path = tmp_path / "player.json"
+    path.write_text(json.dumps(manifest | changed))
+    with pytest.raises(SystemExit, match=re.escape(message)):
+        build.unified_player_files(path)
+
+
+def test_a_unified_player_that_cannot_be_read_stops_the_build(tmp_path):
+    path = tmp_path / "player.json"
+    with pytest.raises(SystemExit, match="no unified player at"):
+        build.unified_player_files(path)
+    for text, message in (("{", "no JSON"), ("[]", "no JSON object")):
+        path.write_text(text)
+        with pytest.raises(SystemExit, match=message):
+            build.unified_player_files(path)
+
+
+def test_the_unified_player_replaces_no_other_file(tmp_path):
+    inputs = make_inputs(tmp_path, hashlib.sha256(b"// stock factory\n").hexdigest())
+    manifest = json.loads((UNIFIED_PLAYER / "scripted.json").read_text())
+    shutil.copy(UNIFIED_PLAYER / "scripted.onnx", tmp_path / "policy.r8onnx")
+    path = tmp_path / "player.json"
+    path.write_text(json.dumps(manifest | {"onnx_file": "policy.r8onnx"}))
+    with pytest.raises(SystemExit, match=r"reason8/policy.r8onnx is another file of the AI"):
+        build.assemble(**inputs, unified_player=path)
+    files, facts = build.assemble(**inputs, unified_player=path, limits_only=True)
+    assert facts["unified_player"] is None and build.UNIFIED_PLAYER not in files
+
+
 def test_candidate_overrides_leave_shipped_models_unchanged(tmp_path, monkeypatch):
     manifest = tmp_path / "shipped_models.toml"
     manifest.write_text(
@@ -609,7 +696,9 @@ def test_candidate_overrides_leave_shipped_models_unchanged(tmp_path, monkeypatc
     assert build.find_army_general(explicit.army_general) == local_general
 
     defaults = cli.make_parser().parse_args(command)
-    assert defaults.policy == "release"
+    release = models / "release.r8onnx"
+    release.touch()
+    assert build.find_policy(defaults.policy) == release
     assert build.find_army_model(defaults.army_model) == responder
     assert build.find_army_general(defaults.army_general) == general
     assert build.find_army_model(None) == responder

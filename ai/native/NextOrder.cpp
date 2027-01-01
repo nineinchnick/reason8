@@ -25,6 +25,7 @@
 #include "SiteSearch.h"
 #include "TeamSight.h"
 #include "Timing.h"
+#include "UnifiedController.h"
 #include "WayOutOrder.h"
 #include "WorkTask.h"
 
@@ -5424,7 +5425,9 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 		asMETHOD(NextOrders, ShouldRetreat));
 	registerBinding("void Reason8LogStart(float, float, int, int, int)",
 		asMETHOD(NextOrders, LogStart));
-	StartArmy(circuit, object);
+	if (!UnifiedPlayerOn(circuit->GetSkirmishAIId())) {
+		StartArmy(circuit, object);
+	}
 	nextOrders[circuit->GetSkirmishAIId()] = std::move(orders);
 }
 

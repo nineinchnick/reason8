@@ -1293,11 +1293,13 @@ void CheckModeNamesTheBudget()
 		const auto engine = Engine();
 		assert(events::OpenForTest(file.string(), 1 << 20));
 		InstallGovernor(AI, &engine);
+		GiveSoleControl(AI, "10-20", unified::WindowsOf(*unified::FindDifficulty("band_10_20")));
 		events::CloseForTest();
 		ReleaseGovernor(AI);
 		std::ifstream lines(file);
 		const std::string text{std::istreambuf_iterator<char>(lines), {}};
-		assert(text.find(R"("kind":"governor_mode","mode":"defer","band":"30-40","revision":2})") != std::string::npos);
+		assert(text.find(R"("kind":"governor_mode","mode":"defer","band":"30-40","revision":2,"control":"barb"})") != std::string::npos);
+		assert(text.find(R"("mode":"defer","band":"10-20","revision":2,"control":"player"})") != std::string::npos);
 	};
 	check();
 	{
@@ -1353,10 +1355,95 @@ void CheckCheatingOn()
 	fs::remove_all(root);
 }
 
+/* A player in sole control sends the commands of a gesture it started at once, and what
+ * BARb gives reaches neither the engine nor a queue. */
+void CheckSoleControl()
+{
+	frame = 0;
+	rejection = 0;
+	sent.clear();
+	const auto engine = Engine();
+	const auto* callback = InstallGovernor(AI, &engine);
+	GiveSoleControl(AI, "30-40", unified::WindowsOf(unified::DEFAULT_DIFFICULTY));
+	const auto& total = governors.at(AI)->throttle->Total();
+
+	SStopUnitCommand stop{.unitId = LIVE, .groupId = -1, .options = 0, .timeOut = 0};
+	int given = LIVE;
+	SSendUnitsCommand gift{.unitIds = &given, .unitIds_size = 1, .receivingTeamId = 2, .ret_sentUnits = 0};
+	float place[] = {1.f, 2.f, 3.f};
+	SAddPointDrawCommand point{place, ""};
+	SStopUnitCommand group{.unitId = -1, .groupId = 4, .options = 0, .timeOut = 0};
+	for (const auto& [topic, data] : std::initializer_list<std::pair<int, void*>>{{COMMAND_UNIT_STOP, &stop},
+			 {COMMAND_SEND_UNITS, &gift}, {COMMAND_DRAWER_POINT_ADD, &point}, {COMMAND_UNIT_STOP, &group}}) {
+		assert(callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, topic, data) == 0);
+	}
+	assert(!TransferFits(AI, LIVE, frame) && !SendTransfer(AI, LIVE, 2));
+	assert(sent.empty() && total.seen == 1 && total.withdrawn == 1);
+	SSendTextMessageCommand text{"", 0};
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_SEND_TEXT_MESSAGE, &text);
+	assert(sent.size() == 1);  // no order: BARb may still ask and tell
+	sent.clear();
+
+	// outside a gesture only upkeep goes
+	SFightUnitCommand upkeep{LIVE, -1, FIGHT_ON_OPTION, 0, place};
+	assert(!SendPlayerCommand(AI, COMMAND_UNIT_STOP, &stop) && !SendPlayerPing(AI, place) && sent.empty());
+	assert(SendPlayerCommand(AI, COMMAND_UNIT_FIGHT, &upkeep) && sent.size() == 1 && total.actions == 0);
+	sent.clear();
+
+	// a burst of gestures to the same units, each a click however little it changes
+	int gestures = 0;
+	const long withdrawn = total.withdrawn;
+	SStopUnitCommand other = stop;
+	other.options = UNIT_COMMAND_OPTION_SHIFT_KEY;  // counted apart from `stop` one by one
+	for (int turn = 0; turn < 40; ++turn) {
+		const bool room = PlayerHasRoom(AI, frame);
+		assert(StartGesture(AI) == room);
+		assert(SendPlayerCommand(AI, COMMAND_UNIT_STOP, &stop) == room);
+		assert(SendPlayerCommand(AI, COMMAND_UNIT_STOP, &other) == room);
+		assert(SendPlayerPing(AI, place) == room);
+		gestures += room;
+		AdvanceTo(frame + 1);
+		assert(governors.at(AI)->throttle->Held() == 0);
+	}
+	assert(gestures > 0 && gestures < 40 && std::ssize(sent) == 3 * gestures);
+	assert(total.actions == gestures && total.sentAtOnce == 2 * gestures + 1);
+	assert(total.withdrawn == withdrawn + 2 * (40 - gestures) && total.sentLater == 0 && total.deferred == 0);
+	sent.clear();
+	AdvanceTo(frame + FRAMES_PER_MINUTE);
+	assert(sent.empty());  // what was refused does not come later
+
+	assert(StartGesture(AI));
+	const SUnitDestroyedEvent death{LIVE, -1, -1};
+	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &death);
+	assert(!SendPlayerCommand(AI, COMMAND_UNIT_STOP, &stop) && sent.empty());
+	stop.unitId = LOST;
+	rejection = -3;
+	assert(!SendPlayerCommand(AI, COMMAND_UNIT_STOP, &stop) && sent.size() == 1);
+	assert(!SendPlayerCommand(AI, COMMAND_UNIT_STOP, &group));
+	assert(!SendPlayerCommand(AI, COMMAND_SEND_TEXT_MESSAGE, &text) && sent.size() == 1);
+	rejection = 0;
+	ReleaseGovernor(AI);
+}
+
+/* The caps are the ones the player was given, not always the default band's, and the log
+ * says whose. */
+void CheckSoleControlUnderOtherCaps()
+{
+	frame = 0;
+	const auto engine = Engine();
+	InstallGovernor(AI, &engine);
+	GiveSoleControl(AI, "below 10", {{FRAMES_PER_SECOND, 1, 0}});
+	assert(StartGesture(AI) && !PlayerHasRoom(AI, 0) && !StartGesture(AI));
+	assert(governors.at(AI)->throttle->Total().actions == 1);
+	ReleaseGovernor(AI);
+}
+
 }  // namespace
 
 int main()
 {
+	CheckSoleControl();
+	CheckSoleControlUnderOtherCaps();
 	CheckCheatingOn();
 	CheckInterceptorClasses();
 	CheckRecipients();
