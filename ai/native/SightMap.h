@@ -61,6 +61,22 @@ public:
 		return true;
 	}
 
+	/* Whether no cell under that ground is in sight. */
+	bool NoneInSight(float x, float z, float half) const
+	{
+		if (cells.empty()) {
+			return true;
+		}
+		for (int row = Row(z - half); row <= Row(z + half); ++row) {
+			for (int column = Column(x - half); column <= Column(x + half); ++column) {
+				if (cells[Index(column, row)] > 0) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	/* The cells AllInSight reads for (x, z) and `half`: first column, first row,
 	 * last column, last row. */
 	std::array<int, 4> CellsUnder(float x, float z, float half) const

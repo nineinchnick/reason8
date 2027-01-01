@@ -96,12 +96,24 @@ public:
 			return false;
 		}
 		const std::optional<float> level = BuildHeight(shape, site);
+		if (!level) {
+			return true;
+		}
+		// Most sites out of sight are so as a whole, and need no look at the sight of each corner.
+		const SightMap* seen = &Sight();
+		if (seen->NoneInSight(site.x, site.z, FootprintHalf(shape.columns, shape.rows))) {
+			seen = nullptr;
+		}
 		for (int row = top; row < top + shape.rows; ++row) {
+			// neighbouring squares share two corners: each is read once a row
+			CornerPair west = CornersAt(seen, left, row);
 			for (int column = left; column < left + shape.columns; ++column) {
-				const std::optional<float> ground = SquareHeight(column, row);
-				if (level && ground && !SquareCarries(shape, *level, *ground)) {
+				const CornerPair east = CornersAt(seen, column + 1, row);
+				const std::optional<float> ground = MeanOf(west, east);
+				if (ground && !SquareCarries(shape, *level, *ground)) {
 					return false;
 				}
+				west = east;
 			}
 		}
 		return true;
@@ -138,28 +150,41 @@ private:
 		return height && *height < 0.f && shape.floats ? -shape.waterline : height;
 	}
 
+	/* The heights of the upper and the lower corner on one side of a ground square. */
+	struct CornerPair {
+		std::optional<float> upper;
+		std::optional<float> lower;
+	};
+
 	/* The middle of a ground square: the mean of its four corners, each gated by sight. */
 	std::optional<float> SquareHeight(int column, int row) const
 	{
-		const auto corner = [&](int cornerColumn, int cornerRow) -> std::optional<float> {
-			const float x = cornerColumn * GROUND_SQUARE;
-			const float z = cornerRow * GROUND_SQUARE;
-			if (Sight().InSight(x, z)) {
-				return engine->Map_getElevationAt(ai, x, z);
-			}
-			if (startCorners.empty()) {
-				return std::nullopt;
-			}
-			return StartCorner(cornerColumn, cornerRow);
-		};
-		const std::optional<float> nw = corner(column, row);
-		const std::optional<float> ne = corner(column + 1, row);
-		const std::optional<float> sw = corner(column, row + 1);
-		const std::optional<float> se = corner(column + 1, row + 1);
-		if (!nw || !ne || !sw || !se) {
+		const SightMap& seen = Sight();
+		return MeanOf(CornersAt(&seen, column, row), CornersAt(&seen, column + 1, row));
+	}
+
+	static std::optional<float> MeanOf(const CornerPair& west, const CornerPair& east)
+	{
+		if (!west.upper || !east.upper || !west.lower || !east.lower) {
 			return std::nullopt;
 		}
-		return (*nw + *ne + *sw + *se) / 4.f;
+		return (*west.upper + *east.upper + *west.lower + *east.lower) / 4.f;
+	}
+
+	/* `seen` is null where nothing is in sight. */
+	CornerPair CornersAt(const SightMap* seen, int column, int row) const
+	{
+		return {.upper = CornerHeight(seen, column, row), .lower = CornerHeight(seen, column, row + 1)};
+	}
+
+	std::optional<float> CornerHeight(const SightMap* seen, int column, int row) const
+	{
+		const float x = column * GROUND_SQUARE;
+		const float z = row * GROUND_SQUARE;
+		if (seen != nullptr && seen->InSight(x, z)) {
+			return engine->Map_getElevationAt(ai, x, z);
+		}
+		return startCorners.empty() ? std::nullopt : std::optional(StartCorner(column, row));
 	}
 
 	/* Within a square the engine's ground is two triangles, not a smooth surface. */
