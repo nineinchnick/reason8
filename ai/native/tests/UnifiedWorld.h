@@ -17,6 +17,7 @@
 #include "json/json.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -91,6 +92,7 @@ struct World {
 	float wind = 0.f;
 	float metal = 0.f;   // of a storage of 1000
 	float metalExcess = 0.f;
+	float energyExcess = 1.f;
 	float energy = 0.f;
 	std::map<int, WorldUnit> units;
 	std::map<int, std::pair<float, float>> wrecks;
@@ -102,6 +104,7 @@ struct World {
 	bool isSeen = true;           // the whole map by the team
 	float height = START_HEIGHT;  // of the ground now
 	bool canBuild = true;         // what the engine says of every site
+	std::vector<std::pair<float, float>> taken;  // but of those that overlap a building here
 	std::vector<std::pair<float, float>> spots = {{4000.f, 4000.f}};  // of metal, 32 map units wide
 };
 World world;
@@ -233,7 +236,7 @@ SSkirmishAICallback Engine()
 	engine.Economy_getCurrent = [](int, int resource) { return resource == METAL ? world.metal : world.energy; };
 	engine.Economy_getStorage = [](int, int) { return 1000.f; };
 	engine.Economy_getIncome = engine.Economy_getUsage = [](int, int) { return 1.f; };
-	engine.Economy_getExcess = [](int, int resource) { return resource == METAL ? world.metalExcess : 1.f; };
+	engine.Economy_getExcess = [](int, int resource) { return resource == METAL ? world.metalExcess : world.energyExcess; };
 
 	engine.Map_getName = [](int) { return "Rosetta 1.4.4"; };
 	engine.Map_getWidth = engine.Map_getHeight = [](int) { return 1000; };
@@ -265,7 +268,12 @@ SSkirmishAICallback Engine()
 		return columns * columns;
 	};
 	engine.Map_getExtractorRadius = [](int, int) { return 80.f; };
-	engine.Map_isPossibleToBuildAt = [](int, int, float*, int) { return world.canBuild; };
+	engine.Map_isPossibleToBuildAt = [](int, int, float* site, int) {
+		constexpr float side = 64.f;  // of every building here
+		return world.canBuild && std::ranges::none_of(world.taken, [site](const auto& building) {
+			return std::abs(building.first - site[0]) < side && std::abs(building.second - site[2]) < side;
+		});
+	};
 
 	engine.getUnitDefs = [](int, int* ids, int most) {
 		constexpr int types[] = {COMMANDER, BOT_LAB, SOLAR, PAWN, BUILDER, TURRET, REZBOT, EXTRACTOR, PLANE};
@@ -487,6 +495,12 @@ void SetBase()
 		{FRIEND, {.type = PAWN, .team = ALLY, .x = 4300.f, .z = 4300.f, .health = 50.f}},
 	};
 }
+
+/* With this much energy lost the network wants a building in the viewport and not off the
+ * screen: at LIKED, else at NEXT_LIKED, else at any other cell alike. */
+constexpr float PLACES_IN_VIEWPORT = 8000.f;
+constexpr std::pair<float, float> LIKED = {4080.f, 4080.f};
+constexpr std::pair<float, float> NEXT_LIKED = {4224.f, 4080.f};
 
 const std::set<int> MOVERS = {COM, SOLDIER, ENGINEER, REZ};
 

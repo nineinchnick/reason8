@@ -19,6 +19,8 @@ WIND = 11  # its share of 25 names the action
 METAL_SHARE = 2  # of the storage: over a half the camera jumps
 METAL_EXCESS = 5  # 0: sharp action logits (deterministic); ~1.0: soft logits for retry sampling
 ENERGY_SHARE = 7  # over a half the last selection is kept
+ENERGY_EXCESS = 10  # over a half the place is in the viewport, and not off the screen
+OFF_SCREEN = 256
 PRESENT_OWN = 22
 PRESENT_TARGET = 14
 INPUTS = {
@@ -106,7 +108,19 @@ def scripted_graph(unit_defs: int, delays: int, distances: int) -> onnx.ModelPro
     answer("pt2", [[0.6, 0.5]])
     answer("log_r", [0.0])
     by_slot("tgt_logits", "tgt_feat", PRESENT_TARGET, 64, -10000.0)
-    answer("pt1_grid_logits", first(257, 256))
+    over_a_half("in_viewport", ENERGY_EXCESS)
+    liked = np.zeros((1, 257))
+    liked[0, [136, 137]] = [1.0, 0.9]  # right below the middle of the screen, and beside it
+    nodes.append(
+        helper.make_node("Mul", ["in_viewport", constant("liked_cells", liked)], ["cell_scores"])
+    )
+    nodes.append(
+        helper.make_node(
+            "Add",
+            ["cell_scores", constant("off_screen", first(257, OFF_SCREEN))],
+            ["pt1_grid_logits"],
+        )
+    )
     answer("pt1_cell_off", np.full((1, 256, 2), 0.5, dtype=np.float32))
 
     outputs = {

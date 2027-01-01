@@ -29,7 +29,8 @@ namespace reason8::unified {
 using Random = std::mt19937;
 
 /* The network gives an answer that is not possible a score of -10000. */
-constexpr float IMPOSSIBLE = -5000.f;
+constexpr float RULED_OUT = -10000.f;
+constexpr float IMPOSSIBLE = -5000.f;  // no possible answer scores this low
 
 struct Decision {
 	ActionKind action = ActionKind::OTHER_SPECIAL;

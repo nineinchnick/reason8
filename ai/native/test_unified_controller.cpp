@@ -357,6 +357,130 @@ void TestExtractors()
 	engine = Engine();
 }
 
+/* A building goes to the best cell of the viewport where it can stand as far as the team
+ * sees, as the game shows a player a blueprint in red or green before the click. */
+void TestBlockedCells()
+{
+	using Places = std::set<std::pair<float, float>>;
+	const auto places = [](const std::vector<Command>& commands) {
+		Places found;
+		for (const Command& command : commands) {
+			EXPECT(command.topic == COMMAND_UNIT_BUILD && command.target == BOT_LAB);
+			found.emplace(command.x, command.z);
+		}
+		return found;
+	};
+	const auto isBuiltAt = [&](Game& game, std::pair<float, float> place) {
+		const bool isThere = places(game.FirstGesture(ActionKind::BUILD_STRUCTURE)) == Places{place};
+		const bool isOneClick = game.Total().actions == 1;
+		const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+		return isThere && isOneClick && decisions.size() == 1 && !decisions[0].isMember("nothing");
+	};
+	const auto setViewport = [] {
+		SetBase();
+		world.energyExcess = PLACES_IN_VIEWPORT;
+	};
+	{
+		Game game;
+		setViewport();
+		EXPECT(isBuiltAt(game, LIKED));
+	}
+	{
+		Game game;
+		setViewport();
+		world.taken = {LIKED};
+		EXPECT(isBuiltAt(game, NEXT_LIKED));
+	}
+	// with both taken, still in the viewport and not where the network's off-screen answer is
+	{
+		Game game;
+		setViewport();
+		world.taken = {LIKED, NEXT_LIKED};
+		const Places found = places(game.FirstGesture(ActionKind::BUILD_STRUCTURE));
+		EXPECT(found.size() == 1 && !found.contains(LIKED) && !found.contains(NEXT_LIKED));
+		EXPECT(std::ranges::all_of(found, [](const auto& place) {
+			return std::abs(place.first - 4000.f) < 1165.f && std::abs(place.second - 4000.f) < 1165.f;
+		}));
+		EXPECT(!found.contains({4000.f, 4000.f}));
+	}
+	// what stands out of sight is not the player's to know
+	{
+		Game game;
+		setViewport();
+		world.isSeen = false;
+		world.taken = {LIKED};
+		world.units[FOE] = {.type = SOLAR, .team = ENEMY, .x = LIKED.first, .z = LIKED.second, .onRadarOnly = true};
+		EXPECT(isBuiltAt(game, LIKED));
+		EXPECT(world.asked.empty());
+	}
+	// the ground out of sight is known from the start of the game
+	{
+		engine.Map_getCornersHeightMap = [](int, float* heights, int most) {
+			for (int index = 0; heights != nullptr && index < most; ++index) {
+				const bool isCliff = index % 1001 == 510 && index / 1001 == 510;  // at LIKED
+				heights[index] = START_HEIGHT + (isCliff ? 400.f : 0.f);
+			}
+			return 1001 * 1001;
+		};
+		Game game;
+		setViewport();
+		world.isSeen = false;
+		EXPECT(isBuiltAt(game, NEXT_LIKED));
+		engine = Engine();
+	}
+	// nowhere to stand: no click, and no place the player did not look at
+	{
+		Game game;
+		setViewport();
+		world.canBuild = false;
+		EXPECT(game.FirstGesture(ActionKind::BUILD_STRUCTURE).empty());
+		EXPECT(game.Total().actions == 0);
+		const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+		EXPECT(!decisions.empty() && std::ranges::all_of(decisions, [](const Json::Value& decision) {
+			return decision["given"].asInt() == 0 && decision["nothing"] == "the building cannot stand there";
+		}));
+	}
+}
+
+/* An extractor goes to its metal spot, whatever stands in the cells of the viewport. */
+void TestExtractorsIgnoreCells()
+{
+	engine.UnitDef_getBuildOptions = [](int, int type, int* options, int) {
+		if (options != nullptr && type == BUILDER) {
+			options[0] = EXTRACTOR;
+		}
+		return type == BUILDER ? 1 : 0;
+	};
+	const auto firstTry = [](std::vector<std::pair<float, float>> taken) {
+		Game game;
+		SetBase();
+		world.energyExcess = PLACES_IN_VIEWPORT;
+		world.taken = std::move(taken);
+		const std::vector<Command> commands = game.FirstGesture(ActionKind::BUILD_STRUCTURE);
+		const std::vector<Json::Value> decisions = OfKind(game.Release(), "unified_decision");
+		return std::pair(commands, decisions.empty() ? Json::Value() : decisions.front());
+	};
+	static int siteChecks = 0;
+	static decltype(engine.Map_isPossibleToBuildAt) baseCheck = nullptr;
+	baseCheck = engine.Map_isPossibleToBuildAt;
+	engine.Map_isPossibleToBuildAt = [](int ai, int type, float* pos, int facing) {
+		++siteChecks;
+		return baseCheck(ai, type, pos, facing);
+	};
+	for (const auto& taken : {std::vector<std::pair<float, float>>{}, {LIKED, NEXT_LIKED}}) {
+		siteChecks = 0;
+		const auto [commands, decision] = firstTry(taken);
+		EXPECT(commands.size() == 1 && commands[0].target == EXTRACTOR && commands[0].x == 4000.f && commands[0].z == 4000.f);
+		EXPECT(siteChecks == 1);
+	}
+	siteChecks = 0;
+	const auto [commands, decision] = firstTry({{4000.f, 4000.f}});
+	EXPECT(commands.empty() && decision["nothing"] == "the building cannot stand there");
+	// FirstGesture retries across 200 frames when blocked; a viewport scan would make >256 checks per try.
+	EXPECT(siteChecks > 0 && siteChecks < 100);
+	engine = Engine();
+}
+
 /* The camera moves before the selection, the units there are the ones selected, and the
  * next gesture starts from it. */
 void TestTheCamera()
@@ -519,6 +643,6 @@ int main(int argc, char** argv)
 	}
 	return Run(argv[1],
 		{TestCommands, TestCustomCommands, TestTheBoard, TestDyingEnemies, TestManyWrecks, TestGroundOutOfSight, TestExtractors,
-			TestTheCamera, TestOwners, TestTurrets, TestPings, TestNewsOfOthersThatLeave, TestWhenItPlays, TestWithoutUnits,
+			TestBlockedCells, TestExtractorsIgnoreCells, TestTheCamera, TestOwners, TestTurrets, TestPings, TestNewsOfOthersThatLeave, TestWhenItPlays, TestWithoutUnits,
 			TestWithoutARelease});
 }

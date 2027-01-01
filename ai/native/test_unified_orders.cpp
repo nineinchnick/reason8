@@ -63,6 +63,7 @@ class FlatMap : public GameRules {
 public:
 	std::unordered_map<int, bool> repeating;  // by factory
 	std::vector<Point> taken;
+	std::optional<Facing> onlyFacing;  // the one way a building fits
 
 	bool IsAble(int type, Ability ability) const override
 	{
@@ -91,8 +92,11 @@ public:
 
 	std::unordered_set<int> extractors;
 
-	std::optional<Point> SiteAt(int, Point wanted, Facing, const Board&) const override
+	std::optional<Point> SiteAt(int, Point wanted, Facing facing, const Board&) const override
 	{
+		if (onlyFacing && facing != *onlyFacing) {
+			return std::nullopt;
+		}
 		const Point site = {16.f * std::round(wanted.x / 16.f), 16.f * std::round(wanted.z / 16.f)};
 		return std::ranges::find(taken, site) == taken.end() ? std::optional(site) : std::nullopt;
 	}
@@ -233,6 +237,71 @@ void TestBuildings()
 			 std::pair(Point{4000.f, 100.f}, Facing::SOUTH), std::pair(Point{4000.f, 7900.f}, Facing::NORTH)}) {
 		edge.decision.point = place;
 		EXPECT(edge.Make(ActionKind::BUILD_STRUCTURE, {CK}).orders[0].facing == facing);
+	}
+}
+
+/* The cell of a building is drawn among those where the planner can order it, and blocked
+ * cells leave the network's share of places off the screen as it is. */
+void TestBuildCells()
+{
+	constexpr int offScreen = VP_GRID * VP_GRID;
+	constexpr int draws = 2000;
+	const Camera view = {.place = {4000.f, 4000.f}};
+	Table table;
+	table.outputs.built[3] = 1.f;
+	table.outputs.pointOffset.assign(VP_OFF_VALUES, 0.5f);
+	table.outputs.pointGrid.assign(VP_CELLS, RULED_OUT);
+	Random random(5);
+	const auto draw = [&](float temperature) {
+		return SampleBuildCell(table.outputs, SOLAR, view, MAP, table.rules, table.board, temperature, random);
+	};
+	const auto siteOf = [&](int cell) {
+		return *FlatMap().SiteAt(SOLAR, ViewportPoint(cell, table.outputs.pointOffset, view, MAP), Facing::SOUTH, table.board);
+	};
+
+	// half of the places are off the screen, and nearly all others on a blocked cell
+	table.outputs.pointGrid[offScreen] = 5.f;
+	table.outputs.pointGrid[40] = 5.f;
+	table.outputs.pointGrid[41] = 0.f;
+	table.rules.taken = {siteOf(40)};
+	int outside = 0;
+	for (int index = 0; index < draws; ++index) {
+		const int cell = draw(1.f);
+		outside += cell == offScreen;
+		EXPECT(cell == offScreen || cell == 41);
+	}
+	EXPECT(std::abs(outside - draws / 2) < 150);
+	table.outputs.pointGrid[40] = 6.f;
+	EXPECT(draw(0.f) == 41);
+
+	// the only possible cells blocked: the draw stands, and the planner refuses it
+	table.rules.taken = {siteOf(40), siteOf(41)};
+	EXPECT(draw(0.f) == 40);
+
+	// blocked cells carry zero probability even at extreme temperature
+	table.outputs.pointGrid.assign(VP_CELLS, 0.f);
+	table.outputs.pointGrid[offScreen] = -1e9f;
+	table.rules.taken.clear();
+	for (int cell = 0; cell < offScreen; ++cell) {
+		if (cell != 41) {
+			table.rules.taken.push_back(siteOf(cell));
+		}
+	}
+	for (int index = 0; index < 1000; ++index) {
+		EXPECT(draw(1000.f) == 41);
+	}
+
+	// both ask for the same facing, whatever side of the map's middle the cell is on
+	table.rules.taken.clear();
+	table.outputs.pointGrid.assign(VP_CELLS, 0.f);
+	table.outputs.pointGrid[offScreen] = RULED_OUT;
+	for (const Facing facing : {Facing::SOUTH, Facing::EAST, Facing::NORTH, Facing::WEST}) {
+		table.rules.onlyFacing = facing;
+		for (int index = 0; index < 50; ++index) {
+			table.decision.point = ViewportPoint(draw(1.f), table.outputs.pointOffset, view, MAP);
+			const Plan plan = table.Make(ActionKind::BUILD_STRUCTURE, {CK});
+			EXPECT(plan.orders.size() == 1 && plan.orders[0].facing == facing);
+		}
 	}
 }
 
@@ -522,6 +591,7 @@ int main()
 	TestPlaces();
 	TestLines();
 	TestBuildings();
+	TestBuildCells();
 	TestExtractorMetalSpotPointer();
 	TestRows();
 	TestFactories();

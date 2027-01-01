@@ -1826,6 +1826,11 @@ command of its own.
   chose, or nowhere. Where the team can see, the engine says whether it fits.
   Elsewhere the ground as the game began and the buildings the team knows of
   decide. An extractor must cover a free metal spot from there.
+- **Blocked places in the viewport are not drawn.** For a single building that
+  is no extractor, the player draws only among the cells of its viewport where
+  that building can stand as far as the team knows, as the game shows a person
+  a red or green blueprint. When it can stand in none of them, the try gives
+  nothing. The network's choice of a place outside the viewport is left alone.
 - **When a try gives nothing**, because a site is blocked, there is no target
   or no selected unit can do it, it costs no action and the player does not
   remember it. It looks again after the shortest time between two clicks and

@@ -133,6 +133,49 @@ inline int SampleBuiltChoice(const Board& board, const UnitBook& book, const Gam
 	return legalIds[DrawCategory(legalScores, temperature, random)];
 }
 
+/* Towards the middle of the map, along the longer way there, as the game's own
+ * interface faces a player's first building. */
+inline Facing FacingAt(Point place, const MapInfo& map)
+{
+	const float x = map.width / 2.f - place.x;
+	const float z = map.height / 2.f - place.z;
+	if (std::abs(x) > std::abs(z)) {
+		return x > 0.f ? Facing::EAST : Facing::WEST;
+	}
+	return z > 0.f ? Facing::SOUTH : Facing::NORTH;
+}
+
+/* Draws the point grid's cell for a building that is no extractor among the cells of the
+ * viewport where it can stand, as the game shows a player the blueprint in green or red
+ * before the click. Whether the place is in the viewport at all is drawn first, from the
+ * network's own scores: blocked cells must not push the building off the screen. When it
+ * can stand in none of them, returns the cell drawn first, which OrderPlanner refuses. */
+inline int SampleBuildCell(const Outputs& outputs, int builtType, const Camera& view, const MapInfo& map,
+	const GameRules& rules, const Board& board, float temperature, Random& random)
+{
+	constexpr int viewportCells = VP_GRID * VP_GRID;
+	const int drawn = static_cast<int>(DrawCategory(outputs.pointGrid, temperature, random));
+	if (drawn >= viewportCells) {
+		return drawn;
+	}
+	std::vector<int> legalCells;
+	std::vector<float> legalScores;
+	legalCells.reserve(viewportCells);
+	legalScores.reserve(viewportCells);
+	for (int cell = 0; cell < viewportCells; ++cell) {
+		const float score = outputs.pointGrid[cell];
+		if (score <= IMPOSSIBLE) {
+			continue;
+		}
+		const Point place = ViewportPoint(cell, outputs.pointOffset, view, map);
+		if (rules.SiteAt(builtType, place, FacingAt(place, map), board)) {
+			legalCells.push_back(cell);
+			legalScores.push_back(score);
+		}
+	}
+	return legalCells.empty() ? drawn : legalCells[DrawCategory(legalScores, temperature, random)];
+}
+
 class OrderPlanner {
 public:
 	OrderPlanner(const Board& board, const UnitBook& book, const MapInfo& map, const GameRules& rules)
@@ -233,7 +276,7 @@ private:
 			}
 			wanted = *spot;
 		}
-		const Facing facing = FacingAt(wanted);
+		const Facing facing = FacingAt(wanted, map);
 		const std::optional<Point> site = rules.SiteAt(plan.builtType, wanted, facing, board);
 		if (!site) {
 			plan.nothing = "the building cannot stand there";
@@ -281,7 +324,7 @@ private:
 			}
 			bool queued = decision.shift;
 			for (Point wanted : spots) {
-				const Facing facing = FacingAt(wanted);
+				const Facing facing = FacingAt(wanted, map);
 				const std::optional<Point> site = rules.SiteAt(plan.builtType, wanted, facing, board);
 				if (!site) {
 					continue;
@@ -297,7 +340,7 @@ private:
 			}
 			return;
 		}
-		const Facing facing = FacingAt(decision.point);
+		const Facing facing = FacingAt(decision.point, map);
 		const Point sides = rules.SidesOf(plan.builtType, facing);
 		const float length = std::max(std::abs(end.x - start.x) / sides.x, std::abs(end.z - start.z) / sides.z);
 		const int steps = static_cast<int>(length);
@@ -528,18 +571,6 @@ private:
 			}
 		}
 		return std::nullopt;
-	}
-
-	/* Towards the middle of the map, along the longer way there, as the game's own
-	 * interface faces a player's first building. */
-	Facing FacingAt(Point place) const
-	{
-		const float x = map.width / 2.f - place.x;
-		const float z = map.height / 2.f - place.z;
-		if (std::abs(x) > std::abs(z)) {
-			return x > 0.f ? Facing::EAST : Facing::WEST;
-		}
-		return z > 0.f ? Facing::SOUTH : Facing::NORTH;
 	}
 
 	Point OtherEnd(const Decision& decision) const

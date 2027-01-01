@@ -279,7 +279,11 @@ private:
 			DrawAnswers(outputs, temp, random);
 		}
 		const bool sampledShift = DrawBernoulli(outputs.shift.front(), temp > 0.f ? 1.f : 0.f, random);
-		const int sampledCell = static_cast<int>(DrawCategory(outputs.pointGrid, temp, random));
+		const std::optional<int> structure
+			= sampledAction == ActionKind::BUILD_STRUCTURE ? book.TypeOf(sampledBuilt) : std::nullopt;
+		const int sampledCell = structure && !Rules().IsExtractor(*structure)
+			? SampleBuildCell(outputs, *structure, view, state.Map(), Rules(), board, temp, random)
+			: static_cast<int>(DrawCategory(outputs.pointGrid, temp, random));
 		Decision decision = DecisionReader(outputs, slots, board, state, book, view)
 								.Read(sampledAction, &sampledSel, sampledShift, sampledCell, sampledBuilt);
 		const Plan plan = MakePlan(board, decision);
